@@ -229,7 +229,7 @@ def test_once_a_step_is_done_version_1_is_no_longer_rebuilt(
     client: TestClient, today: date
 ) -> None:
     roadmap = open_python_backend(client)
-    with Session(cast(FastAPI, client.app).state.engine) as session:  # no route marks it yet
+    with Session(cast(FastAPI, client.app).state.engine) as session:  # profile left as it is
         git = session.exec(select(Step).where(Step.skill_id == GIT)).one()
         git.status = StepStatus.DONE_SELF_REPORTED
         session.add(git)
