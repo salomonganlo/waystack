@@ -133,6 +133,11 @@ def decision_ids(text: str) -> list[int]:
     return [int(n) for n in re.findall(r"(?m)^###\s+D(\d+)\.", text)]
 
 
+def untraced_decisions(ids: list[int]) -> list[str]:
+    """Decisions with no `Decision: Dn` commit on this branch (unmerged branches don't count)."""
+    return [f"D{n}" for n in ids if not git("log", "HEAD", "--oneline", f"--grep=^Decision: D{n}$")]
+
+
 def check_worklog(final: bool) -> list[Result]:
     text = worklog_text()
     lines = text.count("\n") + 1
@@ -157,9 +162,7 @@ def check_worklog(final: bool) -> list[Result]:
         Result("Every decision has all template fields", not incomplete, "; ".join(incomplete))
     )
     if git("rev-parse", "--verify", "-q", "HEAD"):
-        untraced = [
-            f"D{n}" for n in ids if not git("log", "--all", "--oneline", f"--grep=^Decision: D{n}$")
-        ]
+        untraced = untraced_decisions(ids)
         res.append(
             Result(
                 "Every decision has a commit with its trailer",
