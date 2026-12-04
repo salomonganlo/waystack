@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlmodel import Session
 
 from app.api.roadmaps import current_path, roadmap_gap
-from app.domain.evidence import ReviewAnswer
+from app.domain.evidence import ReviewAnswer, Verdict
 from app.models import Developer, Roadmap
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
@@ -251,7 +251,7 @@ def test_a_not_yet_review_keeps_the_step_pending_shows_the_hint_and_lists_the_at
 ) -> None:
     roadmap = open_python_backend(client)
     page = client.get(roadmap).text
-    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict="not_yet", hint=HINT)))
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT)))
 
     response = submit_evidence(client, page, 1)
 
@@ -276,7 +276,7 @@ def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict="done")))
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
 
     response = submit_evidence(client, page, 1)  # Git: Beginner → Intermediate
 
@@ -298,7 +298,7 @@ def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
 def test_evidence_for_a_step_that_is_done_already_is_not_reviewed(client: TestClient) -> None:
     page = client.get(open_python_backend(client)).text
     complete(client, page, 1)
-    model = FakeChatModel(answer=ReviewAnswer(verdict="not_yet", hint=HINT))
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT))
     use_chat_models(client, model)
 
     response = submit_evidence(client, page, 1)

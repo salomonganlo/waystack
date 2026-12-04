@@ -78,6 +78,16 @@ class StepRow:
 
 
 @dataclass(frozen=True, slots=True)
+class EvidenceFeedback:
+    """What the evidence form of one step shows after a refused submission."""
+
+    step_id: int
+    text: str = ""
+    link: str = ""
+    errors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class GoalTargetRow:
     """A target skill of a free-text goal, as the roadmap page lists it."""
 
@@ -437,13 +447,15 @@ def render_gap_view(
     *,
     page: bool = False,
     error: str | None = None,
-    status_code: int | None = None,
-    **context: Any,
+    feedback: EvidenceFeedback | None = None,
+    ai_unavailable_reason: str | None = None,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
-    stored data; `context` adds to the template's (e.g. a step's evidence feedback).
+    stored data.
 
-    With an `error`, the view shows it and answers 422.
+    With an `error`, the view shows it and answers 422; so does a step's evidence
+    `feedback` with errors. With an `ai_unavailable_reason`, the AI unavailable notice is
+    swapped out of band into the page's notice slot.
     """
     adjustments = _adjustments(session, roadmap)
     gap = roadmap_gap(session, graph, developer, roadmap, adjustments)
@@ -489,10 +501,20 @@ def render_gap_view(
             "levels": list(Level),
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
             "error": error,
-            **context,
+            "feedback": feedback,
+            **(
+                {
+                    "ai_unavailable": True,
+                    "ai_unavailable_reason": ai_unavailable_reason,
+                    "ai_notice_oob": True,
+                }
+                if ai_unavailable_reason
+                else {}
+            ),
         },
-        status_code=status_code
-        or (status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK),
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
+        if error or (feedback and feedback.errors)
+        else status.HTTP_200_OK,
     )
 
 

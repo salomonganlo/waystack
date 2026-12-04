@@ -1,10 +1,14 @@
 """Tavily Extract: reads a public link for the evidence review, so our server never
 fetches a developer's URL itself."""
 
+from collections.abc import Awaitable, Callable
+
 from langchain_tavily import TavilyExtract
 
-from app.agent.evidence_review import ReadLink
 from app.config import Settings
+
+type ReadLink = Callable[[str], Awaitable[object]]
+"""Reads one public link through Tavily Extract: the raw Extract response."""
 
 
 def build_link_reader(settings: Settings) -> ReadLink | None:

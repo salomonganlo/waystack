@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.domain.evidence import ReviewAnswer
+from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.main import create_app
@@ -567,8 +567,8 @@ def test_after_a_failure_the_fixed_questions_alone_make_the_roadmap(
         FakeChatModel(error=server_error()),
         FakeChatModel(error=auth_error()),
         FakeChatModel(),  # malformed output
-        FakeChatModel(answer=ReviewAnswer(verdict="not_yet")),  # a not-yet without a hint
-        FakeChatModel(answer=ReviewAnswer(verdict="not_yet", hint="x" * 301)),
+        FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET)),  # a not-yet without a hint
+        FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint="x" * 301)),
     ],
     ids=["timeout", "http-500", "bad-key", "malformed", "no-hint", "hint-too-long"],
 )
@@ -607,7 +607,7 @@ def test_without_any_configured_model_the_review_falls_back_with_its_reason(
 
 def test_a_successful_review_shows_no_notice(client: TestClient) -> None:
     page = client.get(open_python_backend(client)).text
-    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict="done")))
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
 
     response = submit_evidence(client, page, 1)
 
@@ -618,7 +618,7 @@ def test_with_the_outage_switch_on_evidence_is_not_reviewed_and_the_model_is_not
     outage_client: TestClient,
 ) -> None:
     page = outage_client.get(open_python_backend(outage_client)).text
-    model = FakeChatModel(answer=ReviewAnswer(verdict="done"))
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE))
     use_chat_models(outage_client, model)
 
     response = submit_evidence(outage_client, page, 1)
@@ -631,7 +631,9 @@ def test_with_the_outage_switch_on_evidence_is_not_reviewed_and_the_model_is_not
 
 LINK = "https://github.com/example/fastapi-demo"
 NOT_READ = "Your link could not be read; the review used your text only."
-NOT_YET = ReviewAnswer(verdict="not_yet", hint="Add a test for the 404 path, then submit again.")
+NOT_YET = ReviewAnswer(
+    verdict=Verdict.NOT_YET, hint="Add a test for the 404 path, then submit again."
+)
 
 
 def test_a_linked_page_read_by_tavily_is_passed_to_the_review(client: TestClient) -> None:

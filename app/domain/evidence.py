@@ -1,9 +1,10 @@
 """Evidence for a step's checkpoint, and its review: what the developer may submit, and
 how the LLM's verdict is checked before it counts. Pure: no I/O."""
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import (
     AfterValidator,
@@ -28,8 +29,12 @@ _HTTP_URL = TypeAdapter(HttpUrl)
 
 def _http_url(link: str | None) -> str | None:
     """`link` as given, once it parses as an http(s) URL with a host."""
-    if link is not None:
+    if link is None:
+        return None
+    try:
         _HTTP_URL.validate_python(link)
+    except ValidationError as error:
+        raise ValueError(LINK_ERROR) from error
     return link
 
 
@@ -55,7 +60,7 @@ class Verdict(StrEnum):
 class ReviewAnswer(BaseModel):
     """The LLM's review of evidence against a step's checkpoint."""
 
-    verdict: Literal["done", "not_yet"] = Field(
+    verdict: Verdict = Field(
         description="done when the evidence shows the checkpoint at the target level."
     )
     hint: str | None = Field(
@@ -78,17 +83,17 @@ class InvalidReview(ValueError):
 
 def validated_review(answer: ReviewAnswer) -> Review:
     """The review in `answer`; a done verdict drops any hint, a not-yet needs one."""
-    verdict = Verdict(answer.verdict)
-    if verdict is Verdict.DONE:
-        return Review(verdict)
+    if answer.verdict is Verdict.DONE:
+        return Review(Verdict.DONE)
     hint = " ".join((answer.hint or "").split())
     if not hint or len(hint) > MAX_HINT:
-        raise InvalidReview("a not-yet review needs one hint of at most 300 characters")
-    return Review(verdict, hint)
+        raise InvalidReview(f"a not-yet review needs one hint of at most {MAX_HINT} characters")
+    return Review(Verdict.NOT_YET, hint)
 
 
 MAX_PAGE_TEXT = 8_000  # characters of a linked page given to the review
 PAGE_START, PAGE_END = "<<<LINKED_PAGE", "LINKED_PAGE>>>"
+_ANGLE_RUNS = re.compile(r"([<>])\1+")
 
 
 class _ExtractResult(BaseModel):
@@ -123,7 +128,6 @@ def page_text(response: object) -> str | None:
 
 def untrusted_page(text: str) -> str:
     """A linked page's text for the prompt: truncated, and wrapped in delimiters that the
-    page itself cannot close early."""
-    for delimiter in (PAGE_START, PAGE_END):
-        text = text.replace(delimiter, "")
+    page itself cannot open or close: every run of "<" or ">" in it becomes one."""
+    text = _ANGLE_RUNS.sub(r"\1", text)
     return f"{PAGE_START}\n{text[:MAX_PAGE_TEXT]}\n{PAGE_END}"

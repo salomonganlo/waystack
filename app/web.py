@@ -9,13 +9,14 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session
 
-from app.agent.evidence_review import ReadLink, ReviewerContext
+from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.config import PROJECT_ROOT
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.llm.factory import ChatModels
+from app.llm.tavily import ReadLink
 from app.models import Developer
 
 templates = Jinja2Templates(directory=PROJECT_ROOT / "app" / "templates")

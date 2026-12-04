@@ -19,7 +19,6 @@ carries the reason for the AI unavailable notice.
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Required, TypedDict
 
@@ -40,16 +39,9 @@ from app.domain.evidence import (
 from app.domain.profile import Level
 from app.llm.factory import ChatModels
 from app.llm.failures import AIOutage, AIResult, failure_reason
+from app.llm.tavily import ReadLink
 
 logger = logging.getLogger(__name__)
-
-
-type ReadLink = Callable[[str], Awaitable[object]]
-"""Reads one public link through Tavily Extract: the raw Extract response."""
-
-
-class NoLinkReader(LookupError):
-    """No Tavily key is set: links cannot be read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,11 +101,9 @@ async def read_link(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Re
     if link is None:
         return {"page": None, "link_read": None}
     context = runtime.context
+    if context.ai_outage or context.read_link is None:  # switched off, or no Tavily key
+        return {"page": None, "link_read": False}
     try:
-        if context.ai_outage:
-            raise AIOutage
-        if context.read_link is None:
-            raise NoLinkReader
         async with asyncio.timeout(context.link_timeout_seconds):
             response = await context.read_link(link)
     except Exception as error:  # every failure has the same fallback: the text alone
