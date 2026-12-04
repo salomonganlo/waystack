@@ -115,7 +115,7 @@ def render_skill_list(
     )
 
 
-SKILL_ID = TypeAdapter(int)
+SKILL_ID = TypeAdapter(int)  # ASCII integers only: int() reads "٣" as 3 and fails on "²"
 
 
 def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:

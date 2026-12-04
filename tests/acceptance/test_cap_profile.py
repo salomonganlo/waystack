@@ -563,10 +563,11 @@ def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
     ("skill", "years", "message"),
     [
         ({"skill_id": "999999"}, "1", "not in the skill graph"),
+        ({"skill_id": "²"}, "1", "not in the skill graph"),
         ({"custom_name": "Python"}, "1", "is in the skill graph"),
         ({"skill_id": str(PYTHON)}, "51", "from 0 to 50"),
     ],
-    ids=["unknown-skill", "custom-named-like-graph", "too-many-years"],
+    ids=["unknown-skill", "malformed-skill-id", "custom-named-like-graph", "too-many-years"],
 )
 def test_a_refused_confirmation_keeps_the_detected_skill_and_stores_nothing(
     client: TestClient, skill: dict[str, str], years: str, message: str
