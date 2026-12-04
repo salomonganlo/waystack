@@ -10,6 +10,18 @@ The original challenge brief is in [`docs/CHALLENGE.md`](docs/CHALLENGE.md); the
 
 TODO — filled in as the app is built (uv sync, env setup, start command, no-key mode with Ollama or the deterministic fallback).
 
+### Database migrations
+
+The schema is managed by [Alembic](https://alembic.sqlalchemy.org/) in batch mode, so column changes work on SQLite. The app upgrades its database (`DATABASE_URL`, default `waystack.db`) to the latest revision when it starts; the tests build theirs the same way.
+
+```sh
+uv run alembic upgrade head                                  # migrate without starting the app
+uv run alembic revision --autogenerate -m "Add goal table"   # after changing app/models.py; review the file
+uv run alembic check                                         # models and migrations agree
+```
+
+A `waystack.db` made before migrations existed has the tables but no revision: delete it (demo data only), or run `uv run alembic stamp head` once.
+
 ## LLM providers
 
 Set `LLM_PROVIDER` and `LLM_MODEL` in your own env file (copy `.env.example`): `ollama`, `openai`, `anthropic`, `google_genai` or `openrouter`, with your own key. `LLM_FALLBACKS` lists providers to try next. With no working provider the app still serves gap analysis and the learning path, and shows that AI is unavailable.
