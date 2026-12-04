@@ -1,9 +1,15 @@
 """Capability 4 — progress check, through the HTTP seam (TestClient + temporary SQLite)."""
 
 import re
+from dataclasses import replace
+from typing import cast
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
+from app.api.roadmaps import current_path, roadmap_gap
+from app.models import Developer, Roadmap
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
     API,
@@ -133,3 +139,28 @@ def test_progress_counts_up_to_roadmap_complete_with_no_next_step(client: TestCl
     assert all(step["next"] == "false" for step in rows(page, "data-step").values())
     assert "data-completes" not in page
     assert "Roadmap complete" in client.get(roadmap).text
+
+
+def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) -> None:
+    roadmap_url = open_python_backend(client)
+    page = client.get(roadmap_url).text
+    app = cast(FastAPI, client.app)
+    graph = app.state.skill_graph
+
+    with Session(app.state.engine) as view:  # a page view, in its own session
+        roadmap = view.get(Roadmap, int(roadmap_url.rsplit("/", 1)[1]))
+        assert roadmap is not None
+        developer = view.get(Developer, roadmap.developer_id)
+        assert developer is not None
+        gap = roadmap_gap(view, graph, developer, roadmap)
+        # Reads version 1 with no step done, and holds it, as a request does mid-call.
+        stale = current_path(view, graph, roadmap, gap)
+        assert not any(step.is_done for step in stale.steps)
+
+        complete(client, page, 1)  # meanwhile, Git is completed and Git leaves the gap
+
+        current_path(view, graph, roadmap, replace(gap, items=gap.items[1:]))
+
+    steps = rows(client.get(roadmap_url).text, "data-step")
+    assert steps[GIT]["status"] == "done_self_reported"
+    assert next(iter(steps)) == GIT
