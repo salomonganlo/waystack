@@ -1,11 +1,36 @@
 """Typed settings read from the environment (and the gitignored env file)."""
 
 from pathlib import Path
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+type LLMProvider = Literal["anthropic", "openai", "google_genai", "ollama", "openrouter"]
+
+
+class ModelChoice(BaseModel):
+    """One chat model of the provider chain: a provider and its model name."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: LLMProvider
+    model: str = Field(min_length=1)
+
+
+def _parse_fallbacks(raw: object) -> object:
+    """`"ollama:llama3.1, openai:gpt-x"` → model choices, in order; anything else as is."""
+    if not isinstance(raw, str):
+        return raw
+    choices: list[dict[str, str]] = []
+    for pair in filter(None, (part.strip() for part in raw.split(","))):
+        provider, separator, model = pair.partition(":")
+        if not separator:
+            raise ValueError(f"LLM_FALLBACKS entry {pair!r} is not provider:model")
+        choices.append({"provider": provider.strip(), "model": model.strip()})
+    return choices
 
 
 class Settings(BaseSettings):
@@ -24,3 +49,26 @@ class Settings(BaseSettings):
     github_api_url: str = "https://api.github.com"
     github_raw_url: str = "https://raw.githubusercontent.com"
     github_timeout_seconds: float = Field(default=10.0, gt=0)
+
+    # The chat model, then its fallbacks in order. A provider whose key is unset is
+    # left out; with none left, every AI call takes its fixed fallback.
+    llm_provider: LLMProvider = "anthropic"
+    llm_model: str = Field(default="claude-haiku-4-5", min_length=1)
+    llm_fallbacks: Annotated[
+        tuple[ModelChoice, ...], NoDecode, BeforeValidator(_parse_fallbacks)
+    ] = ()
+    llm_timeout_seconds: float = Field(default=20.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=2)
+    # Demo and test switch: every LLM and Tavily call fails at once, so the fallbacks show.
+    ai_outage: bool = False
+
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    google_api_key: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = None
+    ollama_base_url: str = "http://localhost:11434"
+
+    # Optional LangSmith tracing: on only with both the switch and a key.
+    langsmith_tracing: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = "waystack"

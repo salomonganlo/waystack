@@ -1,0 +1,99 @@
+"""The LLM provider factory: the one place chat models are built from settings.
+
+Every model gets the configured timeout and bounded retries. The primary model comes
+first, then `LLM_FALLBACKS` in order; a provider whose key is unset is left out, so a
+fresh clone without keys simply has no model and every AI call takes its fallback.
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, cast
+
+from langchain.chat_models import init_chat_model
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.runnables import Runnable
+from langchain_core.tracers import LangChainTracer
+from langsmith import Client
+from pydantic import BaseModel, SecretStr
+
+from app.config import LLMProvider, ModelChoice, Settings
+
+logger = logging.getLogger(__name__)
+
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+type InitChatModel = Callable[..., BaseChatModel]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatModels:
+    """The configured chat models, primary first, and the tracing callbacks (if any)."""
+
+    models: tuple[BaseChatModel, ...]
+    callbacks: tuple[BaseCallbackHandler, ...] = ()
+
+    def structured[S: BaseModel](self, schema: type[S]) -> Runnable[LanguageModelInput, S]:
+        """A runnable answering with `schema`, falling through the models in order.
+
+        Raises `LookupError` when no model is configured.
+        """
+        if not self.models:
+            raise LookupError("no chat model is configured")
+        primary, *fallbacks = (
+            cast(Runnable[LanguageModelInput, S], model.with_structured_output(schema))
+            for model in self.models
+        )
+        runnable = primary.with_fallbacks(fallbacks) if fallbacks else primary
+        return runnable.with_config(callbacks=list(self.callbacks))
+
+
+def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model) -> ChatModels:
+    """The chat models of `settings`; `init` builds one model (a seam for tests)."""
+    chain = [ModelChoice(provider=settings.llm_provider, model=settings.llm_model)]
+    models: list[BaseChatModel] = []
+    for choice in [*chain, *settings.llm_fallbacks]:
+        connection = _connection(settings, choice.provider)
+        if connection is None:
+            logger.info("LLM provider %s has no key set: left out", choice.provider)
+            continue
+        models.append(
+            init(
+                choice.model,
+                timeout=settings.llm_timeout_seconds,
+                max_retries=settings.llm_max_retries,
+                **connection,
+            )
+        )
+    return ChatModels(tuple(models), _tracing(settings))
+
+
+def _connection(settings: Settings, provider: LLMProvider) -> dict[str, Any] | None:
+    """Provider, key and base URL for `init_chat_model`; None when the key is unset."""
+
+    def keyed(model_provider: str, key: SecretStr | None, **extra: str) -> dict[str, Any] | None:
+        if key is None:
+            return None
+        return {"model_provider": model_provider, "api_key": key, **extra}
+
+    match provider:
+        case "anthropic":
+            return keyed("anthropic", settings.anthropic_api_key)
+        case "openai":
+            return keyed("openai", settings.openai_api_key)
+        case "google_genai":
+            return keyed("google_genai", settings.google_api_key)
+        case "openrouter":  # an OpenAI-compatible API at its own base URL
+            return keyed("openai", settings.openrouter_api_key, base_url=OPENROUTER_BASE_URL)
+        case "ollama":  # a local server: no key
+            return {"model_provider": "ollama", "base_url": settings.ollama_base_url}
+
+
+def _tracing(settings: Settings) -> tuple[BaseCallbackHandler, ...]:
+    """A LangSmith tracer when tracing is switched on and has a key; otherwise none."""
+    key = settings.langsmith_api_key
+    if not settings.langsmith_tracing or key is None:
+        return ()
+    client = Client(api_key=key.get_secret_value())
+    return (LangChainTracer(project_name=settings.langsmith_project, client=client),)
