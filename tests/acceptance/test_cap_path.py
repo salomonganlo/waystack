@@ -13,7 +13,13 @@ from app.domain.path import StepStatus
 from app.models import PathVersion, Roadmap, Step
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
-from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
+from tests.acceptance.test_cap_profile import (
+    add_custom_skill,
+    add_graph_skill,
+    confirm_detected,
+    create_developer,
+    profile_skill_id,
+)
 
 HTMX = {"HX-Request": "true"}
 
@@ -68,6 +74,7 @@ def test_invalid_answers_re_render_the_goal_form_with_errors_and_store_nothing(
 
 TODAY = date(2026, 12, 7)
 GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
+JAVASCRIPT, NODE, NEXT_JS = 7, 33, 113
 
 
 @pytest.fixture
@@ -256,6 +263,58 @@ def test_undoing_an_adjustment_re_plans_into_one_new_version(
     assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
     assert path_version(page) == "3"
     assert diff(page)[DOCKER] == ("added", "needed for your goal")
+
+
+def test_each_profile_change_re_plans_the_active_roadmap_into_one_new_version(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = add_graph_skill(client, DOCKER, "Beginner", "1").text  # Docker at its target
+    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    docker_row = profile_skill_id(page, f'data-skill-id="{DOCKER}"')
+
+    client.put(f"/profile/skills/{docker_row}", data={"level": "Expert", "years": "2"})
+    assert len(stored_versions(client, roadmap)) == 2  # still at target: no new version
+
+    client.delete(f"/profile/skills/{docker_row}", headers=HTMX)  # Docker below target again
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
+
+    add_custom_skill(client, "Elixir", "Expert", "3")  # not in the goal: no new version
+    assert len(stored_versions(client, roadmap)) == 3
+
+    confirm_detected(client, "Beginner", "1", skill_id=str(DOCKER))  # from a GitHub import
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1, V1[:-1]]
+
+    page = client.get(roadmap).text
+    assert path_version(page) == "4"
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_a_skill_at_target_level_in_the_profile_is_dropped_with_that_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    add_graph_skill(client, DOCKER, "Beginner", "1")
+
+    page = client.get(roadmap).text
+
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_a_graph_skill_added_to_the_gap_brings_new_implied_skills_with_their_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Next.js", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    changes = diff(page)
+    assert changes[NEXT_JS] == ("added", "added by you")
+    assert changes[NODE] == ("added", "new implied skill for Next.js")
+    assert changes[JAVASCRIPT] == ("added", "new implied skill for Node.js")
 
 
 def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, today: date) -> None:

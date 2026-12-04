@@ -83,8 +83,8 @@ The first command should list the commits for that decision. The second should s
 - **Options considered:** one step per gap item in graph order; LLM-ordered themed modules; weekly modules. For changes: edit the path in place; rebuild it from scratch; a new path version with a diff.
 - **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
 - **Why:** ordering stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. Trade-off: less "creative" paths, more tables.
-- **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable. For #6 the agent chose alone (no human in the loop): custom skills tie by creation order (the pure core has no names), "why now" names the nearest later step built on the skill, and version 1 is rebuilt in place while no step is done. For #8 it chose alone: re-plan on the next roadmap view or completion, not in the profile routes; done steps first, then the steps to do; a done step stays while its skill is in the goal; the diff in a `path_change` table; three reasons beyond the issue's ("still needed", "needed for your goal", "no longer in your goal").
-- **Commits:** `1ed4980`, `e0a92e4`, `f9242f5`, `b2b640b`, `370c195`, `6daf0c7`, `d5c54a8`
+- **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable. For #6 the agent chose alone (no human in the loop): custom skills tie by creation order (the pure core has no names), "why now" names the nearest later step built on the skill, and version 1 is rebuilt in place while no step is done. For #8 it chose alone: a profile change re-plans the active roadmap at once, other roadmaps on their next view; done steps first, then the steps to do; a done step stays while its skill is in the goal; the diff in a `path_change` table; three reasons beyond the issue's ("still needed", "needed for your goal", "no longer in your goal").
+- **Commits:** `1ed4980`, `e0a92e4`, `f9242f5`, `b2b640b`, `370c195`, `6daf0c7`, `d5c54a8`, `bedee59`
 - **Looking back:** —
 
 ### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere
@@ -184,7 +184,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the rebuild deletes the old steps in one `DELETE … WHERE NOT EXISTS (a done step)` and drops the rebuild when nothing was deleted; the completion is an `UPDATE … WHERE status = <the status read>`, so a repeat or racing completion counts once. The engine gets an explicit busy timeout setting.
 - **Why:** each check and write is one statement, atomic in SQLite, with no lock to forget or hold across a request; whichever commits first wins and the other backs off. Every write transaction starts with its write, so the busy handler can always wait it out. Trade-off: a completion posted from a page whose steps were just replaced does nothing.
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #7, after a review of PR #32 raised both races. For #8 it replaced the guarded delete (no rebuild of version 1 any more) with a unique version number per roadmap: the first commit wins; a view then shows the winner's version, a completion of a step not in the latest version answers 409.
-- **Commits:** `b76c741`, `15a9535`, `06a5aac`
+- **Commits:** `b76c741`, `15a9535`, `06a5aac`, `bedee59`
 - **Looking back:** —
 
 ## Anything else

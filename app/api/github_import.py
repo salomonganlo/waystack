@@ -19,6 +19,7 @@ from app.api.profile import (
     render_skill_list,
     upsert_profile_skill,
 )
+from app.api.roadmaps import replan_active_roadmap
 from app.domain.github_import import DetectedSkill, detect_skills, is_github_username
 from app.domain.profile import Level, SkillSource
 from app.domain.skill_graph import skill_name_key
@@ -128,6 +129,7 @@ async def confirm_detected_skill(
         refused = render_skill_list(request, session, graph, developer, str(exc), out_of_band=True)
         refused.headers["HX-Reswap"] = "none"
         return refused
+    replan_active_roadmap(session, graph, developer)
     return templates.TemplateResponse(
         request,
         "partials/detected_confirmed.html",

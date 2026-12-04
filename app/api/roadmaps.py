@@ -393,6 +393,13 @@ def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap
     return version
 
 
+def replan_active_roadmap(session: Session, graph: SkillGraph, developer: Developer) -> None:
+    """Re-plan the developer's active roadmap after a profile change; the others re-plan
+    when next viewed."""
+    if roadmap := _active_roadmap(session, developer):
+        current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
+
+
 def latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
     return session.exec(
         select(PathVersion)
@@ -451,7 +458,7 @@ def render_gap_view(
             "step_rows": [StepRow(step, label(step.skill), step is upcoming) for step in steps],
             "progress": Progress.of(steps),
             "version": version,
-            "change_rows": change_rows(version, label),
+            "change_rows": change_rows(version, graph, label),
             "upcoming_step": upcoming,
             "next_label": label(upcoming.skill) if upcoming else None,
             "version_numbers": _version_numbers(session, roadmap),
@@ -470,15 +477,17 @@ def render_gap_view(
     )
 
 
-def change_rows(version: PathVersion, label: Callable[[SkillKey], str]) -> list[ChangeRow]:
-    """The version's path diff, each line with its skill's name and its reason in words."""
+def change_rows(
+    version: PathVersion, graph: SkillGraph, label: Callable[[SkillKey], str]
+) -> list[ChangeRow]:
+    """The version's path diff, each line with its skill's label and its reason in words."""
     return [
         ChangeRow(
             change,
             label(change.skill),
             change.reason
             if change.implied_for is None
-            else f"{change.reason} {label(change.implied_for)}",
+            else f"{change.reason} {graph[change.implied_for].name}",
         )
         for change in version.changes
     ]
