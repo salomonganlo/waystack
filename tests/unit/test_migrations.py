@@ -24,6 +24,8 @@ APP_TABLES = {
     "roadmap",
     "roadmaptarget",
     "gapadjustment",
+    "path_version",
+    "step",
 }
 
 

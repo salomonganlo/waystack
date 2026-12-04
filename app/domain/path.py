@@ -7,11 +7,20 @@ priority, then skills the developer added, then skill name. Nothing here reorder
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
+from enum import StrEnum
 
 from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.profile import Level
 from app.domain.resources import Resource, fallback_resources
 from app.domain.skill_graph import SkillGraph
+
+
+class StepStatus(StrEnum):
+    PENDING = "pending"
+    DONE = "done"
+    DONE_SELF_REPORTED = "done_self_reported"
+
 
 HOURS_PER_LEVEL = {
     Level.BEGINNER: 10,
@@ -141,3 +150,23 @@ def _why_now(
     if item.priority == top_priority:
         return "Highest priority for your goal"
     return "Next by priority for your goal"
+
+
+@dataclass(frozen=True, slots=True)
+class Forecast:
+    """When the remaining steps should be done, and whether that meets the target date
+    (None when there is no target date)."""
+
+    weeks: int
+    finish_date: date
+    on_track: bool | None
+
+
+def forecast(
+    remaining_hours: int, hours_per_week: int, today: date, target_date: date | None
+) -> Forecast:
+    """The expected finish date: today plus the remaining hours in whole weeks."""
+    weeks = weeks_for(remaining_hours, hours_per_week)
+    finish_date = today + timedelta(weeks=weeks)
+    on_track = None if target_date is None else finish_date <= target_date
+    return Forecast(weeks, finish_date, on_track)

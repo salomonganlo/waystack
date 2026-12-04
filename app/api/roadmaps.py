@@ -19,6 +19,7 @@ from app.domain.gap import (
     TargetSkill,
     compute_gap,
 )
+from app.domain.path import PlannedStep, forecast, plan_path
 from app.domain.profile import LearningFormat, Level
 from app.domain.skill_graph import SkillGraph
 from app.models import (
@@ -26,9 +27,11 @@ from app.models import (
     CustomSkill,
     Developer,
     GapAdjustment,
+    PathVersion,
     ProfileSkill,
     Roadmap,
     RoadmapTarget,
+    Step,
 )
 from app.web import (
     CurrentDeveloper,
@@ -49,6 +52,15 @@ class GapRow:
 
     item: GapItem
     label: str
+
+
+@dataclass(frozen=True, slots=True)
+class StepRow:
+    """A step of the path as the roadmap page shows it."""
+
+    step: Step
+    label: str
+    is_next: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,23 +144,27 @@ def _profile_key(profile_skill: ProfileSkill) -> SkillKey:
     return CustomSkillRef(profile_skill.custom_skill_id)
 
 
+def _custom_names(session: Session, skills: Iterable[SkillKey]) -> dict[CustomSkillRef, str]:
+    """The names of the custom skills among `skills`, read in one query."""
+    custom_ids = {skill.id for skill in skills if isinstance(skill, CustomSkillRef)}
+    return {
+        CustomSkillRef(custom_skill_id): name
+        for custom_skill_id, name in session.exec(
+            select(CustomSkill.id, CustomSkill.name).where(col(CustomSkill.id).in_(custom_ids))
+        ).all()
+        if custom_skill_id is not None
+    }
+
+
 def _labeller(
     session: Session, graph: SkillGraph, skills: Iterable[SkillKey]
 ) -> Callable[[SkillKey], str]:
-    """Names `skills`: a graph skill with its parent path, a custom skill by its name.
-
-    The custom skills among them are read in one query.
-    """
-    custom_ids = {skill.id for skill in skills if isinstance(skill, CustomSkillRef)}
-    custom_names = dict(
-        session.exec(
-            select(CustomSkill.id, CustomSkill.name).where(col(CustomSkill.id).in_(custom_ids))
-        ).all()
-    )
+    """Names `skills`: a graph skill with its parent path, a custom skill by its name."""
+    custom_names = _custom_names(session, skills)
 
     def label(skill: SkillKey) -> str:
         if isinstance(skill, CustomSkillRef):
-            return custom_names[skill.id]
+            return custom_names[skill]
         return graph.path_label(skill)
 
     return label
@@ -247,28 +263,72 @@ def roadmap_gap(
     )
 
 
+def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap) -> PathVersion:
+    """The roadmap's path version, planned from `gap`.
+
+    Version 1 is made on first use, and rebuilt in place while none of its steps is done
+    so that gap and profile changes show at once. Re-plans into new versions come later.
+    """
+    assert roadmap.id is not None  # a stored roadmap
+    planned = plan_path(
+        gap,
+        graph,
+        _custom_names(session, (item.skill for item in gap.items)),
+        hours_per_week=roadmap.hours_per_week,
+    )
+    version = session.exec(
+        select(PathVersion)
+        .where(PathVersion.roadmap_id == roadmap.id)
+        .order_by(col(PathVersion.number).desc())
+    ).first()
+    if version is None:
+        version = PathVersion(roadmap_id=roadmap.id, number=1)
+    elif any(step.is_done for step in version.steps) or _same_steps(version.steps, planned):
+        return version
+    else:
+        version.steps.clear()
+        session.flush()  # delete the old steps before their positions are reused
+    version.steps = [Step.planned(step) for step in planned]
+    session.add(version)
+    session.commit()
+    session.refresh(version)
+    return version
+
+
+def _same_steps(stored: Sequence[Step], planned: Sequence[PlannedStep]) -> bool:
+    fields = set(Step.model_fields) - {"id", "path_version_id", "status"}
+    return [step.model_dump(include=fields) for step in stored] == [
+        Step.planned(step).model_dump(include=fields) for step in planned
+    ]
+
+
 def render_gap_view(
     request: Request,
     session: Session,
     graph: SkillGraph,
     developer: Developer,
     roadmap: Roadmap,
+    today: date,
     *,
     page: bool = False,
     error: str | None = None,
 ) -> HTMLResponse:
-    """The roadmap page, or (for HTMX) only its gap view, recomputed from stored data.
+    """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
+    stored data.
 
     With an `error`, the view shows it and answers 422.
     """
     adjustments = _adjustments(session, roadmap)
     gap = roadmap_gap(session, graph, developer, roadmap, adjustments)
+    steps = current_path(session, graph, roadmap, gap).steps
     label = _labeller(
         session,
         graph,
         [item.skill for item in (*gap.items, *gap.covered)]
-        + [adjustment.skill for adjustment in adjustments],
+        + [adjustment.skill for adjustment in adjustments]
+        + [step.skill for step in steps],
     )
+    next_step = next((step for step in steps if not step.is_done), None)
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -285,6 +345,13 @@ def render_gap_view(
             "adjustments": [
                 AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
+            "step_rows": [StepRow(step, label(step.skill), step is next_step) for step in steps],
+            "forecast": forecast(
+                sum(step.estimate_hours for step in steps if not step.is_done),
+                roadmap.hours_per_week,
+                today,
+                roadmap.target_date,
+            ),
             "levels": list(Level),
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
             "error": error,
@@ -299,7 +366,8 @@ async def show_roadmap(
     session: DbSession,
     graph: Graph,
     developer: CurrentDeveloper,
+    today: Today,
     roadmap_id: int,
 ) -> HTMLResponse:
     roadmap = owned_roadmap(session, developer, roadmap_id)
-    return render_gap_view(request, session, graph, developer, roadmap, page=True)
+    return render_gap_view(request, session, graph, developer, roadmap, today, page=True)

@@ -6,10 +6,11 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 from datetime import UTC, date, datetime
 from typing import Self
 
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint, text
+from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
+from app.domain.path import PlannedStep, StepStatus
 from app.domain.profile import GoalType, LearningFormat, Level, SkillSource
 
 DEFAULT_HOURS_PER_WEEK = 5
@@ -135,3 +136,81 @@ class GapAdjustment(SQLModel, table=True):
 
     def as_adjustment(self) -> gap.GapAdjustment:
         return gap.GapAdjustment(self.kind, self.skill, self.level)
+
+
+class PathVersion(SQLModel, table=True):
+    """One ordered list of steps for a roadmap; a re-plan makes the next number."""
+
+    __tablename__ = "path_version"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "number"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    number: int
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    steps: list["Step"] = Relationship(
+        back_populates="path_version",
+        sa_relationship_kwargs={"order_by": "Step.position", "cascade": "all, delete-orphan"},
+    )
+
+
+class Step(SQLModel, table=True):
+    """The work that closes one gap item, at its position in a path version."""
+
+    __table_args__ = (
+        UniqueConstraint("path_version_id", "position"),
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_step_one_skill"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    path_version_id: int | None = Field(
+        default=None, foreign_key="path_version.id", index=True, nullable=False
+    )
+    path_version: PathVersion | None = Relationship(back_populates="steps")
+    position: int  # 1 for the first step
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    current_level: Level | None
+    target_level: Level
+    objective: str
+    checkpoint: str
+    why_now: str
+    resources: list[dict[str, str]] = Field(sa_type=JSON)  # [{"title": ..., "url": ...}]
+    estimate_hours: int
+    estimate_weeks: int
+    status: StepStatus = StepStatus.PENDING
+
+    @classmethod
+    def planned(cls, step: PlannedStep) -> Self:
+        """The row that stores a planned step, pending."""
+        match step.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            position=step.position,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            current_level=step.current_level,
+            target_level=step.target_level,
+            objective=step.objective,
+            checkpoint=step.checkpoint,
+            why_now=step.why_now,
+            resources=[{"title": r.title, "url": r.url} for r in step.resources],
+            estimate_hours=step.hours,
+            estimate_weeks=step.weeks,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+    @property
+    def is_done(self) -> bool:
+        return self.status is not StepStatus.PENDING

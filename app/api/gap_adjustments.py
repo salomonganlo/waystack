@@ -16,7 +16,7 @@ from app.domain import gap
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.models import GapAdjustment
-from app.web import CurrentDeveloper, DbSession, Graph
+from app.web import CurrentDeveloper, DbSession, Graph, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
 
@@ -60,6 +60,7 @@ async def exclude_skill(
     session: DbSession,
     graph: Graph,
     developer: CurrentDeveloper,
+    today: Today,
     roadmap_id: int,
     skill_id: Annotated[str, Form()] = "",
     custom_skill_id: Annotated[str, Form()] = "",
@@ -70,12 +71,11 @@ async def exclude_skill(
     skill = _posted_skill(skill_id, custom_skill_id)
     in_gap = {item.skill for item in roadmap_gap(session, graph, developer, roadmap).items}
     if skill is None or skill not in in_gap:
-        return render_gap_view(
-            request, session, graph, developer, roadmap, error="That skill is not in this gap."
-        )
+        error = "That skill is not in this gap."
+        return render_gap_view(request, session, graph, developer, roadmap, today, error=error)
     session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill)))
     session.commit()
-    return render_gap_view(request, session, graph, developer, roadmap)
+    return render_gap_view(request, session, graph, developer, roadmap, today)
 
 
 @router.post("/additions", response_class=HTMLResponse)
@@ -84,6 +84,7 @@ async def add_skill(
     session: DbSession,
     graph: Graph,
     developer: CurrentDeveloper,
+    today: Today,
     roadmap_id: int,
     name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
@@ -94,10 +95,10 @@ async def add_skill(
     try:
         adjustment = gap.GapAdjustment.add(_skill_named(session, graph, name), _target_level(level))
     except ProfileError as exc:
-        return render_gap_view(request, session, graph, developer, roadmap, error=str(exc))
+        return render_gap_view(request, session, graph, developer, roadmap, today, error=str(exc))
     session.add(GapAdjustment.storing(roadmap.id, adjustment))
     session.commit()
-    return render_gap_view(request, session, graph, developer, roadmap)
+    return render_gap_view(request, session, graph, developer, roadmap, today)
 
 
 @router.delete("/adjustments/{adjustment_id}", response_class=HTMLResponse)
@@ -106,6 +107,7 @@ async def undo_adjustment(
     session: DbSession,
     graph: Graph,
     developer: CurrentDeveloper,
+    today: Today,
     roadmap_id: int,
     adjustment_id: int,
 ) -> HTMLResponse:
@@ -115,4 +117,4 @@ async def undo_adjustment(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such gap adjustment.")
     session.delete(adjustment)
     session.commit()
-    return render_gap_view(request, session, graph, developer, roadmap)
+    return render_gap_view(request, session, graph, developer, roadmap, today)
