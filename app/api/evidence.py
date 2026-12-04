@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 
 from app.agent.evidence_review import Checkpoint, review_evidence
-from app.api.progress import record_completion, roadmap_step
+from app.api.progress import record_completion, render_conflict, roadmap_step
 from app.api.roadmaps import EvidenceFeedback, owned_roadmap, render_gap_view, skill_label
 from app.domain.evidence import EVIDENCE_ERRORS, Evidence, Verdict
 from app.domain.path import StepStatus
@@ -61,9 +61,12 @@ async def submit_evidence(
             roadmap.id, step, evidence, review, link_read=result.value.link_read
         )
     )
-    if review is not None and review.verdict is Verdict.DONE:
-        record_completion(session, developer, step, StepStatus.DONE)
-    session.commit()
+    session.commit()  # the attempt is kept whatever happens to the completion
+    done = review is not None and review.verdict is Verdict.DONE
+    if done and (
+        error := record_completion(session, graph, developer, roadmap, step, StepStatus.DONE)
+    ):
+        return render_conflict(request, session, graph, developer, roadmap, today, error)
     # Without a verdict: the notice, and the step can still be self-reported.
     return render_gap_view(
         request, session, graph, developer, roadmap, today, ai_unavailable_reason=result.reason

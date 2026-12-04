@@ -6,8 +6,8 @@
   <title>{% block title %}Waystack{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='css/app.css') }}">
   <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
-  {# Swap 422 responses too, so validation messages replace the form in place. #}
-  <meta name="htmx-config" content='{"responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "422", "swap": true}, {"code": "[45]..", "swap": false, "error": true}]}'>
+  {# Swap 409 and 422 responses too, so refusal and validation messages show in place. #}
+  <meta name="htmx-config" content='{"responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "409", "swap": true}, {"code": "422", "swap": true}, {"code": "[45]..", "swap": false, "error": true}]}'>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-800 antialiased">
   <header class="border-b border-slate-200 bg-white">
