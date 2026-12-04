@@ -7,6 +7,7 @@ the recomputed gap view: the path, the progress, the path diff and the next step
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.api.roadmaps import (
@@ -18,11 +19,13 @@ from app.api.roadmaps import (
 )
 from app.domain.profile import SkillSource
 from app.domain.progress import raised_level, self_reported
+from app.domain.skill_graph import SkillGraph
 from app.models import Developer, PathVersion, ProfileSkill, Roadmap, Step
 from app.web import CurrentDeveloper, DbSession, Graph, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/steps/{step_id}")
 
+ALREADY_DONE = "That step is already done."
 STALE_STEP = (
     "That step is from an earlier version of your path, so it was not marked done."
     " This is the current version."
@@ -67,6 +70,38 @@ def _raise_profile_level(session: Session, developer: Developer, step: Step) -> 
     session.add(profile_skill)
 
 
+def _complete(
+    session: Session,
+    graph: SkillGraph,
+    developer: Developer,
+    roadmap: Roadmap,
+    latest: PathVersion,
+    step: Step,
+) -> bool:
+    """Raise the step's level and store the next version with the step done; False, with
+    the session rolled back (the level raise too), when a concurrent request wrote a newer
+    version or the same profile skill since `latest` was checked."""
+    try:
+        _raise_profile_level(session, developer, step)
+        gap = roadmap_gap(session, graph, developer, roadmap)  # flushes the raise
+    except IntegrityError:  # a concurrent completion added the skill to the profile first
+        session.rollback()
+        return False
+    done = {step.position: self_reported(step.status)}
+    return replanned(session, graph, roadmap, gap, based_on=latest, done=done) is not None
+
+
+def _done_in_latest(session: Session, roadmap: Roadmap, step: Step) -> bool:
+    """The latest version has the step's skill done, at its target level or above."""
+    latest = latest_version(session, roadmap)
+    return latest is not None and any(
+        done.is_done
+        and done.skill == step.skill
+        and done.target_level.rank >= step.target_level.rank
+        for done in latest.steps
+    )
+
+
 @router.post("/completion", response_class=HTMLResponse)
 async def complete_step(
     request: Request,
@@ -88,13 +123,8 @@ async def complete_step(
     latest = latest_version(session, roadmap)
     not_latest = latest is None or step.path_version_id != latest.id
     lost_race = False
-    if not not_latest and not step.is_done:
-        _raise_profile_level(session, developer, step)
-        gap = roadmap_gap(session, graph, developer, roadmap)
-        done = {step.position: self_reported(step.status)}
-        # None: a concurrent request stored the next version first; the rollback undid
-        # the level raise too, so nothing of this completion is kept.
-        lost_race = replanned(session, graph, roadmap, gap, done=done) is None
+    if latest is not None and not not_latest and not step.is_done:
+        lost_race = not _complete(session, graph, developer, roadmap, latest, step)
     if not_latest or lost_race:
         return render_gap_view(
             request,
@@ -103,7 +133,7 @@ async def complete_step(
             developer,
             roadmap,
             today,
-            error=STALE_STEP,
+            error=ALREADY_DONE if _done_in_latest(session, roadmap, step) else STALE_STEP,
             error_status=status.HTTP_409_CONFLICT,
         )
     return render_gap_view(request, session, graph, developer, roadmap, today)

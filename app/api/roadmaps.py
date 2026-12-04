@@ -340,15 +340,17 @@ def replanned(
     roadmap: Roadmap,
     gap: Gap,
     *,
+    based_on: PathVersion | None = None,
     done: Mapping[int, StepStatus] | None = None,
 ) -> PathVersion | None:
     """Re-plan the roadmap against `gap`, with the latest version's steps at the positions
     in `done` completed now: the new path version, stored with its path diff, or the
     latest one when nothing changed. Version 1 is made on first use.
 
-    None, with the session rolled back, when a concurrent request stored the next
-    version first: the unique version number is the check, so whichever commits first
-    wins and the other was planned from a stale version.
+    None, with the session rolled back, when the latest version is no longer `based_on`
+    (the version the caller checked) or a concurrent request stored the next version
+    first: the unique version number is the check, so whichever commits first wins and
+    the other was planned from a stale version.
     """
     assert roadmap.id is not None  # a stored roadmap
     planned = plan_path(
@@ -358,6 +360,9 @@ def replanned(
         hours_per_week=roadmap.hours_per_week,
     )
     latest = latest_version(session, roadmap)
+    if based_on is not None and (latest is None or latest.id != based_on.id):
+        session.rollback()
+        return None
     if latest is None:
         version = PathVersion(
             roadmap_id=roadmap.id, number=1, steps=[Step.planned(step) for step in planned]

@@ -2,17 +2,23 @@
 
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
 
 import httpx2  # the HTTP client TestClient is built on
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 from sqlmodel import Session
 
-from app.api.roadmaps import current_path, roadmap_gap
-from app.models import Developer, Roadmap
+from app.api.roadmaps import current_path, latest_version, replanned, roadmap_gap
+from app.domain import gap
+from app.domain.path import StepStatus
+from app.domain.profile import Level
+from app.domain.skill_graph import SkillGraph
+from app.models import Developer, GapAdjustment, ProfileSkill, Roadmap
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
     API,
@@ -131,6 +137,8 @@ def test_completing_a_done_step_again_leaves_the_profile_alone(client: TestClien
     response = complete(client, page, 1)
 
     assert response.status_code == 409
+    assert "That step is already done." in response.text
+    assert STALE not in response.text
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Beginner"' in git
 
@@ -201,6 +209,72 @@ def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) ->
 
     assert stored_versions(client, roadmap_url) == [V1, V1]
     assert rows(client.get(roadmap_url).text, "data-step")[GIT]["status"] == "done_self_reported"
+
+
+type Write = Callable[[Session, SkillGraph, Roadmap, Developer], object]
+
+
+def complete_while_another_write_lands_first(
+    client: TestClient, page: str, position: int, write: Write
+) -> httpx2.Response:
+    """Complete the step at `position` of `page`'s version, while `write` commits in its
+    own session after the completion's checks and before its first write, as a
+    concurrent request finishing in between would."""
+    app = cast(FastAPI, client.app)
+    roadmap_id = int(completion_url(page, position).split("/")[2])
+
+    def other_request(*_: object) -> None:
+        with Session(app.state.engine) as other:
+            roadmap = other.get(Roadmap, roadmap_id)
+            assert roadmap is not None
+            developer = other.get(Developer, roadmap.developer_id)
+            assert developer is not None
+            write(other, app.state.skill_graph, roadmap, developer)
+
+    event.listen(Session, "before_flush", other_request, once=True)
+    try:
+        return complete(client, page, position)
+    finally:
+        event.remove(Session, "before_flush", other_request)
+
+
+def exclude_git(session: Session, graph: SkillGraph, roadmap: Roadmap, developer: Developer):
+    """A gap change re-planned into version 2: Git leaves, so every step moves up."""
+    assert roadmap.id is not None
+    session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(GIT)))
+    session.commit()
+    return current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
+
+
+def complete_api(session: Session, graph: SkillGraph, roadmap: Roadmap, developer: Developer):
+    """Another completion of API (step 2), stored as version 2 with API moved first."""
+    version_1 = latest_version(session, roadmap)
+    assert version_1 is not None
+    assert developer.id is not None
+    api = ProfileSkill(developer_id=developer.id, skill_id=API, level=Level.BEGINNER, years=0)
+    session.add(api)
+    gap_now = roadmap_gap(session, graph, developer, roadmap)
+    done = {2: StepStatus.DONE_SELF_REPORTED}
+    return replanned(session, graph, roadmap, gap_now, based_on=version_1, done=done)
+
+
+@pytest.mark.parametrize("other_write", [exclude_git, complete_api])
+def test_a_completion_checked_against_a_replaced_version_is_refused(
+    client: TestClient, other_write: Write
+) -> None:
+    roadmap_url = open_python_backend(client)
+    page = client.get(roadmap_url).text
+
+    response = complete_while_another_write_lands_first(client, page, 2, other_write)  # API
+
+    assert response.status_code == 409
+    assert path_version(response.text) == "2"
+    steps = rows(response.text, "data-step")
+    if GIT in steps:
+        assert steps[GIT]["status"] == "pending"  # not completed by position
+    assert len(stored_versions(client, roadmap_url)) == 2
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Beginner"' in git
 
 
 def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
