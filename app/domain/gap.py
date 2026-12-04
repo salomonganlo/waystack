@@ -5,12 +5,24 @@ targets already ask for it (then the target's level wins). A gap item exists whe
 developer's current level is below the target level; no level counts as below Beginner.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Self
 
 from app.domain.profile import Level
-from app.domain.skill_graph import SkillGraph
+from app.domain.skill_graph import Skill, SkillGraph
+
+
+@dataclass(frozen=True, slots=True)
+class CustomSkillRef:
+    """A custom skill, by its stored id: outside the skill graph, so it has no parents."""
+
+    id: int
+
+
+type SkillKey = int | CustomSkillRef
+"""A skill of the gap: a skill-graph id, or a custom skill."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +41,7 @@ class GapKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class GapItem:
-    skill_id: int
+    skill: SkillKey
     current_level: Level | None
     target_level: Level
     implied: bool
@@ -40,56 +52,95 @@ class GapItem:
         return GapKind.MISSING if self.current_level is None else GapKind.LEVEL_UP
 
 
+class AdjustmentKind(StrEnum):
+    ADD = "add"
+    EXCLUDE = "exclude"
+
+
+@dataclass(frozen=True, slots=True)
+class GapAdjustment:
+    """A developer's own change to a roadmap's gap: add a skill at a level, or exclude one."""
+
+    kind: AdjustmentKind
+    skill: SkillKey
+    level: Level | None = None
+
+    @classmethod
+    def exclude(cls, skill: SkillKey) -> Self:
+        return cls(AdjustmentKind.EXCLUDE, skill)
+
+    @classmethod
+    def add(cls, skill: SkillKey, level: Level) -> Self:
+        return cls(AdjustmentKind.ADD, skill, level)
+
+
 @dataclass(frozen=True, slots=True)
 class Gap:
     items: tuple[GapItem, ...]
     covered: tuple[GapItem, ...]
+    excluded: tuple[SkillKey, ...] = ()
 
 
 def compute_gap(
-    targets: Iterable[TargetSkill], profile: Mapping[int, Level], graph: SkillGraph
+    targets: Iterable[TargetSkill],
+    profile: Mapping[SkillKey, Level],
+    graph: SkillGraph,
+    adjustments: Sequence[GapAdjustment] = (),
 ) -> Gap:
-    """Split the goal's skills into the gap and the "already covered" list.
+    """Split the goal's skills, after the developer's adjustments, into the gap and the
+    "already covered" list.
 
-    The order is deterministic: lower priority first, then parents before children,
-    then skill id. An implied skill takes the earliest priority of the targets needing it.
+    Adjustments apply in order: an add sets the skill's target level (after every goal
+    target), an exclude removes the skill and the parents only it implied, and a later
+    add cancels an exclude. The order is deterministic: lower priority first, then
+    parents before children, then graph skills by id, then custom skills by id. An
+    implied skill takes the earliest priority of the skills needing it.
     """
-    targets = list(targets)
-    explicit = {target.skill_id: target for target in targets}
-    implied: dict[int, int] = {}  # skill id → priority
-    for target in targets:
-        for ancestor in graph.ancestors(target.skill_id):
-            if ancestor.id not in explicit:
-                implied[ancestor.id] = min(
-                    implied.get(ancestor.id, target.priority), target.priority
-                )
+    wanted: dict[SkillKey, tuple[Level, int]] = {  # skill → (target level, priority)
+        target.skill_id: (target.level, target.priority) for target in targets
+    }
+    added_priority = max((priority for _, priority in wanted.values()), default=0) + 1
+    excluded: dict[SkillKey, None] = {}  # an ordered set
+    for adjustment in adjustments:
+        if adjustment.kind is AdjustmentKind.EXCLUDE:
+            excluded[adjustment.skill] = None
+            continue
+        excluded.pop(adjustment.skill, None)
+        assert adjustment.level is not None  # an add always has its level
+        wanted[adjustment.skill] = (adjustment.level, added_priority)
+    for skill in excluded:
+        wanted.pop(skill, None)
 
-    wanted = [
-        GapItem(
-            skill_id=skill_id,
-            current_level=profile.get(skill_id),
-            target_level=target.level,
-            implied=False,
-            priority=target.priority,
-        )
-        for skill_id, target in explicit.items()
+    implied: dict[int, int] = {}  # skill id → priority
+    for skill, (_, priority) in wanted.items():
+        for ancestor in _ancestors(graph, skill):
+            if ancestor.id not in wanted and ancestor.id not in excluded:
+                implied[ancestor.id] = min(implied.get(ancestor.id, priority), priority)
+
+    items = [
+        GapItem(skill, profile.get(skill), level, implied=False, priority=priority)
+        for skill, (level, priority) in wanted.items()
     ] + [
-        GapItem(
-            skill_id=skill_id,
-            current_level=profile.get(skill_id),
-            target_level=Level.BEGINNER,
-            implied=True,
-            priority=priority,
-        )
-        for skill_id, priority in implied.items()
+        GapItem(skill, profile.get(skill), Level.BEGINNER, implied=True, priority=priority)
+        for skill, priority in implied.items()
     ]
-    wanted.sort(
-        key=lambda item: (item.priority, len(graph.ancestors(item.skill_id)), item.skill_id)
-    )
+    items.sort(key=lambda item: _order(graph, item))
     return Gap(
-        items=tuple(item for item in wanted if _below_target(item)),
-        covered=tuple(item for item in wanted if not _below_target(item)),
+        items=tuple(item for item in items if _below_target(item)),
+        covered=tuple(item for item in items if not _below_target(item)),
+        excluded=tuple(excluded),
     )
+
+
+def _ancestors(graph: SkillGraph, skill: SkillKey) -> list[Skill]:
+    """A custom skill has no parents."""
+    return [] if isinstance(skill, CustomSkillRef) else graph.ancestors(skill)
+
+
+def _order(graph: SkillGraph, item: GapItem) -> tuple[int, int, bool, int]:
+    custom = isinstance(item.skill, CustomSkillRef)
+    skill_id = item.skill.id if isinstance(item.skill, CustomSkillRef) else item.skill
+    return (item.priority, len(_ancestors(graph, item.skill)), custom, skill_id)
 
 
 def _below_target(item: GapItem) -> bool:

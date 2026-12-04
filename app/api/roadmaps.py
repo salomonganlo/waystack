@@ -8,9 +8,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from app.domain.gap import GapItem, TargetSkill, compute_gap
+from app.domain.gap import CustomSkillRef, GapItem, SkillKey, TargetSkill, compute_gap
 from app.domain.profile import Level
-from app.models import Developer, ProfileSkill, Roadmap, RoadmapTarget
+from app.domain.skill_graph import SkillGraph
+from app.models import CustomSkill, Developer, ProfileSkill, Roadmap, RoadmapTarget
 from app.web import CurrentDeveloper, DbSession, GoalTemplates, Graph, get_goal_templates, templates
 
 router = APIRouter(prefix="/roadmaps")
@@ -38,13 +39,26 @@ def goal_panel(request: Request, session: Session, developer: Developer) -> dict
     }
 
 
-def _profile_levels(session: Session, developer: Developer) -> dict[int, Level]:
+def _profile_levels(session: Session, developer: Developer) -> dict[SkillKey, Level]:
     profile_skills = session.exec(
-        select(ProfileSkill).where(
-            ProfileSkill.developer_id == developer.id, col(ProfileSkill.skill_id).is_not(None)
-        )
+        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id)
     ).all()
-    return {ps.skill_id: ps.level for ps in profile_skills if ps.skill_id is not None}
+    return {_profile_key(ps): ps.level for ps in profile_skills}
+
+
+def _profile_key(profile_skill: ProfileSkill) -> SkillKey:
+    if profile_skill.skill_id is not None:
+        return profile_skill.skill_id
+    assert profile_skill.custom_skill_id is not None  # a row is a graph or a custom skill
+    return CustomSkillRef(profile_skill.custom_skill_id)
+
+
+def _label(session: Session, graph: SkillGraph, skill: SkillKey) -> str:
+    """A graph skill with its parent path, or a custom skill's name."""
+    if isinstance(skill, CustomSkillRef):
+        custom_skill = session.get(CustomSkill, skill.id)
+        return custom_skill.name if custom_skill else "(unknown skill)"
+    return graph.path_label(skill)
 
 
 @router.post("")
@@ -96,7 +110,7 @@ async def show_roadmap(
     )
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
-        return [GapRow(item, graph.path_label(item.skill_id)) for item in items]
+        return [GapRow(item, _label(session, graph, item.skill)) for item in items]
 
     return templates.TemplateResponse(
         request,
