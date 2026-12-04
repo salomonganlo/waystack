@@ -5,6 +5,7 @@ before any parent is resolved.
 """
 
 import json
+import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +25,12 @@ class Skill:
     parent_id: int | None
 
 
-def _normalise(name: str) -> str:
-    return name.strip().casefold()
+def skill_name_key(name: str) -> str:
+    """The key two skill names are the same skill by: Unicode case, width and spacing folded.
+
+    "Ärlang", " ärlang " and "ÄRLANG" share one key, and so do full-width "PYTHON" and "Python".
+    """
+    return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
 
 
 class SkillGraph:
@@ -37,7 +42,7 @@ class SkillGraph:
             if skill.id in self._by_id:
                 raise SkillGraphError(f"duplicate skill id {skill.id}")
             self._by_id[skill.id] = skill
-        self._by_name = {_normalise(skill.name): skill for skill in self._by_id.values()}
+        self._by_name = {skill_name_key(skill.name): skill for skill in self._by_id.values()}
         self._ancestors = {skill_id: self._walk_up(skill_id) for skill_id in self._by_id}
 
     @classmethod
@@ -77,8 +82,8 @@ class SkillGraph:
         return self._by_id[skill_id]
 
     def find_by_name(self, name: str) -> Skill | None:
-        """Find a skill by name, ignoring case and surrounding spaces."""
-        return self._by_name.get(_normalise(name))
+        """Find a skill by name, compared by `skill_name_key`."""
+        return self._by_name.get(skill_name_key(name))
 
     def ancestors(self, skill_id: int) -> list[Skill]:
         """The parent chain of a skill, nearest parent first."""

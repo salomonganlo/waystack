@@ -10,11 +10,12 @@ from typing import Annotated
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlmodel import Session, col, func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlmodel import Session, col, select
 
 from app.api.roadmaps import goal_panel
 from app.domain.profile import MAX_YEARS, Level, SkillSource
-from app.domain.skill_graph import SkillGraph
+from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
 from app.web import CurrentDeveloper, DbSession, Graph, templates
 
@@ -124,7 +125,10 @@ def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
 
 
 def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
-    """The custom skill with this name (any case), created if new; graph names are refused."""
+    """The custom skill with this name's `skill_name_key`, created if new.
+
+    Graph skill names are refused.
+    """
     name = " ".join(name.split())
     if not name:
         raise ProfileError("Enter the name of the custom skill.")
@@ -135,15 +139,14 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
             f"{graph_skill.name} is in the skill graph as {graph.path_label(graph_skill.id)}:"
             " add it from the skill graph instead."
         )
-    existing = session.exec(
-        select(CustomSkill).where(func.lower(col(CustomSkill.name)) == name.lower())
-    ).first()
-    if existing:
-        return existing
-    custom_skill = CustomSkill(name=name)
-    session.add(custom_skill)
-    session.flush()
-    return custom_skill
+    key = skill_name_key(name)
+    # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused.
+    session.exec(
+        sqlite_insert(CustomSkill)
+        .values(name=name, name_key=key)
+        .on_conflict_do_nothing(index_elements=[col(CustomSkill.name_key)])
+    )
+    return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
 
 
 def upsert_profile_skill(
