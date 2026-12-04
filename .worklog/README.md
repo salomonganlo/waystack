@@ -136,6 +136,18 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** keep 21. Delete three that clash with core rules: parallel worktrees with resets, a setup wizard that writes `.env`, and a planner that pushes research branches. Rewrite `implement`, `prototype` and `tdd` for Python, pytest, Jinja2/HTMX and `/commit`. Everywhere: `CONTEXT.md` as the glossary, decisions logged here before any ADR, throwaway files in the session scratchpad, a retro that reads only redacted logs, and confirmation before any write to public GitHub issues.
 - **Why:** the skills add useful process (grilling, TDD, bug diagnosis) without new code in the app. The rules stay enforced: every commit still goes through `/commit` and the hooks. Trade-off: local edits drift from upstream, so updating the skills later means merging by hand.
 - **Agent's role:** I asked for a conflict review. The agent ran three read-only review subagents and proposed what to delete and what to adapt; I approved the whole plan. Along the way it found and fixed a stale unredacted session log, and a false positive in the email leak check.
+- **Commits:** `1cb4c3b`
+- **Looking back:** —
+
+### D9. Work issues one at a time through an orchestrator, a git flow and an independent review gate
+
+- **When:** day 1
+- **Area:** agent setup, tooling
+- **Context:** the MVP is split into GitHub issues. One long agent session that codes everything on `main` loses context, and an agent reviewing its own code misses what it misunderstood.
+- **Options considered:** one agent commits straight to `main`; parallel worktrees, one per issue (dropped in D8); an orchestrator that runs one issue at a time on feature branches, with a separate reviewer before each PR.
+- **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged.
+- **Why:** a fresh reviewer that did not write the code catches missed acceptance criteria; PRs give me a review point per capability. Trade-off: strictly serial and slower, and each subagent starts cold.
+- **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files instead of carrying on; I chose to commit them to `main` before creating `develop`.
 - **Commits:** filled in the next commit
 - **Looking back:** —
 
