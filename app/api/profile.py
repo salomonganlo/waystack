@@ -115,18 +115,19 @@ def render_skill_list(
     )
 
 
-SKILL_ID = TypeAdapter(int)  # ASCII integers only: int() reads "٣" as 3 and fails on "²"
+# Pydantic int: refuses non-ASCII digits that int() would read (int("٣") == 3).
+SKILL_ID = TypeAdapter(int)
+NOT_IN_GRAPH = "That skill is not in the skill graph: add it as a custom skill."
 
 
 def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
     """The posted id of a skill in the graph; anything else, malformed or unknown, is refused."""
-    unknown = ProfileError("That skill is not in the skill graph: add it as a custom skill.")
     try:
         skill_id = SKILL_ID.validate_python(raw_id)
     except ValidationError as exc:
-        raise unknown from exc
+        raise ProfileError(NOT_IN_GRAPH) from exc
     if skill_id not in graph:
-        raise unknown
+        raise ProfileError(NOT_IN_GRAPH)
     return skill_id
 
 

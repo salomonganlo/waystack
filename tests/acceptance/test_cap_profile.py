@@ -185,7 +185,7 @@ def test_adding_an_unknown_graph_skill_is_refused(client: TestClient) -> None:
 
 @pytest.mark.parametrize(
     "skill_id",
-    ["²", "٣", "١١٣", "-1", "1.5", "abc", "", "1" * 30],
+    ["²", "٣", "١١٣", "-1", "1.5", "abc", "", "1" * 30, "9" * 5000],
     ids=[
         "superscript-two",
         "arabic-indic-three",
@@ -195,6 +195,7 @@ def test_adding_an_unknown_graph_skill_is_refused(client: TestClient) -> None:
         "letters",
         "empty",
         "30-digits",
+        "5000-digits",
     ],
 )
 def test_a_malformed_graph_skill_id_is_refused_like_an_unknown_one(
