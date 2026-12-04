@@ -20,10 +20,11 @@ from app.api.roadmaps import (
     render_goal_panel,
     validated_answers,
 )
+from app.domain.follow_ups import answered
 from app.domain.goal_interpretation import GoalTarget
 from app.domain.profile import GoalSource, GoalType
 from app.domain.skill_graph import SkillGraph
-from app.models import Roadmap, RoadmapTarget
+from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
 from app.web import CurrentDeveloper, DbSession, Graph, Planner, Today
 
 router = APIRouter(prefix="/roadmaps")
@@ -47,6 +48,8 @@ async def choose_free_text_goal(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    follow_up_question: Annotated[list[str] | None, Form()] = None,
+    follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
     """Open a roadmap for a free-text goal, interpreted by AI or matched to a template."""
     form = {
@@ -57,7 +60,7 @@ async def choose_free_text_goal(
         "preferred_format": preferred_format,
     }
     text = " ".join(goal_text.split())
-    if error := _goal_error(text, goal_type):
+    if error := goal_error(text, goal_type):
         return render_goal_panel(
             request,
             session,
@@ -71,8 +74,9 @@ async def choose_free_text_goal(
         return answers
     ensure_no_active_roadmap(session, developer)  # before spending an AI call
 
-    kind = GoalType(goal_type)  # checked by _goal_error
-    result = await plan_goal(text, kind, planner)
+    kind = GoalType(goal_type)  # checked by goal_error
+    follow_ups = answered(follow_up_question or [], follow_up_answer or [])
+    result = await plan_goal(text, kind, planner, follow_ups)
     if result.value is None:
         return render_goal_panel(
             request,
@@ -92,11 +96,12 @@ async def choose_free_text_goal(
         ai_unavailable_reason=result.reason,
         **answers.model_dump(),
         targets=_roadmap_targets(session, graph, result.value),
+        follow_ups=RoadmapFollowUp.storing(follow_ups),
     )
     return open_roadmap(request, session, roadmap)
 
 
-def _goal_error(text: str, goal_type: str) -> str | None:
+def goal_error(text: str, goal_type: str) -> str | None:
     if not text or len(text) > MAX_GOAL_TEXT:
         return GOAL_TEXT_ERROR
     if goal_type not in GoalType:

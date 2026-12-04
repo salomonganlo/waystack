@@ -3,6 +3,7 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Self
 
@@ -10,6 +11,7 @@ from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
+from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.path import PlannedStep, StepStatus
 from app.domain.profile import GoalSource, GoalType, LearningFormat, Level, SkillSource
 from app.domain.resources import Resource
@@ -79,6 +81,32 @@ class Roadmap(SQLModel, table=True):
     preferred_format: LearningFormat = LearningFormat.HANDS_ON
     is_active: bool = True
     targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
+    follow_ups: list["RoadmapFollowUp"] = Relationship(
+        back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapFollowUp.position"}
+    )
+
+
+class RoadmapFollowUp(SQLModel, table=True):
+    """An answered follow-up question of a roadmap's goal; skipped ones are not stored."""
+
+    __tablename__ = "roadmap_follow_up"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "position"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int | None = Field(
+        default=None, foreign_key="roadmap.id", index=True, nullable=False
+    )
+    roadmap: Roadmap | None = Relationship(back_populates="follow_ups")
+    position: int  # 1 for the first answered question
+    question: str = Field(max_length=MAX_QUESTION_LENGTH)
+    answer: str = Field(max_length=MAX_QUESTION_LENGTH)
+
+    @classmethod
+    def storing(cls, answers: Iterable[FollowUpAnswer]) -> list[Self]:
+        return [
+            cls(position=position, question=a.question, answer=a.answer)
+            for position, a in enumerate(answers, start=1)
+        ]
 
 
 class RoadmapTarget(SQLModel, table=True):

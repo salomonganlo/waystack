@@ -46,7 +46,7 @@ def test_without_a_roadmap_the_profile_offers_every_goal_template(client: TestCl
 
     page = client.get("/profile").text
 
-    assert 'action="/roadmaps"' in page
+    assert 'action="/roadmaps/questions"' in page
     for template_id in TEMPLATE_IDS:
         assert f'name="template_id" value="{template_id}"' in page
     assert "Python backend" in page
