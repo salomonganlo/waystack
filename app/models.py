@@ -1,4 +1,7 @@
-"""Persistence: SQLModel tables."""
+"""Persistence: SQLModel tables.
+
+A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
+"""
 
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, Relationship, SQLModel
@@ -37,7 +40,3 @@ class ProfileSkill(SQLModel, table=True):
     level: Level
     years: float
     source: SkillSource = SkillSource.MANUAL
-
-
-# Every table above is registered here; the engine creates them all on startup.
-metadata = SQLModel.metadata

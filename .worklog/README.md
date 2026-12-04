@@ -160,7 +160,19 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Tailwind built by the standalone CLI (no Node, no npm). Alembic from now on, with `render_as_batch=True` in `context.configure()` so autogenerate writes batch operations that work on SQLite.
 - **Why:** Tailwind gives a polished demo without hand-written CSS; the standalone CLI keeps the repo Python-only (D1), and the Play CDN is meant for development only. Batch mode copies and recreates the table on SQLite, so later column edits never fail. Trade-off: a CSS build step, and a migration for every schema change.
 - **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
-- **Commits:** `826c573`
+- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`
+- **Looking back:** —
+
+### D11. The app migrates its database to head at startup
+
+- **When:** day 1
+- **Area:** data, tooling
+- **Context:** with Alembic (D10) the schema no longer appears by itself; someone has to run the migrations on each fresh DB, the dev DB and the test DB alike.
+- **Options considered:** a documented `uv run alembic upgrade head` step before starting the app; the app's lifespan runs `command.upgrade(cfg, "head")` on its own engine connection.
+- **Choice:** upgrade at startup, sharing the app's connection through `Config.attributes`; the CLI stays for authoring and inspecting revisions, with the DB URL from `Settings`.
+- **Why:** a fresh clone and every test DB reach `head` through the same code path, and nobody can forget the step. Trade-off: a slower startup by a few ms and a risk with several app processes migrating at once (one process here).
+- **Agent's role:** the issue allowed either; the agent chose startup on its own while implementing #16 (no human in the loop).
+- **Commits:** `8a2c9df`
 - **Looking back:** —
 
 ## Anything else
