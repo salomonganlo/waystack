@@ -148,7 +148,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged.
 - **Why:** a fresh reviewer that did not write the code catches missed acceptance criteria; PRs give me a review point per capability. Trade-off: strictly serial and slower, and each subagent starts cold.
 - **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files instead of carrying on; I chose to commit them to `main` before creating `develop`.
-- **Commits:** filled in the next commit
+- **Commits:** `3dcee80`
 - **Looking back:** —
 
 ## Anything else
