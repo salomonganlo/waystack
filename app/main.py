@@ -12,6 +12,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.api import developers, profile
 from app.config import PROJECT_ROOT, Settings
 from app.db import create_db_engine
+from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 
 logger = logging.getLogger(__name__)
@@ -29,8 +30,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        app.state.engine = create_db_engine(settings.database_url)
         app.state.skill_graph = load_skill_graph(settings.skill_graph_path)
+        app.state.goal_templates = load_goal_templates(
+            settings.goal_templates_path, app.state.skill_graph
+        )
+        app.state.engine = create_db_engine(settings.database_url)
         yield
         app.state.engine.dispose()
 
