@@ -14,7 +14,7 @@ from enum import StrEnum
 from typing import Final
 
 from app.domain.profile import MAX_YEARS, Level
-from app.domain.skill_graph import SkillGraph
+from app.domain.skill_graph import SkillGraph, skill_name_key
 
 DAYS_PER_YEAR = 365.25
 
@@ -332,7 +332,9 @@ def detect_skills(repos: Sequence[Repo], graph: SkillGraph) -> list[DetectedSkil
         for clue in _clues(repo, graph):
             skill = graph.find_by_name(clue.name)
             name = skill.name if skill else clue.name
-            tally = tallies.setdefault(name.casefold(), _Tally(name, skill.id if skill else None))
+            tally = tallies.setdefault(
+                skill_name_key(name), _Tally(name, skill.id if skill else None)
+            )
             tally.evidence.append(clue.evidence)
             tally.pushes[repo.name] = repo.pushed_at
     ranked = sorted(tallies.values(), key=lambda tally: (-len(tally.pushes), tally.name.casefold()))

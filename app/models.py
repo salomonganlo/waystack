@@ -26,6 +26,7 @@ class CustomSkill(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     name: str = Field(unique=True, index=True)
+    name_key: str = Field(unique=True, index=True)  # skill_name_key(name): one row per key
 
 
 class ProfileSkill(SQLModel, table=True):

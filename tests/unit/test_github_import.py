@@ -254,3 +254,14 @@ def test_a_malformed_manifest_only_counts_as_present(
     assert [str(item) for skill in detected for item in skill.evidence] == [
         f"demo-api: file, {path}"
     ]
+
+
+def test_custom_skill_names_differing_in_case_or_spacing_are_one_skill(
+    graph: SkillGraph,
+) -> None:
+    repos = [repo("a", languages={"Gleam": 1}), repo("b", languages={" GLEAM  ": 1})]
+
+    (detected,) = detect_skills(repos, graph)
+
+    assert detected.name == "Gleam"
+    assert [evidence.repo for evidence in detected.evidence] == ["a", "b"]

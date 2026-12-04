@@ -139,6 +139,40 @@ def test_downgrading_below_the_github_source_turns_github_skills_into_manual_one
     assert source == "MANUAL"
 
 
+def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
+    engine: Engine,
+) -> None:
+    """Rows stored before the key existed get it; "ärlang" merges into "Ärlang"."""
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "0c851892a6ee")
+        connection.execute(
+            text(
+                "INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com'),"
+                " (2, 'Bo Example', 'bo@example.com')"
+            )
+        )
+        connection.execute(
+            text("INSERT INTO custom_skills VALUES (1, 'Ärlang'), (2, 'Rust'), (3, 'ärlang')")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO profileskill VALUES"
+                " (1, 1, NULL, 1, 'BEGINNER', 1.0, 'MANUAL'),"
+                " (2, 1, NULL, 3, 'EXPERT', 9.0, 'MANUAL'),"
+                " (3, 2, NULL, 3, 'ADVANCED', 4.0, 'MANUAL')"
+            )
+        )
+        command.upgrade(_config(connection), "head")
+
+        skills = connection.execute(text("SELECT id, name, name_key FROM custom_skills")).all()
+        profile = connection.execute(
+            text("SELECT id, developer_id, custom_skill_id FROM profileskill ORDER BY id")
+        ).all()
+
+    assert sorted(skills) == [(1, "Ärlang", "ärlang"), (2, "Rust", "rust")]
+    assert profile == [(1, 1, 1), (3, 2, 1)]
+
+
 @pytest.mark.parametrize(
     ("skill_id", "custom_skill_id", "kind", "level"),
     [
@@ -155,7 +189,7 @@ def test_a_gap_adjustment_needs_one_skill_and_a_level_exactly_when_it_adds(
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
         connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
-        connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust')"))
+        connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust', 'rust')"))
         connection.execute(
             text("INSERT INTO roadmap VALUES (1, 1, 'ROLE', 'Python backend', NULL, 1)")
         )

@@ -21,6 +21,7 @@ from app.api.profile import (
 )
 from app.domain.github_import import DetectedSkill, detect_skills, is_github_username
 from app.domain.profile import Level, SkillSource
+from app.domain.skill_graph import skill_name_key
 from app.github import GitHubError
 from app.web import CurrentDeveloper, DbSession, GitHub, Graph, templates
 
@@ -76,12 +77,16 @@ async def import_from_github(
     except GitHubError as exc:
         return _render_detected(request, error=str(exc))  # 200: manual entry goes on
     rows = profile_rows(session, graph, developer)
+    owned_custom_keys = {skill_name_key(row.label) for row in rows if row.is_custom}
+    detected = detect_skills(scan.repos, graph)
     return _render_detected(
         request,
-        detected=detect_skills(scan.repos, graph),
+        detected=detected,
         complete=scan.complete,
         owned_skill_ids={row.skill_id for row in rows if not row.is_custom},
-        owned_custom_names={row.label.casefold() for row in rows if row.is_custom},
+        owned_custom_names={
+            skill.name for skill in detected if skill_name_key(skill.name) in owned_custom_keys
+        },
     )
 
 

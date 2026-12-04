@@ -44,8 +44,7 @@ The first command should list the commits for that decision. The second should s
 ## Decisions
 
 ### D1. Python-only stack, and rules enforced by agent hooks rather than only by instructions
-- **When:** day 1
-- **Area:** agent setup, architecture
+- **When:** day 1 · **Area:** agent setup, architecture
 - **Context:** the challenge has many rules that are easy to break by accident (no secrets, no history rewrites, decision trailers, clean logs, assigned stack only). A coding agent forgets instructions over a long week.
 - **Options considered:** rules written only in CLAUDE.md; CLAUDE.md plus Claude Code hooks, path-scoped rules, skills and git hooks; a Next.js frontend with a Python API vs. a Python-only app.
 - **Choice:** Python only (FastAPI with Jinja2 + HTMX for the UI). Soft guidance in CLAUDE.md and `.claude/rules/`; hard enforcement in `.claude/hooks/` (secret, git-history and read-only guards, lint after edit, tests on stop) and `.githooks/` (leak scan, decision trailer check, fast-forward-only push).
@@ -55,8 +54,7 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D2. Export session logs automatically, redacted, inside the repo
-- **When:** day 1
-- **Area:** agent setup, tooling
+- **When:** day 1 · **Area:** agent setup, tooling
 - **Context:** session logs are part of the submission but must not contain paths, emails or account IDs, and a leak committed once cannot be removed without rewriting history.
 - **Options considered:** copy and clean logs by hand at the end; a script run before submitting; hooks that export and redact on every session end and catch up on session start.
 - **Choice:** SessionEnd and SessionStart hooks run `export_session_log.py`, which redacts with `scripts/redact_logs.py` into `agent-logs/<date>-<n>.jsonl`. A pre-commit scan rejects any leak before it becomes permanent.
@@ -66,8 +64,7 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D3. Onboarding from a public GitHub username, self-rated levels, no sign-in
-- **When:** day 1
-- **Area:** interface, data
+- **When:** day 1 · **Area:** interface, data
 - **Context:** the skill profile should not start with a long questionnaire, but four days leave little room for OAuth, sign-in or assessments.
 - **Options considered:** GitHub OAuth; public GitHub (and GitLab) username lookup; manual entry only. For levels: self-rating; an LLM quiz in the core; a 0–5 number. For users: no sign-in with a profile picker; email + password; single user.
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
@@ -77,19 +74,17 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
-- **When:** day 1
-- **Area:** data, agent setup
+- **When:** day 1 · **Area:** data, agent setup
 - **Context:** the skill graph has names and parents only: no roles, no levels, no prerequisites. Something must turn "AI engineer" or "build a RAG chatbot" into target skills.
 - **Options considered:** LLM only; fixed goal templates only; templates plus an LLM for free-text goals. For gap edits: rewrite the target list; store adjustments (added / excluded) per roadmap.
 - **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
 - **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
 - **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them.
-- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`, `052df99`, `12ca4d0`, `4a475b2`, `d3bdeab`, `245bacd`
+- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`, `052df99`, `12ca4d0`, `4a475b2`, `d3bdeab`, `245bacd`, `b4834d9`
 - **Looking back:** —
 
 ### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal
-- **When:** day 1
-- **Area:** architecture, data
+- **When:** day 1 · **Area:** architecture, data
 - **Context:** the path must be ordered, show when a step is done and what comes next, and explain what happens when it changes.
 - **Options considered:** one step per gap item in graph order; LLM-ordered themed modules; weekly modules. For changes: edit the path in place; rebuild it from scratch; a new path version with a diff.
 - **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
@@ -99,8 +94,7 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere
-- **When:** day 1
-- **Area:** agent setup
+- **When:** day 1 · **Area:** agent setup
 - **Context:** the agent feature is scored on how it changes the experience and on how it behaves when the LLM call fails.
 - **Options considered:** chat-style onboarding agent; at most 3 LLM follow-up questions as form fields. Step done by: self-report; per-step quiz; LLM review of evidence. For links in evidence: store only; fetch on our server; Tavily Extract. Provider: Anthropic, OpenAI, Gemini or local Ollama as primary.
 - **Choice:** LangGraph nodes for goal interpretation, ≤3 follow-up questions, step text, resource search (Tavily) and evidence review (LLM, with a public link read by Tavily Extract). Every node has a fixed fallback and sets an "AI unavailable" notice; without AI a step can be self-reported and is marked so. Anthropic Claude as primary, others via the provider factory; a demo-only outage switch, off by default, makes all LLM and Tavily calls fail.
@@ -110,8 +104,7 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D7. Build the deterministic core first, the AI layer on top
-- **When:** day 1
-- **Area:** process
+- **When:** day 1 · **Area:** process
 - **Context:** four days, solo, five capabilities plus an agent feature that must survive failure.
 - **Options considered:** deterministic core for all five capabilities first, AI on day 4; vertical slices, each capability with its AI part.
 - **Choice:** days 1–3 build profile, gap, path and progress with no LLM; day 4 adds the agent layer; day 5 is extensions, demo and submission.
@@ -121,8 +114,7 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D8. Adopt a third-party agent skill set, adapted to the challenge rules
-- **When:** day 1
-- **Area:** agent setup, tooling
+- **When:** day 1 · **Area:** agent setup, tooling
 - **Context:** I installed an open-source set of 24 engineering skills (planning, TDD, review, debugging, domain modelling). Several were written for a different workflow: branches and worktrees, TypeScript examples, a `GLOSSARY.md`, `/tmp` files, direct commits.
 - **Options considered:** install them as they are; drop them; keep them with deletions and project-specific edits.
 - **Choice:** keep 21. Delete three that clash with core rules: parallel worktrees with resets, a setup wizard that writes `.env`, and a planner that pushes research branches. Rewrite `implement`, `prototype` and `tdd` for Python, pytest, Jinja2/HTMX and `/commit`. Everywhere: `CONTEXT.md` as the glossary, decisions logged here before any ADR, throwaway files in the session scratchpad, a retro that reads only redacted logs, and confirmation before any write to public GitHub issues.
@@ -132,8 +124,7 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D9. Work issues one at a time through an orchestrator, a git flow and an independent review gate
-- **When:** day 1
-- **Area:** agent setup, tooling
+- **When:** day 1 · **Area:** agent setup, tooling
 - **Context:** the MVP is split into GitHub issues. One long agent session that codes everything on `main` loses context, and an agent reviewing its own code misses what it misunderstood.
 - **Options considered:** one agent commits straight to `main`; parallel worktrees, one per issue (dropped in D8); an orchestrator that runs one issue at a time on feature branches, with a separate reviewer before each PR.
 - **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged.
@@ -143,19 +134,17 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D10. Tailwind CSS through its standalone CLI, and Alembic migrations in batch mode
-- **When:** day 1
-- **Area:** interface, data
+- **When:** day 1 · **Area:** interface, data
 - **Context:** the walking skeleton used Pico CSS from a CDN and `create_all` for the schema. More tables and columns are coming every ticket, and SQLite cannot alter most columns in place.
 - **Options considered:** UI: Pico CSS; Tailwind via its browser Play CDN; Tailwind via its standalone CLI. Schema: `create_all` and recreate the DB; Alembic with plain operations; Alembic with `render_as_batch=True`.
 - **Choice:** Tailwind built by the standalone CLI (no Node, no npm). Alembic from now on, with `render_as_batch=True` in `context.configure()` so autogenerate writes batch operations that work on SQLite.
 - **Why:** Tailwind gives a polished demo without hand-written CSS; the standalone CLI keeps the repo Python-only (D1), and the Play CDN is meant for development only. Batch mode copies and recreates the table on SQLite, so later column edits never fail. Trade-off: a CSS build step, and a migration for every schema change.
 - **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
-- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`, `052df99`, `bbfbab2`, `3c8822c`, `4a475b2`
+- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`, `052df99`, `bbfbab2`, `3c8822c`, `4a475b2`, `b4834d9`
 - **Looking back:** —
 
 ### D11. The app migrates its database to head at startup
-- **When:** day 1
-- **Area:** data, tooling
+- **When:** day 1 · **Area:** data, tooling
 - **Context:** with Alembic (D10) the schema no longer appears by itself; someone has to run the migrations on each fresh DB, the dev DB and the test DB alike.
 - **Options considered:** a documented `uv run alembic upgrade head` step before starting the app; the app's lifespan runs `command.upgrade(cfg, "head")` on its own engine connection.
 - **Choice:** upgrade at startup, sharing the app's connection through `Config.attributes`; the CLI stays for authoring and inspecting revisions, with the DB URL from `Settings`.
@@ -165,8 +154,7 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D12. Get the Tailwind binary from a Python dev dependency, and commit the compiled CSS
-- **When:** day 1
-- **Area:** tooling, interface
+- **When:** day 1 · **Area:** tooling, interface
 - **Context:** D10 picked the standalone Tailwind CLI. Someone has to fetch that binary, and a fresh clone must render styled pages.
 - **Options considered:** binary: `pytailwindcss` dev dependency; our own download script; a manual download step in the README. CSS: commit the compiled file; build it in a setup step or at app start.
 - **Choice:** `pytailwindcss` in the uv dev group; `scripts/build_css.py` pins Tailwind v4.3.5 and runs it (`--watch` for dev). The minified `app/static/css/app.css` is committed; a slow test rebuilds it and fails if the committed file is stale.
@@ -176,14 +164,23 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D13. GitHub import: detected skills live only in the page; a token is optional
-- **When:** day 1
-- **Area:** interface, data, architecture
+- **When:** day 1 · **Area:** interface, data, architecture
 - **Context:** issue #3 imports public GitHub evidence. Nothing but confirmed skills may be stored, and unauthenticated GitHub allows 60 API requests an hour.
 - **Options considered:** detected skills stored in a table, in the session cookie, or only in the page with each confirm posting skill, level and years back. Contents: one API call per manifest; raw.githubusercontent.com. Rate limit: fail the import; keep the repos read so far. Token: never; optional setting.
 - **Choice:** stateless page with confirm posting back. httpx client behind a `GitHubClient` Protocol (faked in tests); per repo, languages and a recursive tree from the API, manifest text from the raw host. Unreadable repos are left out with a notice. An optional `GITHUB_TOKEN` setting, sent to the API host only.
 - **Why:** nothing to clean up or leak, and confirm is the same upsert as manual entry. About 61 API calls for 30 repos, so a partial import beats an error. Trade-off: a reload loses unconfirmed skills.
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #3.
 - **Commits:** `970f1f7`, `c9bdbc5`
+- **Looking back:** —
+
+### D14. Unicode-safe custom skill names: a unique key column, insert-or-ignore, duplicates merged
+- **When:** day 1 · **Area:** data
+- **Context:** issue #18: custom skills were deduplicated with SQLite `lower()`, which folds ASCII only, so "Ärlang" and "ärlang" made two rows; graph and GitHub lookups used `casefold`.
+- **Options considered:** race: look up then insert and catch `IntegrityError` in a savepoint; SQLite `INSERT … ON CONFLICT DO NOTHING` then select. Migration backfill: a frozen copy of the normalisation; the app's `skill_name_key`. Existing duplicates: fail the migration; merge them.
+- **Choice:** `skill_name_key` (NFKC, casefold, spaces collapsed) for every name comparison; a unique `name_key` column; insert-or-ignore then select. The migration fills keys with `skill_name_key` and merges duplicates into the oldest row.
+- **Why:** insert-or-ignore has no race window and no exception path; stored keys must equal what the app computes, so the migration uses the same function. Trade-off: a SQLite-only insert, and an offline `--sql` run fills ASCII-only keys.
+- **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #18.
+- **Commits:** `bbfbab2`, `3c8822c`
 - **Looking back:** —
 
 ## Anything else
