@@ -543,3 +543,33 @@ def test_another_developers_roadmap_is_never_listed_or_switchable(
     assert client.post(f"{adas}/activation").status_code == 404
     assert list(roadmap_list(client.get("/profile").text)) == [bos]
     assert active_roadmap(client.get("/profile").text) == bos
+
+
+def test_new_goal_on_the_roadmap_page_offers_the_goal_templates_and_a_free_text_goal(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    assert 'href="/roadmaps/new"' in client.get(roadmap).text
+    assert 'href="/roadmaps/new"' in client.get("/profile").text
+
+    page = client.get("/roadmaps/new").text
+
+    assert 'action="/roadmaps/questions"' in page
+    assert 'name="template_id" value="ai-engineer"' in page
+    assert 'name="goal_text"' in page
+
+
+def test_a_refused_answer_for_a_new_goal_shows_the_goal_form_again(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    response = client.post(
+        "/roadmaps/questions",
+        data={"template_id": "ai-engineer", "hours_per_week": "0"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert HOURS_ERROR in response.text
+    assert 'name="template_id" value="ai-engineer"' in response.text

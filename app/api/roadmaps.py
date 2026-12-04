@@ -248,6 +248,7 @@ def render_goal_panel(
             "ai_unavailable": ai_unavailable_reason is not None,
             "ai_unavailable_reason": ai_unavailable_reason,
             "ai_notice_oob": True,
+            "choosing": True,
         },
         status_code=status_code,
     )
@@ -584,6 +585,18 @@ def _goal_source_context(
         "ai_unavailable": roadmap.goal_source is GoalSource.FALLBACK,
         "ai_unavailable_reason": roadmap.ai_unavailable_reason,
     }
+
+
+@router.get("/new", response_class=HTMLResponse)
+async def new_goal(
+    request: Request, session: DbSession, developer: CurrentDeveloper
+) -> HTMLResponse:
+    """The goal form, to open another roadmap next to the active one."""
+    return templates.TemplateResponse(
+        request,
+        "new_goal.html",
+        {"developer": developer, **goal_panel(request, session, developer), "choosing": True},
+    )
 
 
 @router.get("/{roadmap_id}", response_class=HTMLResponse)
