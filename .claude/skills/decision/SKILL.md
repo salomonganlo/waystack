@@ -23,4 +23,4 @@ description: Log a new decision (Dn) in .worklog/README.md using the challenge t
    ```
 4. No names, emails, paths or personal details. Keep the file under 200 lines — tighten older wording if needed, never delete decisions.
 5. Stage the worklog with the code that carries the decision out and commit with `/commit` (trailer `Decision: Dn`).
-6. In a later commit, replace "filled in the next commit" with the short hashes from `git log --oneline --grep="^Decision: Dn$"`.
+6. Leave "filled in the next commit" as is: the pre-commit hook (`scripts/sync_decision_commits.py`) replaces it with the short hashes on the next commit.

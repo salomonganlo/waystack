@@ -115,6 +115,10 @@ def check_worklog(final: bool) -> list[Result]:
         untraced = [f"D{n}" for n in ids if not git("log", "--all", "--oneline", f"--grep=^Decision: D{n}$")]
         res.append(Result("Every decision has a commit with its trailer", not untraced,
                           "no commit yet for " + ", ".join(untraced)))
+        stale = subprocess.run([sys.executable, str(ROOT / "scripts" / "sync_decision_commits.py"), "--check"],
+                               cwd=ROOT, capture_output=True, check=False).returncode
+        res.append(Result("Worklog Commits fields match git history", stale == 0,
+                          "run python3 scripts/sync_decision_commits.py"))
         days = set(git("log", "--format=%ad", "--date=short", "--", ".worklog/README.md").splitlines())
         res.append(Result(f"Worklog grows over the days ({len(days)} day(s) so far, need ≥3)",
                           len(days) >= 3 or not final))

@@ -22,7 +22,7 @@ Priority: the 5 capabilities → idiomatic code → LLM failure handling → ext
 ## Decision log (`.worklog/README.md`) — part of the score
 - Before each commit ask: **does this commit carry out a decision?** If it is a real choice between options and is not logged yet → run `/decision` first (log goes in the same commit or an earlier one).
 - Commit with `/commit`: `Decision: Dn` trailers are the **last lines** of the message (the commit-msg hook rejects anything else).
-- Record in "Agent's role" where the user steered or overruled you. Fill "Commits" with short hashes in a *later* commit.
+- Record in "Agent's role" where the user steered or overruled you. Never edit "Commits" by hand: the pre-commit hook fills it from history on the next commit.
 - Keep it under 200 lines and kind to read.
 
 ## Commands

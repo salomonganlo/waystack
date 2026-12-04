@@ -52,7 +52,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Python only (FastAPI with Jinja2 + HTMX for the UI). Soft guidance in CLAUDE.md and `.claude/rules/`; hard enforcement in `.claude/hooks/` (secret, git-history and read-only guards, lint after edit, tests on stop) and `.githooks/` (leak scan, decision trailer check, fast-forward-only push).
 - **Why:** a TypeScript frontend risks the "built in a different stack" rule and splits the idiomatic-code score. Hooks block mistakes instead of hoping the agent remembers. Trade-off: some setup time on day 1, and guards can block harmless commands.
 - **Agent's role:** I asked the agent to map every rule to a mechanism. I removed its Next.js option and asked for an independent audit subagent; the audit found gaps (rebase on pull, the commit attribution line after the trailer, personal data in logs, a Stop hook that could loop) that the agent then fixed. Its own secret guard blocked it once on a false positive, which it narrowed.
-- **Commits:** filled in the next commit
+- **Commits:** `66dabe7`
 - **Looking back:** —
 
 ### D2. Export session logs automatically, redacted, inside the repo
@@ -64,7 +64,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** SessionEnd and SessionStart hooks run `export_session_log.py`, which redacts with `scripts/redact_logs.py` into `agent-logs/<date>-<n>.jsonl`. A pre-commit scan rejects any leak before it becomes permanent.
 - **Why:** logs stay current, and nothing personal reaches history. Personal values are read at runtime, never stored in the repo. Trade-off: redaction can also hide harmless text that matches a name.
 - **Agent's role:** the agent wrote the pipeline; the audit subagent listed what plain path replacement misses (encoded project folders, temp paths, IDs in JSON fields), and the agent added those.
-- **Commits:** filled in the next commit
+- **Commits:** `66dabe7`
 - **Looking back:** —
 
 ## Anything else

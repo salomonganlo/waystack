@@ -2,6 +2,19 @@
 # Enabled with: git config core.hooksPath .githooks
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
+# Keep each decision's "Commits" field in sync with history (a commit can't
+# hold its own hash, so each commit records the earlier ones). Auto-stage only
+# when the worklog has no unstaged edits of the user's own.
+if ! python3 "$root/scripts/sync_decision_commits.py" --check 2>/dev/null; then
+  if git diff --quiet -- .worklog/README.md; then
+    python3 "$root/scripts/sync_decision_commits.py"
+    git add .worklog/README.md
+  else
+    echo "pre-commit: .worklog/README.md has unstaged edits and its Commits fields are out of date." >&2
+    echo "Run: python3 scripts/sync_decision_commits.py && git add .worklog/README.md" >&2
+    exit 1
+  fi
+fi
 python3 "$root/scripts/scan_staged.py"
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks protect --staged --redact --no-banner
