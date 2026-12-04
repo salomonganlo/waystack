@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Waystack{% endblock %}</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+  {# Swap 422 responses too, so validation messages replace the form in place. #}
+  <meta name="htmx-config" content='{"responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "422", "swap": true}, {"code": "[45]..", "swap": false, "error": true}]}'>
+</head>
+<body>
+  <main class="container">
+    <header><h1><a href="/">Waystack</a></h1>{% block header %}{% endblock %}</header>
+    {# Reserved for the AI unavailable notice, filled by the agent layer when a fallback is used. #}
+    <div id="ai-notice" role="status" aria-live="polite">{% block ai_notice %}{% endblock %}</div>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

@@ -1,0 +1,18 @@
+"""Typed settings read from the environment (and the gitignored env file)."""
+
+from pathlib import Path
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
+
+    database_url: str = f"sqlite:///{PROJECT_ROOT / 'waystack.db'}"
+    skill_graph_path: Path = PROJECT_ROOT / "skills.json"
+    # Signs the session cookie. When unset, a random key is made at startup,
+    # so sessions last only until the server restarts.
+    session_secret: SecretStr | None = None

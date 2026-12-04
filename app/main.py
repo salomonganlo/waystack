@@ -1,0 +1,43 @@
+"""Application entry point: `uv run fastapi dev app/main.py`."""
+
+import logging
+import secrets
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from starlette.middleware.sessions import SessionMiddleware
+
+from app.api import developers, profile
+from app.config import Settings
+from app.db import create_db_engine
+from app.domain.skill_graph import load_skill_graph
+
+logger = logging.getLogger(__name__)
+
+
+def _session_key(settings: Settings) -> str:
+    if settings.session_secret is not None:
+        return settings.session_secret.get_secret_value()
+    logger.warning("SESSION_SECRET is not set: using a random key until the server restarts")
+    return secrets.token_urlsafe(32)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        app.state.engine = create_db_engine(settings.database_url)
+        app.state.skill_graph = load_skill_graph(settings.skill_graph_path)
+        yield
+        app.state.engine.dispose()
+
+    app = FastAPI(title="Waystack", lifespan=lifespan)
+    app.add_middleware(SessionMiddleware, secret_key=_session_key(settings), same_site="lax")
+    app.include_router(developers.router)
+    app.include_router(profile.router)
+    return app
+
+
+app = create_app()
