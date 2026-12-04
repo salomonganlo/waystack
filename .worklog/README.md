@@ -100,7 +100,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** LangGraph nodes for goal interpretation, ≤3 follow-up questions, step text, resource search (Tavily) and evidence review (LLM, with a public link read by Tavily Extract). Every node has a fixed fallback and sets an "AI unavailable" notice; without AI a step can be self-reported and is marked so. Anthropic Claude as primary, others via the provider factory; a demo-only outage switch, off by default, makes all LLM and Tavily calls fail.
 - **Why:** each AI touch is visible but bounded, so the app is complete without it. Tavily fetches links instead of our server, avoiding server-side requests to arbitrary URLs; extracted text is treated as untrusted data.
 - **Agent's role:** the agent recommended storing links without reading them; I overruled it and chose Tavily Extract. I picked Anthropic as provider; the agent checked the Tavily Extract API in current docs. For #10 the agent chose alone (no human in the loop): a provider without its key is left out of the chain, so no key at all means every AI call falls back; OpenRouter goes through the OpenAI client; custom skills from an AI goal are stored as roadmap targets, not as gap adjustments; a fallback roadmap keeps the notice and its reason; the reason comes from the error's class and HTTP status, never its message.
-- **Commits:** `c6fa1a1`, `5be6410`, `0509898`
+- **Commits:** `c6fa1a1`, `5be6410`, `0509898`, `2943798`
 - **Looking back:** —
 
 ### D7. Build the deterministic core first, the AI layer on top
@@ -127,9 +127,9 @@ The first command should list the commits for that decision. The second should s
 - **When:** day 1 · **Area:** agent setup, tooling
 - **Context:** the MVP is split into GitHub issues. One long agent session that codes everything on `main` loses context, and an agent reviewing its own code misses what it misunderstood.
 - **Options considered:** one agent commits straight to `main`; parallel worktrees, one per issue (dropped in D8); an orchestrator that runs one issue at a time on feature branches, with a separate reviewer before each PR.
-- **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged.
+- **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged. After each issue the orchestrator proposes follow-up tickets (high/medium/low) from the reports; only the ones I approve are created.
 - **Why:** a fresh reviewer that did not write the code catches missed acceptance criteria; PRs give me a review point per capability. Trade-off: strictly serial and slower, and each subagent starts cold.
-- **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files instead of carrying on; I chose to commit them to `main` before creating `develop`.
+- **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files instead of carrying on; I chose to commit them to `main` before creating `develop`. Later I asked for the ticket proposals and set their priority rules (high: capabilities, demo, security, data loss, races, performance); the agent wrote them into the skill, with two lessons from earlier runs (decision-ID clashes, closing issues merged into `develop`).
 - **Commits:** `3dcee80`, `ae4edf4`
 - **Looking back:** —
 
