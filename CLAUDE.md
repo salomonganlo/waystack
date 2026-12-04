@@ -35,3 +35,17 @@ Priority: the 5 capabilities → idiomatic code → LLM failure handling → ext
 - Look up FastAPI / LangChain / LangGraph / LangSmith / Pydantic APIs with context7 (`find-docs`) before writing code — they change often.
 - Before a decision's last commit: `python-idiom-reviewer` subagent (or `code-review` / `simplify`). Before submitting: `security-review`, `/submission-check`.
 - Session logs are exported and redacted into `agent-logs/` automatically; commit them. Before the final commit run `/export-logs`.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on the public repo, via the gh CLI (needs origin set). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five roles: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `CONTEXT.md` + `docs/adr/`; decisions are logged in `.worklog/README.md` first. See `docs/agents/domain.md`.

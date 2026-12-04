@@ -52,7 +52,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Python only (FastAPI with Jinja2 + HTMX for the UI). Soft guidance in CLAUDE.md and `.claude/rules/`; hard enforcement in `.claude/hooks/` (secret, git-history and read-only guards, lint after edit, tests on stop) and `.githooks/` (leak scan, decision trailer check, fast-forward-only push).
 - **Why:** a TypeScript frontend risks the "built in a different stack" rule and splits the idiomatic-code score. Hooks block mistakes instead of hoping the agent remembers. Trade-off: some setup time on day 1, and guards can block harmless commands.
 - **Agent's role:** I asked the agent to map every rule to a mechanism. I removed its Next.js option and asked for an independent audit subagent; the audit found gaps (rebase on pull, the commit attribution line after the trailer, personal data in logs, a Stop hook that could loop) that the agent then fixed. Its own secret guard blocked it once on a false positive, which it narrowed.
-- **Commits:** `66dabe7`
+- **Commits:** `66dabe7`, `e660745`
 - **Looking back:** —
 
 ### D2. Export session logs automatically, redacted, inside the repo
@@ -67,6 +67,73 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** `66dabe7`
 - **Looking back:** —
 
+### D3. Onboarding from a public GitHub username, self-rated levels, no sign-in
+
+- **When:** day 1
+- **Area:** interface, data
+- **Context:** the skill profile should not start with a long questionnaire, but four days leave little room for OAuth, sign-in or assessments.
+- **Options considered:** GitHub OAuth; public GitHub (and GitLab) username lookup; manual entry only. For levels: self-rating; an LLM quiz in the core; a 0–5 number. For users: no sign-in with a profile picker; email + password; single user.
+- **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
+- **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
+- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog.
+- **Commits:** filled in the next commit
+- **Looking back:** —
+
+### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
+
+- **When:** day 1
+- **Area:** data, agent setup
+- **Context:** the skill graph has names and parents only: no roles, no levels, no prerequisites. Something must turn "AI engineer" or "build a RAG chatbot" into target skills.
+- **Options considered:** LLM only; fixed goal templates only; templates plus an LLM for free-text goals. For gap edits: rewrite the target list; store adjustments (added / excluded) per roadmap.
+- **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
+- **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
+- **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them.
+- **Commits:** filled in the next commit
+- **Looking back:** —
+
+### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal
+
+- **When:** day 1
+- **Area:** architecture, data
+- **Context:** the path must be ordered, show when a step is done and what comes next, and explain what happens when it changes.
+- **Options considered:** one step per gap item in graph order; LLM-ordered themed modules; weekly modules. For changes: edit the path in place; rebuild it from scratch; a new path version with a diff.
+- **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
+- **Why:** ordering stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. Trade-off: less "creative" paths, more tables.
+- **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable.
+- **Commits:** filled in the next commit
+- **Looking back:** —
+
+### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere
+
+- **When:** day 1
+- **Area:** agent setup
+- **Context:** the agent feature is scored on how it changes the experience and on how it behaves when the LLM call fails.
+- **Options considered:** chat-style onboarding agent; at most 3 LLM follow-up questions as form fields. Step done by: self-report; per-step quiz; LLM review of evidence. For links in evidence: store only; fetch on our server; Tavily Extract. Provider: Anthropic, OpenAI, Gemini or local Ollama as primary.
+- **Choice:** LangGraph nodes for goal interpretation, ≤3 follow-up questions, step text, resource search (Tavily) and evidence review (LLM, with a public link read by Tavily Extract). Every node has a fixed fallback and sets an "AI unavailable" notice; without AI a step can be self-reported and is marked so. Anthropic Claude as primary, others via the provider factory; a demo-only outage switch, off by default, makes all LLM and Tavily calls fail.
+- **Why:** each AI touch is visible but bounded, so the app is complete without it. Tavily fetches links instead of our server, avoiding server-side requests to arbitrary URLs; extracted text is treated as untrusted data.
+- **Agent's role:** the agent recommended storing links without reading them; I overruled it and chose Tavily Extract. I picked Anthropic as provider; the agent checked the Tavily Extract API in current docs.
+- **Commits:** filled in the next commit
+- **Looking back:** —
+
+### D7. Build the deterministic core first, the AI layer on top
+
+- **When:** day 1
+- **Area:** process
+- **Context:** four days, solo, five capabilities plus an agent feature that must survive failure.
+- **Options considered:** deterministic core for all five capabilities first, AI on day 4; vertical slices, each capability with its AI part.
+- **Choice:** days 1–3 build profile, gap, path and progress with no LLM; day 4 adds the agent layer; day 5 is extensions, demo and submission.
+- **Why:** the fallback is the baseline by construction, so an LLM failure can never break a capability. Trade-off: the agent feature gets about one day of polish.
+- **Agent's role:** the agent proposed the order; I accepted it.
+- **Commits:** filled in the next commit
+- **Looking back:** —
+
 ## Anything else
 
 Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
+
+## Plan Mode
+
+- Make the plan extremely concise. Sacrifice grammar for the sake of concision.
+- At the end of each plan, give me a list of unresolved questions to answer, if any.
+
+## NB: Always delegate to a subagent when possible! Never handle a mulitask directly to keep the global context clean and manageable.
