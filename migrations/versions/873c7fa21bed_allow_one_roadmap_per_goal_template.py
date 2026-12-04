@@ -3,7 +3,7 @@
 Developers had at most one roadmap before, so no existing rows can clash.
 
 Revision ID: 873c7fa21bed
-Revises: b9aac95c5122
+Revises: fd403daa80ad
 Create Date: 2026-12-04 21:19:07.852446
 
 """
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "873c7fa21bed"
-down_revision: str | Sequence[str] | None = "b9aac95c5122"
+down_revision: str | Sequence[str] | None = "fd403daa80ad"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
