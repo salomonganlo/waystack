@@ -165,7 +165,10 @@ class Forecast:
 def forecast(
     remaining_hours: int, hours_per_week: int, today: date, target_date: date | None
 ) -> Forecast:
-    """The expected finish date: today plus the remaining hours in whole weeks."""
+    """The expected finish date: today plus the remaining hours in whole weeks.
+
+    The total is rounded up once, so it can be less than the sum of the steps' own weeks.
+    """
     weeks = weeks_for(remaining_hours, hours_per_week)
     finish_date = today + timedelta(weeks=weeks)
     on_track = None if target_date is None else finish_date <= target_date

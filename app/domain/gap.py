@@ -133,7 +133,7 @@ def compute_gap(
             wanted[skill][0] if skill in wanted else Level.BEGINNER,
             implied=skill not in wanted,
             priority=priority,
-            added=skill in added and skill in wanted,
+            added=skill in added,
         )
         for skill, priority in priorities.items()
     ]

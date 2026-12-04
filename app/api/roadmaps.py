@@ -3,11 +3,18 @@
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -78,11 +85,20 @@ def _active_roadmap(session: Session, developer: Developer) -> Roadmap | None:
 
 
 class RoadmapAnswers(BaseModel):
-    """The fixed questions asked when a roadmap is made."""
+    """The fixed questions asked when a roadmap is made; validate with `{"today": date}`
+    as context, since a target date must lie in the future."""
 
     hours_per_week: Annotated[int, Field(ge=1, le=60)]
-    target_date: date | None
+    target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
     preferred_format: LearningFormat
+
+    @field_validator("target_date")
+    @classmethod
+    def in_the_future(cls, target_date: date | None, info: ValidationInfo) -> date | None:
+        today = cast(dict[str, date], info.context)["today"]
+        if target_date is not None and target_date <= today:
+            raise ValueError("not in the future")
+        return target_date
 
 
 ANSWER_ERRORS = {
@@ -96,19 +112,6 @@ DEFAULT_ANSWERS = {
     "target_date": "",
     "preferred_format": LearningFormat.HANDS_ON.value,
 }
-
-
-def _parse_answers(form: dict[str, str], today: date) -> RoadmapAnswers:
-    """The validated answers; raise `ValueError` with the message of the first bad one."""
-    try:
-        answers = RoadmapAnswers.model_validate(
-            {**form, "target_date": form["target_date"] or None}
-        )
-    except ValidationError as exc:
-        raise ValueError(ANSWER_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
-    if answers.target_date is not None and answers.target_date <= today:
-        raise ValueError(ANSWER_ERRORS["target_date"])
-    return answers
 
 
 def goal_panel(
@@ -193,12 +196,13 @@ async def choose_goal_template(
         "preferred_format": preferred_format,
     }
     try:
-        answers = _parse_answers(form, today)
-    except ValueError as exc:
+        answers = RoadmapAnswers.model_validate(form, context={"today": today})
+    except ValidationError as exc:
+        error = " ".join(dict.fromkeys(ANSWER_ERRORS[str(e["loc"][0])] for e in exc.errors()))
         return templates.TemplateResponse(
             request,
             "partials/goal_panel.html",
-            goal_panel(request, session, developer, answers=form, error=str(exc)),
+            goal_panel(request, session, developer, answers=form, error=error),
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
@@ -276,30 +280,41 @@ def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap
         _custom_names(session, (item.skill for item in gap.items)),
         hours_per_week=roadmap.hours_per_week,
     )
-    version = session.exec(
-        select(PathVersion)
-        .where(PathVersion.roadmap_id == roadmap.id)
-        .order_by(col(PathVersion.number).desc())
-    ).first()
+    version = _latest_version(session, roadmap)
     if version is None:
         version = PathVersion(roadmap_id=roadmap.id, number=1)
     elif any(step.is_done for step in version.steps) or _same_steps(version.steps, planned):
         return version
-    else:
+    try:
+        _store_steps(session, version, planned)
+    except IntegrityError:  # a concurrent request stored version 1 first: use theirs
+        session.rollback()
+        version = _latest_version(session, roadmap)
+        assert version is not None  # stored by that request
+    return version
+
+
+def _latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
+    return session.exec(
+        select(PathVersion)
+        .where(PathVersion.roadmap_id == roadmap.id)
+        .order_by(col(PathVersion.number).desc())
+    ).first()
+
+
+def _store_steps(session: Session, version: PathVersion, planned: Sequence[PlannedStep]) -> None:
+    """Replace the version's steps with the planned ones (storing the version if new)."""
+    if version.steps:
         version.steps.clear()
         session.flush()  # delete the old steps before their positions are reused
     version.steps = [Step.planned(step) for step in planned]
     session.add(version)
     session.commit()
     session.refresh(version)
-    return version
 
 
 def _same_steps(stored: Sequence[Step], planned: Sequence[PlannedStep]) -> bool:
-    fields = set(Step.model_fields) - {"id", "path_version_id", "status"}
-    return [step.model_dump(include=fields) for step in stored] == [
-        Step.planned(step).model_dump(include=fields) for step in planned
-    ]
+    return [step.as_planned() for step in stored] == list(planned)
 
 
 def render_gap_view(

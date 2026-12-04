@@ -12,6 +12,7 @@ from sqlmodel import Field, Relationship, SQLModel
 from app.domain import gap
 from app.domain.path import PlannedStep, StepStatus
 from app.domain.profile import GoalType, LearningFormat, Level, SkillSource
+from app.domain.resources import Resource
 
 DEFAULT_HOURS_PER_WEEK = 5
 
@@ -69,6 +70,8 @@ class Roadmap(SQLModel, table=True):
     template_id: str | None = None  # the goal template it was made from, if any
     hours_per_week: int = DEFAULT_HOURS_PER_WEEK
     target_date: date | None = None
+    # Stored for the AI layer, which picks resources in this format; the fixed fallback
+    # resources (official docs) are the same for every format.
     preferred_format: LearningFormat = LearningFormat.HANDS_ON
     is_active: bool = True
     targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
@@ -202,6 +205,21 @@ class Step(SQLModel, table=True):
             resources=[{"title": r.title, "url": r.url} for r in step.resources],
             estimate_hours=step.hours,
             estimate_weeks=step.weeks,
+        )
+
+    def as_planned(self) -> PlannedStep:
+        """The planned step this row stores."""
+        return PlannedStep(
+            skill=self.skill,
+            position=self.position,
+            current_level=self.current_level,
+            target_level=self.target_level,
+            objective=self.objective,
+            checkpoint=self.checkpoint,
+            why_now=self.why_now,
+            resources=tuple(Resource(**resource) for resource in self.resources),
+            hours=self.estimate_hours,
+            weeks=self.estimate_weeks,
         )
 
     @property

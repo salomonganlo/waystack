@@ -90,7 +90,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
 - **Why:** ordering stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. Trade-off: less "creative" paths, more tables.
 - **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable. For #6 the agent chose alone (no human in the loop): custom skills tie by creation order (the pure core has no names), "why now" names the nearest later step built on the skill, and version 1 is rebuilt in place while no step is done.
-- **Commits:** `1ed4980`, `e0a92e4`, `f9242f5`, `b2b640b`, `370c195`
+- **Commits:** `1ed4980`, `e0a92e4`, `f9242f5`, `b2b640b`, `370c195`, `6daf0c7`
 - **Looking back:** —
 
 ### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere
@@ -140,7 +140,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Tailwind built by the standalone CLI (no Node, no npm). Alembic from now on, with `render_as_batch=True` in `context.configure()` so autogenerate writes batch operations that work on SQLite.
 - **Why:** Tailwind gives a polished demo without hand-written CSS; the standalone CLI keeps the repo Python-only (D1), and the Play CDN is meant for development only. Batch mode copies and recreates the table on SQLite, so later column edits never fail. Trade-off: a CSS build step, and a migration for every schema change.
 - **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
-- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`, `052df99`, `bbfbab2`, `3c8822c`, `4a475b2`, `b4834d9`, `5bad5b5`, `370c195`
+- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`, `052df99`, `bbfbab2`, `3c8822c`, `4a475b2`, `b4834d9`, `5bad5b5`, `370c195`, `6daf0c7`
 - **Looking back:** —
 
 ### D11. The app migrates its database to head at startup
