@@ -37,6 +37,7 @@ from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     CustomSkill,
     Developer,
+    EvidenceSubmission,
     GapAdjustment,
     PathChange,
     PathVersion,
@@ -74,6 +75,17 @@ class StepRow:
     step: Step
     label: str
     is_next: bool
+    attempts: Sequence[EvidenceSubmission] = ()  # newest first
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceFeedback:
+    """What the evidence form of one step shows after a refused submission."""
+
+    step_id: int
+    text: str = ""
+    link: str = ""
+    errors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +230,11 @@ def _labeller(
         return graph.path_label(skill)
 
     return label
+
+
+def skill_label(session: Session, graph: SkillGraph, step: Step) -> str:
+    """The step's skill name: a graph skill with its parent path, or a custom skill."""
+    return _labeller(session, graph, [step.skill])(step.skill)
 
 
 def validated_answers(
@@ -505,6 +522,18 @@ def latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
     ).first()
 
 
+def _attempts(session: Session, roadmap: Roadmap) -> dict[SkillKey, list[EvidenceSubmission]]:
+    """The roadmap's evidence attempts by skill, newest first."""
+    attempts: dict[SkillKey, list[EvidenceSubmission]] = {}
+    for attempt in session.exec(
+        select(EvidenceSubmission)
+        .where(EvidenceSubmission.roadmap_id == roadmap.id)
+        .order_by(col(EvidenceSubmission.created_at).desc(), col(EvidenceSubmission.id).desc())
+    ):
+        attempts.setdefault(attempt.skill, []).append(attempt)
+    return attempts
+
+
 def render_gap_view(
     request: Request,
     session: Session,
@@ -515,12 +544,16 @@ def render_gap_view(
     *,
     page: bool = False,
     error: str | None = None,
+    feedback: EvidenceFeedback | None = None,
+    ai_unavailable_reason: str | None = None,
     error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
     stored data: a change since the last view is re-planned into a new path version.
 
-    With an `error`, the view shows it and answers `error_status`.
+    With an `error`, the view shows it and answers `error_status`; a step's evidence
+    `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
+    unavailable notice is swapped out of band into the page's notice slot.
     """
     adjustments = _adjustments(session, roadmap)
     gap = roadmap_gap(session, graph, developer, roadmap, adjustments)
@@ -536,6 +569,7 @@ def render_gap_view(
         + [target.skill for target in roadmap.targets],
     )
     upcoming = next_step(steps)
+    attempts = _attempts(session, roadmap)
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -552,7 +586,10 @@ def render_gap_view(
             "adjustments": [
                 AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
-            "step_rows": [StepRow(step, label(step.skill), step is upcoming) for step in steps],
+            "step_rows": [
+                StepRow(step, label(step.skill), step is upcoming, attempts.get(step.skill, ()))
+                for step in steps
+            ],
             "progress": Progress.of(steps),
             "version": version,
             "change_rows": change_rows(version, graph, label),
@@ -572,8 +609,22 @@ def render_gap_view(
             **({"roadmap_rows": roadmap_rows(session, developer)} if page else {}),
             **active_header(session, graph, developer),
             "header_oob": not page,
+            "feedback": feedback,
+            **(
+                {
+                    "ai_unavailable": True,
+                    "ai_unavailable_reason": ai_unavailable_reason,
+                    "ai_notice_oob": True,
+                }
+                if ai_unavailable_reason
+                else {}
+            ),
         },
-        status_code=error_status if error else status.HTTP_200_OK,
+        status_code=error_status
+        if error
+        else status.HTTP_422_UNPROCESSABLE_CONTENT
+        if feedback and feedback.errors
+        else status.HTTP_200_OK,
     )
 
 

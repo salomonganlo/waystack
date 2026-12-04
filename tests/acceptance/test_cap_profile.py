@@ -183,6 +183,33 @@ def test_adding_an_unknown_graph_skill_is_refused(client: TestClient) -> None:
     assert "not in the skill graph" in response.text
 
 
+@pytest.mark.parametrize(
+    "skill_id",
+    ["²", "٣", "١١٣", "-1", "1.5", "abc", "", "1" * 30, "9" * 5000],
+    ids=[
+        "superscript-two",
+        "arabic-indic-three",
+        "arabic-indic-next-js",
+        "negative",
+        "decimal",
+        "letters",
+        "empty",
+        "30-digits",
+        "5000-digits",
+    ],
+)
+def test_a_malformed_graph_skill_id_is_refused_like_an_unknown_one(
+    client: TestClient, skill_id: str
+) -> None:
+    create_developer(client)
+
+    response = add_graph_skill(client, skill_id)
+
+    assert response.status_code == 422
+    assert "not in the skill graph" in response.text
+    assert 'data-skill-id="' not in client.get("/profile").text
+
+
 def add_custom_skill(client: TestClient, name: str, level: str = "Beginner", years: str = "0.5"):
     return client.post(
         "/profile/custom-skills",
@@ -537,10 +564,11 @@ def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
     ("skill", "years", "message"),
     [
         ({"skill_id": "999999"}, "1", "not in the skill graph"),
+        ({"skill_id": "²"}, "1", "not in the skill graph"),
         ({"custom_name": "Python"}, "1", "is in the skill graph"),
         ({"skill_id": str(PYTHON)}, "51", "from 0 to 50"),
     ],
-    ids=["unknown-skill", "custom-named-like-graph", "too-many-years"],
+    ids=["unknown-skill", "malformed-skill-id", "custom-named-like-graph", "too-many-years"],
 )
 def test_a_refused_confirmation_keeps_the_detected_skill_and_stores_nothing(
     client: TestClient, skill: dict[str, str], years: str, message: str

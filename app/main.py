@@ -12,6 +12,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.api import (
     developers,
+    evidence,
     follow_ups,
     free_text_goals,
     gap_adjustments,
@@ -26,6 +27,7 @@ from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.github import PublicGitHubClient
 from app.llm.factory import build_chat_models
+from app.llm.tavily import build_link_reader
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.chat_models = build_chat_models(settings)
         app.state.ai_outage = settings.ai_outage
+        app.state.link_reader = build_link_reader(settings)
+        app.state.link_timeout_seconds = settings.tavily_timeout_seconds
         try:
             async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
                 app.state.github_client = _github_client(settings, http)
@@ -79,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(follow_ups.router)
     app.include_router(gap_adjustments.router)
     app.include_router(progress.router)
+    app.include_router(evidence.router)
     return app
 
 
