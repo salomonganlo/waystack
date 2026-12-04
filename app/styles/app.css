@@ -1,0 +1,5 @@
+/* Tailwind input. Build with `uv run python scripts/build_css.py` (see README). */
+@import "tailwindcss" source(none);
+
+/* Only the Jinja2 templates use utility classes. */
+@source "../templates";

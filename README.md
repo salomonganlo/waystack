@@ -2,7 +2,7 @@
 
 Build learning paths in an unfamiliar stack: store a skill profile, find the gap to a goal (a role, a project or a new stack) starting from a skill graph, follow a learning path, track progress, with an LLM agent that personalises it and keeps working when the LLM fails.
 
-**Stack:** Python — FastAPI, SQLModel (SQLite), LangChain + LangGraph, LangSmith (optional), Jinja2 + HTMX.
+**Stack:** Python — FastAPI, SQLModel (SQLite), LangChain + LangGraph, LangSmith (optional), Jinja2 + HTMX, Tailwind CSS (standalone CLI, no Node).
 
 The original challenge brief is in [`docs/CHALLENGE.md`](docs/CHALLENGE.md); the decision log is in [`.worklog/README.md`](.worklog/README.md).
 
@@ -21,6 +21,17 @@ uv run alembic check                                         # models and migrat
 ```
 
 A `waystack.db` made before migrations existed has the tables but no revision: delete it (demo data only), or run `uv run alembic stamp head` once.
+
+### Styles (Tailwind CSS, no Node)
+
+The compiled stylesheet `app/static/css/app.css` is committed, so a fresh clone renders styled pages with no build step. After changing classes in `app/templates/`, rebuild it:
+
+```sh
+uv run python scripts/build_css.py           # one minified build
+uv run python scripts/build_css.py --watch   # rebuild on every template change while developing
+```
+
+The `tailwindcss` command comes from the `pytailwindcss` dev dependency, which downloads Tailwind's official standalone binary (checksum-verified) on first use; the script pins the Tailwind version. There is no `package.json` and no npm. The Tailwind input is `app/styles/app.css` (Tailwind v4, configured in CSS). A slow test (`uv run pytest -m slow`) fails if the committed stylesheet is out of date.
 
 ## LLM providers
 
