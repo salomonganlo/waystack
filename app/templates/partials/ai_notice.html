@@ -1,0 +1,4 @@
+{# The AI unavailable notice: hidden while empty, an amber banner once filled. Out of band
+   (ai_notice_oob), an HTMX response swaps it into the page's slot. #}
+<div id="ai-notice" role="status" aria-live="polite"{% if ai_notice_oob %} hx-swap-oob="true"{% endif %}
+     class="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 empty:hidden">{% if ai_unavailable %}<strong class="font-semibold">AI is unavailable right now — showing a standard result.</strong>{% if ai_unavailable_reason %} <span class="text-amber-800">Reason: {{ ai_unavailable_reason }}.</span>{% endif %}{% endif %}</div>

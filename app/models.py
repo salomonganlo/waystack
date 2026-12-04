@@ -11,7 +11,7 @@ from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
 from app.domain.path import PlannedStep, StepStatus
-from app.domain.profile import GoalType, LearningFormat, Level, SkillSource
+from app.domain.profile import GoalSource, GoalType, LearningFormat, Level, SkillSource
 from app.domain.resources import Resource
 
 DEFAULT_HOURS_PER_WEEK = 5
@@ -68,6 +68,10 @@ class Roadmap(SQLModel, table=True):
     goal_type: GoalType
     goal_text: str
     template_id: str | None = None  # the goal template it was made from, if any
+    goal_source: GoalSource = GoalSource.TEMPLATE
+    # Why the AI could not interpret the goal, in words fit for the developer; never
+    # raw provider text.
+    ai_unavailable_reason: str | None = None
     hours_per_week: int = DEFAULT_HOURS_PER_WEEK
     target_date: date | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
@@ -81,16 +85,30 @@ class RoadmapTarget(SQLModel, table=True):
     """A target skill of a roadmap's goal: kept with the roadmap, so later edits to the
     goal templates do not change an existing roadmap behind the developer's back."""
 
-    __table_args__ = (UniqueConstraint("roadmap_id", "skill_id"),)
+    __table_args__ = (
+        UniqueConstraint("roadmap_id", "skill_id"),
+        UniqueConstraint("roadmap_id", "custom_skill_id"),
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_roadmaptarget_one_skill"
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     roadmap_id: int | None = Field(
         default=None, foreign_key="roadmap.id", index=True, nullable=False
     )
     roadmap: Roadmap | None = Relationship(back_populates="targets")
-    skill_id: int  # id in the skill graph
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
     level: Level
     priority: int
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
 
 
 class GapAdjustment(SQLModel, table=True):

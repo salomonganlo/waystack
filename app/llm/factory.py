@@ -1,8 +1,9 @@
 """The LLM provider factory: the one place chat models are built from settings.
 
 Every model gets the configured timeout and bounded retries. The primary model comes
-first, then `LLM_FALLBACKS` in order; a provider whose key is unset is left out, so a
-fresh clone without keys simply has no model and every AI call takes its fallback.
+first, then `LLM_FALLBACKS` in order. A provider whose key is unset, or whose integration
+package is not installed, is left out: a fresh clone without keys simply has no model,
+and every AI call takes its fallback. An unknown provider fails settings validation.
 """
 
 import logging
@@ -23,6 +24,13 @@ from app.config import LLMProvider, ModelChoice, Settings
 logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+INTEGRATION_PACKAGES: dict[LLMProvider, str] = {
+    "anthropic": "langchain-anthropic",
+    "openai": "langchain-openai",
+    "google_genai": "langchain-google-genai",
+    "ollama": "langchain-ollama",
+    "openrouter": "langchain-openai",
+}
 
 type InitChatModel = Callable[..., BaseChatModel]
 
@@ -58,14 +66,21 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
         if connection is None:
             logger.info("LLM provider %s has no key set: left out", choice.provider)
             continue
-        models.append(
-            init(
+        try:
+            model = init(
                 choice.model,
                 timeout=settings.llm_timeout_seconds,
                 max_retries=settings.llm_max_retries,
                 **connection,
             )
-        )
+        except ImportError:
+            logger.warning(
+                "LLM provider %s is not installed: left out (uv add %s)",
+                choice.provider,
+                INTEGRATION_PACKAGES[choice.provider],
+            )
+            continue
+        models.append(model)
     return ChatModels(tuple(models), _tracing(settings))
 
 

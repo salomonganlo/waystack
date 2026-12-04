@@ -151,3 +151,21 @@ def test_langsmith_tracing_without_a_key_stays_off() -> None:
     )
 
     assert chat_models.callbacks == ()
+
+
+def test_a_provider_whose_integration_is_not_installed_is_left_out_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def init(model: str, **kwargs: Any) -> BaseChatModel:
+        if kwargs["model_provider"] == "ollama":
+            raise ImportError("No module named 'langchain_ollama'")
+        return FakeListChatModel(responses=[model])
+
+    chat_models = build_chat_models(
+        settings(anthropic_api_key=SecretStr("test-key"), llm_fallbacks="ollama:llama3.1"),
+        init=init,
+    )
+
+    assert len(chat_models.models) == 1
+    assert "ollama" in caplog.text
+    assert "uv add" in caplog.text

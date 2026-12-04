@@ -201,3 +201,61 @@ def test_a_gap_adjustment_needs_one_skill_and_a_level_exactly_when_it_adds(
         row = f"1, {kind}, {skill_id}, {custom_skill_id}, {level}, '2026-12-04 10:00:00'"
         with pytest.raises(IntegrityError):
             connection.execute(text(f"INSERT INTO gapadjustment VALUES (1, {row})"))
+
+
+def test_roadmaps_made_before_free_text_goals_keep_their_targets_as_template_goals(
+    engine: Engine,
+) -> None:
+    """Upgrading marks old roadmaps as template goals; downgrading drops only the
+    custom-skill targets, which the older schema cannot hold."""
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "23eea82aaccf")
+        connection.execute(
+            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, template_id,"
+                " is_active) VALUES (1, 1, 'ROLE', 'Python backend', 'python-backend', 1)"
+            )
+        )
+        connection.execute(text("INSERT INTO roadmaptarget VALUES (1, 1, 75, 'BEGINNER', 1)"))
+        command.upgrade(_config(connection), "head")
+
+        source = connection.execute(text("SELECT goal_source FROM roadmap")).scalar_one()
+        connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust', 'rust')"))
+        connection.execute(
+            text(
+                "INSERT INTO roadmaptarget (id, roadmap_id, custom_skill_id, level, priority)"
+                " VALUES (2, 1, 1, 'BEGINNER', 2)"
+            )
+        )
+        command.downgrade(_config(connection), "23eea82aaccf")
+
+        targets = connection.execute(text("SELECT id, skill_id FROM roadmaptarget")).all()
+
+    assert source == "TEMPLATE"
+    assert targets == [(1, 75)]
+
+
+def test_a_roadmap_target_is_a_graph_skill_or_a_custom_skill_never_both(engine: Engine) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "head")
+        connection.execute(
+            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, is_active,"
+                " hours_per_week, preferred_format, goal_source)"
+                " VALUES (1, 1, 'ROLE', 'Goal', 1, 5, 'HANDS_ON', 'AI')"
+            )
+        )
+
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO roadmaptarget (roadmap_id, skill_id, custom_skill_id, level,"
+                " priority) VALUES (1, NULL, NULL, 'BEGINNER', 1)"
+            )
+        )

@@ -1,16 +1,27 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, cast
 
+import anthropic
+import httpx2  # the HTTP client the Anthropic SDK is built on
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
+from langchain_core.exceptions import OutputParserException
+from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.messages import BaseMessage
+from langchain_core.outputs import ChatResult
+from langchain_core.prompt_values import PromptValue
+from langchain_core.runnables import Runnable, RunnableLambda
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.config import Settings
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubScan
+from app.llm.factory import ChatModels
 from app.main import create_app
-from app.web import get_github_client
+from app.web import get_chat_models, get_github_client
 
 FAKE_SESSION_KEY = "test-key"
 
@@ -31,6 +42,71 @@ class FakeGitHub:
         return GitHubScan(repos=self.repos, complete=self.complete)
 
 
+class FakeChatModel(BaseChatModel):
+    """Stands in for a provider's chat model: answers every structured call with `answer`,
+    or raises `error`. `received` keeps the text of each message it was sent."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    answer: BaseModel | None = None
+    error: Exception | None = None
+    received: list[str] = Field(default_factory=list[str])
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake"
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        raise NotImplementedError("only structured output is faked")
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        def respond(prompt: LanguageModelInput) -> Any:
+            messages = prompt.to_messages() if isinstance(prompt, PromptValue) else prompt
+            self.received.extend(
+                str(message.content) for message in cast(Sequence[BaseMessage], messages)
+            )
+            if self.error is not None:
+                raise self.error
+            return self.answer
+
+        return RunnableLambda(respond)
+
+
+PROVIDER_REQUEST = httpx2.Request("POST", "https://api.anthropic.invalid/v1/messages")
+
+
+def timeout_error() -> Exception:
+    return anthropic.APITimeoutError(request=PROVIDER_REQUEST)
+
+
+def server_error() -> Exception:
+    return anthropic.InternalServerError(
+        "raw provider text: overloaded",
+        response=httpx2.Response(500, request=PROVIDER_REQUEST),
+        body=None,
+    )
+
+
+def auth_error() -> Exception:
+    return anthropic.AuthenticationError(
+        "raw provider text: invalid x-api-key test-secret",
+        response=httpx2.Response(401, request=PROVIDER_REQUEST),
+        body=None,
+    )
+
+
+def malformed_output() -> Exception:
+    return OutputParserException("raw provider text: not the requested JSON")
+
+
+def use_chat_models(client: TestClient, *models: BaseChatModel) -> None:
+    """Serve `models` as the configured chat models, primary first; none = no key set."""
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_chat_models] = lambda: ChatModels(models)
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(
@@ -48,9 +124,11 @@ def fake_github() -> FakeGitHub:
 def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
     """The app over a fresh temporary SQLite file; the context runs the lifespan.
 
-    GitHub is always the fake: no test reaches the network.
+    GitHub and the chat models are always fakes: no test reaches the network or needs a
+    key. Unless a test serves its own, no chat model is configured.
     """
     app = create_app(settings)
     app.dependency_overrides[get_github_client] = lambda: fake_github
     with TestClient(app) as test_client:
+        use_chat_models(test_client)
         yield test_client

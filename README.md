@@ -35,7 +35,14 @@ The `tailwindcss` command comes from the `pytailwindcss` dev dependency, which d
 
 ## LLM providers
 
-Set `LLM_PROVIDER` and `LLM_MODEL` in your own env file (copy `.env.example`): `ollama`, `openai`, `anthropic`, `google_genai` or `openrouter`, with your own key. `LLM_FALLBACKS` lists providers to try next. With no working provider the app still serves gap analysis and the learning path, and shows that AI is unavailable.
+The default is Anthropic Claude (`claude-haiku-4-5`): set `ANTHROPIC_API_KEY` in your own env file (copy `.env.example`). To change it, set `LLM_PROVIDER` (`anthropic`, `openai`, `google_genai`, `ollama` or `openrouter`) and `LLM_MODEL`, plus that provider's key. Only the Anthropic integration is installed; for another provider add its package first (`uv add langchain-openai` for `openai` and `openrouter`, `langchain-google-genai`, `langchain-ollama`). A provider whose package is missing is skipped with a warning; an unknown provider stops the app at startup.
+
+- `LLM_FALLBACKS`: `provider:model` pairs tried in order when the main model fails, e.g. `ollama:llama3.1`. A provider without its key is skipped.
+- `LLM_TIMEOUT_SECONDS` (default 20) and `LLM_MAX_RETRIES` (0–2, default 2) apply to every model.
+- `AI_OUTAGE=true` makes every AI call fail at once, to show the fallbacks in a demo.
+- `LANGSMITH_TRACING=true` with `LANGSMITH_API_KEY` sends traces to LangSmith; off otherwise.
+
+With no working provider the app still works: a free-text goal is matched to the closest goal template by keyword, and the page shows "AI is unavailable right now — showing a standard result" with a short reason.
 
 ## Agent setup (Claude Code)
 

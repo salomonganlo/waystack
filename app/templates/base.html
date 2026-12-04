@@ -17,10 +17,8 @@
     </div>
   </header>
   <main class="mx-auto max-w-4xl space-y-8 px-4 py-8">
-    {# Reserved for the AI unavailable notice, filled by the agent layer when a fallback is used.
-       Hidden while empty; shows as an amber banner once it has content. #}
-    <div id="ai-notice" role="status" aria-live="polite"
-         class="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 empty:hidden">{% block ai_notice %}{% endblock %}</div>
+    {# Filled whenever any part of the page came from a fallback instead of the AI. #}
+    {% with ai_notice_oob=False %}{% include "partials/ai_notice.html" %}{% endwith %}
     {% block content %}{% endblock %}
   </main>
 </body>

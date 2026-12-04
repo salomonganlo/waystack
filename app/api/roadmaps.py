@@ -27,7 +27,7 @@ from app.domain.gap import (
     compute_gap,
 )
 from app.domain.path import PlannedStep, forecast, plan_path
-from app.domain.profile import LearningFormat, Level
+from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
 from app.domain.skill_graph import SkillGraph
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
@@ -68,6 +68,14 @@ class StepRow:
     step: Step
     label: str
     is_next: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GoalTargetRow:
+    """A target skill of a free-text goal, as the roadmap page lists it."""
+
+    target: RoadmapTarget
+    label: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,15 +129,19 @@ def goal_panel(
     *,
     answers: dict[str, str] | None = None,
     error: str | None = None,
+    notice: str | None = None,
 ) -> dict[str, Any]:
     """Context for the goal panel of the profile page: the active roadmap, or the templates
-    with the roadmap questions (the posted `answers` and an `error` when refused)."""
+    and the free-text goal with the roadmap questions (the posted `answers`, and an `error`
+    when refused or a `notice` when the goal needs a template)."""
     return {
         "active_roadmap": _active_roadmap(session, developer),
         "goal_templates": get_goal_templates(request),
         "answers": answers or DEFAULT_ANSWERS,
         "formats": list(LearningFormat),
+        "goal_types": list(GoalType),
         "goal_error": error,
+        "goal_notice": notice,
     }
 
 
@@ -173,6 +185,68 @@ def _labeller(
     return label
 
 
+def validated_answers(
+    request: Request, session: Session, developer: Developer, form: dict[str, str], today: date
+) -> RoadmapAnswers | HTMLResponse:
+    """The valid roadmap answers of `form`, or the goal panel with the error (422)."""
+    try:
+        return RoadmapAnswers.model_validate(form, context={"today": today})
+    except ValidationError as exc:
+        error = " ".join(dict.fromkeys(ANSWER_ERRORS[str(e["loc"][0])] for e in exc.errors()))
+        return render_goal_panel(
+            request,
+            session,
+            developer,
+            answers=form,
+            error=error,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+
+
+def render_goal_panel(
+    request: Request,
+    session: Session,
+    developer: Developer,
+    *,
+    status_code: int = status.HTTP_200_OK,
+    ai_unavailable_reason: str | None = None,
+    **context: Any,
+) -> HTMLResponse:
+    """The goal panel alone, for HTMX; with an `ai_unavailable_reason`, the AI unavailable
+    notice too, swapped out of band into the page's notice slot."""
+    return templates.TemplateResponse(
+        request,
+        "partials/goal_panel.html",
+        {
+            **goal_panel(request, session, developer, **context),
+            "ai_unavailable": ai_unavailable_reason is not None,
+            "ai_unavailable_reason": ai_unavailable_reason,
+            "ai_notice_oob": True,
+        },
+        status_code=status_code,
+    )
+
+
+def ensure_no_active_roadmap(session: Session, developer: Developer) -> None:
+    # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
+    if _active_roadmap(session, developer) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
+
+
+def open_roadmap(request: Request, session: Session, roadmap: Roadmap) -> Response:
+    """Store the new active roadmap and go to it: a redirect, as HTMX or a browser wants."""
+    session.add(roadmap)
+    try:
+        session.commit()
+    except IntegrityError as exc:  # a concurrent request opened the active roadmap first
+        session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.") from exc
+    location = f"/roadmaps/{roadmap.id}"
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": location})
+    return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
+
+
 @router.post("")
 async def choose_goal_template(
     request: Request,
@@ -195,20 +269,10 @@ async def choose_goal_template(
         "target_date": target_date,
         "preferred_format": preferred_format,
     }
-    try:
-        answers = RoadmapAnswers.model_validate(form, context={"today": today})
-    except ValidationError as exc:
-        error = " ".join(dict.fromkeys(ANSWER_ERRORS[str(e["loc"][0])] for e in exc.errors()))
-        return templates.TemplateResponse(
-            request,
-            "partials/goal_panel.html",
-            goal_panel(request, session, developer, answers=form, error=error),
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        )
-    # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
-    already = HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
-    if _active_roadmap(session, developer) is not None:
-        raise already
+    answers = validated_answers(request, session, developer, form, today)
+    if isinstance(answers, HTMLResponse):
+        return answers
+    ensure_no_active_roadmap(session, developer)
     assert developer.id is not None  # a stored developer
     roadmap = Roadmap(
         developer_id=developer.id,
@@ -218,16 +282,7 @@ async def choose_goal_template(
         **answers.model_dump(),
         targets=[RoadmapTarget(**asdict(target)) for target in template.targets],
     )
-    session.add(roadmap)
-    try:
-        session.commit()
-    except IntegrityError as exc:  # a concurrent request opened the active roadmap first
-        session.rollback()
-        raise already from exc
-    location = f"/roadmaps/{roadmap.id}"
-    if request.headers.get("HX-Request"):
-        return Response(headers={"HX-Redirect": location})
-    return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
+    return open_roadmap(request, session, roadmap)
 
 
 def owned_roadmap(session: Session, developer: Developer, roadmap_id: int) -> Roadmap:
@@ -260,7 +315,7 @@ def roadmap_gap(
     if adjustments is None:
         adjustments = _adjustments(session, roadmap)
     return compute_gap(
-        (TargetSkill(t.skill_id, t.level, t.priority) for t in roadmap.targets),
+        (TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets),
         _profile_levels(session, developer),
         graph,
         [adjustment.as_adjustment() for adjustment in adjustments],
@@ -341,7 +396,8 @@ def render_gap_view(
         graph,
         [item.skill for item in (*gap.items, *gap.covered)]
         + [adjustment.skill for adjustment in adjustments]
-        + [step.skill for step in steps],
+        + [step.skill for step in steps]
+        + [target.skill for target in roadmap.targets],
     )
     next_step = next((step for step in steps if not step.is_done), None)
 
@@ -361,6 +417,7 @@ def render_gap_view(
                 AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
             "step_rows": [StepRow(step, label(step.skill), step is next_step) for step in steps],
+            **_goal_source_context(request, roadmap, label),
             "forecast": forecast(
                 sum(step.estimate_hours for step in steps if not step.is_done),
                 roadmap.hours_per_week,
@@ -373,6 +430,22 @@ def render_gap_view(
         },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
+
+
+def _goal_source_context(
+    request: Request, roadmap: Roadmap, label: Callable[[SkillKey], str]
+) -> dict[str, Any]:
+    """Where a free-text goal's targets came from: the AI, or (with the AI unavailable
+    notice) the closest goal template. A goal template's roadmap shows neither."""
+    if roadmap.goal_source is GoalSource.TEMPLATE:
+        return {}
+    template = get_goal_templates(request).get(roadmap.template_id or "")
+    return {
+        "goal_target_rows": [GoalTargetRow(t, label(t.skill)) for t in roadmap.targets],
+        "goal_template_name": template.name if template else None,
+        "ai_unavailable": roadmap.goal_source is GoalSource.FALLBACK,
+        "ai_unavailable_reason": roadmap.ai_unavailable_reason,
+    }
 
 
 @router.get("/{roadmap_id}", response_class=HTMLResponse)
