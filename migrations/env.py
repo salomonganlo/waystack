@@ -20,7 +20,7 @@ target_metadata = SQLModel.metadata
 
 # Only the CLI sets up logging: the app keeps its own logging configuration.
 if config.config_file_name is not None and "connection" not in config.attributes:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 
 def run_migrations_offline() -> None:
