@@ -1,0 +1,31 @@
+<section id="skill-list">
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if rows %}
+  <table>
+    <thead><tr><th>Skill</th><th>Level</th><th>Years</th><th>Source</th><th></th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr id="profile-skill-{{ row.id }}" data-skill-id="{{ row.skill_id if row.skill_id is not none else '' }}"
+          data-custom="{{ row.is_custom | lower }}" data-level="{{ row.level }}" data-years="{{ row.years }}" data-source="{{ row.source }}">
+        <td>{{ row.label }}{% if row.is_custom %} <small>(custom)</small>{% endif %}</td>
+        <td>
+          <form id="edit-{{ row.id }}" hx-put="/profile/skills/{{ row.id }}" hx-target="#skill-list" hx-swap="outerHTML">
+            <select name="level" aria-label="Level">
+              {% for level in levels %}<option{% if level == row.level %} selected{% endif %}>{{ level }}</option>{% endfor %}
+            </select>
+          </form>
+        </td>
+        <td><input form="edit-{{ row.id }}" name="years" type="number" min="0" max="50" step="0.5" value="{{ row.years }}" aria-label="Years"></td>
+        <td>{{ row.source }}</td>
+        <td>
+          <button form="edit-{{ row.id }}" type="submit" class="secondary">Save</button>
+          <button hx-delete="/profile/skills/{{ row.id }}" hx-target="#skill-list" hx-swap="outerHTML" class="contrast">Remove</button>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No skills yet. Add your first one below.</p>
+  {% endif %}
+</section>

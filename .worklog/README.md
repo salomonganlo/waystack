@@ -76,7 +76,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
 - **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog.
-- **Commits:** filled in the next commit
+- **Commits:** `a63c9dc`
 - **Looking back:** —
 
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
@@ -124,7 +124,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** days 1–3 build profile, gap, path and progress with no LLM; day 4 adds the agent layer; day 5 is extensions, demo and submission.
 - **Why:** the fallback is the baseline by construction, so an LLM failure can never break a capability. Trade-off: the agent feature gets about one day of polish.
 - **Agent's role:** the agent proposed the order; I accepted it.
-- **Commits:** `7c17063`
+- **Commits:** `7c17063`, `a63c9dc`
 - **Looking back:** —
 
 ### D8. Adopt a third-party agent skill set, adapted to the challenge rules
