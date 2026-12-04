@@ -76,7 +76,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
 - **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog.
-- **Commits:** `a63c9dc`
+- **Commits:** `a63c9dc`, `f586727`
 - **Looking back:** —
 
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
@@ -124,7 +124,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** days 1–3 build profile, gap, path and progress with no LLM; day 4 adds the agent layer; day 5 is extensions, demo and submission.
 - **Why:** the fallback is the baseline by construction, so an LLM failure can never break a capability. Trade-off: the agent feature gets about one day of polish.
 - **Agent's role:** the agent proposed the order; I accepted it.
-- **Commits:** `7c17063`, `a63c9dc`
+- **Commits:** `7c17063`, `a63c9dc`, `f586727`
 - **Looking back:** —
 
 ### D8. Adopt a third-party agent skill set, adapted to the challenge rules
@@ -149,6 +149,18 @@ The first command should list the commits for that decision. The second should s
 - **Why:** a fresh reviewer that did not write the code catches missed acceptance criteria; PRs give me a review point per capability. Trade-off: strictly serial and slower, and each subagent starts cold.
 - **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files instead of carrying on; I chose to commit them to `main` before creating `develop`.
 - **Commits:** `3dcee80`
+- **Looking back:** —
+
+### D10. Tailwind CSS through its standalone CLI, and Alembic migrations in batch mode
+
+- **When:** day 1
+- **Area:** interface, data
+- **Context:** the walking skeleton used Pico CSS from a CDN and `create_all` for the schema. More tables and columns are coming every ticket, and SQLite cannot alter most columns in place.
+- **Options considered:** UI: Pico CSS; Tailwind via its browser Play CDN; Tailwind via its standalone CLI. Schema: `create_all` and recreate the DB; Alembic with plain operations; Alembic with `render_as_batch=True`.
+- **Choice:** Tailwind built by the standalone CLI (no Node, no npm). Alembic from now on, with `render_as_batch=True` in `context.configure()` so autogenerate writes batch operations that work on SQLite.
+- **Why:** Tailwind gives a polished demo without hand-written CSS; the standalone CLI keeps the repo Python-only (D1), and the Play CDN is meant for development only. Batch mode copies and recreates the table on SQLite, so later column edits never fail. Trade-off: a CSS build step, and a migration for every schema change.
+- **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
+- **Commits:** `826c573`
 - **Looking back:** —
 
 ## Anything else
