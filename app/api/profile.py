@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
-from app.api.roadmaps import goal_panel
+from app.api.roadmaps import goal_panel, replan_active_roadmap
 from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
@@ -225,6 +225,7 @@ async def add_graph_skill(
         upsert_profile_skill(session, developer, rating, skill_id=graph_skill_id(graph, skill_id))
     except ProfileError as exc:
         return render_skill_list(request, session, graph, developer, str(exc))
+    replan_active_roadmap(session, graph, developer)
     return render_skill_list(request, session, graph, developer)
 
 
@@ -244,6 +245,7 @@ async def add_custom_skill(
         upsert_profile_skill(session, developer, rating, custom_skill_id=custom_skill.id)
     except ProfileError as exc:
         return render_skill_list(request, session, graph, developer, str(exc))
+    replan_active_roadmap(session, graph, developer)
     return render_skill_list(request, session, graph, developer)
 
 
@@ -265,6 +267,7 @@ async def edit_skill(
     profile_skill.sqlmodel_update(rating.model_dump())
     session.add(profile_skill)
     session.commit()
+    replan_active_roadmap(session, graph, developer)
     return render_skill_list(request, session, graph, developer)
 
 
@@ -274,4 +277,5 @@ async def remove_skill(
 ) -> HTMLResponse:
     session.delete(_owned_profile_skill(session, developer, row_id))
     session.commit()
+    replan_active_roadmap(session, graph, developer)
     return render_skill_list(request, session, graph, developer)

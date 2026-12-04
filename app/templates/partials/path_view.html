@@ -1,7 +1,14 @@
 {% import "_ui.html" as ui %}
 {% set on_track = {True: "yes", False: "no", None: "unknown"}[forecast.on_track] %}
+{% if change_rows %}
+<section id="what-changed" class="{{ ui.card }}">
+  <h3 class="{{ ui.heading }}">What changed <span class="{{ ui.muted }}">· version {{ version.number - 1 }} → {{ version.number }}</span></h3>
+  {% include "partials/path_diff.html" %}
+  <p class="mt-4 text-sm text-slate-700">{% if next_label %}Next step: <strong data-next-step="true" {% if upcoming_step.skill_id is not none %}data-skill-id="{{ upcoming_step.skill_id }}"{% else %}data-custom-skill="{{ next_label }}"{% endif %} class="font-semibold text-slate-900">{{ next_label }}</strong>{% else %}No next step: every step is done.{% endif %}</p>
+</section>
+{% endif %}
 <section id="path" class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Learning path <span class="{{ ui.muted }}">· {{ step_rows | length }} step{{ "s" if step_rows | length != 1 }} at {{ roadmap.hours_per_week }} hours a week</span></h3>
+  <h3 class="{{ ui.heading }}">Learning path <span class="{{ ui.muted }}">· <span data-path-version="{{ version.number }}">version {{ version.number }}</span> · {{ step_rows | length }} step{{ "s" if step_rows | length != 1 }} at {{ roadmap.hours_per_week }} hours a week</span></h3>
   <p data-finish="{{ forecast.finish_date.isoformat() }}" data-weeks="{{ forecast.weeks }}" data-on-track="{{ on_track }}"
      class="mb-6 flex flex-wrap items-center gap-3 text-sm text-slate-700">
     <span>Expected finish: <strong class="font-semibold text-slate-900">{{ forecast.finish_date.day }} {{ forecast.finish_date.strftime("%b %Y") }}</strong> ({{ forecast.weeks }} week{{ "s" if forecast.weeks != 1 }})</span>
@@ -56,5 +63,16 @@
   </ol>
   {% else %}
   <p class="{{ ui.muted }}">No steps: your skill profile already covers this goal.</p>
+  {% endif %}
+  {% if version_numbers | length > 1 %}
+  <nav id="version-history" class="mt-6 border-t border-slate-100 pt-4 text-sm" aria-label="Path versions">
+    <h4 class="mb-2 font-medium text-slate-900">Version history</h4>
+    <ul class="flex flex-wrap gap-2">
+      {% for number in version_numbers %}
+      <li><a href="/roadmaps/{{ roadmap.id }}/versions/{{ number }}" data-version-link="{{ number }}"
+             class="rounded-full px-2.5 py-1 text-xs {{ 'bg-indigo-600 font-semibold text-white' if number == version.number else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">version {{ number }}{{ " (current)" if number == version.number }}</a></li>
+      {% endfor %}
+    </ul>
+  </nav>
   {% endif %}
 </section>
