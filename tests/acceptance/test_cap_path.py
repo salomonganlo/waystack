@@ -640,3 +640,14 @@ def test_a_free_text_goal_opens_another_active_roadmap_next_to_the_first(
     assert second != first
     assert active_roadmap(client.get("/profile").text) == second
     assert stored_versions(client, first) == [V1]
+
+
+def test_confirming_a_detected_skill_updates_the_header_s_next_step_in_place(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    response = confirm_detected(client, "Intermediate", "2", skill_id=str(GIT))
+
+    assert 'hx-swap-oob="true"' in response.text
+    assert header(response.text)["next"] == "API"
