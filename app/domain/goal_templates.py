@@ -4,7 +4,9 @@ The data is hand-written JSON. It is validated once at startup against the skill
 so a typo in a skill id stops the app with a clear message instead of a wrong gap.
 """
 
+import re
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Self
 
@@ -57,3 +59,22 @@ def load_goal_templates(path: Path, graph: SkillGraph) -> dict[str, GoalTemplate
     if len(by_id) < len(templates):
         raise GoalTemplateError(f"{path.name}: two goal templates share an id")
     return by_id
+
+
+def closest_template(goal_text: str, templates: Iterable[GoalTemplate]) -> GoalTemplate | None:
+    """The template whose keywords appear most often as whole words in `goal_text`.
+
+    A tie goes to the first template; no keyword at all gives None.
+    """
+    text = goal_text.casefold()
+    best, best_matches = None, 0
+    for template in templates:
+        matches = sum(_has_word(text, keyword.casefold()) for keyword in template.keywords)
+        if matches > best_matches:
+            best, best_matches = template, matches
+    return best
+
+
+def _has_word(text: str, word: str) -> bool:
+    """`word` stands alone in `text`: "api" is in "an api" but not in "rapid" or "apis"."""
+    return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) is not None

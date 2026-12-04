@@ -14,7 +14,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
 from app.api.roadmaps import goal_panel
-from app.domain.profile import MAX_YEARS, Level, SkillSource
+from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
 from app.web import CurrentDeveloper, DbSession, Graph, templates
@@ -26,8 +26,6 @@ class SkillRating(BaseModel):
     level: Level
     years: Annotated[float, Field(ge=0, le=MAX_YEARS, allow_inf_nan=False)]
 
-
-MAX_CUSTOM_NAME = 60
 
 RATING_ERRORS = {
     "level": "Choose a level: Beginner, Intermediate, Advanced or Expert.",

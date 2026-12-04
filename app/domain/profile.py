@@ -43,3 +43,4 @@ class SkillSource(StrEnum):
 
 
 MAX_YEARS = 50
+MAX_CUSTOM_NAME = 60  # characters in a custom skill's name

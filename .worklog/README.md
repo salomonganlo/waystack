@@ -100,7 +100,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** LangGraph nodes for goal interpretation, ≤3 follow-up questions, step text, resource search (Tavily) and evidence review (LLM, with a public link read by Tavily Extract). Every node has a fixed fallback and sets an "AI unavailable" notice; without AI a step can be self-reported and is marked so. Anthropic Claude as primary, others via the provider factory; a demo-only outage switch, off by default, makes all LLM and Tavily calls fail.
 - **Why:** each AI touch is visible but bounded, so the app is complete without it. Tavily fetches links instead of our server, avoiding server-side requests to arbitrary URLs; extracted text is treated as untrusted data.
 - **Agent's role:** the agent recommended storing links without reading them; I overruled it and chose Tavily Extract. I picked Anthropic as provider; the agent checked the Tavily Extract API in current docs.
-- **Commits:** filled in the next commit
+- **Commits:** `c6fa1a1`
 - **Looking back:** —
 
 ### D7. Build the deterministic core first, the AI layer on top
