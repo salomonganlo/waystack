@@ -622,3 +622,21 @@ def test_a_profile_change_updates_the_header_s_next_step_in_place(
     response = add_graph_skill(client, GIT, "Intermediate", "2")  # Git leaves the path
 
     assert header(response.text)["next"] == "API"
+
+
+def test_a_free_text_goal_opens_another_active_roadmap_next_to_the_first(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+
+    response = client.post(
+        "/roadmaps/free-text",
+        data={"goal_text": "Build mobile apps with Flutter", "goal_type": "role"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 200
+    second = response.headers["HX-Redirect"]
+    assert second != first
+    assert active_roadmap(client.get("/profile").text) == second
+    assert stored_versions(client, first) == [V1]

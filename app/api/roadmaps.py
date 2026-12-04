@@ -468,10 +468,16 @@ def active_header(
 
 def roadmap_rows(session: Session, developer: Developer) -> list[RoadmapRow]:
     """The developer's roadmaps, the latest updated first, as they were last planned: the
-    list re-plans nothing."""
+    list re-plans nothing. Path version ids grow with time, so the latest version with the
+    highest id is the latest update; a roadmap never planned counts as its creation."""
     roadmaps = session.exec(select(Roadmap).where(Roadmap.developer_id == developer.id)).all()
-    rows = [_roadmap_row(roadmap, latest_version(session, roadmap)) for roadmap in roadmaps]
-    return sorted(rows, key=lambda row: (row.updated or datetime.min, row.roadmap.id), reverse=True)
+    planned = [(roadmap, latest_version(session, roadmap)) for roadmap in roadmaps]
+
+    def updated_order(pair: tuple[Roadmap, PathVersion | None]) -> tuple[int, int]:
+        roadmap, latest = pair
+        return (latest.id or 0) if latest else 0, roadmap.id or 0
+
+    return [_roadmap_row(*pair) for pair in sorted(planned, key=updated_order, reverse=True)]
 
 
 def _roadmap_row(roadmap: Roadmap, latest: PathVersion | None) -> RoadmapRow:
