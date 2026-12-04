@@ -169,3 +169,117 @@ def test_excluding_a_gap_item_moves_it_to_the_excluded_list_and_persists(
         assert DOCKER not in rows(page, "data-gap-item")
         assert DOCKER in rows(page, "data-excluded-item")
         assert FASTAPI in rows(page, "data-gap-item")
+
+
+def add_to_gap(client: TestClient, roadmap: str, name: str, level: str = "Beginner"):
+    return client.post(f"{roadmap}/additions", data={"name": name, "level": level}, headers=HTMX)
+
+
+def test_adding_a_custom_skill_puts_it_in_the_gap_as_missing_and_persists(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = add_to_gap(client, roadmap, "Rust", "Beginner")
+
+    assert response.status_code == 200
+    for page in (response.text, client.get(roadmap).text):
+        assert rows(page, "data-gap-item")["Rust"] == gap_item("missing", "none", "Beginner")
+
+
+NEXT_JS, NODE_JS, JAVASCRIPT = 113, 33, 7
+
+
+def test_adding_a_name_from_the_skill_graph_adds_that_skill_with_its_implied_parents(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    page = add_to_gap(client, roadmap, " next.JS ", "Advanced").text
+
+    gap = rows(page, "data-gap-item")
+    assert gap[NEXT_JS] == gap_item("missing", "none", "Advanced")
+    assert gap[NODE_JS] == gap_item("missing", "none", "Beginner", role="implied")
+    assert gap[JAVASCRIPT] == gap_item("missing", "none", "Beginner", role="implied")
+    assert not any(isinstance(key, str) for key in gap)  # no custom skill was made
+
+
+@pytest.mark.parametrize(
+    ("name", "level", "message"),
+    [
+        ("Rust", "Guru", "Choose a target level: Beginner, Intermediate, Advanced or Expert."),
+        ("Rust", "", "Choose a target level: Beginner, Intermediate, Advanced or Expert."),
+        ("  ", "Beginner", "Enter the name of the skill to add."),
+        ("x" * 61, "Beginner", "A skill name has at most 60 characters."),
+    ],
+    ids=["unknown-level", "no-level", "no-name", "long-name"],
+)
+def test_an_invalid_addition_is_refused_with_a_message_and_not_stored(
+    client: TestClient, name: str, level: str, message: str
+) -> None:
+    roadmap = open_roadmap(client)
+    before = rows(client.get(roadmap).text, "data-gap-item")
+
+    response = add_to_gap(client, roadmap, name, level)
+
+    assert response.status_code == 422
+    assert 'id="gap-view"' in response.text
+    assert message in response.text
+    assert rows(client.get(roadmap).text, "data-gap-item") == before
+
+
+def undo_url(page: str, kind: str, skill: int | str) -> str:
+    """The undo link of the adjustment of `kind` on `skill` in "Your adjustments"."""
+    adjustments = rows(page, "data-adjustment")
+    (url,) = [a["undo"] for key, a in adjustments.items() if key == skill and a["kind"] == kind]
+    return url
+
+
+def test_undoing_adjustments_restores_the_previous_gap_and_persists(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    initial = rows(client.get(roadmap).text, "data-gap-item")
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    page = add_to_gap(client, roadmap, "Rust").text
+    assert set(rows(page, "data-adjustment")) == {DOCKER, "Rust"}
+
+    page = client.delete(undo_url(page, "exclude", DOCKER), headers=HTMX).text
+    assert rows(page, "data-gap-item") == initial | {
+        "Rust": gap_item("missing", "none", "Beginner")
+    }
+    response = client.delete(undo_url(page, "add", "Rust"), headers=HTMX)
+
+    assert 'id="gap-view"' in response.text
+    for page in (response.text, client.get(roadmap).text):
+        assert rows(page, "data-gap-item") == initial
+        assert rows(page, "data-excluded-item") == {}
+        assert rows(page, "data-adjustment") == {}
+
+
+def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    page = add_to_gap(client, roadmap, "Rust").text
+    (custom_skill_id,) = re.findall(r"""hx-vals='\{"custom_skill_id": (\d+)\}'""", page)
+
+    page = client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": custom_skill_id}, headers=HTMX
+    ).text
+
+    assert "Rust" not in rows(page, "data-gap-item")
+    assert "Rust" in rows(page, "data-excluded-item")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"skill_id": "999999"}, {"custom_skill_id": "999999"}, {}, {"skill_id": "x"}],
+    ids=["unknown-graph-skill", "unknown-custom-skill", "no-skill", "not-an-id"],
+)
+def test_excluding_an_unknown_skill_is_refused_and_not_stored(
+    client: TestClient, data: dict[str, str]
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(f"{roadmap}/exclusions", data=data, headers=HTMX)
+
+    assert response.status_code == 422
+    assert "That skill is not in this gap" in response.text
+    assert rows(client.get(roadmap).text, "data-adjustment") == {}

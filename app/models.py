@@ -4,6 +4,7 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 """
 
 from datetime import UTC, datetime
+from typing import Self
 
 from sqlalchemy import Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
@@ -93,6 +94,22 @@ class GapAdjustment(SQLModel, table=True):
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
     level: Level | None = None  # set for an add
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @classmethod
+    def storing(cls, roadmap_id: int, adjustment: gap.GapAdjustment) -> Self:
+        """The row that stores `adjustment` for the roadmap."""
+        match adjustment.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            roadmap_id=roadmap_id,
+            kind=adjustment.kind,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            level=adjustment.level,
+        )
 
     @property
     def skill(self) -> gap.SkillKey:

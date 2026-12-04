@@ -84,7 +84,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
 - **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
 - **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them.
-- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`, `052df99`, `12ca4d0`
+- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`, `052df99`, `12ca4d0`, `4a475b2`
 - **Looking back:** —
 
 ### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal
@@ -150,7 +150,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Tailwind built by the standalone CLI (no Node, no npm). Alembic from now on, with `render_as_batch=True` in `context.configure()` so autogenerate writes batch operations that work on SQLite.
 - **Why:** Tailwind gives a polished demo without hand-written CSS; the standalone CLI keeps the repo Python-only (D1), and the Play CDN is meant for development only. Batch mode copies and recreates the table on SQLite, so later column edits never fail. Trade-off: a CSS build step, and a migration for every schema change.
 - **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
-- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`, `052df99`, `bbfbab2`, `3c8822c`
+- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`, `052df99`, `bbfbab2`, `3c8822c`, `4a475b2`
 - **Looking back:** —
 
 ### D11. The app migrates its database to head at startup
