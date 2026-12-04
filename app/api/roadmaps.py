@@ -285,9 +285,9 @@ def template_roadmap(session: Session, developer: Developer, template_id: str) -
     again reopens it, with its own answers, instead of making a duplicate."""
     return session.exec(
         select(Roadmap).where(
-            Roadmap.developer_id == developer.id,
-            Roadmap.template_id == template_id,
-            Roadmap.goal_source == GoalSource.TEMPLATE,
+            col(Roadmap.developer_id) == developer.id,
+            col(Roadmap.template_id) == template_id,
+            col(Roadmap.goal_source) == GoalSource.TEMPLATE,
         )
     ).first()
 
@@ -336,10 +336,13 @@ async def choose_goal_template(
     )
     try:
         return open_roadmap(request, session, roadmap)
-    except IntegrityError:  # a concurrent request made this template's roadmap first
+    except IntegrityError as exc:  # a concurrent request made this template's roadmap first
         session.rollback()
         earlier = template_roadmap(session, developer, template_id)
-        assert earlier is not None  # stored by that request
+        if earlier is None:  # some other clash: nothing was stored
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Your roadmaps changed meanwhile."
+            ) from exc
         return open_roadmap(request, session, earlier)
 
 
