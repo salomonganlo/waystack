@@ -57,7 +57,7 @@ async def choose_free_text_goal(
         "preferred_format": preferred_format,
     }
     text = " ".join(goal_text.split())
-    if error := _goal_error(text, goal_type):
+    if error := goal_error(text, goal_type):
         return render_goal_panel(
             request,
             session,
@@ -71,7 +71,7 @@ async def choose_free_text_goal(
         return answers
     ensure_no_active_roadmap(session, developer)  # before spending an AI call
 
-    kind = GoalType(goal_type)  # checked by _goal_error
+    kind = GoalType(goal_type)  # checked by goal_error
     result = await plan_goal(text, kind, planner)
     if result.value is None:
         return render_goal_panel(
@@ -96,7 +96,7 @@ async def choose_free_text_goal(
     return open_roadmap(request, session, roadmap)
 
 
-def _goal_error(text: str, goal_type: str) -> str | None:
+def goal_error(text: str, goal_type: str) -> str | None:
     if not text or len(text) > MAX_GOAL_TEXT:
         return GOAL_TEXT_ERROR
     if goal_type not in GoalType:

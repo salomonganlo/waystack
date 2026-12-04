@@ -12,6 +12,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.api import (
     developers,
+    follow_ups,
     free_text_goals,
     gap_adjustments,
     github_import,
@@ -72,6 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(github_import.router)
     app.include_router(roadmaps.router)
     app.include_router(free_text_goals.router)
+    app.include_router(follow_ups.router)
     app.include_router(gap_adjustments.router)
     return app
 

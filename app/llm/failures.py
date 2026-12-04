@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from langchain_core.exceptions import OutputParserException
 from pydantic import ValidationError
 
+from app.domain.follow_ups import InvalidFollowUps
 from app.domain.goal_interpretation import InvalidInterpretation
 from app.llm.factory import NoChatModel
 
@@ -44,7 +45,12 @@ def failure_reason(error: Exception) -> str:
             return NOT_CONFIGURED
         case TimeoutError():
             return TIMED_OUT
-        case OutputParserException() | ValidationError() | InvalidInterpretation():
+        case (
+            OutputParserException()
+            | ValidationError()
+            | InvalidInterpretation()
+            | InvalidFollowUps()
+        ):
             return UNUSABLE_ANSWER
         case _ if "timeout" in type(error).__name__.casefold():
             return TIMED_OUT

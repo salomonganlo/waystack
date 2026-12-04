@@ -1,9 +1,11 @@
 """Capability 5 — the agent feature, through the HTTP seam (TestClient + temporary SQLite).
 
-A free-text goal is interpreted by the chat model into target skills. The model is the
-only fake: one answering with fixed structured output, and failing ones (timeout, HTTP
-500, bad key, malformed output, an answer with no valid skill). Every failure must give
-template-based targets and the visible AI unavailable notice; no test needs a key.
+A goal first gets up to three follow-up questions from the chat model; then a free-text
+goal is interpreted by the chat model into target skills, with the answers as context.
+The model is the only fake: one answering with fixed structured output, and failing ones
+(timeout, HTTP 500, bad key, malformed output, an invalid answer). Every failure must
+give the fixed fallback (no generated questions, template-based targets) and the visible
+AI unavailable notice; no test needs a key.
 """
 
 import logging
@@ -15,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.main import create_app
 from app.web import get_chat_models, get_github_client
@@ -80,7 +83,6 @@ def test_the_goal_form_takes_a_free_text_goal_and_its_type(client: TestClient) -
     assert '<textarea name="goal_text"' in page
     for goal_type in ("role", "project", "new stack"):
         assert f'<option value="{goal_type}"' in page
-    assert 'hx-post="/roadmaps/free-text"' in page
 
 
 def test_a_free_text_goal_interpreted_by_ai_shows_its_targets_and_no_notice(
@@ -247,3 +249,199 @@ def test_a_goal_template_needs_no_ai_and_shows_no_notice(client: TestClient) -> 
 
     assert "Interpreted by AI" not in response.text
     assert notice(response.text) == ""
+
+
+# Follow-up questions
+
+QUESTIONS = FollowUpQuestions(
+    questions=[
+        SuggestedQuestion(
+            text="Which kind of service?",
+            kind=QuestionKind.SINGLE_CHOICE,
+            options=["Public REST API", "Internal worker"],
+        ),
+        SuggestedQuestion(text="Which database do you use today?", kind=QuestionKind.SHORT_TEXT),
+        SuggestedQuestion(text="How many hours per week?", kind=QuestionKind.SHORT_TEXT),
+    ]
+)
+FIXED_FIELDS = ('name="hours_per_week"', 'name="target_date"', 'name="preferred_format"')
+
+
+def ask_questions(client: TestClient, goal: dict[str, str] | None = None):
+    """Post a goal (free text unless `goal` says otherwise) to get its follow-up form."""
+    return client.post(
+        "/roadmaps/questions",
+        data={
+            **(goal or {"goal_text": GOAL, "goal_type": "project"}),
+            "hours_per_week": "6",
+            "target_date": "",
+            "preferred_format": "video",
+        },
+        headers=HTMX,
+    )
+
+
+def follow_up_fields(page: str) -> list[str]:
+    """The generated question texts of the follow-up form, in order."""
+    marker = 'data-follow-up="'
+    return [page[i + len(marker) : page.index('"', i + len(marker))] for i in _find(page, marker)]
+
+
+def _find(page: str, marker: str) -> list[int]:
+    found: list[int] = []
+    start = page.find(marker)
+    while start != -1:
+        found.append(start)
+        start = page.find(marker, start + 1)
+    return found
+
+
+def test_a_goal_gets_generated_follow_up_questions_besides_the_fixed_ones(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[QUESTIONS])
+    use_chat_models(client, model)
+
+    response = ask_questions(client)
+
+    assert response.status_code == 200, response.text
+    # The question about hours repeats a fixed one and is left out.
+    assert follow_up_fields(response.text) == [
+        "Which kind of service?",
+        "Which database do you use today?",
+    ]
+    assert '<option value="Public REST API">' in response.text
+    assert '<option value="Internal worker">' in response.text
+    for field in FIXED_FIELDS:
+        assert field in response.text
+    assert 'value="6"' in response.text  # the fixed answers given so far are kept
+    assert GOAL in response.text
+    assert 'hx-post="/roadmaps/free-text"' in response.text
+    assert notice(response.text) == ""
+    assert GOAL in model.received[-1]
+
+
+QUESTION_FAILURES = {
+    "timeout": (FakeChatModel(error=timeout_error()), "the AI service timed out"),
+    "http 500": (FakeChatModel(error=server_error()), "the AI service failed"),
+    "bad key": (FakeChatModel(error=auth_error()), "the AI service refused its key"),
+    "malformed output": (FakeChatModel(error=malformed_output()), "the AI gave an unusable answer"),
+    "a choice with one option": (
+        FakeChatModel(
+            answers=[
+                FollowUpQuestions(
+                    questions=[
+                        SuggestedQuestion(
+                            text="Which one?", kind=QuestionKind.SINGLE_CHOICE, options=["Only"]
+                        )
+                    ]
+                )
+            ]
+        ),
+        "the AI gave an unusable answer",
+    ),
+    "a question too long": (
+        FakeChatModel(
+            answers=[
+                FollowUpQuestions(
+                    questions=[SuggestedQuestion(text="?" * 201, kind=QuestionKind.SHORT_TEXT)]
+                )
+            ]
+        ),
+        "the AI gave an unusable answer",
+    ),
+}
+
+
+@pytest.mark.parametrize(("model", "reason"), QUESTION_FAILURES.values(), ids=QUESTION_FAILURES)
+def test_when_the_ai_fails_only_the_fixed_questions_are_asked_with_the_notice(
+    client: TestClient, model: FakeChatModel, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    create_developer(client)
+    use_chat_models(client, model)
+
+    with caplog.at_level(logging.DEBUG):
+        response = ask_questions(client)
+
+    assert response.status_code == 200, response.text
+    assert follow_up_fields(response.text) == []
+    for field in FIXED_FIELDS:
+        assert field in response.text
+    assert 'hx-swap-oob="true"' in response.text  # the notice reaches the page's slot
+    assert NOTICE in notice(response.text)
+    assert f"Reason: {reason}." in notice(response.text)
+    for leak in ("test-secret", "raw provider text"):
+        assert leak not in response.text
+        assert leak not in caplog.text
+
+
+def test_without_any_configured_model_only_the_fixed_questions_are_asked(
+    client: TestClient,
+) -> None:
+    create_developer(client)  # no chat model is configured
+
+    response = ask_questions(client)
+
+    assert follow_up_fields(response.text) == []
+    assert "Reason: no AI provider is configured." in notice(response.text)
+
+
+def test_with_the_outage_switch_on_no_question_is_generated_and_the_model_is_not_called(
+    outage_client: TestClient,
+) -> None:
+    create_developer(outage_client)
+    model = FakeChatModel(answers=[QUESTIONS])
+    use_chat_models(outage_client, model)
+
+    response = ask_questions(outage_client)
+
+    assert response.status_code == 200, response.text
+    assert follow_up_fields(response.text) == []
+    for field in FIXED_FIELDS:
+        assert field in response.text
+    assert "Reason: AI calls are switched off." in notice(response.text)
+    assert model.received == []
+
+
+def test_the_goal_form_leads_to_the_follow_up_questions(client: TestClient) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert 'hx-post="/roadmaps/questions"' in page
+    assert 'hx-post="/roadmaps/free-text"' not in page  # the roadmap comes after the questions
+
+
+def test_a_goal_template_gets_follow_up_questions_too(client: TestClient) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[QUESTIONS])
+    use_chat_models(client, model)
+
+    response = ask_questions(client, {"template_id": "python-backend"})
+
+    assert follow_up_fields(response.text) == [
+        "Which kind of service?",
+        "Which database do you use today?",
+    ]
+    assert 'name="template_id" value="python-backend"' in response.text
+    assert 'hx-post="/roadmaps"' in response.text
+    assert "Python backend" in model.received[-1]
+
+
+def test_an_unknown_goal_template_gets_no_questions(client: TestClient) -> None:
+    create_developer(client)
+
+    assert ask_questions(client, {"template_id": "no-such-template"}).status_code == 404
+
+
+def test_an_empty_free_text_goal_is_refused_before_asking_the_ai(client: TestClient) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[QUESTIONS])
+    use_chat_models(client, model)
+
+    response = ask_questions(client, {"goal_text": "  ", "goal_type": "project"})
+
+    assert response.status_code == 422
+    assert "Describe your goal" in response.text
+    assert model.received == []

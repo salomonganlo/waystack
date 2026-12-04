@@ -43,12 +43,15 @@ class FakeGitHub:
 
 
 class FakeChatModel(BaseChatModel):
-    """Stands in for a provider's chat model: answers every structured call with `answer`,
-    or raises `error`. `received` keeps the text of each message it was sent."""
+    """Stands in for a provider's chat model: answers a structured call with the one of
+    `answer` and `answers` that has the requested schema, or raises `error`. Without an
+    answer of that schema it fails as malformed output. `received` keeps the text of each
+    message it was sent."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     answer: BaseModel | None = None
+    answers: list[BaseModel] = Field(default_factory=list[BaseModel])
     error: Exception | None = None
     received: list[str] = Field(default_factory=list[str])
 
@@ -69,7 +72,10 @@ class FakeChatModel(BaseChatModel):
             )
             if self.error is not None:
                 raise self.error
-            return self.answer
+            for answer in (self.answer, *self.answers):
+                if isinstance(answer, schema):
+                    return answer
+            raise malformed_output()
 
         return RunnableLambda(respond)
 
