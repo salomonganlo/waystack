@@ -1,0 +1,502 @@
+[
+  {
+    "id": 92,
+    "name": "SQL",
+    "parent_id": null
+  },
+  {
+    "id": 7,
+    "name": "JavaScript",
+    "parent_id": null
+  },
+  {
+    "id": 75,
+    "name": "Python",
+    "parent_id": null
+  },
+  {
+    "id": 14,
+    "name": "PostgreSQL",
+    "parent_id": 92
+  },
+  {
+    "id": 26,
+    "name": "TypeScript",
+    "parent_id": 7
+  },
+  {
+    "id": 33,
+    "name": "Node.js",
+    "parent_id": 7
+  },
+  {
+    "id": 17,
+    "name": "AWS",
+    "parent_id": null
+  },
+  {
+    "id": 5,
+    "name": "MySQL",
+    "parent_id": 92
+  },
+  {
+    "id": 177,
+    "name": "DevOps",
+    "parent_id": null
+  },
+  {
+    "id": 13,
+    "name": "Docker",
+    "parent_id": null
+  },
+  {
+    "id": 233,
+    "name": "Git",
+    "parent_id": null
+  },
+  {
+    "id": 9,
+    "name": "React.js",
+    "parent_id": 7
+  },
+  {
+    "id": 505,
+    "name": "NoSQL",
+    "parent_id": null
+  },
+  {
+    "id": 12,
+    "name": "MongoDB",
+    "parent_id": 505
+  },
+  {
+    "id": 56,
+    "name": "Java",
+    "parent_id": null
+  },
+  {
+    "id": 1,
+    "name": "PHP",
+    "parent_id": null
+  },
+  {
+    "id": 113,
+    "name": "Next.js",
+    "parent_id": 33
+  },
+  {
+    "id": 22,
+    "name": "CSS",
+    "parent_id": null
+  },
+  {
+    "id": 103,
+    "name": "Azure",
+    "parent_id": 177
+  },
+  {
+    "id": 104,
+    "name": ".NET",
+    "parent_id": null
+  },
+  {
+    "id": 19,
+    "name": "Redis",
+    "parent_id": null
+  },
+  {
+    "id": 91,
+    "name": "C#",
+    "parent_id": 104
+  },
+  {
+    "id": 386,
+    "name": "QA",
+    "parent_id": null
+  },
+  {
+    "id": 181,
+    "name": "Angular",
+    "parent_id": 26
+  },
+  {
+    "id": 225,
+    "name": "Jira",
+    "parent_id": 60
+  },
+  {
+    "id": 60,
+    "name": "Project Management",
+    "parent_id": null
+  },
+  {
+    "id": 88,
+    "name": "Kubernetes",
+    "parent_id": 177
+  },
+  {
+    "id": 4,
+    "name": "Laravel",
+    "parent_id": 1
+  },
+  {
+    "id": 10,
+    "name": "Vue.js",
+    "parent_id": 7
+  },
+  {
+    "id": 78,
+    "name": "Design",
+    "parent_id": null
+  },
+  {
+    "id": 21,
+    "name": "HTML",
+    "parent_id": null
+  },
+  {
+    "id": 41,
+    "name": "React Native",
+    "parent_id": 7
+  },
+  {
+    "id": 204,
+    "name": "Linux",
+    "parent_id": null
+  },
+  {
+    "id": 388,
+    "name": "Mobile",
+    "parent_id": null
+  },
+  {
+    "id": 1183,
+    "name": "GitHub Actions",
+    "parent_id": null
+  },
+  {
+    "id": 1336,
+    "name": "AI",
+    "parent_id": null
+  },
+  {
+    "id": 133,
+    "name": "Google Cloud",
+    "parent_id": 177
+  },
+  {
+    "id": 430,
+    "name": "FastAPI",
+    "parent_id": 75
+  },
+  {
+    "id": 72,
+    "name": "Jenkins",
+    "parent_id": 177
+  },
+  {
+    "id": 315,
+    "name": "Data Analytics",
+    "parent_id": null
+  },
+  {
+    "id": 70,
+    "name": "GraphQL",
+    "parent_id": null
+  },
+  {
+    "id": 24,
+    "name": "Bootstrap",
+    "parent_id": 22
+  },
+  {
+    "id": 74,
+    "name": "Postman",
+    "parent_id": 386
+  },
+  {
+    "id": 57,
+    "name": "Django",
+    "parent_id": 75
+  },
+  {
+    "id": 414,
+    "name": "Automation Testing",
+    "parent_id": 386
+  },
+  {
+    "id": 80,
+    "name": "Spring Boot",
+    "parent_id": 56
+  },
+  {
+    "id": 152,
+    "name": "Terraform",
+    "parent_id": 177
+  },
+  {
+    "id": 277,
+    "name": "SQLite",
+    "parent_id": 92
+  },
+  {
+    "id": 139,
+    "name": "Firebase",
+    "parent_id": 388
+  },
+  {
+    "id": 118,
+    "name": "Figma",
+    "parent_id": 78
+  },
+  {
+    "id": 49,
+    "name": "Express.js",
+    "parent_id": 33
+  },
+  {
+    "id": 221,
+    "name": "API",
+    "parent_id": null
+  },
+  {
+    "id": 93,
+    "name": "Oracle",
+    "parent_id": 92
+  },
+  {
+    "id": 179,
+    "name": "Data Engineering",
+    "parent_id": null
+  },
+  {
+    "id": 71,
+    "name": "Microservices",
+    "parent_id": null
+  },
+  {
+    "id": 521,
+    "name": "Playwright",
+    "parent_id": 414
+  },
+  {
+    "id": 90,
+    "name": "C++",
+    "parent_id": null
+  },
+  {
+    "id": 377,
+    "name": "REST API",
+    "parent_id": 221
+  },
+  {
+    "id": 452,
+    "name": "Jest",
+    "parent_id": 7
+  },
+  {
+    "id": 186,
+    "name": "Dart",
+    "parent_id": null
+  },
+  {
+    "id": 42,
+    "name": "Flutter",
+    "parent_id": 186
+  },
+  {
+    "id": 110,
+    "name": "Android",
+    "parent_id": null
+  },
+  {
+    "id": 385,
+    "name": "Machine Learning",
+    "parent_id": null
+  },
+  {
+    "id": 749,
+    "name": "Microsoft Power Platform",
+    "parent_id": 743
+  },
+  {
+    "id": 238,
+    "name": "RabbitMQ",
+    "parent_id": 177
+  },
+  {
+    "id": 1491,
+    "name": "Azure DevOps",
+    "parent_id": 103
+  },
+  {
+    "id": 23,
+    "name": "jQuery",
+    "parent_id": 7
+  },
+  {
+    "id": 173,
+    "name": "Pandas",
+    "parent_id": 75
+  },
+  {
+    "id": 68,
+    "name": "MSSQL",
+    "parent_id": 92
+  },
+  {
+    "id": 150,
+    "name": "Selenium",
+    "parent_id": null
+  },
+  {
+    "id": 134,
+    "name": "Grafana",
+    "parent_id": 177
+  },
+  {
+    "id": 129,
+    "name": "Tailwind",
+    "parent_id": 22
+  },
+  {
+    "id": 232,
+    "name": "Scrum",
+    "parent_id": 60
+  },
+  {
+    "id": 53,
+    "name": "WordPress",
+    "parent_id": 1
+  },
+  {
+    "id": 1628,
+    "name": "Claude Code",
+    "parent_id": null
+  },
+  {
+    "id": 52,
+    "name": "Golang",
+    "parent_id": null
+  },
+  {
+    "id": 97,
+    "name": "Bash",
+    "parent_id": 177
+  },
+  {
+    "id": 111,
+    "name": "iOS",
+    "parent_id": null
+  },
+  {
+    "id": 96,
+    "name": "AWS S3",
+    "parent_id": 17
+  },
+  {
+    "id": 1159,
+    "name": "Vite",
+    "parent_id": null
+  },
+  {
+    "id": 167,
+    "name": "NumPy",
+    "parent_id": 75
+  },
+  {
+    "id": 58,
+    "name": "Flask",
+    "parent_id": 75
+  },
+  {
+    "id": 130,
+    "name": "Microsoft Power BI",
+    "parent_id": 749
+  },
+  {
+    "id": 612,
+    "name": "LangChain",
+    "parent_id": 75
+  },
+  {
+    "id": 124,
+    "name": "Kotlin",
+    "parent_id": 110
+  },
+  {
+    "id": 378,
+    "name": "Cypress",
+    "parent_id": 7
+  },
+  {
+    "id": 95,
+    "name": "AWS Lambda",
+    "parent_id": 17
+  },
+  {
+    "id": 1285,
+    "name": "GitLab",
+    "parent_id": 177
+  },
+  {
+    "id": 231,
+    "name": "Agile",
+    "parent_id": 60
+  },
+  {
+    "id": 743,
+    "name": "MS 365",
+    "parent_id": null
+  },
+  {
+    "id": 1203,
+    "name": "JWT",
+    "parent_id": null
+  },
+  {
+    "id": 256,
+    "name": "JSON",
+    "parent_id": 7
+  },
+  {
+    "id": 559,
+    "name": "Prompt Engineering",
+    "parent_id": null
+  },
+  {
+    "id": 1574,
+    "name": "AI Engineering",
+    "parent_id": 1336
+  },
+  {
+    "id": 1319,
+    "name": "RAG",
+    "parent_id": null
+  },
+  {
+    "id": 558,
+    "name": "OpenAI API",
+    "parent_id": 1336
+  },
+  {
+    "id": 1226,
+    "name": "GitHub Copilot",
+    "parent_id": null
+  },
+  {
+    "id": 163,
+    "name": "Nest.js",
+    "parent_id": 33
+  },
+  {
+    "id": 454,
+    "name": "Tableau",
+    "parent_id": 315
+  },
+  {
+    "id": 156,
+    "name": ".NET Core",
+    "parent_id": 104
+  }
+]

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Enabled with: git config core.hooksPath .githooks
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+python3 "$root/scripts/scan_staged.py"
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks protect --staged --redact --no-banner
+fi
+# Worklog size limit (hard rule: under 200 lines).
+if git diff --cached --name-only | grep -qx ".worklog/README.md"; then
+  n=$(git show :.worklog/README.md | wc -l | tr -d ' ')
+  if (( n >= 200 )); then echo "pre-commit: .worklog/README.md has $n lines (limit 200)" >&2; exit 1; fi
+fi
+# Python lint on staged files, once the project exists.
+py=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py' || true)
+if [[ -n "$py" && -f "$root/pyproject.toml" ]]; then
+  if [[ -x "$root/.venv/bin/ruff" ]]; then ruff="$root/.venv/bin/ruff"; else ruff="uvx --quiet ruff"; fi
+  # shellcheck disable=SC2086
+  $ruff format --check $py && $ruff check $py
+fi

@@ -1,0 +1,18 @@
+---
+name: demo-script
+description: Write a timed script (≤3 minutes, screen recording only) for the demo video that shows all 5 core capabilities, the LLM failure fallback, and each extension. Use when preparing to record the demo.
+---
+
+# Demo script
+
+1. Read CLAUDE.md, `docs/backlog.md` (built extensions) and the current routes/UI.
+2. Make sure seed data exists and is invented (`uv run python -m app.seed` or similar; `@example.com` users). Add the seed command if missing (test-first).
+3. Write `docs/demo-script.md` with a table: time range → screen → action → what it proves. Budget:
+   - 0:00–0:15 intro: what Waystack does, stack (Python)
+   - 0:15–0:45 skill profile (skills, levels, experience, goal)
+   - 0:45–1:15 gap analysis from the skill graph; add and remove a skill
+   - 1:15–1:40 learning path
+   - 1:40–2:05 progress: complete a step → next step → change the goal → path updates
+   - 2:05–2:40 agent feature: LLM on vs. off (dead provider) — fallback notice, app still works
+   - 2:40–3:00 extensions, if any
+4. Total ≤ 3:00. No client data, no real names, no keys visible on screen (close the env file, hide terminals that print env).
