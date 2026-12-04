@@ -37,6 +37,7 @@ from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     CustomSkill,
     Developer,
+    EvidenceSubmission,
     GapAdjustment,
     PathVersion,
     ProfileSkill,
@@ -73,6 +74,7 @@ class StepRow:
     step: Step
     label: str
     is_next: bool
+    attempts: Sequence[EvidenceSubmission] = ()  # newest first
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +190,11 @@ def _labeller(
         return graph.path_label(skill)
 
     return label
+
+
+def skill_label(session: Session, graph: SkillGraph, step: Step) -> str:
+    """The step's skill name: a graph skill with its parent path, or a custom skill."""
+    return _labeller(session, graph, [step.skill])(step.skill)
 
 
 def validated_answers(
@@ -404,6 +411,18 @@ def _delete_steps_while_none_done(session: Session, version: PathVersion) -> boo
     return deleted.rowcount > 0
 
 
+def _attempts(session: Session, roadmap: Roadmap) -> dict[SkillKey, list[EvidenceSubmission]]:
+    """The roadmap's evidence attempts by skill, newest first."""
+    attempts: dict[SkillKey, list[EvidenceSubmission]] = {}
+    for attempt in session.exec(
+        select(EvidenceSubmission)
+        .where(EvidenceSubmission.roadmap_id == roadmap.id)
+        .order_by(col(EvidenceSubmission.created_at).desc(), col(EvidenceSubmission.id).desc())
+    ):
+        attempts.setdefault(attempt.skill, []).append(attempt)
+    return attempts
+
+
 def _same_steps(stored: Sequence[Step], planned: Sequence[PlannedStep]) -> bool:
     return [step.as_planned() for step in stored] == list(planned)
 
@@ -418,9 +437,11 @@ def render_gap_view(
     *,
     page: bool = False,
     error: str | None = None,
+    status_code: int | None = None,
+    **context: Any,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
-    stored data.
+    stored data; `context` adds to the template's (e.g. a step's evidence feedback).
 
     With an `error`, the view shows it and answers 422.
     """
@@ -436,6 +457,7 @@ def render_gap_view(
         + [target.skill for target in roadmap.targets],
     )
     upcoming = next_step(steps)
+    attempts = _attempts(session, roadmap)
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -452,7 +474,10 @@ def render_gap_view(
             "adjustments": [
                 AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
-            "step_rows": [StepRow(step, label(step.skill), step is upcoming) for step in steps],
+            "step_rows": [
+                StepRow(step, label(step.skill), step is upcoming, attempts.get(step.skill, ()))
+                for step in steps
+            ],
             "progress": Progress.of(steps),
             **_goal_source_context(request, roadmap, label),
             "forecast": forecast(
@@ -464,8 +489,10 @@ def render_gap_view(
             "levels": list(Level),
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
             "error": error,
+            **context,
         },
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+        status_code=status_code
+        or (status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK),
     )
 
 

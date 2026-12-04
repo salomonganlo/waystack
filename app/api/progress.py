@@ -17,7 +17,7 @@ from app.web import CurrentDeveloper, DbSession, Graph, Today
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/steps/{step_id}")
 
 
-def _roadmap_step(session: Session, roadmap: Roadmap, step_id: int) -> Step:
+def roadmap_step(session: Session, roadmap: Roadmap, step_id: int) -> Step:
     """A step of one of the roadmap's path versions; any other id is "not found"."""
     step = session.exec(
         select(Step)
@@ -83,7 +83,7 @@ async def complete_step(
 ) -> HTMLResponse:
     """Self-report a step as done and raise its skill's level; a done step stays as it is."""
     roadmap = owned_roadmap(session, developer, roadmap_id)
-    step = _roadmap_step(session, roadmap, step_id)
+    step = roadmap_step(session, roadmap, step_id)
     if _mark_done(session, step):
         _raise_profile_level(session, developer, step)
     session.commit()

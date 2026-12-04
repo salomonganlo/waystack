@@ -9,6 +9,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session
 
+from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.config import PROJECT_ROOT
 from app.domain.goal_templates import GoalTemplate
@@ -57,6 +58,13 @@ def get_planner_context(
     return PlannerContext(chat_models, skill_graph, goal_templates, ai_outage)
 
 
+def get_reviewer_context(
+    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
+    ai_outage: Annotated[bool, Depends(get_ai_outage)],
+) -> ReviewerContext:
+    return ReviewerContext(chat_models, ai_outage)
+
+
 def get_today() -> date:
     """Today's date: a dependency, so tests can fix it."""
     return date.today()
@@ -68,6 +76,7 @@ GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]
 GitHub = Annotated[GitHubClient, Depends(get_github_client)]
 Today = Annotated[date, Depends(get_today)]
 Planner = Annotated[PlannerContext, Depends(get_planner_context)]
+Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
 
 
 SESSION_KEY = "developer_id"

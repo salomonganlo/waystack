@@ -46,9 +46,43 @@
           <dd class="inline">{% for resource in step.resources %}<a href="{{ resource.url }}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline hover:text-indigo-900">{{ resource.title }}</a>{{ ", " if not loop.last }}{% endfor %}</dd></div>
       </dl>
       {% if not step.is_done %}
+      {% set mine = feedback if feedback and feedback.step_id == step.id else none %}
+      <form hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/evidence" data-evidence-for="{{ step.position }}" class="mt-3 space-y-2">
+        {% if mine and mine.errors %}<div data-evidence-error="{{ step.position }}" class="{{ ui.error }}" role="alert">{% for message in mine.errors %}<p>{{ message }}</p>{% endfor %}</div>{% endif %}
+        <label class="{{ ui.label }}">Your evidence for the checkpoint
+          <textarea name="text" rows="3" required minlength="20" maxlength="10000" class="{{ ui.field }}"
+                    placeholder="What you built or learned, or paste your code">{{ mine.text if mine else "" }}</textarea>
+        </label>
+        <label class="{{ ui.label }}">Public link (optional)
+          <input name="link" type="url" value="{{ mine.link if mine else '' }}" placeholder="https://…" class="{{ ui.field }}">
+        </label>
+        <div class="flex flex-wrap gap-2">
+          <button type="submit" class="{{ ui.button if row.is_next else ui.button_secondary }}">Submit for review</button>
+          <button type="button" hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/completion" data-completes="{{ step.position }}"
+                  class="{{ ui.button_secondary }}" title="Mark this step done yourself, without a review">Mark as done</button>
+        </div>
+      </form>
+      {% endif %}
+      {% if row.attempts %}
       <div class="mt-3">
-        <button hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/completion" data-completes="{{ step.position }}"
-                class="{{ ui.button if row.is_next else ui.button_secondary }}" title="Mark this step done yourself, without a review">Mark as done</button>
+        <h5 class="mb-1 text-xs font-semibold tracking-wide text-slate-500 uppercase">Your evidence</h5>
+        <ol class="space-y-2">
+          {% for attempt in row.attempts %}
+          <li data-evidence-attempt="{{ row.attempts | length - loop.index0 }}" data-verdict="{{ attempt.verdict.value if attempt.verdict else 'none' }}"
+              data-ai="{{ 'true' if attempt.ai_available else 'false' }}" data-link-read="{{ 'none' if attempt.link_read is none else 'true' if attempt.link_read else 'false' }}"
+              class="rounded-md border border-slate-200 bg-white p-3 text-sm">
+            <p class="mb-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>Attempt {{ row.attempts | length - loop.index0 }} · {{ attempt.created_at.strftime("%d %b %Y %H:%M") }} UTC</span>
+              {% if attempt.verdict == "done" %}<span class="rounded bg-emerald-600 px-1.5 py-0.5 font-semibold text-white">Reviewed: done</span>
+              {% elif attempt.verdict == "not_yet" %}<span class="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800">Reviewed: not yet</span>
+              {% else %}<span class="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">Not reviewed: AI unavailable</span>{% endif %}
+            </p>
+            {% if attempt.hint %}<p data-hint class="mb-1 font-medium text-amber-900">Hint: {{ attempt.hint }}</p>{% endif %}
+            <p class="whitespace-pre-wrap text-slate-700">{{ attempt.text }}</p>
+            {% if attempt.link %}<p class="mt-1 text-xs"><a href="{{ attempt.link }}" target="_blank" rel="noopener noreferrer nofollow" class="text-indigo-700 underline">{{ attempt.link }}</a></p>{% endif %}
+          </li>
+          {% endfor %}
+        </ol>
       </div>
       {% endif %}
     </li>

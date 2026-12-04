@@ -6,12 +6,14 @@ from dataclasses import replace
 from typing import cast
 
 import httpx2  # the HTTP client TestClient is built on
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlmodel import Session
 
 from app.api.roadmaps import current_path, roadmap_gap
+from app.domain.evidence import ReviewAnswer
 from app.models import Developer, Roadmap
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
@@ -22,6 +24,7 @@ from tests.acceptance.test_cap_path import (
     rows_without_skill,
 )
 from tests.acceptance.test_cap_profile import add_graph_skill, create_developer, profile_row
+from tests.conftest import FakeChatModel, use_chat_models
 
 
 def completion_url(page: str, position: int) -> str:
@@ -186,3 +189,84 @@ def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
 
     assert response.status_code == 200
     assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
+
+
+# Evidence: the developer submits a written answer (and optionally a public link) for a
+# step's checkpoint, and the review decides whether the step is done.
+
+EVIDENCE = "I built a small FastAPI service and wrote tests for each endpoint."
+
+
+def evidence_url(page: str, position: int) -> str:
+    """The URL that submits evidence for the step at `position`."""
+    match = re.search(rf'hx-post="([^"]+)" data-evidence-for="{position}"', page)
+    assert match, f"no evidence form for step {position}"
+    return match.group(1)
+
+
+def submit_evidence(
+    client: TestClient, page: str, position: int, text: str = EVIDENCE, link: str = ""
+) -> httpx2.Response:
+    return client.post(
+        evidence_url(page, position), data={"text": text, "link": link}, headers=HTMX
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "link", "error"),
+    [
+        ("Too short.", "", "Write 20 to 10,000 characters"),
+        ("x" * 10_001, "", "Write 20 to 10,000 characters"),
+        ("   " + "x" * 19 + "   ", "", "Write 20 to 10,000 characters"),  # spaces don't count
+        (EVIDENCE, "ftp://example.com/repo", "The link must start with http:// or https://"),
+        (EVIDENCE, "javascript:alert(1)", "The link must start with http:// or https://"),
+        (EVIDENCE, "not a link", "The link must start with http:// or https://"),
+    ],
+)
+def test_invalid_evidence_re_renders_the_step_with_the_error(
+    client: TestClient, text: str, link: str, error: str
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, text, link)
+
+    assert response.status_code == 422
+    (shown,) = rows_without_skill(response.text, "data-evidence-error")
+    assert shown == {"evidence-error": str(1)}
+    assert error in response.text
+    assert rows(response.text, "data-step")[GIT]["status"] == "pending"
+    assert "data-evidence-attempt" not in response.text
+
+
+HINT = "Add a test for the 404 path of your GET endpoint, then submit again."
+
+
+def attempts(page: str) -> list[dict[str, str]]:
+    """The listed evidence attempts, newest first."""
+    return rows_without_skill(page, "data-evidence-attempt")
+
+
+def test_a_not_yet_review_keeps_the_step_pending_shows_the_hint_and_lists_the_attempt(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict="not_yet", hint=HINT)))
+
+    response = submit_evidence(client, page, 1)
+
+    assert response.status_code == 200
+    steps = rows(response.text, "data-step")
+    assert steps[GIT]["status"] == "pending"
+    assert steps[GIT]["next"] == "true"
+    assert HINT in response.text
+    assert attempts(response.text) == [
+        {"evidence-attempt": "1", "verdict": "not_yet", "ai": "true", "link-read": "none"}
+    ]
+    assert EVIDENCE in response.text  # the attempt shows what was submitted
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Beginner"' in git
+
+    again = submit_evidence(client, client.get(roadmap).text, 1)
+
+    assert [attempt["evidence-attempt"] for attempt in attempts(again.text)] == ["2", "1"]
