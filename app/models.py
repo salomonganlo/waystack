@@ -55,7 +55,8 @@ class ProfileSkill(SQLModel, table=True):
 
 
 class Roadmap(SQLModel, table=True):
-    """One goal of a developer, with its target skills; at most one roadmap is active."""
+    """One goal of a developer, with its target skills; at most one roadmap is active, and
+    at most one is made from each goal template."""
 
     __table_args__ = (
         Index(
@@ -63,6 +64,13 @@ class Roadmap(SQLModel, table=True):
             "developer_id",
             unique=True,
             sqlite_where=text("is_active"),
+        ),
+        Index(
+            "uq_roadmap_one_per_goal_template",
+            "developer_id",
+            "template_id",
+            unique=True,
+            sqlite_where=text("goal_source = 'TEMPLATE'"),
         ),
     )
 

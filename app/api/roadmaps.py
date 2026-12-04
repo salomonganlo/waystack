@@ -259,6 +259,18 @@ def open_roadmap(request: Request, session: Session, roadmap: Roadmap) -> Respon
     return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
 
 
+def template_roadmap(session: Session, developer: Developer, template_id: str) -> Roadmap | None:
+    """The developer's roadmap made from this goal template, if any: choosing the template
+    again reopens it, with its own answers, instead of making a duplicate."""
+    return session.exec(
+        select(Roadmap).where(
+            Roadmap.developer_id == developer.id,
+            Roadmap.template_id == template_id,
+            Roadmap.goal_source == GoalSource.TEMPLATE,
+        )
+    ).first()
+
+
 @router.post("")
 async def choose_goal_template(
     request: Request,
@@ -273,11 +285,14 @@ async def choose_goal_template(
     follow_up_question: Annotated[list[str] | None, Form()] = None,
     follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
-    """Open a roadmap for a goal template, with the answered follow-up questions; answer
-    HTMX with a redirect, or the goal panel with an error (422) when an answer is refused."""
+    """Open a roadmap for a goal template, with the answered follow-up questions, or reopen
+    the earlier roadmap of that template; answer HTMX with a redirect, or the goal panel
+    with an error (422) when an answer is refused."""
     template = goal_templates.get(template_id)
     if template is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
+    if earlier := template_roadmap(session, developer, template_id):
+        return open_roadmap(request, session, earlier)
     form = {
         "hours_per_week": hours_per_week,
         "target_date": target_date,
@@ -298,7 +313,13 @@ async def choose_goal_template(
             answered(follow_up_question or [], follow_up_answer or [])
         ),
     )
-    return open_roadmap(request, session, roadmap)
+    try:
+        return open_roadmap(request, session, roadmap)
+    except IntegrityError:  # a concurrent request made this template's roadmap first
+        session.rollback()
+        earlier = template_roadmap(session, developer, template_id)
+        assert earlier is not None  # stored by that request
+        return open_roadmap(request, session, earlier)
 
 
 def owned_roadmap(session: Session, developer: Developer, roadmap_id: int) -> Roadmap:

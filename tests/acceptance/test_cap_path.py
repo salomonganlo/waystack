@@ -7,10 +7,13 @@ from typing import cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
 from app.domain.path import StepStatus
-from app.models import PathVersion, Roadmap, Step
+from app.domain.profile import GoalType, Level
+from app.models import PathVersion, Roadmap, RoadmapTarget, Step
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_profile import (
@@ -406,3 +409,67 @@ def test_a_new_goal_opens_a_second_active_roadmap_and_keeps_the_first_intact(
     assert rows(after, "data-step") == rows(before, "data-step")  # statuses kept
     assert rows(after, "data-adjustment") == rows(before, "data-adjustment")
     assert DOCKER in rows(after, "data-excluded-item")
+
+
+def test_choosing_the_goal_template_of_an_earlier_roadmap_reopens_it(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    response = client.post("/roadmaps", data={"template_id": "python-backend"})
+
+    assert response.url.path == first
+    assert active_roadmap(client.get("/profile").text) == first
+    assert stored_versions(client, first) == [V1]  # the same roadmap, nothing re-made
+    page = client.get(first).text
+    assert "data-follow-up-answer" not in page  # its own answers, not the new ones
+    assert client.get(second).status_code == 200
+
+
+def test_asking_the_questions_for_an_earlier_roadmap_s_template_reopens_it_at_once(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    client.post("/roadmaps", data={"template_id": "ai-engineer"})
+
+    response = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend"}, headers=HTMX
+    )
+
+    assert response.headers["HX-Redirect"] == first
+    assert active_roadmap(client.get("/profile").text) == first
+
+
+def test_a_template_roadmap_made_by_a_concurrent_request_is_reopened_not_duplicated(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+    app = cast(FastAPI, client.app)
+    made: list[str] = []
+
+    def other_request(state: ORMExecuteState) -> None:  # before the request's first write
+        if not state.is_update or made:
+            return
+        with Session(app.state.engine) as other:
+            roadmap = Roadmap(
+                developer_id=1,
+                goal_type=GoalType.ROLE,
+                goal_text="AI engineer",
+                template_id="ai-engineer",
+                is_active=False,
+                targets=[RoadmapTarget(skill_id=PYTHON, level=Level.INTERMEDIATE, priority=1)],
+            )
+            other.add(roadmap)
+            other.commit()
+            made.append(f"/roadmaps/{roadmap.id}")
+
+    event.listen(Session, "do_orm_execute", other_request)
+    try:
+        response = client.post("/roadmaps", data={"template_id": "ai-engineer"})
+    finally:
+        event.remove(Session, "do_orm_execute", other_request)
+
+    assert response.status_code == 200
+    assert response.url.path == made[0]
+    assert active_roadmap(client.get("/profile").text) == made[0]

@@ -290,3 +290,26 @@ def test_a_developer_has_at_most_one_active_roadmap(engine: Engine) -> None:
         _insert_roadmap(connection, 5, developer_id=1, active=1)
     with pytest.raises(IntegrityError), engine.begin() as connection:
         connection.execute(text("UPDATE roadmap SET is_active = 1 WHERE id = 2"))
+
+
+def test_a_developer_has_at_most_one_roadmap_per_goal_template(engine: Engine) -> None:
+    def insert(roadmap_id: int, developer_id: int, source: str) -> None:
+        connection.execute(
+            text(
+                "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, template_id,"
+                " is_active, hours_per_week, preferred_format, goal_source)"
+                f" VALUES ({roadmap_id}, {developer_id}, 'ROLE', 'Python backend',"
+                f" 'python-backend', 0, 5, 'HANDS_ON', '{source}')"
+            )
+        )
+
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "head")
+        connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
+        connection.execute(text("INSERT INTO developer VALUES (2, 'Bo Example', 'b@example.com')"))
+        insert(1, developer_id=1, source="TEMPLATE")
+        insert(2, developer_id=1, source="FALLBACK")  # a free-text goal matched to it
+        insert(3, developer_id=2, source="TEMPLATE")  # another developer's
+
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        insert(4, developer_id=1, source="TEMPLATE")
