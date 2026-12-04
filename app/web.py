@@ -9,7 +9,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session
 
-from app.agent.evidence_review import ReviewerContext
+from app.agent.evidence_review import ReadLink, ReviewerContext
 from app.agent.graph import PlannerContext
 from app.config import PROJECT_ROOT
 from app.domain.goal_templates import GoalTemplate
@@ -58,11 +58,20 @@ def get_planner_context(
     return PlannerContext(chat_models, skill_graph, goal_templates, ai_outage)
 
 
+def get_link_reader(request: Request) -> ReadLink | None:
+    """Tavily Extract for evidence links (None without a key): tests replace it."""
+    return request.app.state.link_reader
+
+
 def get_reviewer_context(
+    request: Request,
     chat_models: Annotated[ChatModels, Depends(get_chat_models)],
+    read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
     ai_outage: Annotated[bool, Depends(get_ai_outage)],
 ) -> ReviewerContext:
-    return ReviewerContext(chat_models, ai_outage)
+    return ReviewerContext(
+        chat_models, read_link, ai_outage, request.app.state.link_timeout_seconds
+    )
 
 
 def get_today() -> date:

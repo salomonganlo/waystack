@@ -65,10 +65,15 @@ async def submit_evidence(
             feedback=EvidenceFeedback(step.id, text, link, errors),
         )
     checkpoint = Checkpoint(skill_label(session, graph, step), step.checkpoint, step.target_level)
-    result = await review_evidence(checkpoint, evidence.text, reviewer)
+    result = await review_evidence(checkpoint, evidence.text, evidence.link, reviewer)
+    review = result.value.review
     assert roadmap.id is not None  # a stored roadmap
-    session.add(EvidenceSubmission.storing(roadmap.id, step, evidence, result.value))
-    if result.value is not None and result.value.verdict is Verdict.DONE:
+    session.add(
+        EvidenceSubmission.storing(
+            roadmap.id, step, evidence, review, link_read=result.value.link_read
+        )
+    )
+    if review is not None and review.verdict is Verdict.DONE:
         record_completion(session, developer, step, StepStatus.DONE)
     session.commit()
     if result.ai_available:

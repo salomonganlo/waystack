@@ -315,7 +315,13 @@ class EvidenceSubmission(SQLModel, table=True):
 
     @classmethod
     def storing(
-        cls, roadmap_id: int, step: Step, evidence: Evidence, review: Review | None
+        cls,
+        roadmap_id: int,
+        step: Step,
+        evidence: Evidence,
+        review: Review | None,
+        *,
+        link_read: bool | None,
     ) -> Self:
         """The row that stores one attempt at the step's checkpoint and its review (None
         when the AI was unavailable)."""
@@ -325,6 +331,7 @@ class EvidenceSubmission(SQLModel, table=True):
             custom_skill_id=step.custom_skill_id,
             text=evidence.text,
             link=evidence.link,
+            link_read=link_read,
             verdict=review.verdict if review else None,
             hint=review.hint if review else None,
             ai_available=review is not None,

@@ -13,6 +13,7 @@ from pydantic import (
     HttpUrl,
     StringConstraints,
     TypeAdapter,
+    ValidationError,
 )
 
 MIN_TEXT, MAX_TEXT = 20, 10_000
@@ -84,3 +85,45 @@ def validated_review(answer: ReviewAnswer) -> Review:
     if not hint or len(hint) > MAX_HINT:
         raise InvalidReview("a not-yet review needs one hint of at most 300 characters")
     return Review(verdict, hint)
+
+
+MAX_PAGE_TEXT = 8_000  # characters of a linked page given to the review
+PAGE_START, PAGE_END = "<<<LINKED_PAGE", "LINKED_PAGE>>>"
+
+
+class _ExtractResult(BaseModel):
+    raw_content: str | None = None
+
+
+class _ExtractResponse(BaseModel):
+    """The part of a Tavily Extract response the review reads."""
+
+    results: list[_ExtractResult]
+    failed_results: list[object] = Field(default_factory=list[object])
+
+
+def page_text(response: object) -> str | None:
+    """The page text in a Tavily Extract response for one link; None when it was not read.
+
+    Not read: an error object (`{"error": ...}`), a failed result, no result with text,
+    or anything that is not a response at all (the LangChain tool turns some errors into
+    text).
+    """
+    try:
+        parsed = _ExtractResponse.model_validate(response)
+    except ValidationError:
+        return None
+    if parsed.failed_results:
+        return None
+    return next(
+        (result.raw_content for result in parsed.results if (result.raw_content or "").strip()),
+        None,
+    )
+
+
+def untrusted_page(text: str) -> str:
+    """A linked page's text for the prompt: truncated, and wrapped in delimiters that the
+    page itself cannot close early."""
+    for delimiter in (PAGE_START, PAGE_END):
+        text = text.replace(delimiter, "")
+    return f"{PAGE_START}\n{text[:MAX_PAGE_TEXT]}\n{PAGE_END}"
