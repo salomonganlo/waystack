@@ -8,7 +8,7 @@ from typing import cast
 import httpx2  # the HTTP client TestClient is built on
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlmodel import Session
 
 from app.api.roadmaps import current_path, roadmap_gap
@@ -16,10 +16,16 @@ from app.models import Developer, Roadmap
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
     API,
+    DOCKER,
     GIT,
     HTMX,
+    STILL_NEEDED,
+    V1,
+    diff,
     open_python_backend,
+    path_version,
     rows_without_skill,
+    stored_versions,
 )
 from tests.acceptance.test_cap_profile import add_graph_skill, create_developer, profile_row
 
@@ -79,18 +85,36 @@ def test_a_higher_level_already_in_the_profile_is_kept(client: TestClient) -> No
         assert shown in api
 
 
-def test_completing_a_step_that_is_done_already_returns_the_same_view(
+def test_completing_a_step_re_plans_into_one_new_version_that_names_it_completed(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = complete(client, client.get(roadmap).text, 1).text
+
+    assert stored_versions(client, roadmap) == [V1, V1]
+    assert path_version(page) == "2"
+    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1[1:], STILL_NEEDED)}
+    assert list(rows(page, "data-next-step")) == [API]  # in the "What changed" panel
+
+
+STALE = "That step is from an earlier version of your path"
+
+
+def test_a_step_of_an_earlier_version_cannot_be_completed_and_the_latest_is_shown(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    first = complete(client, page, 1)
+    complete(client, page, 1)  # version 2
 
-    again = complete(client, page, 1)
+    again = complete(client, page, 2)  # from the version 1 page
 
-    assert again.status_code == 200
-    assert again.text == first.text
+    assert again.status_code == 409
+    assert STALE in again.text
+    assert path_version(again.text) == "2"
     (progress,) = rows_without_skill(again.text, "data-progress")
     assert progress == {"done": "1", "total": "6"}
+    assert f'data-skill-id="{API}"' not in client.get("/profile").text  # not raised
 
 
 def test_completing_a_done_step_again_leaves_the_profile_alone(client: TestClient) -> None:
@@ -98,8 +122,9 @@ def test_completing_a_done_step_again_leaves_the_profile_alone(client: TestClien
     complete(client, page, 1)
     add_graph_skill(client, GIT, "Beginner", "1")  # lowered by hand after completing
 
-    complete(client, page, 1)
+    response = complete(client, page, 1)
 
+    assert response.status_code == 409
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Beginner"' in git
 
@@ -156,17 +181,20 @@ def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) ->
         developer = view.get(Developer, roadmap.developer_id)
         assert developer is not None
         gap = roadmap_gap(view, graph, developer, roadmap)
-        # Reads version 1 with no step done, and holds it, as a request does mid-call.
-        stale = current_path(view, graph, roadmap, gap)
-        assert not any(step.is_done for step in stale.steps)
+        # The view re-plans version 1 (a change it saw: Docker left out) into version 2 …
+        stale = replace(gap, items=gap.items[:-1], excluded=(DOCKER,))
 
-        complete(client, page, 1)  # meanwhile, Git is completed and Git leaves the gap
+        @event.listens_for(view, "before_flush", once=True)
+        def complete_meanwhile(*_: object) -> None:  # … while Git is completed first
+            complete(client, page, 1)
 
-        current_path(view, graph, roadmap, replace(gap, items=gap.items[1:]))
+        version = current_path(view, graph, roadmap, stale)
 
-    steps = rows(client.get(roadmap_url).text, "data-step")
-    assert steps[GIT]["status"] == "done_self_reported"
-    assert next(iter(steps)) == GIT
+        assert version.number == 2
+        assert version.steps[0].status == "done_self_reported"
+
+    assert stored_versions(client, roadmap_url) == [V1, V1]
+    assert rows(client.get(roadmap_url).text, "data-step")[GIT]["status"] == "done_self_reported"
 
 
 def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
