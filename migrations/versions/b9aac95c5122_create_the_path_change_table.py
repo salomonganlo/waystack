@@ -1,7 +1,7 @@
 """Create the path change table: the path diff of each path version
 
 Revision ID: b9aac95c5122
-Revises: 9b2b1da724f7
+Revises: 6ee07248b7d5
 Create Date: 2026-12-04 20:15:13.191058
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b9aac95c5122"
-down_revision: str | Sequence[str] | None = "9b2b1da724f7"
+down_revision: str | Sequence[str] | None = "6ee07248b7d5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
