@@ -115,6 +115,13 @@ def render_skill_list(
     )
 
 
+def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
+    """The posted id of a skill in the graph; anything else is refused."""
+    if not raw_id.isdigit() or int(raw_id) not in graph:
+        raise ProfileError("That skill is not in the skill graph: add it as a custom skill.")
+    return int(raw_id)
+
+
 def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
     """The custom skill with this name (any case), created if new; graph names are refused."""
     name = " ".join(name.split())
@@ -211,9 +218,8 @@ async def add_graph_skill(
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     try:
-        if not skill_id.isdigit() or int(skill_id) not in graph:
-            raise ProfileError("That skill is not in the skill graph: add it as a custom skill.")
-        upsert_profile_skill(session, developer, parse_rating(level, years), skill_id=int(skill_id))
+        rating = parse_rating(level, years)
+        upsert_profile_skill(session, developer, rating, skill_id=graph_skill_id(graph, skill_id))
     except ProfileError as exc:
         return render_skill_list(request, session, graph, developer, str(exc))
     return render_skill_list(request, session, graph, developer)

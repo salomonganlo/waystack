@@ -73,7 +73,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
 - **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog.
-- **Commits:** `a63c9dc`, `f586727`, `8e828ab`
+- **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`
 - **Looking back:** —
 
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
@@ -183,7 +183,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** stateless page with confirm posting back. httpx client behind a `GitHubClient` Protocol (faked in tests); per repo, languages and a recursive tree from the API, manifest text from the raw host. Unreadable repos are left out with a notice. An optional `GITHUB_TOKEN` setting, sent to the API host only.
 - **Why:** nothing to clean up or leak, and confirm is the same upsert as manual entry. About 61 API calls for 30 repos, so a partial import beats an error. Trade-off: a reload loses unconfirmed skills.
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #3.
-- **Commits:** filled in the next commit
+- **Commits:** `970f1f7`
 - **Looking back:** —
 
 ## Anything else

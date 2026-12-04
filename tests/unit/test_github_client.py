@@ -130,7 +130,7 @@ def test_a_failing_user_listing_raises_a_friendly_github_error(
     with pytest.raises(error) as raised:
         scan(failing(answer))
 
-    assert "by hand" in raised.value.message
+    assert "by hand" in str(raised.value)
 
 
 def test_keeps_the_30_most_recently_pushed_own_repos_and_skips_forks() -> None:

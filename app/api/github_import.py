@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse
 from app.api.profile import (
     ProfileError,
     custom_skill_named,
+    graph_skill_id,
     parse_rating,
     profile_rows,
     render_skill_list,
@@ -67,11 +68,13 @@ async def import_from_github(
 ) -> HTMLResponse:
     username = username.strip()
     if not is_github_username(username):
-        return _render_detected(request, error=INVALID_USERNAME, status_code=422)
+        return _render_detected(
+            request, error=INVALID_USERNAME, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
     try:
         scan = await github.scan(username)
     except GitHubError as exc:
-        return _render_detected(request, error=exc.message)
+        return _render_detected(request, error=str(exc))  # 200: manual entry goes on
     rows = profile_rows(session, graph, developer)
     return _render_detected(
         request,
@@ -101,12 +104,21 @@ async def confirm_detected_skill(
     try:
         rating = parse_rating(level, years)
         if skill_id:
-            if not skill_id.isdigit() or int(skill_id) not in graph:
-                raise ProfileError("That skill is not in the skill graph.")
-            skill = {"skill_id": int(skill_id)}
+            upsert_profile_skill(
+                session,
+                developer,
+                rating,
+                skill_id=graph_skill_id(graph, skill_id),
+                source=SkillSource.GITHUB,
+            )
         else:
-            skill = {"custom_skill_id": custom_skill_named(session, graph, custom_name).id}
-        upsert_profile_skill(session, developer, rating, source=SkillSource.GITHUB, **skill)
+            upsert_profile_skill(
+                session,
+                developer,
+                rating,
+                custom_skill_id=custom_skill_named(session, graph, custom_name).id,
+                source=SkillSource.GITHUB,
+            )
     except ProfileError as exc:
         refused = render_skill_list(request, session, graph, developer, str(exc), out_of_band=True)
         refused.headers["HX-Reswap"] = "none"

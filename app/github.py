@@ -16,31 +16,29 @@ logger = logging.getLogger(__name__)
 
 
 class GitHubError(Exception):
-    """GitHub could not answer; the message is safe and friendly to show on the page."""
+    """GitHub could not answer; `str(error)` is a friendly message to show on the page."""
 
-    message = "GitHub could not be reached. You can still add your skills by hand."
+    default_message = "GitHub could not be reached. You can still add your skills by hand."
 
-    def __init__(self, message: str | None = None) -> None:
-        super().__init__(message or self.message)
-        if message:
-            self.message = message
+    def __init__(self) -> None:
+        super().__init__(self.default_message)
 
 
 class GitHubUserNotFound(GitHubError):
-    message = (
+    default_message = (
         "No public GitHub user has that username. Check the spelling, or add your skills by hand."
     )
 
 
 class GitHubRateLimited(GitHubError):
-    message = (
+    default_message = (
         "GitHub is limiting requests from this server right now. Try again in a while,"
         " or add your skills by hand."
     )
 
 
 class GitHubTimeout(GitHubError):
-    message = "GitHub took too long to answer. Try again, or add your skills by hand."
+    default_message = "GitHub took too long to answer. Try again, or add your skills by hand."
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +60,7 @@ class _RepoMeta(BaseModel):
     full_name: str
     fork: bool
     default_branch: str
-    pushed_at: datetime | None
+    pushed_at: datetime | None  # None for a repo that was never pushed to
     topics: list[str] = []
 
 
@@ -153,9 +151,11 @@ class PublicGitHubClient:
                 for entry in entries
                 if entry.type == "blob" and is_evidence_file(entry.path)
             }
+        if meta.pushed_at is None:  # never pushed: `scan` leaves these out
+            raise _EmptyRepo
         return Repo(
             name=meta.name,
-            pushed_at=pushed_at,
+            pushed_at=meta.pushed_at,
             languages=languages,
             topics=tuple(meta.topics),
             files=files,

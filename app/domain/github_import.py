@@ -11,6 +11,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import Final
 
 from app.domain.profile import MAX_YEARS, Level
 from app.domain.skill_graph import SkillGraph
@@ -76,7 +77,7 @@ NOT_SKILLS = frozenset({"Batchfile", "Jinja", "Makefile", "Mako", "Procfile", "R
 
 
 # GitHub language names that differ from the graph skill's name.
-LANGUAGE_ALIASES = {
+LANGUAGE_ALIASES: Final[Mapping[str, str]] = {
     "Dockerfile": "Docker",
     "Go": "Golang",
     "HCL": "Terraform",
@@ -98,7 +99,7 @@ def _language_clues(repo: Repo) -> Iterable[_Clue]:
         yield _Clue(LANGUAGE_ALIASES.get(language, language), evidence)
 
 
-PYTHON_PACKAGES = {
+PYTHON_PACKAGES: Final[Mapping[str, str]] = {
     "boto3": "AWS",
     "django": "Django",
     "fastapi": "FastAPI",
@@ -116,7 +117,7 @@ PYTHON_PACKAGES = {
     "redis": "Redis",
     "selenium": "Selenium",
 }
-NPM_PACKAGES = {
+NPM_PACKAGES: Final[Mapping[str, str]] = {
     "@angular/core": "Angular",
     "@nestjs/core": "Nest.js",
     "@playwright/test": "Playwright",
@@ -140,8 +141,8 @@ NPM_PACKAGES = {
     "vite": "Vite",
     "vue": "Vue.js",
 }
-COMPOSER_PACKAGES = {"laravel/framework": "Laravel"}
-JVM_PACKAGES = {"spring-boot": "Spring Boot"}
+COMPOSER_PACKAGES: Final[Mapping[str, str]] = {"laravel/framework": "Laravel"}
+JVM_PACKAGES: Final[Mapping[str, str]] = {"spring-boot": "Spring Boot"}
 
 _REQUIREMENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -211,7 +212,7 @@ def _dependency_clues(repo: Repo) -> Iterable[_Clue]:
 
 
 # Root files whose presence alone points at a skill.
-FILE_SKILLS = {
+FILE_SKILLS: Final[Mapping[str, str]] = {
     "build.gradle": "Java",
     "Cargo.toml": "Rust",
     "compose.yaml": "Docker",
@@ -261,7 +262,7 @@ def _file_clues(repo: Repo) -> Iterable[_Clue]:
 
 
 # Topics that name a graph skill differently than its compacted name.
-TOPIC_ALIASES = {
+TOPIC_ALIASES: Final[Mapping[str, str]] = {
     "dotnet": ".NET",
     "gcp": "Google Cloud",
     "go": "Golang",
@@ -303,6 +304,7 @@ def suggested_level(repo_count: int) -> Level:
 def suggested_years(pushes: Collection[datetime]) -> float:
     """The span from the earliest to the latest push, rounded to the nearest half year."""
     span = (max(pushes) - min(pushes)).days / DAYS_PER_YEAR
+    # Half up (2.25 → 2.5); round() would round half to even.
     return min(math.floor(span * 2 + 0.5) / 2, MAX_YEARS)
 
 

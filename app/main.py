@@ -26,6 +26,16 @@ def _session_key(settings: Settings) -> str:
     return secrets.token_urlsafe(32)
 
 
+def _github_client(settings: Settings, http: httpx.AsyncClient) -> PublicGitHubClient:
+    token = settings.github_token
+    return PublicGitHubClient(
+        http,
+        api_url=settings.github_api_url,
+        raw_url=settings.github_raw_url,
+        token=token.get_secret_value() if token else None,
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
 
@@ -33,15 +43,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.engine = create_db_engine(settings.database_url)
         app.state.skill_graph = load_skill_graph(settings.skill_graph_path)
-        async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
-            app.state.github_client = PublicGitHubClient(
-                http,
-                api_url=settings.github_api_url,
-                raw_url=settings.github_raw_url,
-                token=settings.github_token.get_secret_value() if settings.github_token else None,
-            )
-            yield
-        app.state.engine.dispose()
+        try:
+            async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
+                app.state.github_client = _github_client(settings, http)
+                yield
+        finally:
+            app.state.engine.dispose()
 
     app = FastAPI(title="Waystack", lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=_session_key(settings), same_site="lax")
