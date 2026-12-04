@@ -47,6 +47,7 @@ class GapItem:
     target_level: Level
     implied: bool
     priority: int
+    added: bool = False  # by a gap adjustment, not by the goal
 
     @property
     def kind(self) -> GapKind:
@@ -96,7 +97,7 @@ def compute_gap(
     only it implied, and a later add cancels an exclude.
 
     The order is deterministic: by priority, then parents before children, then graph
-    skills by id, then custom skills by id. A skill's priority is the earliest among its
+    skills by name, then custom skills by id. A skill's priority is the earliest among its
     own and those of the wanted skills built on it, so a parent never comes after its
     child.
     """
@@ -105,12 +106,15 @@ def compute_gap(
     }
     added_priority = max((priority for _, priority in wanted.values()), default=0) + 1
     excluded: dict[SkillKey, None] = {}  # an ordered set
+    added: dict[SkillKey, None] = {}  # skills new to the goal
     for adjustment in adjustments:
         if adjustment.kind is AdjustmentKind.EXCLUDE:
             excluded[adjustment.skill] = None
             continue
         excluded.pop(adjustment.skill, None)
         assert adjustment.level is not None  # an add always has its level
+        if adjustment.skill not in wanted:
+            added[adjustment.skill] = None
         _, priority = wanted.get(adjustment.skill, (None, added_priority))
         wanted[adjustment.skill] = (adjustment.level, priority)
     for skill in excluded:
@@ -129,6 +133,7 @@ def compute_gap(
             wanted[skill][0] if skill in wanted else Level.BEGINNER,
             implied=skill not in wanted,
             priority=priority,
+            added=skill in added and skill in wanted,
         )
         for skill, priority in priorities.items()
     ]
@@ -145,13 +150,15 @@ def _ancestors(graph: SkillGraph, skill: SkillKey) -> list[Skill]:
     return [] if isinstance(skill, CustomSkillRef) else graph.ancestors(skill)
 
 
-def _order(graph: SkillGraph, item: GapItem) -> tuple[int, int, bool, int]:
-    """Priority, then depth (parents first), then graph skills before custom ones, by id."""
+def _order(graph: SkillGraph, item: GapItem) -> tuple[int, int, bool, str, int]:
+    """Priority, then depth (parents first), then graph skills by name, then custom skills
+    in the order they were created (their names are not known here)."""
     match item.skill:
         case CustomSkillRef(id=custom_skill_id):
-            return (item.priority, 0, True, custom_skill_id)
+            return (item.priority, 0, True, "", custom_skill_id)
         case skill_id:
-            return (item.priority, len(graph.ancestors(skill_id)), False, skill_id)
+            name = graph[skill_id].name.casefold()
+            return (item.priority, len(graph.ancestors(skill_id)), False, name, skill_id)
 
 
 def _below_target(item: GapItem) -> bool:

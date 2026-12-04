@@ -189,7 +189,7 @@ def test_undoing_the_last_adjustment_restores_the_previous_gap() -> None:
             GapItem(JAVASCRIPT, None, Level.BEGINNER, implied=True, priority=1),
             GapItem(FASTAPI, None, Level.ADVANCED, implied=False, priority=1),
             GapItem(NEXT, None, Level.INTERMEDIATE, implied=False, priority=1),
-            GapItem(RUST, None, Level.INTERMEDIATE, implied=False, priority=2),
+            GapItem(RUST, None, Level.INTERMEDIATE, implied=False, priority=2, added=True),
         ),
         covered=(GapItem(PYTHON, Level.BEGINNER, Level.BEGINNER, implied=True, priority=1),),
         excluded=(NODE,),
