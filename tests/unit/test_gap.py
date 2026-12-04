@@ -194,3 +194,27 @@ def test_undoing_the_last_adjustment_restores_the_previous_gap() -> None:
         covered=(GapItem(PYTHON, Level.BEGINNER, Level.BEGINNER, implied=True, priority=1),),
         excluded=(NODE,),
     )
+
+
+def test_an_added_parent_of_a_goal_target_still_comes_before_it() -> None:
+    gap = compute_gap([target(NEXT)], {}, GRAPH, [GapAdjustment.add(NODE, Level.ADVANCED)])
+
+    assert [item.skill for item in gap.items] == [JAVASCRIPT, NODE, NEXT]
+    assert by_skill(gap.items)[NODE].target_level is Level.ADVANCED
+
+
+def test_a_re_added_target_keeps_its_place_before_its_children() -> None:
+    targets = [target(PYTHON), target(FASTAPI)]
+    adjustments = [GapAdjustment.exclude(PYTHON), GapAdjustment.add(PYTHON, Level.ADVANCED)]
+
+    gap = compute_gap(targets, {}, GRAPH, adjustments)
+
+    assert [item.skill for item in gap.items] == [PYTHON, FASTAPI]
+
+
+def test_a_parent_target_comes_before_a_child_target_with_a_lower_priority() -> None:
+    targets = [target(NEXT, priority=1), target(NODE, Level.ADVANCED, priority=3)]
+
+    gap = compute_gap([*targets, target(FASTAPI, priority=2)], {}, GRAPH)
+
+    assert [item.skill for item in gap.items] == [JAVASCRIPT, NODE, NEXT, PYTHON, FASTAPI]

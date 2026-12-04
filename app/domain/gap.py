@@ -91,11 +91,14 @@ def compute_gap(
     """Split the goal's skills, after the developer's adjustments, into the gap and the
     "already covered" list.
 
-    Adjustments apply in order: an add sets the skill's target level (after every goal
-    target), an exclude removes the skill and the parents only it implied, and a later
-    add cancels an exclude. The order is deterministic: lower priority first, then
-    parents before children, then graph skills by id, then custom skills by id. An
-    implied skill takes the earliest priority of the skills needing it.
+    Adjustments apply in order: an add sets the skill's target level (a skill new to
+    the goal comes after every goal target), an exclude removes the skill and the parents
+    only it implied, and a later add cancels an exclude.
+
+    The order is deterministic: by priority, then parents before children, then graph
+    skills by id, then custom skills by id. A skill's priority is the earliest among its
+    own and those of the wanted skills built on it, so a parent never comes after its
+    child.
     """
     wanted: dict[SkillKey, tuple[Level, int]] = {  # skill → (target level, priority)
         target.skill_id: (target.level, target.priority) for target in targets
@@ -108,22 +111,26 @@ def compute_gap(
             continue
         excluded.pop(adjustment.skill, None)
         assert adjustment.level is not None  # an add always has its level
-        wanted[adjustment.skill] = (adjustment.level, added_priority)
+        _, priority = wanted.get(adjustment.skill, (None, added_priority))
+        wanted[adjustment.skill] = (adjustment.level, priority)
     for skill in excluded:
         wanted.pop(skill, None)
 
-    implied: dict[int, int] = {}  # skill id → priority
+    priorities: dict[SkillKey, int] = {skill: p for skill, (_, p) in wanted.items()}
     for skill, (_, priority) in wanted.items():
         for ancestor in _ancestors(graph, skill):
-            if ancestor.id not in wanted and ancestor.id not in excluded:
-                implied[ancestor.id] = min(implied.get(ancestor.id, priority), priority)
+            if ancestor.id not in excluded:  # the others join as implied skills
+                priorities[ancestor.id] = min(priorities.get(ancestor.id, priority), priority)
 
     items = [
-        GapItem(skill, profile.get(skill), level, implied=False, priority=priority)
-        for skill, (level, priority) in wanted.items()
-    ] + [
-        GapItem(skill, profile.get(skill), Level.BEGINNER, implied=True, priority=priority)
-        for skill, priority in implied.items()
+        GapItem(
+            skill,
+            profile.get(skill),
+            wanted[skill][0] if skill in wanted else Level.BEGINNER,
+            implied=skill not in wanted,
+            priority=priority,
+        )
+        for skill, priority in priorities.items()
     ]
     items.sort(key=lambda item: _order(graph, item))
     return Gap(
