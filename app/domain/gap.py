@@ -28,9 +28,12 @@ type SkillKey = int | CustomSkillRef
 
 @dataclass(frozen=True, slots=True)
 class TargetSkill:
-    """A skill the goal requires, with its target level; lower priority comes earlier."""
+    """A skill the goal requires, with its target level; lower priority comes earlier.
 
-    skill_id: int
+    Goal templates name graph skills; a goal interpreted by AI may name custom skills too.
+    """
+
+    skill_id: SkillKey
     level: Level
     priority: int
 

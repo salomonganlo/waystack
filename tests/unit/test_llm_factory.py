@@ -1,0 +1,171 @@
+"""LLM provider factory: chat models built from settings, without any network call."""
+
+from typing import Any
+
+import pytest
+from langchain_anthropic import ChatAnthropic
+from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from pydantic import SecretStr, ValidationError
+
+from app.config import Settings
+from app.llm.factory import build_chat_models
+
+
+class RecordingInit:
+    """Stands in for `init_chat_model`: records each call and returns a dummy model."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, model: str, **kwargs: Any) -> BaseChatModel:
+        self.calls.append({"model": model, **kwargs})
+        return FakeListChatModel(responses=[model])
+
+
+def settings(**values: Any) -> Settings:
+    return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
+
+
+def test_the_default_is_a_haiku_class_claude_model_with_a_20s_timeout_and_2_retries() -> None:
+    chat_models = build_chat_models(settings(anthropic_api_key=SecretStr("test-key")))
+
+    [model] = chat_models.models
+    assert isinstance(model, ChatAnthropic)
+    assert model.model == "claude-haiku-5-5"  # the current Haiku-class model
+    assert model.default_request_timeout == 20
+    assert model.max_retries == 2
+
+
+def test_the_provider_model_timeout_and_retries_come_from_settings() -> None:
+    init = RecordingInit()
+
+    build_chat_models(
+        settings(
+            llm_provider="openai",
+            llm_model="gpt-test",
+            llm_timeout_seconds=7,
+            llm_max_retries=1,
+            openai_api_key=SecretStr("test-key"),
+        ),
+        init=init,
+    )
+
+    [call] = init.calls
+    assert call["model"] == "gpt-test"
+    assert call["model_provider"] == "openai"
+    assert call["timeout"] == 7
+    assert call["max_retries"] == 1
+    assert call["api_key"].get_secret_value() == "test-key"
+
+
+def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
+    init = RecordingInit()
+
+    chat_models = build_chat_models(
+        settings(
+            anthropic_api_key=SecretStr("test-key"),
+            openrouter_api_key=SecretStr("test-key"),
+            llm_fallbacks="ollama:llama3.1, openrouter:some/model",
+        ),
+        init=init,
+    )
+
+    assert [(c["model_provider"], c["model"]) for c in init.calls] == [
+        ("anthropic", "claude-haiku-5-5"),
+        ("ollama", "llama3.1"),
+        ("openai", "some/model"),  # OpenRouter speaks the OpenAI API at its own base URL
+    ]
+    assert len(chat_models.models) == 3
+    assert all(c["timeout"] == 20 and c["max_retries"] == 2 for c in init.calls)
+    assert init.calls[1]["base_url"] == "http://localhost:11434"
+    assert init.calls[2]["base_url"] == "https://openrouter.ai/api/v1"
+
+
+def test_a_provider_without_its_key_is_left_out_of_the_chain() -> None:
+    init = RecordingInit()
+
+    chat_models = build_chat_models(
+        settings(llm_fallbacks="openai:gpt-test,ollama:llama3.1"), init=init
+    )
+
+    assert [c["model_provider"] for c in init.calls] == ["ollama"]
+    assert len(chat_models.models) == 1
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"llm_provider": "skynet"},
+        {"llm_fallbacks": "skynet:t-800"},
+        {"llm_fallbacks": "anthropic"},
+        {"llm_max_retries": 3},
+        {"llm_timeout_seconds": 0},
+    ],
+)
+def test_an_unknown_provider_or_unbounded_setting_is_rejected_at_startup(
+    values: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError):
+        settings(**values)
+
+
+def test_the_outage_switch_is_off_by_default_and_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert settings().ai_outage is False
+
+    monkeypatch.setenv("AI_OUTAGE", "true")
+
+    assert settings().ai_outage is True
+
+
+def test_provider_keys_are_secret_settings_never_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+
+    loaded = settings()
+
+    assert loaded.anthropic_api_key is not None
+    assert "test-anthropic-key" not in repr(loaded)
+    assert "test-anthropic-key" not in loaded.model_dump_json()
+
+
+def test_langsmith_tracing_is_off_unless_configured() -> None:
+    assert build_chat_models(settings(anthropic_api_key=SecretStr("test-key"))).callbacks == ()
+
+    traced = build_chat_models(
+        settings(
+            anthropic_api_key=SecretStr("test-key"),
+            langsmith_tracing=True,
+            langsmith_api_key=SecretStr("test-key"),
+        )
+    )
+
+    [tracer] = traced.callbacks
+    assert type(tracer).__name__ == "LangChainTracer"
+
+
+def test_langsmith_tracing_without_a_key_stays_off() -> None:
+    chat_models = build_chat_models(
+        settings(anthropic_api_key=SecretStr("test-key"), langsmith_tracing=True)
+    )
+
+    assert chat_models.callbacks == ()
+
+
+def test_a_provider_whose_integration_is_not_installed_is_left_out_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def init(model: str, **kwargs: Any) -> BaseChatModel:
+        if kwargs["model_provider"] == "ollama":
+            raise ImportError("No module named 'langchain_ollama'")
+        return FakeListChatModel(responses=[model])
+
+    chat_models = build_chat_models(
+        settings(anthropic_api_key=SecretStr("test-key"), llm_fallbacks="ollama:llama3.1"),
+        init=init,
+    )
+
+    assert len(chat_models.models) == 1
+    assert "ollama" in caplog.text
+    assert "uv add" in caplog.text

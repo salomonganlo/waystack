@@ -1,0 +1,249 @@
+"""Capability 5 — the agent feature, through the HTTP seam (TestClient + temporary SQLite).
+
+A free-text goal is interpreted by the chat model into target skills. The model is the
+only fake: one answering with fixed structured output, and failing ones (timeout, HTTP
+500, bad key, malformed output, an answer with no valid skill). Every failure must give
+template-based targets and the visible AI unavailable notice; no test needs a key.
+"""
+
+import logging
+from collections.abc import Iterator
+from typing import cast
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
+from app.main import create_app
+from app.web import get_chat_models, get_github_client
+from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_profile import create_developer
+from tests.conftest import (
+    FakeChatModel,
+    FakeGitHub,
+    auth_error,
+    malformed_output,
+    server_error,
+    timeout_error,
+    use_chat_models,
+)
+
+HTMX = {"HX-Request": "true"}
+NOTICE = "AI is unavailable right now — showing a standard result"
+GIT, PYTHON, SQL, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 377, 430, 14, 13
+PYTHON_BACKEND = {GIT, PYTHON, SQL, REST_API, FASTAPI, POSTGRESQL, DOCKER}
+GOAL = "I want to build APIs with FastAPI and a Rust worker"
+
+INTERPRETATION = GoalInterpretation(
+    targets=[
+        SuggestedTarget(skill_id=FASTAPI, level="Intermediate", priority=1),
+        SuggestedTarget(custom_skill="Rust", level="Beginner", priority=2),
+        SuggestedTarget(skill_id=99999, level="Expert", priority=1),  # not in the graph
+    ]
+)
+
+
+def post_goal(client: TestClient, goal_text: str = GOAL, goal_type: str = "project"):
+    return client.post(
+        "/roadmaps/free-text",
+        data={
+            "goal_text": goal_text,
+            "goal_type": goal_type,
+            "hours_per_week": "6",
+            "target_date": "",
+            "preferred_format": "video",
+        },
+        headers=HTMX,
+    )
+
+
+def open_free_text_goal(client: TestClient, goal_text: str = GOAL) -> str:
+    """Post the goal as HTMX would and return the roadmap page it redirects to."""
+    response = post_goal(client, goal_text)
+    assert response.status_code == 200, response.text
+    return client.get(response.headers["HX-Redirect"]).text
+
+
+def notice(page: str) -> str:
+    """The text of the AI unavailable notice slot (empty when hidden)."""
+    start = page.index('id="ai-notice"')
+    return page[page.index(">", start) + 1 : page.index("</div>", start)]
+
+
+def test_the_goal_form_takes_a_free_text_goal_and_its_type(client: TestClient) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert '<textarea name="goal_text"' in page
+    for goal_type in ("role", "project", "new stack"):
+        assert f'<option value="{goal_type}"' in page
+    assert 'hx-post="/roadmaps/free-text"' in page
+
+
+def test_a_free_text_goal_interpreted_by_ai_shows_its_targets_and_no_notice(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    model = FakeChatModel(answer=INTERPRETATION)
+    use_chat_models(client, model)
+
+    page = open_free_text_goal(client)
+
+    assert "Interpreted by AI" in page
+    assert GOAL in page
+    assert rows(page, "data-goal-target") == {
+        FASTAPI: {"goal-target": "", "level": "Intermediate"},
+        "Rust": {"goal-target": "", "level": "Beginner"},
+    }
+    assert "Rust" in rows(page, "data-gap-item")  # a custom skill is a valid target
+    assert notice(page) == ""
+    assert len(model.received) == 2  # the instructions and the goal
+    assert GOAL in model.received[-1]
+
+
+@pytest.mark.parametrize(
+    "error", [server_error(), malformed_output()], ids=["provider error", "malformed output"]
+)
+def test_a_failing_model_falls_through_to_the_next_one_in_the_chain(
+    client: TestClient, error: Exception
+) -> None:
+    create_developer(client)
+    next_model = FakeChatModel(answer=INTERPRETATION)
+    use_chat_models(client, FakeChatModel(error=error), next_model)
+
+    page = open_free_text_goal(client)
+
+    assert "Interpreted by AI" in page
+    assert notice(page) == ""
+    assert next_model.received  # the next model was asked
+
+
+def test_an_answer_without_valid_skills_is_not_retried_on_the_next_model(
+    client: TestClient,
+) -> None:
+    """Only the provider call and its parsing fall through the chain; a well-formed answer
+    that names no valid skill goes straight to the template fallback."""
+    create_developer(client)
+    next_model = FakeChatModel(answer=INTERPRETATION)
+    unknown_skill = GoalInterpretation(targets=[SuggestedTarget(skill_id=99999, level="Expert")])
+    use_chat_models(client, FakeChatModel(answer=unknown_skill), next_model)
+
+    page = open_free_text_goal(client)
+
+    assert "Matched to the goal template Python backend" in page
+    assert next_model.received == []
+
+
+FAILURES = {
+    "timeout": (FakeChatModel(error=timeout_error()), "the AI service timed out"),
+    "http 500": (FakeChatModel(error=server_error()), "the AI service failed"),
+    "bad key": (FakeChatModel(error=auth_error()), "the AI service refused its key"),
+    "malformed output": (FakeChatModel(error=malformed_output()), "the AI gave an unusable answer"),
+    "no valid skill": (
+        FakeChatModel(
+            answer=GoalInterpretation(targets=[SuggestedTarget(skill_id=99999, level="Expert")])
+        ),
+        "the AI gave an unusable answer",
+    ),
+}
+
+
+@pytest.mark.parametrize(("model", "reason"), FAILURES.values(), ids=FAILURES.keys())
+def test_each_failure_mode_gives_the_closest_template_and_the_notice(
+    client: TestClient, model: FakeChatModel, reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    create_developer(client)
+    use_chat_models(client, model)
+
+    with caplog.at_level(logging.DEBUG):
+        page = open_free_text_goal(client)
+
+    assert "Interpreted by AI" not in page
+    assert "Matched to the goal template Python backend" in page
+    assert set(rows(page, "data-goal-target")) == PYTHON_BACKEND
+    assert NOTICE in notice(page)
+    assert f"Reason: {reason}." in notice(page)
+    # No prompt, key or raw provider error text reaches the developer or the logs.
+    instructions = [line for line in model.received[0].splitlines() if len(line) > 30]
+    assert instructions
+    for leak in ("test-secret", "raw provider text", *instructions):
+        assert leak not in page
+        assert leak not in caplog.text
+
+
+def test_without_any_configured_model_the_goal_uses_the_template_fallback(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(client)  # no provider key set
+
+    page = open_free_text_goal(client, "kubernetes and terraform")
+
+    assert "Matched to the goal template DevOps engineer" in page
+    assert NOTICE in notice(page)
+
+
+def test_a_failed_goal_without_any_keyword_match_asks_to_pick_a_template(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))
+
+    response = post_goal(client, "Learn to knit a scarf")
+
+    assert response.status_code == 200
+    assert "HX-Redirect" not in response.headers
+    assert "pick one of the goal templates" in response.text
+    assert 'name="template_id"' in response.text  # the templates are offered
+    assert 'hx-swap-oob="true"' in response.text  # the notice reaches the page's slot
+    assert NOTICE in notice(response.text)
+    assert "Learn to knit a scarf" in response.text  # the goal is kept in the form
+    assert 'name="template_id"' in client.get("/profile").text  # no roadmap was made
+
+
+def test_an_empty_free_text_goal_is_refused_before_any_ai_call(client: TestClient) -> None:
+    create_developer(client)
+    model = FakeChatModel(answer=INTERPRETATION)
+    use_chat_models(client, model)
+
+    response = post_goal(client, "   ")
+
+    assert response.status_code == 422
+    assert "Describe your goal" in response.text
+    assert model.received == []
+
+
+@pytest.fixture
+def outage_client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
+    """The app with the outage switch on, and a chat model that would answer."""
+    settings.ai_outage = True
+    app = create_app(settings)
+    app.dependency_overrides[get_github_client] = lambda: fake_github
+    with TestClient(app) as test_client:
+        use_chat_models(test_client, FakeChatModel(answer=INTERPRETATION))
+        yield test_client
+
+
+def test_with_the_outage_switch_on_every_ai_call_fails_and_shows_the_notice(
+    outage_client: TestClient,
+) -> None:
+    create_developer(outage_client)
+    app = cast(FastAPI, outage_client.app)
+    model = cast(FakeChatModel, app.dependency_overrides[get_chat_models]().models[0])
+
+    page = open_free_text_goal(outage_client)
+
+    assert "Matched to the goal template Python backend" in page
+    assert NOTICE in notice(page)
+    assert model.received == []  # failed at once, without calling the model
+
+
+def test_a_goal_template_needs_no_ai_and_shows_no_notice(client: TestClient) -> None:
+    create_developer(client)
+    response = client.post("/roadmaps", data={"template_id": "python-backend"})
+
+    assert "Interpreted by AI" not in response.text
+    assert notice(response.text) == ""

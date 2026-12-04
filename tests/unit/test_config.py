@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from app.config import Settings
+from tests.conftest import isolated_settings
 
 ENV_EXAMPLE = Path(__file__).parents[2] / ".env.example"
 
@@ -50,7 +51,33 @@ def test_github_needs_no_token_and_an_optional_one_is_never_shown(
         "GITHUB_API_URL",
         "GITHUB_RAW_URL",
         "GITHUB_TIMEOUT_SECONDS",
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "LLM_FALLBACKS",
+        "LLM_TIMEOUT_SECONDS",
+        "LLM_MAX_RETRIES",
+        "AI_OUTAGE",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OLLAMA_BASE_URL",
+        "LANGSMITH_TRACING",
+        "LANGSMITH_API_KEY",
+        "LANGSMITH_PROJECT",
     ],
 )
 def test_every_setting_is_named_in_the_example_env_file_with_an_empty_value(name: str) -> None:
     assert f"\n{name}=\n" in ENV_EXAMPLE.read_text()
+
+
+def test_tests_ignore_the_developers_own_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".env").write_text("AI_OUTAGE=true\nLANGSMITH_TRACING=true\n")
+    monkeypatch.chdir(tmp_path)
+
+    settings = isolated_settings()
+
+    assert settings.ai_outage is False
+    assert settings.langsmith_tracing is False

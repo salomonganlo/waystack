@@ -37,9 +37,18 @@ class LearningFormat(StrEnum):
     HANDS_ON = "hands-on"
 
 
+class GoalSource(StrEnum):
+    """Where a roadmap's target skills came from."""
+
+    TEMPLATE = "template"  # the developer picked a goal template
+    AI = "ai"  # the LLM interpreted a free-text goal
+    FALLBACK = "fallback"  # the AI failed: the closest goal template by keyword
+
+
 class SkillSource(StrEnum):
     MANUAL = "manual"
     GITHUB = "github"
 
 
 MAX_YEARS = 50
+MAX_CUSTOM_NAME = 60  # characters in a custom skill's name

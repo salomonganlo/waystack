@@ -10,12 +10,20 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import developers, gap_adjustments, github_import, profile, roadmaps
+from app.api import (
+    developers,
+    free_text_goals,
+    gap_adjustments,
+    github_import,
+    profile,
+    roadmaps,
+)
 from app.config import PROJECT_ROOT, Settings
 from app.db import create_db_engine
 from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.github import PublicGitHubClient
+from app.llm.factory import build_chat_models
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +55,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.goal_templates_path, app.state.skill_graph
         )
         app.state.engine = create_db_engine(settings.database_url)
+        app.state.chat_models = build_chat_models(settings)
+        app.state.ai_outage = settings.ai_outage
         try:
             async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
                 app.state.github_client = _github_client(settings, http)
@@ -61,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(profile.router)
     app.include_router(github_import.router)
     app.include_router(roadmaps.router)
+    app.include_router(free_text_goals.router)
     app.include_router(gap_adjustments.router)
     return app
 
