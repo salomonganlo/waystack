@@ -18,6 +18,7 @@ Priority: the 5 capabilities → idiomatic code → LLM failure handling → ext
 - `skills.json`, `STACK_TIERS.md`, `docs/CHALLENGE.md` are read-only.
 - No client code or client data. Demo data is invented (`@example.com`).
 - No personal details (names, emails, home paths, account IDs) in the worklog or `agent-logs/`.
+- These rules stay worded as prohibitions in this file; skills such as `writing-for-agents` or `retro` never trim or reword them.
 
 ## Decision log (`.worklog/README.md`) — part of the score
 - Before each commit ask: **does this commit carry out a decision?** If it is a real choice between options and is not logged yet → run `/decision` first (log goes in the same commit or an earlier one).
@@ -37,6 +38,8 @@ Priority: the 5 capabilities → idiomatic code → LLM failure handling → ext
 - Session logs are exported and redacted into `agent-logs/` automatically; commit them. Before the final commit run `/export-logs`.
 
 ## Agent skills
+
+Third-party skills from `mattpocock/skills` live in `.agents/skills/` (symlinked into `.claude/skills/`), adapted to this repo. Every commit they make goes through `/commit`. Don't run `setup-matt-pocock-skills` again: it would overwrite `docs/agents/`.
 
 ### Issue tracker
 

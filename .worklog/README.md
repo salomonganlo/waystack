@@ -127,6 +127,18 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** filled in the next commit
 - **Looking back:** —
 
+### D8. Adopt a third-party agent skill set, adapted to the challenge rules
+
+- **When:** day 1
+- **Area:** agent setup, tooling
+- **Context:** I installed an open-source set of 24 engineering skills (planning, TDD, review, debugging, domain modelling). Several were written for a different workflow: branches and worktrees, TypeScript examples, a `GLOSSARY.md`, `/tmp` files, direct commits.
+- **Options considered:** install them as they are; drop them; keep them with deletions and project-specific edits.
+- **Choice:** keep 21. Delete three that clash with core rules: parallel worktrees with resets, a setup wizard that writes `.env`, and a planner that pushes research branches. Rewrite `implement`, `prototype` and `tdd` for Python, pytest, Jinja2/HTMX and `/commit`. Everywhere: `CONTEXT.md` as the glossary, decisions logged here before any ADR, throwaway files in the session scratchpad, a retro that reads only redacted logs, and confirmation before any write to public GitHub issues.
+- **Why:** the skills add useful process (grilling, TDD, bug diagnosis) without new code in the app. The rules stay enforced: every commit still goes through `/commit` and the hooks. Trade-off: local edits drift from upstream, so updating the skills later means merging by hand.
+- **Agent's role:** I asked for a conflict review. The agent ran three read-only review subagents and proposed what to delete and what to adapt; I approved the whole plan. Along the way it found and fixed a stale unredacted session log, and a false positive in the email leak check.
+- **Commits:** filled in the next commit
+- **Looking back:** —
+
 ## Anything else
 
 Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
