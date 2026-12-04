@@ -48,6 +48,7 @@ class GoalSource(StrEnum):
 class SkillSource(StrEnum):
     MANUAL = "manual"
     GITHUB = "github"
+    PROGRESS = "progress"  # raised by a done step of a roadmap
 
 
 MAX_YEARS = 50

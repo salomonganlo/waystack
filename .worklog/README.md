@@ -1,11 +1,7 @@
 # Work log
-
-Record the decisions that shaped your solution, and why you made them. Pick real choices you had to weigh, not every small step. Judges and reviewers read this alongside your code, demo and agent files.
-
-Keep it short: a few lines per field is enough. Don't put your name or other personal details in this file.
+Record the decisions that shaped your solution, and why you made them. Pick real choices you had to weigh, not every small step. Judges and reviewers read this alongside your code, demo and agent files. Keep it short: a few lines per field is enough. Don't put your name or other personal details in this file.
 
 ## Linking decisions to your git history
-
 Every decision must be traceable in your commits. Follow these three rules:
 
 1. **Give each decision an ID**: `D1`, `D2`, `D3`, and so on, in the order you make them.
@@ -32,7 +28,6 @@ git log --oneline -- .worklog/README.md
 The first command should list the commits for that decision. The second should show this file growing over the five days, not appearing in one commit at the end.
 
 ## About your build
-
 |                                 |                                                                                      |
 | ------------------------------- | ------------------------------------------------------------------------------------ |
 | Stack you built in              | Python: FastAPI, SQLModel, LangChain, LangGraph, LangSmith                           |
@@ -42,7 +37,6 @@ The first command should list the commits for that decision. The second should s
 | Extensions built, if any        | None yet                                                                             |
 
 ## Decisions
-
 ### D1. Python-only stack, and rules enforced by agent hooks rather than only by instructions
 - **When:** day 1 · **Area:** agent setup, architecture
 - **Context:** the challenge has many rules that are easy to break by accident (no secrets, no history rewrites, decision trailers, clean logs, assigned stack only). A coding agent forgets instructions over a long week.
@@ -100,7 +94,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** LangGraph nodes for goal interpretation, ≤3 follow-up questions, step text, resource search (Tavily) and evidence review (LLM, with a public link read by Tavily Extract). Every node has a fixed fallback and sets an "AI unavailable" notice; without AI a step can be self-reported and is marked so. Anthropic Claude as primary, others via the provider factory; a demo-only outage switch, off by default, makes all LLM and Tavily calls fail.
 - **Why:** each AI touch is visible but bounded, so the app is complete without it. Tavily fetches links instead of our server, avoiding server-side requests to arbitrary URLs; extracted text is treated as untrusted data.
 - **Agent's role:** the agent recommended storing links without reading them; I overruled it and chose Tavily Extract. I picked Anthropic as provider; the agent checked the Tavily Extract API in current docs. For #10 the agent chose alone (no human in the loop): a provider without its key is left out of the chain, so no key at all means every AI call falls back; OpenRouter goes through the OpenAI client; custom skills from an AI goal are stored as roadmap targets, not as gap adjustments; a fallback roadmap keeps the notice and its reason; the reason comes from the error's class and HTTP status, never its message.
-- **Commits:** `c6fa1a1`, `5be6410`, `0509898`, `2943798`
+- **Commits:** `c6fa1a1`, `5be6410`, `0509898`, `2943798`, `c4db8e4`, `51dfc60`, `5c22eb4`
 - **Looking back:** —
 
 ### D7. Build the deterministic core first, the AI layer on top
@@ -183,11 +177,20 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** `bbfbab2`, `3c8822c`
 - **Looking back:** —
 
+### D15. Progress races: the check goes inside the write, and SQLite waits instead of failing
+- **When:** day 1 · **Area:** data, architecture
+- **Context:** issue #7: a page view rebuilding version 1 could delete a step completed meanwhile (it checked "no step done" on rows read earlier), and two simultaneous writes might surface as a 500 `database is locked`.
+- **Options considered:** both sides take a lock (`BEGIN IMMEDIATE` or an app lock); re-check inside the write, as compare-and-set statements. For locked writes: a retry loop around commits; SQLite's own busy timeout, set from settings.
+- **Choice:** the rebuild deletes the old steps in one `DELETE … WHERE NOT EXISTS (a done step)` and drops the rebuild when nothing was deleted; the completion is an `UPDATE … WHERE status = <the status read>`, so a repeat or racing completion counts once. The engine gets an explicit busy timeout setting.
+- **Why:** each check and write is one statement, atomic in SQLite, with no lock to forget or hold across a request; whichever commits first wins and the other backs off. Every write transaction starts with its write, so the busy handler can always wait it out. Trade-off: a completion posted from a page whose steps were just replaced does nothing.
+- **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #7, after a review of PR #32 raised both races.
+- **Commits:** `b76c741`, `15a9535`
+- **Looking back:** —
+
 ## Anything else
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
 
 ## Plan Mode
-
 - Make the plan extremely concise. Sacrifice grammar for the sake of concision.
 - At the end of each plan, give me a list of unresolved questions to answer, if any.
 
