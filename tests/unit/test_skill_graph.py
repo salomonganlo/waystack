@@ -3,9 +3,15 @@ from pathlib import Path
 
 import pytest
 
-from app.domain.skill_graph import SkillGraph, SkillGraphError, load_skill_graph
+from app.domain.skill_graph import (
+    SkillGraph,
+    SkillGraphError,
+    load_skill_graph,
+    skill_name_key,
+)
 
 SKILLS_FILE = Path(__file__).parents[2] / "skills.json"
+FULL_WIDTH_PYTHON = "\uff30\uff39\uff34\uff28\uff2f\uff2e"
 
 
 @pytest.fixture
@@ -60,6 +66,29 @@ def test_lookup_by_name_ignores_case_and_surrounding_spaces(
 
     assert found is not None
     assert found.id == 113
+
+
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("Rust", "rust"),
+        ("  RUST  ", "rust"),
+        ("Ärlang", "ärlang"),
+        ("Spring \t  Boot", "spring boot"),
+        (FULL_WIDTH_PYTHON, "python"),
+        ("Straße", "strasse"),  # casefold, not lower
+        ("A\u0308rlang", "ärlang"),  # decomposed umlaut
+    ],
+)
+def test_a_skill_name_key_folds_case_width_and_spacing(name: str, key: str) -> None:
+    assert skill_name_key(name) == key
+
+
+def test_lookup_by_full_width_name_finds_the_graph_skill(child_first_file: Path) -> None:
+    found = load_skill_graph(child_first_file).find_by_name(FULL_WIDTH_PYTHON)
+
+    assert found is not None
+    assert found.id == 75
 
 
 def test_lookup_by_unknown_name_returns_none(child_first_file: Path) -> None:

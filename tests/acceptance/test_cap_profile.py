@@ -2,16 +2,20 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlmodel import Session, create_engine, delete
+from sqlalchemy import Connection, Engine, event
+from sqlalchemy.engine.interfaces import DBAPICursor
+from sqlmodel import Session, create_engine, delete, select
 
 from app.config import Settings
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
-from app.models import Developer
+from app.models import CustomSkill, Developer
 from tests.conftest import FAKE_SESSION_KEY, FakeGitHub
 
 
@@ -100,6 +104,8 @@ def test_picking_an_unknown_developer_returns_404(client: TestClient) -> None:
 
 
 HTMX = {"HX-Request": "true"}
+FULL_WIDTH_PYTHON = "\uff30\uff39\uff34\uff28\uff2f\uff2e"
+FULL_WIDTH_RUST = "\uff32\uff35\uff33\uff34"
 NEXT_JS = 113
 
 
@@ -197,17 +203,53 @@ def test_adding_a_custom_skill_stores_it_with_level_and_years(client: TestClient
         assert shown in row
 
 
-def test_adding_the_same_custom_skill_twice_updates_it(client: TestClient) -> None:
+@pytest.mark.parametrize(
+    ("first", "again"), [("Rust", " rust "), ("Rust", " RUST "), ("Ärlang", "ärlang")]
+)
+def test_adding_the_same_custom_skill_twice_updates_it(
+    client: TestClient, settings: Settings, first: str, again: str
+) -> None:
     create_developer(client)
-    add_custom_skill(client, "Rust", "Beginner", "0.5")
+    add_custom_skill(client, first, "Beginner", "0.5")
 
-    add_custom_skill(client, " rust ", "Intermediate", "2")
+    add_custom_skill(client, again, "Intermediate", "2")
 
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-level="Intermediate"' in row
+    with Session(create_engine(settings.database_url)) as session:
+        assert len(session.exec(select(CustomSkill)).all()) == 1
 
 
-@pytest.mark.parametrize("name", ["Next.js", "next.js", "  PYTHON "])
+def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
+    client: TestClient, settings: Settings
+) -> None:
+    """Another request stores "RUST" between our lookup and our insert: no 500, one row."""
+    create_developer(client)
+    engine: Engine = cast(FastAPI, client.app).state.engine
+    raced: list[str] = []
+
+    def concurrent_insert(
+        _conn: Connection, cursor: DBAPICursor, statement: str, *_args: object
+    ) -> None:
+        if statement.startswith("INSERT INTO custom_skills") and not raced:
+            raced.append(statement)
+            cursor.execute("INSERT INTO custom_skills (name, name_key) VALUES ('RUST', 'rust')")
+
+    event.listen(engine, "before_cursor_execute", concurrent_insert)
+    try:
+        response = add_custom_skill(client, "Rust", "Advanced", "3")
+    finally:
+        event.remove(engine, "before_cursor_execute", concurrent_insert)
+
+    assert raced
+    assert response.status_code == 200
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert 'data-level="Advanced"' in row
+    with Session(create_engine(settings.database_url)) as session:
+        assert [skill.name for skill in session.exec(select(CustomSkill))] == ["RUST"]
+
+
+@pytest.mark.parametrize("name", ["Next.js", "next.js", "  PYTHON ", FULL_WIDTH_PYTHON])
 def test_a_custom_skill_named_like_a_graph_skill_is_refused(client: TestClient, name: str) -> None:
     create_developer(client)
 
@@ -533,6 +575,21 @@ def test_a_detected_skill_already_in_the_profile_is_labelled_and_kept_until_conf
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
     for shown in ('data-level="Intermediate"', 'data-years="1.5"', 'data-source="github"'):
         assert shown in row
+
+
+def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_custom_skill(client, FULL_WIDTH_RUST, "Advanced", "4")
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    assert "already in profile" in detected_item(page, 'data-custom-name="Rust"')
+    confirm_detected(client, "Beginner", "0", custom_name="Rust")
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert 'data-source="github"' in row
 
 
 def test_each_detected_skill_offers_confirm_with_editable_level_and_years_and_reject(
