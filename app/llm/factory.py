@@ -49,8 +49,9 @@ class ChatModels:
     def structured[S: BaseModel](self, schema: type[S]) -> Runnable[LanguageModelInput, S]:
         """A runnable answering with `schema`, falling through the models in order.
 
-        Raises `NoChatModel` when none is configured. The fallbacks cover provider
-        errors only: an answer that parses but fails the caller's checks is not retried.
+        Raises `NoChatModel` when none is configured. Any error from a model's call or
+        from parsing its answer into `schema` moves on to the next model; checks the
+        caller makes on a parsed answer run after the chain, so they are not retried.
         """
         if not self.models:
             raise NoChatModel("no chat model is configured")

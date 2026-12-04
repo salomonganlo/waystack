@@ -32,7 +32,7 @@ def test_the_default_is_a_haiku_class_claude_model_with_a_20s_timeout_and_2_retr
 
     [model] = chat_models.models
     assert isinstance(model, ChatAnthropic)
-    assert "haiku" in model.model
+    assert model.model == "claude-haiku-5-5"  # the current Haiku-class model
     assert model.default_request_timeout == 20
     assert model.max_retries == 2
 
@@ -72,7 +72,7 @@ def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
     )
 
     assert [(c["model_provider"], c["model"]) for c in init.calls] == [
-        ("anthropic", "claude-haiku-4-5"),
+        ("anthropic", "claude-haiku-5-5"),
         ("ollama", "llama3.1"),
         ("openai", "some/model"),  # OpenRouter speaks the OpenAI API at its own base URL
     ]

@@ -104,16 +104,37 @@ def test_a_free_text_goal_interpreted_by_ai_shows_its_targets_and_no_notice(
     assert GOAL in model.received[-1]
 
 
-def test_a_failing_model_falls_through_to_the_next_one_in_the_chain(client: TestClient) -> None:
+@pytest.mark.parametrize(
+    "error", [server_error(), malformed_output()], ids=["provider error", "malformed output"]
+)
+def test_a_failing_model_falls_through_to_the_next_one_in_the_chain(
+    client: TestClient, error: Exception
+) -> None:
     create_developer(client)
-    use_chat_models(
-        client, FakeChatModel(error=server_error()), FakeChatModel(answer=INTERPRETATION)
-    )
+    next_model = FakeChatModel(answer=INTERPRETATION)
+    use_chat_models(client, FakeChatModel(error=error), next_model)
 
     page = open_free_text_goal(client)
 
     assert "Interpreted by AI" in page
     assert notice(page) == ""
+    assert next_model.received  # the next model was asked
+
+
+def test_an_answer_without_valid_skills_is_not_retried_on_the_next_model(
+    client: TestClient,
+) -> None:
+    """Only the provider call and its parsing fall through the chain; a well-formed answer
+    that names no valid skill goes straight to the template fallback."""
+    create_developer(client)
+    next_model = FakeChatModel(answer=INTERPRETATION)
+    unknown_skill = GoalInterpretation(targets=[SuggestedTarget(skill_id=99999, level="Expert")])
+    use_chat_models(client, FakeChatModel(answer=unknown_skill), next_model)
+
+    page = open_free_text_goal(client)
+
+    assert "Matched to the goal template Python backend" in page
+    assert next_model.received == []
 
 
 FAILURES = {

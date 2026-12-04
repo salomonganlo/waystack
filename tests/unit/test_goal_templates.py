@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from app.config import Settings
 from app.domain.goal_templates import GoalTemplateError, load_goal_templates
 from app.domain.skill_graph import load_skill_graph
+from tests.conftest import isolated_settings
 
-GRAPH = load_skill_graph(Settings().skill_graph_path)
+GRAPH = load_skill_graph(isolated_settings().skill_graph_path)
 
 
 def test_the_six_shipped_goal_templates_load_against_the_real_graph() -> None:
-    templates = load_goal_templates(Settings().goal_templates_path, GRAPH)
+    templates = load_goal_templates(isolated_settings().goal_templates_path, GRAPH)
 
     assert [template.name for template in templates.values()] == [
         "Python backend",

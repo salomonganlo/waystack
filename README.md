@@ -35,7 +35,7 @@ The `tailwindcss` command comes from the `pytailwindcss` dev dependency, which d
 
 ## LLM providers
 
-The default is Anthropic Claude (`claude-haiku-4-5`): set `ANTHROPIC_API_KEY` in your own env file (copy `.env.example`). To change it, set `LLM_PROVIDER` (`anthropic`, `openai`, `google_genai`, `ollama` or `openrouter`) and `LLM_MODEL`, plus that provider's key. Only the Anthropic integration is installed; for another provider add its package first (`uv add langchain-openai` for `openai` and `openrouter`, `langchain-google-genai`, `langchain-ollama`). A provider whose package is missing is skipped with a warning; an unknown provider stops the app at startup.
+The default is Anthropic Claude (`claude-haiku-5-5`): set `ANTHROPIC_API_KEY` in your own env file (copy `.env.example`). To change it, set `LLM_PROVIDER` (`anthropic`, `openai`, `google_genai`, `ollama` or `openrouter`) and `LLM_MODEL`, plus that provider's key. Only the Anthropic integration is installed; for another provider add its package first (`uv add langchain-openai` for `openai` and `openrouter`, `langchain-google-genai`, `langchain-ollama`). A provider whose package is missing is skipped with a warning; an unknown provider stops the app at startup.
 
 - `LLM_FALLBACKS`: `provider:model` pairs tried in order when the main model fails, e.g. `ollama:llama3.1`. A provider without its key is skipped.
 - `LLM_TIMEOUT_SECONDS` (default 20) and `LLM_MAX_RETRIES` (0–2, default 2) apply to every model.

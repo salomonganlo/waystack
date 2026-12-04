@@ -2,12 +2,12 @@
 
 from urllib.parse import parse_qs, urlsplit
 
-from app.config import Settings
 from app.domain.gap import CustomSkillRef
 from app.domain.resources import OFFICIAL_DOCS, fallback_resources
 from app.domain.skill_graph import load_skill_graph
+from tests.conftest import isolated_settings
 
-GRAPH = load_skill_graph(Settings().skill_graph_path)
+GRAPH = load_skill_graph(isolated_settings().skill_graph_path)
 
 
 def test_every_graph_skill_has_an_official_docs_link() -> None:

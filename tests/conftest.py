@@ -107,9 +107,15 @@ def use_chat_models(client: TestClient, *models: BaseChatModel) -> None:
     app.dependency_overrides[get_chat_models] = lambda: ChatModels(models)
 
 
+def isolated_settings(**values: Any) -> Settings:
+    """Settings from the code's defaults and `values`, never from the developer's own env
+    file: an outage switch or tracing set there must not change what tests see."""
+    return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return Settings(
+    return isolated_settings(
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         session_secret=SecretStr(FAKE_SESSION_KEY),
     )

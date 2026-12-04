@@ -3,7 +3,6 @@ fallback to the closest goal template. Pure functions, no LLM."""
 
 import pytest
 
-from app.config import Settings
 from app.domain.goal_interpretation import (
     MAX_TARGETS,
     GoalInterpretation,
@@ -15,9 +14,10 @@ from app.domain.goal_interpretation import (
 from app.domain.goal_templates import closest_template, load_goal_templates
 from app.domain.profile import Level
 from app.domain.skill_graph import load_skill_graph
+from tests.conftest import isolated_settings
 
-GRAPH = load_skill_graph(Settings().skill_graph_path)
-TEMPLATES = load_goal_templates(Settings().goal_templates_path, GRAPH)
+GRAPH = load_skill_graph(isolated_settings().skill_graph_path)
+TEMPLATES = load_goal_templates(isolated_settings().goal_templates_path, GRAPH)
 PYTHON, SQL, FASTAPI = 75, 92, 430
 
 

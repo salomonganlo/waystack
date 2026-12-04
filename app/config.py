@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     # The chat model, then its fallbacks in order. A provider whose key is unset is
     # left out; with none left, every AI call takes its fixed fallback.
     llm_provider: LLMProvider = "anthropic"
-    llm_model: str = Field(default="claude-haiku-4-5", min_length=1)
+    llm_model: str = Field(default="claude-haiku-5-5", min_length=1)
     llm_fallbacks: Annotated[
         tuple[ModelChoice, ...], NoDecode, BeforeValidator(_parse_fallbacks)
     ] = ()
