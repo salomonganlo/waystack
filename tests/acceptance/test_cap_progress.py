@@ -17,6 +17,7 @@ from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
     API,
     DOCKER,
+    FASTAPI,
     GIT,
     HTMX,
     STILL_NEEDED,
@@ -27,7 +28,12 @@ from tests.acceptance.test_cap_path import (
     rows_without_skill,
     stored_versions,
 )
-from tests.acceptance.test_cap_profile import add_graph_skill, create_developer, profile_row
+from tests.acceptance.test_cap_profile import (
+    add_graph_skill,
+    create_developer,
+    profile_row,
+    profile_skill_id,
+)
 
 
 def completion_url(page: str, position: int) -> str:
@@ -214,3 +220,55 @@ def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
 
     assert response.status_code == 200
     assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
+
+
+def test_when_the_path_changes_each_change_is_a_new_version_with_its_reason(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    fastapi_row = profile_skill_id(
+        add_graph_skill(client, FASTAPI, "Beginner", "1").text, f'data-skill-id="{FASTAPI}"'
+    )
+    opened = client.post("/roadmaps", data={"template_id": "python-backend"})
+    roadmap, page = opened.url.path, opened.text
+    first = list(rows(page, "data-step"))
+    assert path_version(page) == "1"
+    assert DOCKER in first
+    assert rows(page, "data-step")[FASTAPI]["current"] == "Beginner"
+
+    # 1. Complete step 1: kept as done, named "completed"; the next step moves on.
+    page = complete(client, page, 1).text
+    assert path_version(page) == "2"
+    assert diff(page)[first[0]] == ("kept", "completed")
+    assert list(rows(page, "data-next-step")) == [first[1]]
+
+    # 2. Exclude Docker: dropped, "excluded by you"; step 1 stays done.
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    assert path_version(page) == "3"
+    assert diff(page)[DOCKER] == ("dropped", "excluded by you")
+    assert diff(page)[first[0]] == ("kept", "completed")
+
+    # 3. Raise FastAPI to its target in the profile: dropped with that reason.
+    client.put(
+        f"/profile/skills/{fastapi_row}",
+        data={"level": "Intermediate", "years": "1"},
+        headers=HTMX,
+    )
+    page = client.get(roadmap).text
+    assert path_version(page) == "4"
+    assert diff(page)[FASTAPI] == ("dropped", "already at target level in your profile")
+
+    steps = rows(page, "data-step")
+    assert list(steps) == [s for s in first if s not in (DOCKER, FASTAPI)]
+    assert steps[first[0]]["status"] == "done_self_reported"
+    assert steps[first[1]]["next"] == "true"  # the first step not done
+    assert list(rows(page, "data-next-step")) == [first[1]]
+    assert len(stored_versions(client, roadmap)) == 4
+
+    # Earlier versions keep their own steps and statuses.
+    version_1 = rows(client.get(f"{roadmap}/versions/1").text, "data-step")
+    assert list(version_1) == first
+    assert version_1[first[0]]["status"] == "pending"
+    version_2 = rows(client.get(f"{roadmap}/versions/2").text, "data-step")
+    assert version_2[first[0]]["status"] == "done_self_reported"
+    assert DOCKER in version_2

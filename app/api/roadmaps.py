@@ -531,3 +531,40 @@ async def show_roadmap(
 ) -> HTMLResponse:
     roadmap = owned_roadmap(session, developer, roadmap_id)
     return render_gap_view(request, session, graph, developer, roadmap, today, page=True)
+
+
+@router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)
+async def show_path_version(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    roadmap_id: int,
+    number: int,
+) -> HTMLResponse:
+    """One path version of the roadmap, read-only: its steps with their statuses then,
+    and its path diff."""
+    roadmap = owned_roadmap(session, developer, roadmap_id)
+    version = session.exec(
+        select(PathVersion).where(
+            PathVersion.roadmap_id == roadmap.id, PathVersion.number == number
+        )
+    ).first()
+    if version is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
+    label = _labeller(
+        session,
+        graph,
+        [step.skill for step in version.steps] + [change.skill for change in version.changes],
+    )
+    return templates.TemplateResponse(
+        request,
+        "path_version.html",
+        {
+            "developer": developer,
+            "roadmap": roadmap,
+            "version": version,
+            "step_rows": [StepRow(step, label(step.skill), False) for step in version.steps],
+            "change_rows": change_rows(version, graph, label),
+        },
+    )

@@ -317,6 +317,36 @@ def test_a_graph_skill_added_to_the_gap_brings_new_implied_skills_with_their_rea
     assert changes[JAVASCRIPT] == ("added", "new implied skill for Node.js")
 
 
+def test_earlier_versions_stay_viewable_read_only_with_their_steps_and_statuses(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    history = re.findall(r'href="([^"]+)" data-version-link="(\d+)"', page)
+    assert history == [(f"{roadmap}/versions/2", "2"), (f"{roadmap}/versions/1", "1")]
+
+    response = client.get(f"{roadmap}/versions/1")
+
+    assert response.status_code == 200
+    assert path_version(response.text) == "1"
+    steps = rows(response.text, "data-step")
+    assert list(steps) == V1
+    assert {step["status"] for step in steps.values()} == {"pending"}
+    assert "data-completes" not in response.text  # read-only
+    assert "Read-only" in response.text
+    assert len(stored_versions(client, roadmap)) == 2  # viewing re-plans nothing
+
+
+def test_an_unknown_version_or_another_developers_version_is_not_found(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    assert client.get(f"{roadmap}/versions/2").status_code == 404
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    assert client.get(f"{roadmap}/versions/1").status_code == 404
+
+
 def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, today: date) -> None:
     roadmap = open_python_backend(client)
 
