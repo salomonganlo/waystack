@@ -9,8 +9,9 @@ from fastapi.responses import HTMLResponse
 from sqlmodel import Session, col, select, update
 
 from app.api.roadmaps import owned_roadmap, render_gap_view
+from app.domain.path import StepStatus
 from app.domain.profile import SkillSource
-from app.domain.progress import raised_level, self_reported
+from app.domain.progress import completed, raised_level
 from app.models import Developer, PathVersion, ProfileSkill, Roadmap, Step
 from app.web import CurrentDeveloper, DbSession, Graph, Today
 
@@ -29,12 +30,12 @@ def roadmap_step(session: Session, roadmap: Roadmap, step_id: int) -> Step:
     return step
 
 
-def _mark_done(session: Session, step: Step) -> bool:
-    """Self-report the step, unless it is done already; True when it changed.
+def _mark_done(session: Session, step: Step, how: StepStatus) -> bool:
+    """Mark the step done `how`, unless it is done already; True when it changed.
 
     The status is checked in the UPDATE itself, so a concurrent completion counts once.
     """
-    done = self_reported(step.status)
+    done = completed(step.status, how)
     if done is step.status:
         return False
     marked = session.exec(
@@ -71,6 +72,14 @@ def _raise_profile_level(session: Session, developer: Developer, step: Step) -> 
     session.add(profile_skill)
 
 
+def record_completion(session: Session, developer: Developer, step: Step, how: StepStatus) -> None:
+    """Complete the step `how` and raise its skill's level; a done step stays as it is.
+    The one completion write: self-reports and "done" reviews both come here. The caller
+    commits."""
+    if _mark_done(session, step, how):
+        _raise_profile_level(session, developer, step)
+
+
 @router.post("/completion", response_class=HTMLResponse)
 async def complete_step(
     request: Request,
@@ -84,7 +93,6 @@ async def complete_step(
     """Self-report a step as done and raise its skill's level; a done step stays as it is."""
     roadmap = owned_roadmap(session, developer, roadmap_id)
     step = roadmap_step(session, roadmap, step_id)
-    if _mark_done(session, step):
-        _raise_profile_level(session, developer, step)
+    record_completion(session, developer, step, StepStatus.DONE_SELF_REPORTED)
     session.commit()
     return render_gap_view(request, session, graph, developer, roadmap, today)

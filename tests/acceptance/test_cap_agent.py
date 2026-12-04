@@ -17,12 +17,15 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.domain.evidence import ReviewAnswer
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.main import create_app
 from app.web import get_chat_models, get_github_client
 from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_path import open_python_backend
 from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_progress import attempts, complete, submit_evidence
 from tests.conftest import (
     FakeChatModel,
     FakeGitHub,
@@ -547,3 +550,61 @@ def test_after_a_failure_the_fixed_questions_alone_make_the_roadmap(
     assert NOTICE in notice(form.text)
     assert "Python backend" in page
     assert follow_up_answers(page) == []
+
+
+# Evidence review: the chat model reviews evidence for a step's checkpoint. When it fails,
+# no verdict is invented: the notice shows and the step can be self-reported.
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(error=server_error()),
+        FakeChatModel(error=auth_error()),
+        FakeChatModel(),  # malformed output
+        FakeChatModel(answer=ReviewAnswer(verdict="not_yet")),  # a not-yet without a hint
+        FakeChatModel(answer=ReviewAnswer(verdict="not_yet", hint="x" * 301)),
+    ],
+    ids=["timeout", "http-500", "bad-key", "malformed", "no-hint", "hint-too-long"],
+)
+def test_when_the_review_fails_no_verdict_is_stored_and_the_step_can_be_self_reported(
+    client: TestClient, model: FakeChatModel
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 1)
+
+    assert response.status_code == 200
+    assert NOTICE in notice(response.text)
+    assert attempts(response.text) == [
+        {"evidence-attempt": "1", "verdict": "none", "ai": "false", "link-read": "none"}
+    ]
+    assert "Hint:" not in response.text
+    assert rows(response.text, "data-step")[GIT]["status"] == "pending"
+    assert "Mark as done (self-reported)" in response.text
+
+    done = complete(client, response.text, 1)
+
+    assert rows(done.text, "data-step")[GIT]["status"] == "done_self_reported"
+
+
+def test_without_any_configured_model_the_review_falls_back_with_its_reason(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1)
+
+    assert "Reason: no AI provider is configured." in notice(response.text)
+    assert attempts(response.text)[0]["verdict"] == "none"
+
+
+def test_a_successful_review_shows_no_notice(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict="done")))
+
+    response = submit_evidence(client, page, 1)
+
+    assert 'id="ai-notice"' not in response.text  # the page's notice is left as it is

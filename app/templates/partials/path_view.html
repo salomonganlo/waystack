@@ -59,7 +59,7 @@
         <div class="flex flex-wrap gap-2">
           <button type="submit" class="{{ ui.button if row.is_next else ui.button_secondary }}">Submit for review</button>
           <button type="button" hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/completion" data-completes="{{ step.position }}"
-                  class="{{ ui.button_secondary }}" title="Mark this step done yourself, without a review">Mark as done</button>
+                  class="{{ ui.button_secondary }}" title="Mark this step done yourself, without a review">Mark as done (self-reported)</button>
         </div>
       </form>
       {% endif %}

@@ -270,3 +270,40 @@ def test_a_not_yet_review_keeps_the_step_pending_shows_the_hint_and_lists_the_at
     again = submit_evidence(client, client.get(roadmap).text, 1)
 
     assert [attempt["evidence-attempt"] for attempt in attempts(again.text)] == ["2", "1"]
+
+
+def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict="done")))
+
+    response = submit_evidence(client, page, 1)  # Git: Beginner → Intermediate
+
+    assert response.status_code == 200
+    steps = rows(response.text, "data-step")
+    assert steps[GIT]["status"] == "done"  # reviewed, not self-reported
+    assert steps[GIT]["next"] == "false"
+    assert steps[API]["next"] == "true"
+    assert "Done · self-reported" not in response.text
+    assert attempts(response.text) == [
+        {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
+    ]
+    (progress,) = rows_without_skill(response.text, "data-progress")
+    assert progress == {"done": "1", "total": "6"}
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Intermediate"' in git
+
+
+def test_evidence_for_a_step_that_is_done_already_is_not_reviewed(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+    complete(client, page, 1)
+    model = FakeChatModel(answer=ReviewAnswer(verdict="not_yet", hint=HINT))
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 1)
+
+    assert response.status_code == 200
+    assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
+    assert attempts(response.text) == []
+    assert model.received == []
