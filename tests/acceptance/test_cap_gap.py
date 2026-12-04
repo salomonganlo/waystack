@@ -284,8 +284,8 @@ def test_excluding_an_unknown_skill_is_refused_and_not_stored(
 
 
 def add_inactive_roadmap(client: TestClient, active_roadmap: str) -> str:
-    """A second roadmap of the same developer and goal, stored directly: switching
-    roadmaps has no route yet."""
+    """A second roadmap of the same developer and goal, stored directly: the routes
+    reopen a goal's roadmap rather than make a second one."""
     app = cast(FastAPI, client.app)
     with Session(app.state.engine) as session:
         active = session.get(Roadmap, int(active_roadmap.rsplit("/", 1)[1]))

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
@@ -101,6 +101,16 @@ class AdjustmentRow:
     label: str
 
 
+@dataclass(frozen=True, slots=True)
+class RoadmapRow:
+    """A roadmap as the "My roadmaps" list shows it: its latest version's progress, and
+    when that version was made (None before the roadmap is first viewed)."""
+
+    roadmap: Roadmap
+    progress: Progress
+    updated: datetime | None
+
+
 def _active_roadmap(session: Session, developer: Developer) -> Roadmap | None:
     return session.exec(
         select(Roadmap).where(Roadmap.developer_id == developer.id, col(Roadmap.is_active))
@@ -151,6 +161,7 @@ def goal_panel(
     when refused or a `notice` when the goal needs a template)."""
     return {
         "active_roadmap": _active_roadmap(session, developer),
+        "roadmap_rows": roadmap_rows(session, developer),
         "goal_templates": get_goal_templates(request),
         "answers": answers or DEFAULT_ANSWERS,
         "formats": list(LearningFormat),
@@ -432,6 +443,20 @@ def replan_active_roadmap(session: Session, graph: SkillGraph, developer: Develo
         current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
 
 
+def roadmap_rows(session: Session, developer: Developer) -> list[RoadmapRow]:
+    """The developer's roadmaps, the latest updated first, as they were last planned: the
+    list re-plans nothing."""
+    roadmaps = session.exec(select(Roadmap).where(Roadmap.developer_id == developer.id)).all()
+    rows = [_roadmap_row(roadmap, latest_version(session, roadmap)) for roadmap in roadmaps]
+    return sorted(rows, key=lambda row: (row.updated or datetime.min, row.roadmap.id), reverse=True)
+
+
+def _roadmap_row(roadmap: Roadmap, latest: PathVersion | None) -> RoadmapRow:
+    if latest is None:
+        return RoadmapRow(roadmap, Progress.of(()), None)
+    return RoadmapRow(roadmap, Progress.of(latest.steps), latest.created_at)
+
+
 def path_version(session: Session, roadmap: Roadmap, number: int) -> PathVersion | None:
     return session.exec(
         select(PathVersion).where(
@@ -512,6 +537,7 @@ def render_gap_view(
             "levels": list(Level),
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
             "error": error,
+            **({"roadmap_rows": roadmap_rows(session, developer)} if page else {}),
         },
         status_code=error_status if error else status.HTTP_200_OK,
     )
@@ -571,6 +597,15 @@ async def show_roadmap(
 ) -> HTMLResponse:
     roadmap = owned_roadmap(session, developer, roadmap_id)
     return render_gap_view(request, session, graph, developer, roadmap, today, page=True)
+
+
+@router.post("/{roadmap_id}/activation")
+async def switch_roadmap(
+    request: Request, session: DbSession, developer: CurrentDeveloper, roadmap_id: int
+) -> Response:
+    """Make one of the developer's roadmaps the active one and go to it; its page
+    re-plans it against the profile as it is now."""
+    return open_roadmap(request, session, owned_roadmap(session, developer, roadmap_id))
 
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)

@@ -473,3 +473,73 @@ def test_a_template_roadmap_made_by_a_concurrent_request_is_reopened_not_duplica
     assert response.status_code == 200
     assert response.url.path == made[0]
     assert active_roadmap(client.get("/profile").text) == made[0]
+
+
+def test_my_roadmaps_lists_each_goal_with_its_progress_last_update_and_the_active_one(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    page = client.get(first).text
+    url = re.search(r'hx-post="([^"]+)" data-completes="1"', page)
+    assert url
+    client.post(url.group(1), headers=HTMX)  # Git done
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    for page in (client.get("/profile").text, client.get(second).text):
+        listed = roadmap_list(page)
+        assert list(listed) == [second, first]  # the latest update first
+        assert {k: listed[first][k] for k in ("goal", "done", "total", "active")} == {
+            "goal": "Python backend",
+            "done": "1",
+            "total": "6",
+            "active": "false",
+        }
+        assert listed[second]["goal"] == "AI engineer"
+        assert listed[second]["active"] == "true"
+        assert listed[second]["done"] == "0"
+        assert date.fromisoformat(listed[first]["updated"][:10]) <= date.today()
+
+
+def test_switching_back_shows_the_earlier_roadmap_as_it_was_left(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    before = client.get(first).text
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    response = client.post(f"{first}/activation")
+
+    assert response.status_code == 200
+    assert response.url.path == first
+    assert active_roadmap(client.get("/profile").text) == first
+    assert roadmap_list(response.text)[second]["active"] == "false"
+    assert rows(response.text, "data-step") == rows(before, "data-step")
+    assert stored_versions(client, first) == [V1]
+    assert "What changed" not in response.text
+
+
+def test_switching_back_re_plans_the_earlier_roadmap_against_the_profile_changed_since(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    client.post("/roadmaps", data={"template_id": "ai-engineer"})
+    add_graph_skill(client, DOCKER, "Beginner", "1")  # re-plans only the active roadmap
+
+    assert stored_versions(client, first) == [V1]
+    page = client.post(f"{first}/activation").text
+
+    assert stored_versions(client, first) == [V1, V1[:-1]]
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_another_developers_roadmap_is_never_listed_or_switchable(
+    client: TestClient, today: date
+) -> None:
+    adas = open_python_backend(client)
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+    bos = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    assert client.post(f"{adas}/activation").status_code == 404
+    assert list(roadmap_list(client.get("/profile").text)) == [bos]
+    assert active_roadmap(client.get("/profile").text) == bos
