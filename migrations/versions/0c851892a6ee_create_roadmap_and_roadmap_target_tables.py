@@ -1,7 +1,7 @@
 """Create roadmap and roadmap target tables
 
 Revision ID: 0c851892a6ee
-Revises: 32b85dc5a0ea
+Revises: 5cf38b648d5f
 Create Date: 2026-12-04 14:57:29.004084
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "0c851892a6ee"
-down_revision: str | Sequence[str] | None = "32b85dc5a0ea"
+down_revision: str | Sequence[str] | None = "5cf38b648d5f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
