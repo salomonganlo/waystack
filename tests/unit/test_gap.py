@@ -24,7 +24,7 @@ def target(skill_id: int, level: Level = Level.INTERMEDIATE, priority: int = 1) 
     return TargetSkill(skill_id=skill_id, level=level, priority=priority)
 
 
-def by_skill(items: list[GapItem]) -> dict[int, GapItem]:
+def by_skill(items: tuple[GapItem, ...]) -> dict[int, GapItem]:
     return {item.skill_id: item for item in items}
 
 
@@ -65,7 +65,7 @@ def test_a_skill_at_or_above_its_target_is_already_covered_not_in_the_gap(
 ) -> None:
     gap = compute_gap([target(PYTHON, Level.INTERMEDIATE)], {PYTHON: current}, GRAPH)
 
-    assert gap.items == []
+    assert gap.items == ()
     assert [(item.skill_id, item.current_level) for item in gap.covered] == [(PYTHON, current)]
 
 

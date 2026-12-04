@@ -5,22 +5,14 @@ so a typo in a skill id stops the app with a clear message instead of a wrong ga
 """
 
 from collections import Counter
-from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from app.domain.gap import TargetSkill
+from app.domain.profile import GoalType
 from app.domain.skill_graph import SkillGraph
-
-
-class GoalType(StrEnum):
-    """What a goal aims at: a role, a project or a new stack."""
-
-    ROLE = "role"
-    PROJECT = "project"
-    NEW_STACK = "new stack"
 
 
 class GoalTemplateError(ValueError):
@@ -32,15 +24,23 @@ class GoalTemplate(BaseModel):
 
     id: str
     name: str
-    keywords: Annotated[tuple[str, ...], Field(min_length=1)]
+    goal_type: GoalType = GoalType.ROLE
+    keywords: Annotated[tuple[str, ...], Field(min_length=1)]  # matched by free-text goals
     targets: Annotated[tuple[TargetSkill, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def each_skill_once(self) -> Self:
+        counts = Counter(target.skill_id for target in self.targets)
+        if repeated := [skill_id for skill_id, count in counts.items() if count > 1]:
+            raise ValueError(f"goal template {self.id!r} lists skill {repeated[0]} twice")
+        return self
 
 
 _TEMPLATES = TypeAdapter(list[GoalTemplate])
 
 
-def load_goal_templates(path: Path, graph: SkillGraph) -> list[GoalTemplate]:
-    """Read and check the goal templates; raise `GoalTemplateError` on any problem."""
+def load_goal_templates(path: Path, graph: SkillGraph) -> dict[str, GoalTemplate]:
+    """Read and check the goal templates, by id in file order; raise `GoalTemplateError`."""
     try:
         templates = _TEMPLATES.validate_json(path.read_bytes())
     except ValidationError as exc:
@@ -53,11 +53,7 @@ def load_goal_templates(path: Path, graph: SkillGraph) -> list[GoalTemplate]:
                     f"{path.name}: goal template {template.id!r} targets skill id"
                     f" {target.skill_id}, which is not in the skill graph"
                 )
-        counts = Counter(target.skill_id for target in template.targets)
-        if repeated := [skill_id for skill_id, count in counts.items() if count > 1]:
-            raise GoalTemplateError(
-                f"{path.name}: goal template {template.id!r} lists skill {repeated[0]} twice"
-            )
-    if repeated := [key for key, n in Counter(t.id for t in templates).items() if n > 1]:
-        raise GoalTemplateError(f"{path.name}: goal template id {repeated[0]!r} is used twice")
-    return templates
+    by_id = {template.id: template for template in templates}
+    if len(by_id) < len(templates):
+        raise GoalTemplateError(f"{path.name}: two goal templates share an id")
+    return by_id

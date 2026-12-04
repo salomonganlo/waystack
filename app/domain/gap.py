@@ -42,8 +42,8 @@ class GapItem:
 
 @dataclass(frozen=True, slots=True)
 class Gap:
-    items: list[GapItem]
-    covered: list[GapItem]
+    items: tuple[GapItem, ...]
+    covered: tuple[GapItem, ...]
 
 
 def compute_gap(
@@ -65,18 +65,30 @@ def compute_gap(
                 )
 
     wanted = [
-        GapItem(skill_id, profile.get(skill_id), target.level, False, target.priority)
+        GapItem(
+            skill_id=skill_id,
+            current_level=profile.get(skill_id),
+            target_level=target.level,
+            implied=False,
+            priority=target.priority,
+        )
         for skill_id, target in explicit.items()
     ] + [
-        GapItem(skill_id, profile.get(skill_id), Level.BEGINNER, True, priority)
+        GapItem(
+            skill_id=skill_id,
+            current_level=profile.get(skill_id),
+            target_level=Level.BEGINNER,
+            implied=True,
+            priority=priority,
+        )
         for skill_id, priority in implied.items()
     ]
     wanted.sort(
         key=lambda item: (item.priority, len(graph.ancestors(item.skill_id)), item.skill_id)
     )
     return Gap(
-        items=[item for item in wanted if _below_target(item)],
-        covered=[item for item in wanted if not _below_target(item)],
+        items=tuple(item for item in wanted if _below_target(item)),
+        covered=tuple(item for item in wanted if not _below_target(item)),
     )
 
 

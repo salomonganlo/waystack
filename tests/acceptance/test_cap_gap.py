@@ -130,6 +130,7 @@ def test_an_unknown_goal_template_is_refused(client: TestClient) -> None:
     create_developer(client)
 
     assert choose_template(client, "astronaut").status_code == 404
+    assert client.post("/roadmaps", data={}).status_code == 422  # no template chosen
     assert 'name="template_id"' in client.get("/profile").text
 
 

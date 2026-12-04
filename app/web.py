@@ -26,13 +26,13 @@ def get_skill_graph(request: Request) -> SkillGraph:
     return request.app.state.skill_graph
 
 
-def get_goal_templates(request: Request) -> list[GoalTemplate]:
+def get_goal_templates(request: Request) -> dict[str, GoalTemplate]:
     return request.app.state.goal_templates
 
 
 DbSession = Annotated[Session, Depends(get_session)]
 Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
-GoalTemplates = Annotated[list[GoalTemplate], Depends(get_goal_templates)]
+GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]
 
 
 SESSION_KEY = "developer_id"

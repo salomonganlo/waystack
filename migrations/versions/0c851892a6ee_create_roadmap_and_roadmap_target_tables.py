@@ -1,8 +1,8 @@
 """Create roadmap and roadmap target tables
 
-Revision ID: 3f7a2c8ce5f2
+Revision ID: 0c851892a6ee
 Revises: 32b85dc5a0ea
-Create Date: 2026-12-04 14:54:10.122241
+Create Date: 2026-12-04 14:57:29.004084
 
 """
 
@@ -13,7 +13,7 @@ import sqlmodel
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "3f7a2c8ce5f2"
+revision: str = "0c851892a6ee"
 down_revision: str | Sequence[str] | None = "32b85dc5a0ea"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -39,6 +39,12 @@ def upgrade() -> None:
     )
     with op.batch_alter_table("roadmap", schema=None) as batch_op:
         batch_op.create_index(batch_op.f("ix_roadmap_developer_id"), ["developer_id"], unique=False)
+        batch_op.create_index(
+            "uq_roadmap_one_active_per_developer",
+            ["developer_id"],
+            unique=True,
+            sqlite_where=sa.text("is_active"),
+        )
 
     op.create_table(
         "roadmaptarget",
@@ -71,6 +77,9 @@ def downgrade() -> None:
 
     op.drop_table("roadmaptarget")
     with op.batch_alter_table("roadmap", schema=None) as batch_op:
+        batch_op.drop_index(
+            "uq_roadmap_one_active_per_developer", sqlite_where=sa.text("is_active")
+        )
         batch_op.drop_index(batch_op.f("ix_roadmap_developer_id"))
 
     op.drop_table("roadmap")

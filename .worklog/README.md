@@ -88,7 +88,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
 - **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
 - **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them.
-- **Commits:** `bc35835`, `edab7d4`
+- **Commits:** `bc35835`, `edab7d4`, `1ed4980`
 - **Looking back:** —
 
 ### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal
@@ -100,7 +100,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
 - **Why:** ordering stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. Trade-off: less "creative" paths, more tables.
 - **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable.
-- **Commits:** filled in the next commit
+- **Commits:** `1ed4980`
 - **Looking back:** —
 
 ### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere

@@ -5,10 +5,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.domain.gap import GapItem, TargetSkill, compute_gap
-from app.domain.goal_templates import GoalType
 from app.domain.profile import Level
 from app.models import Developer, ProfileSkill, Roadmap, RoadmapTarget
 from app.web import CurrentDeveloper, DbSession, GoalTemplates, Graph, get_goal_templates, templates
@@ -52,26 +52,29 @@ async def choose_goal_template(
     session: DbSession,
     goal_templates: GoalTemplates,
     developer: CurrentDeveloper,
-    template_id: Annotated[str, Form()] = "",
+    template_id: Annotated[str, Form()],
 ) -> RedirectResponse:
-    template = next((t for t in goal_templates if t.id == template_id), None)
+    template = goal_templates.get(template_id)
     if template is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
     # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
+    already = HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
     if _active_roadmap(session, developer) is not None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
+        raise already
+    assert developer.id is not None  # a stored developer
     roadmap = Roadmap(
-        developer_id=developer.id or 0,
-        goal_type=GoalType.ROLE,
+        developer_id=developer.id,
+        goal_type=template.goal_type,
         goal_text=template.name,
         template_id=template.id,
+        targets=[RoadmapTarget(**asdict(target)) for target in template.targets],
     )
     session.add(roadmap)
-    session.flush()
-    session.add_all(
-        RoadmapTarget(roadmap_id=roadmap.id or 0, **asdict(target)) for target in template.targets
-    )
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:  # a concurrent request opened the active roadmap first
+        session.rollback()
+        raise already from exc
     return RedirectResponse(f"/roadmaps/{roadmap.id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -86,16 +89,13 @@ async def show_roadmap(
     roadmap = session.get(Roadmap, roadmap_id)
     if roadmap is None or roadmap.developer_id != developer.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
-    targets = session.exec(
-        select(RoadmapTarget).where(RoadmapTarget.roadmap_id == roadmap.id)
-    ).all()
     gap = compute_gap(
-        (TargetSkill(t.skill_id, t.level, t.priority) for t in targets),
+        (TargetSkill(t.skill_id, t.level, t.priority) for t in roadmap.targets),
         _profile_levels(session, developer),
         graph,
     )
 
-    def rows(items: list[GapItem]) -> list[GapRow]:
+    def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, graph.path_label(item.skill_id)) for item in items]
 
     return templates.TemplateResponse(

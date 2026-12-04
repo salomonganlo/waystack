@@ -15,7 +15,7 @@ GRAPH = load_skill_graph(Settings().skill_graph_path)
 def test_the_six_shipped_goal_templates_load_against_the_real_graph() -> None:
     templates = load_goal_templates(Settings().goal_templates_path, GRAPH)
 
-    assert [template.name for template in templates] == [
+    assert [template.name for template in templates.values()] == [
         "Python backend",
         "React frontend",
         "DevOps engineer",
@@ -23,7 +23,7 @@ def test_the_six_shipped_goal_templates_load_against_the_real_graph() -> None:
         "Flutter mobile",
         "Data engineer",
     ]
-    for template in templates:
+    for template in templates.values():
         assert template.targets
         assert template.keywords
         assert all(target.skill_id in GRAPH for target in template.targets)

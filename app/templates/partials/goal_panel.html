@@ -10,7 +10,7 @@
   <h2 class="{{ ui.heading }}">Choose a goal</h2>
   <p class="mb-4 {{ ui.muted }}">Pick a ready-made goal to see the skills you are missing for it.</p>
   <form method="post" action="/roadmaps" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-    {% for template in goal_templates %}
+    {% for template in goal_templates.values() %}
     <button type="submit" name="template_id" value="{{ template.id }}" class="{{ ui.button_secondary }} text-left">{{ template.name }}</button>
     {% endfor %}
   </form>
