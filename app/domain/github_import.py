@@ -1,0 +1,337 @@
+"""Detected skills: public GitHub evidence mapped to skill graph skills or custom skills.
+
+Pure functions only; the GitHub client gathers the `Repo` evidence this module reads.
+"""
+
+import json
+import math
+import re
+import tomllib
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+
+from app.domain.profile import MAX_YEARS, Level
+from app.domain.skill_graph import SkillGraph
+
+DAYS_PER_YEAR = 365.25
+
+# GitHub's rule: 1 to 39 letters, digits or single hyphens, not starting or ending with one.
+_USERNAME = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9])*")
+MAX_USERNAME = 39
+
+
+def is_github_username(username: str) -> bool:
+    return len(username) <= MAX_USERNAME and _USERNAME.fullmatch(username) is not None
+
+
+class Signal(StrEnum):
+    LANGUAGE = "language"
+    DEPENDENCY = "dependency"
+    FILE = "file"
+    TOPIC = "topic"
+
+
+@dataclass(frozen=True, slots=True)
+class Repo:
+    """What one public repository shows: languages (bytes), topics, and root files."""
+
+    name: str
+    pushed_at: datetime
+    languages: Mapping[str, int]
+    topics: tuple[str, ...]
+    files: Mapping[str, str]  # path -> content ("" when only its presence matters)
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    repo: str
+    signal: Signal
+    detail: str
+
+    def __str__(self) -> str:
+        return f"{self.repo}: {self.signal}, {self.detail}"
+
+
+@dataclass(frozen=True, slots=True)
+class DetectedSkill:
+    name: str
+    skill_id: int | None  # None for a custom skill
+    evidence: tuple[Evidence, ...]
+    level: Level
+    years: float
+
+
+@dataclass(frozen=True, slots=True)
+class _Clue:
+    """One piece of evidence pointing at a skill name."""
+
+    name: str
+    evidence: Evidence
+
+
+# GitHub "languages" that are build or template tooling, not skills.
+NOT_SKILLS = frozenset({"Batchfile", "Jinja", "Makefile", "Mako", "Procfile", "Roff", "Smarty"})
+
+
+# GitHub language names that differ from the graph skill's name.
+LANGUAGE_ALIASES = {
+    "Dockerfile": "Docker",
+    "Go": "Golang",
+    "HCL": "Terraform",
+    "Jupyter Notebook": "Python",
+    "Less": "CSS",
+    "SCSS": "CSS",
+    "Shell": "Bash",
+    "Vue": "Vue.js",
+}
+
+
+def _language_clues(repo: Repo) -> Iterable[_Clue]:
+    total = sum(repo.languages.values()) or 1
+    for language, size in repo.languages.items():
+        if language in NOT_SKILLS:
+            continue
+        share = size / total
+        evidence = Evidence(repo.name, Signal.LANGUAGE, f"{language}, {share:.0%} of bytes")
+        yield _Clue(LANGUAGE_ALIASES.get(language, language), evidence)
+
+
+PYTHON_PACKAGES = {
+    "boto3": "AWS",
+    "django": "Django",
+    "fastapi": "FastAPI",
+    "flask": "Flask",
+    "langchain": "LangChain",
+    "numpy": "NumPy",
+    "openai": "OpenAI API",
+    "pandas": "Pandas",
+    "playwright": "Playwright",
+    "psycopg": "PostgreSQL",
+    "psycopg2": "PostgreSQL",
+    "psycopg2-binary": "PostgreSQL",
+    "pyjwt": "JWT",
+    "pymongo": "MongoDB",
+    "redis": "Redis",
+    "selenium": "Selenium",
+}
+NPM_PACKAGES = {
+    "@angular/core": "Angular",
+    "@nestjs/core": "Nest.js",
+    "@playwright/test": "Playwright",
+    "bootstrap": "Bootstrap",
+    "cypress": "Cypress",
+    "express": "Express.js",
+    "firebase": "Firebase",
+    "graphql": "GraphQL",
+    "jest": "Jest",
+    "jquery": "jQuery",
+    "jsonwebtoken": "JWT",
+    "mongoose": "MongoDB",
+    "mysql2": "MySQL",
+    "next": "Next.js",
+    "openai": "OpenAI API",
+    "pg": "PostgreSQL",
+    "react": "React.js",
+    "react-native": "React Native",
+    "tailwindcss": "Tailwind",
+    "typescript": "TypeScript",
+    "vite": "Vite",
+    "vue": "Vue.js",
+}
+COMPOSER_PACKAGES = {"laravel/framework": "Laravel"}
+JVM_PACKAGES = {"spring-boot": "Spring Boot"}
+
+_REQUIREMENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _requirement_name(requirement: str) -> str | None:
+    """The normalised package name of a PEP 508 requirement ("FastAPI[all]>=1" → "fastapi")."""
+    match = _REQUIREMENT_NAME.match(requirement.strip())
+    return match.group().casefold().replace("_", "-") if match else None
+
+
+def _pyproject_requirements(content: str) -> Iterator[str]:
+    data = tomllib.loads(content)
+    project = data.get("project", {})
+    yield from project.get("dependencies", [])
+    for group in [
+        *project.get("optional-dependencies", {}).values(),
+        *data.get("dependency-groups", {}).values(),
+    ]:
+        yield from (item for item in group if isinstance(item, str))
+    poetry = data.get("tool", {}).get("poetry", {})
+    yield from poetry.get("dependencies", {})
+    for group in poetry.get("group", {}).values():
+        yield from group.get("dependencies", {})
+
+
+def _python_packages(path: str, content: str) -> set[str]:
+    requirements = (
+        _pyproject_requirements(content)
+        if path == "pyproject.toml"
+        else (line for line in content.splitlines() if not line.lstrip().startswith(("#", "-")))
+    )
+    return {name for item in requirements if (name := _requirement_name(item))}
+
+
+def _json_keys(content: str, *sections: str) -> set[str]:
+    data = json.loads(content)
+    return {name for section in sections for name in data.get(section, {})}
+
+
+def _manifest_packages(path: str, content: str) -> tuple[set[str], Mapping[str, str]]:
+    """The packages a manifest declares, and the table mapping them to skill names."""
+    match path:
+        case "pyproject.toml" | "requirements.txt":
+            return _python_packages(path, content), PYTHON_PACKAGES
+        case "package.json":
+            packages = _json_keys(content, "dependencies", "devDependencies", "peerDependencies")
+            return packages, NPM_PACKAGES
+        case "composer.json":
+            return _json_keys(content, "require", "require-dev"), COMPOSER_PACKAGES
+        case "pom.xml" | "build.gradle":
+            return {name for name in JVM_PACKAGES if name in content}, JVM_PACKAGES
+        case _:
+            return set(), {}
+
+
+def _dependency_clues(repo: Repo) -> Iterable[_Clue]:
+    for path, content in repo.files.items():
+        try:
+            packages, table = _manifest_packages(path, content)
+        except (ValueError, AttributeError, TypeError):  # a malformed manifest says nothing
+            continue
+        for package in sorted(packages & table.keys()):
+            yield _Clue(
+                table[package],
+                Evidence(repo.name, Signal.DEPENDENCY, f"{path} depends on {package}"),
+            )
+
+
+# Root files whose presence alone points at a skill.
+FILE_SKILLS = {
+    "build.gradle": "Java",
+    "Cargo.toml": "Rust",
+    "compose.yaml": "Docker",
+    "compose.yml": "Docker",
+    "composer.json": "PHP",
+    "docker-compose.yaml": "Docker",
+    "docker-compose.yml": "Docker",
+    "Dockerfile": "Docker",
+    "Gemfile": "Ruby",
+    "go.mod": "Golang",
+    "package.json": "JavaScript",
+    "pom.xml": "Java",
+    "pyproject.toml": "Python",
+    "requirements.txt": "Python",
+}
+WORKFLOWS_DIR = ".github/workflows/"
+
+
+# Manifests whose content is read for dependencies; for other evidence files presence is enough.
+READ_MANIFESTS = frozenset(
+    {
+        "build.gradle",
+        "composer.json",
+        "package.json",
+        "pom.xml",
+        "pyproject.toml",
+        "requirements.txt",
+    }
+)
+
+
+def is_workflow(path: str) -> bool:
+    return path.startswith(WORKFLOWS_DIR) and path.endswith((".yml", ".yaml"))
+
+
+def is_evidence_file(path: str) -> bool:
+    """A root file or workflow that detection looks at (the client fetches only these)."""
+    return path in FILE_SKILLS or is_workflow(path)
+
+
+def _file_clues(repo: Repo) -> Iterable[_Clue]:
+    for path in repo.files:
+        if skill := FILE_SKILLS.get(path):
+            yield _Clue(skill, Evidence(repo.name, Signal.FILE, path))
+        elif is_workflow(path):
+            yield _Clue("GitHub Actions", Evidence(repo.name, Signal.FILE, f"workflow {path}"))
+
+
+# Topics that name a graph skill differently than its compacted name.
+TOPIC_ALIASES = {
+    "dotnet": ".NET",
+    "gcp": "Google Cloud",
+    "go": "Golang",
+    "k8s": "Kubernetes",
+    "postgres": "PostgreSQL",
+    "react": "React.js",
+    "tailwindcss": "Tailwind",
+    "vue": "Vue.js",
+}
+
+
+def _compact(name: str) -> str:
+    """Lower-case letters, digits, + and # only: Next.js, next-js and nextjs are one key."""
+    return re.sub(r"[^a-z0-9+#]", "", name.casefold())
+
+
+def _topic_clues(repo: Repo, graph: SkillGraph) -> Iterable[_Clue]:
+    """Topics are free tags: only those naming a graph skill are evidence."""
+    by_compact = {_compact(skill.name): skill.name for skill in graph}
+    for topic in repo.topics:
+        if skill := TOPIC_ALIASES.get(topic) or by_compact.get(_compact(topic)):
+            yield _Clue(skill, Evidence(repo.name, Signal.TOPIC, topic))
+
+
+def _clues(repo: Repo, graph: SkillGraph) -> Iterator[_Clue]:
+    yield from _language_clues(repo)
+    yield from _topic_clues(repo, graph)
+    yield from _dependency_clues(repo)
+    yield from _file_clues(repo)
+
+
+def suggested_level(repo_count: int) -> Level:
+    """1 repo → Beginner, 2 to 4 → Intermediate, 5 or more → Advanced; never Expert."""
+    if repo_count >= 5:
+        return Level.ADVANCED
+    return Level.INTERMEDIATE if repo_count >= 2 else Level.BEGINNER
+
+
+def suggested_years(pushes: Collection[datetime]) -> float:
+    """The span from the earliest to the latest push, rounded to the nearest half year."""
+    span = (max(pushes) - min(pushes)).days / DAYS_PER_YEAR
+    return min(math.floor(span * 2 + 0.5) / 2, MAX_YEARS)
+
+
+@dataclass(slots=True)
+class _Tally:
+    name: str
+    skill_id: int | None
+    evidence: list[Evidence] = field(default_factory=list[Evidence])
+    pushes: dict[str, datetime] = field(default_factory=dict[str, datetime])  # repo -> push
+
+    def detected(self) -> DetectedSkill:
+        return DetectedSkill(
+            name=self.name,
+            skill_id=self.skill_id,
+            evidence=tuple(self.evidence),
+            level=suggested_level(len(self.pushes)),
+            years=suggested_years(self.pushes.values()),
+        )
+
+
+def detect_skills(repos: Sequence[Repo], graph: SkillGraph) -> list[DetectedSkill]:
+    """Group every clue of every repo by skill (graph, else custom), most repos first."""
+    tallies: dict[str, _Tally] = {}
+    for repo in repos:
+        for clue in _clues(repo, graph):
+            skill = graph.find_by_name(clue.name)
+            name = skill.name if skill else clue.name
+            tally = tallies.setdefault(name.casefold(), _Tally(name, skill.id if skill else None))
+            tally.evidence.append(clue.evidence)
+            tally.pushes[repo.name] = repo.pushed_at
+    ranked = sorted(tallies.values(), key=lambda tally: (-len(tally.pushes), tally.name.casefold()))
+    return [tally.detected() for tally in ranked]
