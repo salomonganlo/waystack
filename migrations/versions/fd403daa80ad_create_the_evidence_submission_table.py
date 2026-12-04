@@ -1,7 +1,7 @@
 """Create the evidence submission table
 
 Revision ID: fd403daa80ad
-Revises: 6ee07248b7d5
+Revises: b9aac95c5122
 Create Date: 2026-12-04 20:44:02.190718
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "fd403daa80ad"
-down_revision: str | Sequence[str] | None = "6ee07248b7d5"
+down_revision: str | Sequence[str] | None = "b9aac95c5122"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
