@@ -445,3 +445,105 @@ def test_an_empty_free_text_goal_is_refused_before_asking_the_ai(client: TestCli
     assert response.status_code == 422
     assert "Describe your goal" in response.text
     assert model.received == []
+
+
+ANSWERED = {
+    "follow_up_question": ["Which kind of service?", "Which database do you use today?"],
+    "follow_up_answer": ["Public REST API", "SQLite"],
+}
+
+
+def build_roadmap(client: TestClient, goal: dict[str, str], **follow_ups: list[str]) -> str:
+    """Submit the follow-up form as HTMX would and return the roadmap page."""
+    action = "/roadmaps" if "template_id" in goal else "/roadmaps/free-text"
+    response = client.post(
+        action,
+        data={
+            **goal,
+            "hours_per_week": "6",
+            "target_date": "",
+            "preferred_format": "video",
+            **follow_ups,
+        },
+        headers=HTMX,
+    )
+    assert response.status_code == 200, response.text
+    return client.get(response.headers["HX-Redirect"]).text
+
+
+FREE_TEXT = {"goal_text": GOAL, "goal_type": "project"}
+
+
+def test_follow_up_answers_reach_goal_interpretation_and_are_kept_on_the_roadmap(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[QUESTIONS, INTERPRETATION])
+    use_chat_models(client, model)
+
+    page = build_roadmap(client, FREE_TEXT, **ANSWERED)
+
+    assert "Interpreted by AI" in page
+    prompt = model.received[-1]
+    assert "Which kind of service? Public REST API" in prompt
+    assert "Which database do you use today? SQLite" in prompt
+    assert follow_up_answers(page) == [
+        ("Which kind of service?", "Public REST API"),
+        ("Which database do you use today?", "SQLite"),
+    ]
+
+
+def follow_up_answers(page: str) -> list[tuple[str, str]]:
+    """The (question, answer) pairs the roadmap page lists."""
+    marker = 'data-follow-up-answer="'
+    pairs: list[tuple[str, str]] = []
+    for start in _find(page, marker):
+        question = page[start + len(marker) : page.index('"', start + len(marker))]
+        answer_start = page.index("<dd", start)
+        answer = page[page.index(">", answer_start) + 1 : page.index("</dd>", answer_start)]
+        pairs.append((question, answer.strip()))
+    return pairs
+
+
+def test_skipped_follow_up_questions_still_make_the_roadmap(client: TestClient) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[INTERPRETATION])
+    use_chat_models(client, model)
+
+    page = build_roadmap(
+        client,
+        FREE_TEXT,
+        follow_up_question=ANSWERED["follow_up_question"],
+        follow_up_answer=["", "  "],
+    )
+
+    assert "Interpreted by AI" in page
+    assert follow_up_answers(page) == []
+    assert "Follow-up answers:\nnone" in model.received[-1]
+
+
+def test_a_goal_template_keeps_its_follow_up_answers(client: TestClient) -> None:
+    create_developer(client)
+
+    page = build_roadmap(client, {"template_id": "python-backend"}, **ANSWERED)
+
+    assert follow_up_answers(page) == [
+        ("Which kind of service?", "Public REST API"),
+        ("Which database do you use today?", "SQLite"),
+    ]
+
+
+@pytest.mark.parametrize("goal", [FREE_TEXT, {"template_id": "python-backend"}])
+def test_after_a_failure_the_fixed_questions_alone_make_the_roadmap(
+    client: TestClient, goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))
+
+    form = ask_questions(client, goal)
+    page = build_roadmap(client, goal)
+
+    assert follow_up_fields(form.text) == []
+    assert NOTICE in notice(form.text)
+    assert "Python backend" in page
+    assert follow_up_answers(page) == []

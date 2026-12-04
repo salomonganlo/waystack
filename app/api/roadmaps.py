@@ -18,6 +18,7 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
+from app.domain.follow_ups import answered
 from app.domain.gap import (
     CustomSkillRef,
     Gap,
@@ -37,6 +38,7 @@ from app.models import (
     PathVersion,
     ProfileSkill,
     Roadmap,
+    RoadmapFollowUp,
     RoadmapTarget,
     Step,
 )
@@ -258,9 +260,11 @@ async def choose_goal_template(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    follow_up_question: Annotated[list[str] | None, Form()] = None,
+    follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
-    """Open a roadmap for a goal template; answer HTMX with a redirect, or the goal panel
-    with an error (422) when an answer is refused."""
+    """Open a roadmap for a goal template, with the answered follow-up questions; answer
+    HTMX with a redirect, or the goal panel with an error (422) when an answer is refused."""
     template = goal_templates.get(template_id)
     if template is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
@@ -281,6 +285,9 @@ async def choose_goal_template(
         template_id=template.id,
         **answers.model_dump(),
         targets=[RoadmapTarget(**asdict(target)) for target in template.targets],
+        follow_ups=RoadmapFollowUp.storing(
+            answered(follow_up_question or [], follow_up_answer or [])
+        ),
     )
     return open_roadmap(request, session, roadmap)
 

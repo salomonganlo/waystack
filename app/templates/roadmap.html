@@ -23,6 +23,14 @@
     </ul>
   </div>
   {% endif %}
+  {% if roadmap.follow_ups %}
+  <dl id="follow-up-answers" class="mt-4 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+    {% for follow_up in roadmap.follow_ups %}
+    <dt class="font-medium text-slate-700" data-follow-up-answer="{{ follow_up.question }}">{{ follow_up.question }}</dt>
+    <dd class="text-slate-900">{{ follow_up.answer }}</dd>
+    {% endfor %}
+  </dl>
+  {% endif %}
 </section>
 {% include "partials/gap_view.html" %}
 {% endblock %}
