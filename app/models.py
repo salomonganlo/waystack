@@ -3,14 +3,16 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Self
 
 from sqlalchemy import CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
-from app.domain.profile import GoalType, Level, SkillSource
+from app.domain.profile import GoalType, LearningFormat, Level, SkillSource
+
+DEFAULT_HOURS_PER_WEEK = 5
 
 
 class Developer(SQLModel, table=True):
@@ -64,6 +66,9 @@ class Roadmap(SQLModel, table=True):
     goal_type: GoalType
     goal_text: str
     template_id: str | None = None  # the goal template it was made from, if any
+    hours_per_week: int = DEFAULT_HOURS_PER_WEEK
+    target_date: date | None = None
+    preferred_format: LearningFormat = LearningFormat.HANDS_ON
     is_active: bool = True
     targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
 

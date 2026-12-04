@@ -1,6 +1,7 @@
 """Shared web plumbing: templates and the request-scoped dependencies."""
 
 from collections.abc import Iterator
+from datetime import date
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -35,10 +36,16 @@ def get_github_client(request: Request) -> GitHubClient:
     return request.app.state.github_client
 
 
+def get_today() -> date:
+    """Today's date: a dependency, so tests can fix it."""
+    return date.today()
+
+
 DbSession = Annotated[Session, Depends(get_session)]
 Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
 GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]
 GitHub = Annotated[GitHubClient, Depends(get_github_client)]
+Today = Annotated[date, Depends(get_today)]
 
 
 SESSION_KEY = "developer_id"

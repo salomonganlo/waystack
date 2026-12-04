@@ -2,10 +2,12 @@
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -17,10 +19,26 @@ from app.domain.gap import (
     TargetSkill,
     compute_gap,
 )
-from app.domain.profile import Level
+from app.domain.profile import LearningFormat, Level
 from app.domain.skill_graph import SkillGraph
-from app.models import CustomSkill, Developer, GapAdjustment, ProfileSkill, Roadmap, RoadmapTarget
-from app.web import CurrentDeveloper, DbSession, GoalTemplates, Graph, get_goal_templates, templates
+from app.models import (
+    DEFAULT_HOURS_PER_WEEK,
+    CustomSkill,
+    Developer,
+    GapAdjustment,
+    ProfileSkill,
+    Roadmap,
+    RoadmapTarget,
+)
+from app.web import (
+    CurrentDeveloper,
+    DbSession,
+    GoalTemplates,
+    Graph,
+    Today,
+    get_goal_templates,
+    templates,
+)
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -47,11 +65,56 @@ def _active_roadmap(session: Session, developer: Developer) -> Roadmap | None:
     ).first()
 
 
-def goal_panel(request: Request, session: Session, developer: Developer) -> dict[str, Any]:
-    """Context for the goal panel of the profile page: the active roadmap, or the templates."""
+class RoadmapAnswers(BaseModel):
+    """The fixed questions asked when a roadmap is made."""
+
+    hours_per_week: Annotated[int, Field(ge=1, le=60)]
+    target_date: date | None
+    preferred_format: LearningFormat
+
+
+ANSWER_ERRORS = {
+    "hours_per_week": "Hours per week must be a whole number from 1 to 60.",
+    "target_date": "The target date must be a date in the future.",
+    "preferred_format": "Choose a preferred format: video, reading or hands-on.",
+}
+
+DEFAULT_ANSWERS = {
+    "hours_per_week": str(DEFAULT_HOURS_PER_WEEK),
+    "target_date": "",
+    "preferred_format": LearningFormat.HANDS_ON.value,
+}
+
+
+def _parse_answers(form: dict[str, str], today: date) -> RoadmapAnswers:
+    """The validated answers; raise `ValueError` with the message of the first bad one."""
+    try:
+        answers = RoadmapAnswers.model_validate(
+            {**form, "target_date": form["target_date"] or None}
+        )
+    except ValidationError as exc:
+        raise ValueError(ANSWER_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
+    if answers.target_date is not None and answers.target_date <= today:
+        raise ValueError(ANSWER_ERRORS["target_date"])
+    return answers
+
+
+def goal_panel(
+    request: Request,
+    session: Session,
+    developer: Developer,
+    *,
+    answers: dict[str, str] | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Context for the goal panel of the profile page: the active roadmap, or the templates
+    with the roadmap questions (the posted `answers` and an `error` when refused)."""
     return {
         "active_roadmap": _active_roadmap(session, developer),
         "goal_templates": get_goal_templates(request),
+        "answers": answers or DEFAULT_ANSWERS,
+        "formats": list(LearningFormat),
+        "goal_error": error,
     }
 
 
@@ -93,14 +156,35 @@ def _labeller(
 
 @router.post("")
 async def choose_goal_template(
+    request: Request,
     session: DbSession,
     goal_templates: GoalTemplates,
     developer: CurrentDeveloper,
+    today: Today,
     template_id: Annotated[str, Form()],
-) -> RedirectResponse:
+    hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
+    target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
+    preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+) -> Response:
+    """Open a roadmap for a goal template; answer HTMX with a redirect, or the goal panel
+    with an error (422) when an answer is refused."""
     template = goal_templates.get(template_id)
     if template is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
+    form = {
+        "hours_per_week": hours_per_week,
+        "target_date": target_date,
+        "preferred_format": preferred_format,
+    }
+    try:
+        answers = _parse_answers(form, today)
+    except ValueError as exc:
+        return templates.TemplateResponse(
+            request,
+            "partials/goal_panel.html",
+            goal_panel(request, session, developer, answers=form, error=str(exc)),
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
     # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
     already = HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
     if _active_roadmap(session, developer) is not None:
@@ -111,6 +195,7 @@ async def choose_goal_template(
         goal_type=template.goal_type,
         goal_text=template.name,
         template_id=template.id,
+        **answers.model_dump(),
         targets=[RoadmapTarget(**asdict(target)) for target in template.targets],
     )
     session.add(roadmap)
@@ -119,7 +204,10 @@ async def choose_goal_template(
     except IntegrityError as exc:  # a concurrent request opened the active roadmap first
         session.rollback()
         raise already from exc
-    return RedirectResponse(f"/roadmaps/{roadmap.id}", status_code=status.HTTP_303_SEE_OTHER)
+    location = f"/roadmaps/{roadmap.id}"
+    if request.headers.get("HX-Request"):
+        return Response(headers={"HX-Redirect": location})
+    return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
 
 
 def owned_roadmap(session: Session, developer: Developer, roadmap_id: int) -> Roadmap:

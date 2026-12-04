@@ -1,4 +1,5 @@
-"""Skill profile vocabulary: levels, goal types and where a profile skill came from."""
+"""Skill profile vocabulary: levels, goal types, learning formats and where a profile skill
+came from."""
 
 from enum import StrEnum
 
@@ -26,6 +27,14 @@ class GoalType(StrEnum):
     ROLE = "role"
     PROJECT = "project"
     NEW_STACK = "new stack"
+
+
+class LearningFormat(StrEnum):
+    """How the developer prefers to learn, asked when a roadmap is made."""
+
+    VIDEO = "video"
+    READING = "reading"
+    HANDS_ON = "hands-on"
 
 
 class SkillSource(StrEnum):
