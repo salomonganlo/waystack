@@ -1,0 +1,264 @@
+"""The developer's skill profile: graph skills and custom skills, each with level and years.
+
+Mutating routes answer HTMX with the re-rendered skill list partial; a refused
+change re-renders it with a message and status 422.
+"""
+
+from dataclasses import dataclass
+from typing import Annotated
+
+from fastapi import APIRouter, Form, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field, ValidationError
+from sqlmodel import Session, col, func, select
+
+from app.domain.profile import MAX_YEARS, Level, SkillSource
+from app.domain.skill_graph import SkillGraph
+from app.models import CustomSkill, Developer, ProfileSkill
+from app.web import CurrentDeveloper, DbSession, Graph, templates
+
+router = APIRouter(prefix="/profile")
+
+
+class SkillRating(BaseModel):
+    level: Level
+    years: Annotated[float, Field(ge=0, le=MAX_YEARS, allow_inf_nan=False)]
+
+
+MAX_CUSTOM_NAME = 60
+
+RATING_ERRORS = {
+    "level": "Choose a level: Beginner, Intermediate, Advanced or Expert.",
+    "years": f"Years of experience must be a number from 0 to {MAX_YEARS}.",
+}
+
+
+class ProfileError(Exception):
+    """A change to the skill profile that is refused, with the message to show."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileRow:
+    id: int
+    label: str
+    level: Level
+    years: float
+    source: SkillSource
+    skill_id: int | None
+    is_custom: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SkillOption:
+    id: int
+    label: str
+
+
+def _skill_options(graph: SkillGraph, query: str = "") -> list[SkillOption]:
+    needle = query.strip().casefold()
+    options = (SkillOption(skill.id, graph.path_label(skill.id)) for skill in graph)
+    return sorted(
+        (option for option in options if needle in option.label.casefold()),
+        key=lambda option: option.label.casefold(),
+    )
+
+
+def _profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> list[ProfileRow]:
+    profile_skills = session.exec(
+        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id)
+    ).all()
+    rows = [
+        ProfileRow(
+            id=profile_skill.id or 0,
+            label=(
+                profile_skill.custom_skill.name
+                if profile_skill.custom_skill
+                else graph.path_label(profile_skill.skill_id or 0)
+            ),
+            level=profile_skill.level,
+            years=profile_skill.years,
+            source=profile_skill.source,
+            skill_id=profile_skill.skill_id,
+            is_custom=profile_skill.custom_skill is not None,
+        )
+        for profile_skill in profile_skills
+    ]
+    return sorted(rows, key=lambda row: row.label.casefold())
+
+
+def _parse_rating(level: str, years: str) -> SkillRating:
+    try:
+        return SkillRating.model_validate({"level": level, "years": years})
+    except ValidationError as exc:
+        raise ProfileError(RATING_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
+
+
+def _render_skill_list(
+    request: Request,
+    session: Session,
+    graph: SkillGraph,
+    developer: Developer,
+    error: str | None = None,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "partials/skill_list.html",
+        {
+            "rows": _profile_rows(session, graph, developer),
+            "levels": list(Level),
+            "error": error,
+        },
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+def _custom_skill(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
+    """The custom skill with this name (any case), created if new; graph names are refused."""
+    name = " ".join(name.split())
+    if not name:
+        raise ProfileError("Enter the name of the custom skill.")
+    if len(name) > MAX_CUSTOM_NAME:
+        raise ProfileError(f"A skill name has at most {MAX_CUSTOM_NAME} characters.")
+    if graph_skill := graph.find_by_name(name):
+        raise ProfileError(
+            f"{graph_skill.name} is in the skill graph as {graph.path_label(graph_skill.id)}:"
+            " add it from the skill graph instead."
+        )
+    existing = session.exec(
+        select(CustomSkill).where(func.lower(col(CustomSkill.name)) == name.lower())
+    ).first()
+    if existing:
+        return existing
+    custom_skill = CustomSkill(name=name)
+    session.add(custom_skill)
+    session.flush()
+    return custom_skill
+
+
+def _upsert(
+    session: Session,
+    developer: Developer,
+    rating: SkillRating,
+    *,
+    skill_id: int | None = None,
+    custom_skill_id: int | None = None,
+) -> None:
+    """Add a skill to the profile, or update it when the developer already has it."""
+    same_skill = (
+        ProfileSkill.skill_id == skill_id
+        if skill_id is not None
+        else ProfileSkill.custom_skill_id == custom_skill_id
+    )
+    existing = session.exec(
+        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id, same_skill)
+    ).first()
+    profile_skill = existing or ProfileSkill(
+        developer_id=developer.id or 0,
+        skill_id=skill_id,
+        custom_skill_id=custom_skill_id,
+        **rating.model_dump(),
+    )
+    profile_skill.sqlmodel_update(rating.model_dump() | {"source": SkillSource.MANUAL})
+    session.add(profile_skill)
+    session.commit()
+
+
+def _owned_profile_skill(session: Session, developer: Developer, row_id: int) -> ProfileSkill:
+    """A row of this developer's profile; any other id is "not found", even if it exists."""
+    profile_skill = session.get(ProfileSkill, row_id)
+    if profile_skill is None or profile_skill.developer_id != developer.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such skill in your profile.")
+    return profile_skill
+
+
+@router.get("", response_class=HTMLResponse)
+async def skill_profile(
+    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "profile.html",
+        {
+            "developer": developer,
+            "rows": _profile_rows(session, graph, developer),
+            "levels": list(Level),
+            "options": _skill_options(graph),
+        },
+    )
+
+
+@router.get("/skill-options", response_class=HTMLResponse)
+async def skill_options(
+    request: Request, graph: Graph, _developer: CurrentDeveloper, q: str = ""
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, "partials/skill_options.html", {"options": _skill_options(graph, q)}
+    )
+
+
+@router.post("/skills", response_class=HTMLResponse)
+async def add_graph_skill(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    skill_id: Annotated[str, Form()] = "",
+    level: Annotated[str, Form()] = "",
+    years: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    try:
+        if not skill_id.isdigit() or int(skill_id) not in graph:
+            raise ProfileError("That skill is not in the skill graph: add it as a custom skill.")
+        _upsert(session, developer, _parse_rating(level, years), skill_id=int(skill_id))
+    except ProfileError as exc:
+        return _render_skill_list(request, session, graph, developer, str(exc))
+    return _render_skill_list(request, session, graph, developer)
+
+
+@router.post("/custom-skills", response_class=HTMLResponse)
+async def add_custom_skill(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    name: Annotated[str, Form()] = "",
+    level: Annotated[str, Form()] = "",
+    years: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    try:
+        rating = _parse_rating(level, years)
+        custom_skill = _custom_skill(session, graph, name)
+        _upsert(session, developer, rating, custom_skill_id=custom_skill.id)
+    except ProfileError as exc:
+        return _render_skill_list(request, session, graph, developer, str(exc))
+    return _render_skill_list(request, session, graph, developer)
+
+
+@router.put("/skills/{row_id}", response_class=HTMLResponse)
+async def edit_skill(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    row_id: int,
+    level: Annotated[str, Form()] = "",
+    years: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    profile_skill = _owned_profile_skill(session, developer, row_id)
+    try:
+        rating = _parse_rating(level, years)
+    except ProfileError as exc:
+        return _render_skill_list(request, session, graph, developer, str(exc))
+    profile_skill.sqlmodel_update(rating.model_dump())
+    session.add(profile_skill)
+    session.commit()
+    return _render_skill_list(request, session, graph, developer)
+
+
+@router.delete("/skills/{row_id}", response_class=HTMLResponse)
+async def remove_skill(
+    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper, row_id: int
+) -> HTMLResponse:
+    session.delete(_owned_profile_skill(session, developer, row_id))
+    session.commit()
+    return _render_skill_list(request, session, graph, developer)

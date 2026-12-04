@@ -1,0 +1,50 @@
+"""Shared web plumbing: templates and the request-scoped dependencies."""
+
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import Engine
+from sqlmodel import Session
+
+from app.config import PROJECT_ROOT
+from app.domain.skill_graph import SkillGraph
+from app.models import Developer
+
+templates = Jinja2Templates(directory=PROJECT_ROOT / "app" / "templates")
+
+
+def get_session(request: Request) -> Iterator[Session]:
+    engine: Engine = request.app.state.engine
+    with Session(engine) as session:
+        yield session
+
+
+def get_skill_graph(request: Request) -> SkillGraph:
+    return request.app.state.skill_graph
+
+
+DbSession = Annotated[Session, Depends(get_session)]
+Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
+
+
+SESSION_KEY = "developer_id"
+
+
+def get_current_developer_id(request: Request) -> int | None:
+    developer_id = request.session.get(SESSION_KEY)
+    return developer_id if isinstance(developer_id, int) else None
+
+
+def require_developer(request: Request, session: DbSession) -> Developer:
+    """The developer chosen in the picker; without one, back to the picker."""
+    developer_id = get_current_developer_id(request)
+    developer = session.get(Developer, developer_id) if developer_id is not None else None
+    if developer is None:
+        request.session.clear()
+        raise HTTPException(status.HTTP_303_SEE_OTHER, headers={"Location": "/"})
+    return developer
+
+
+CurrentDeveloper = Annotated[Developer, Depends(require_developer)]
