@@ -24,7 +24,10 @@ OUTPUT = ROOT / "app" / "static" / "css" / "app.css"
 
 
 def build(output: Path = OUTPUT, *, watch: bool = False) -> None:
-    tailwindcss = shutil.which("tailwindcss")
+    # Prefer the binary of the running virtualenv, so it works without `uv run` on PATH.
+    tailwindcss = shutil.which("tailwindcss", path=Path(sys.executable).parent) or shutil.which(
+        "tailwindcss"
+    )
     if tailwindcss is None:
         sys.exit("tailwindcss not found: run `uv sync` (it is a dev dependency).")
     command = [tailwindcss, "-i", str(INPUT), "-o", str(output), "--minify"]
@@ -37,7 +40,9 @@ def build(output: Path = OUTPUT, *, watch: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--watch", action="store_true", help="rebuild when templates change")
-    build(watch=parser.parse_args().watch)
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="where to write the CSS")
+    args = parser.parse_args()
+    build(args.output, watch=args.watch)
 
 
 if __name__ == "__main__":
