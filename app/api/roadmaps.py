@@ -15,8 +15,10 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
+from sqlalchemy import exists
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, col, select
+from sqlalchemy.orm import aliased
+from sqlmodel import Session, col, delete, select
 
 from app.domain.follow_ups import answered
 from app.domain.gap import (
@@ -27,8 +29,9 @@ from app.domain.gap import (
     TargetSkill,
     compute_gap,
 )
-from app.domain.path import PlannedStep, forecast, plan_path
+from app.domain.path import PlannedStep, StepStatus, forecast, plan_path
 from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
+from app.domain.progress import Progress, next_step
 from app.domain.skill_graph import SkillGraph
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
@@ -334,6 +337,7 @@ def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap
 
     Version 1 is made on first use, and rebuilt in place while none of its steps is done
     so that gap and profile changes show at once. Re-plans into new versions come later.
+    A step completed while this runs wins: the rebuild is dropped (see `_store_steps`).
     """
     assert roadmap.id is not None  # a stored roadmap
     planned = plan_path(
@@ -348,11 +352,13 @@ def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap
     elif any(step.is_done for step in version.steps) or _same_steps(version.steps, planned):
         return version
     try:
-        _store_steps(session, version, planned)
+        stored = _store_steps(session, version, planned)
     except IntegrityError:  # a concurrent request stored version 1 first: use theirs
+        stored = False
+    if not stored:
         session.rollback()
         version = _latest_version(session, roadmap)
-        assert version is not None  # stored by that request
+        assert version is not None  # stored by the concurrent request
     return version
 
 
@@ -364,15 +370,38 @@ def _latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
     ).first()
 
 
-def _store_steps(session: Session, version: PathVersion, planned: Sequence[PlannedStep]) -> None:
-    """Replace the version's steps with the planned ones (storing the version if new)."""
+def _store_steps(session: Session, version: PathVersion, planned: Sequence[PlannedStep]) -> bool:
+    """Replace the version's steps with the planned ones (storing the version if new).
+
+    False, with nothing written yet, when one of its steps was done meanwhile: the steps
+    read earlier may be stale, so the "none done" check is part of the DELETE itself.
+    """
     if version.steps:
-        version.steps.clear()
-        session.flush()  # delete the old steps before their positions are reused
+        if not _delete_steps_while_none_done(session, version):
+            return False
+        session.expire(version, ["steps"])  # deleted in SQL, behind the ORM's back
     version.steps = [Step.planned(step) for step in planned]
     session.add(version)
     session.commit()
     session.refresh(version)
+    return True
+
+
+def _delete_steps_while_none_done(session: Session, version: PathVersion) -> bool:
+    """Delete the version's steps in one statement, unless one is done; True if deleted."""
+    any_done = aliased(Step)
+    deleted = session.exec(
+        delete(Step)
+        .where(
+            col(Step.path_version_id) == version.id,
+            ~exists().where(
+                col(any_done.path_version_id) == version.id,
+                col(any_done.status) != StepStatus.PENDING,
+            ),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return deleted.rowcount > 0
 
 
 def _same_steps(stored: Sequence[Step], planned: Sequence[PlannedStep]) -> bool:
@@ -406,7 +435,7 @@ def render_gap_view(
         + [step.skill for step in steps]
         + [target.skill for target in roadmap.targets],
     )
-    next_step = next((step for step in steps if not step.is_done), None)
+    upcoming = next_step(steps)
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -423,7 +452,8 @@ def render_gap_view(
             "adjustments": [
                 AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
-            "step_rows": [StepRow(step, label(step.skill), step is next_step) for step in steps],
+            "step_rows": [StepRow(step, label(step.skill), step is upcoming) for step in steps],
+            "progress": Progress.of(steps),
             **_goal_source_context(request, roadmap, label),
             "forecast": forecast(
                 sum(step.estimate_hours for step in steps if not step.is_done),
