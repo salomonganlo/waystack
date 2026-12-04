@@ -24,6 +24,8 @@ APP_TABLES = {
     "roadmap",
     "roadmaptarget",
     "gapadjustment",
+    "path_version",
+    "step",
 }
 
 
@@ -191,7 +193,10 @@ def test_a_gap_adjustment_needs_one_skill_and_a_level_exactly_when_it_adds(
         connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
         connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust', 'rust')"))
         connection.execute(
-            text("INSERT INTO roadmap VALUES (1, 1, 'ROLE', 'Python backend', NULL, 1)")
+            text(
+                "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, is_active)"
+                " VALUES (1, 1, 'ROLE', 'Python backend', 1)"
+            )
         )
         row = f"1, {kind}, {skill_id}, {custom_skill_id}, {level}, '2026-12-04 10:00:00'"
         with pytest.raises(IntegrityError):

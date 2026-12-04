@@ -3,14 +3,18 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Self
 
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint, text
+from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
-from app.domain.profile import GoalType, Level, SkillSource
+from app.domain.path import PlannedStep, StepStatus
+from app.domain.profile import GoalType, LearningFormat, Level, SkillSource
+from app.domain.resources import Resource
+
+DEFAULT_HOURS_PER_WEEK = 5
 
 
 class Developer(SQLModel, table=True):
@@ -64,6 +68,11 @@ class Roadmap(SQLModel, table=True):
     goal_type: GoalType
     goal_text: str
     template_id: str | None = None  # the goal template it was made from, if any
+    hours_per_week: int = DEFAULT_HOURS_PER_WEEK
+    target_date: date | None = None
+    # Stored for the AI layer, which picks resources in this format; the fixed fallback
+    # resources (official docs) are the same for every format.
+    preferred_format: LearningFormat = LearningFormat.HANDS_ON
     is_active: bool = True
     targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
 
@@ -130,3 +139,96 @@ class GapAdjustment(SQLModel, table=True):
 
     def as_adjustment(self) -> gap.GapAdjustment:
         return gap.GapAdjustment(self.kind, self.skill, self.level)
+
+
+class PathVersion(SQLModel, table=True):
+    """One ordered list of steps for a roadmap; a re-plan makes the next number."""
+
+    __tablename__ = "path_version"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "number"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    number: int
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    steps: list["Step"] = Relationship(
+        back_populates="path_version",
+        sa_relationship_kwargs={"order_by": "Step.position", "cascade": "all, delete-orphan"},
+    )
+
+
+class Step(SQLModel, table=True):
+    """The work that closes one gap item, at its position in a path version."""
+
+    __table_args__ = (
+        UniqueConstraint("path_version_id", "position"),
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_step_one_skill"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    path_version_id: int | None = Field(
+        default=None, foreign_key="path_version.id", index=True, nullable=False
+    )
+    path_version: PathVersion | None = Relationship(back_populates="steps")
+    position: int  # 1 for the first step
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    current_level: Level | None
+    target_level: Level
+    objective: str
+    checkpoint: str
+    why_now: str
+    resources: list[dict[str, str]] = Field(sa_type=JSON)  # [{"title": ..., "url": ...}]
+    estimate_hours: int
+    estimate_weeks: int
+    status: StepStatus = StepStatus.PENDING
+
+    @classmethod
+    def planned(cls, step: PlannedStep) -> Self:
+        """The row that stores a planned step, pending."""
+        match step.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            position=step.position,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            current_level=step.current_level,
+            target_level=step.target_level,
+            objective=step.objective,
+            checkpoint=step.checkpoint,
+            why_now=step.why_now,
+            resources=[{"title": r.title, "url": r.url} for r in step.resources],
+            estimate_hours=step.hours,
+            estimate_weeks=step.weeks,
+        )
+
+    def as_planned(self) -> PlannedStep:
+        """The planned step this row stores."""
+        return PlannedStep(
+            skill=self.skill,
+            position=self.position,
+            current_level=self.current_level,
+            target_level=self.target_level,
+            objective=self.objective,
+            checkpoint=self.checkpoint,
+            why_now=self.why_now,
+            resources=tuple(Resource(**resource) for resource in self.resources),
+            hours=self.estimate_hours,
+            weeks=self.estimate_weeks,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+    @property
+    def is_done(self) -> bool:
+        return self.status is not StepStatus.PENDING

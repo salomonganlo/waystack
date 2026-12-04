@@ -1,0 +1,39 @@
+{% import "_ui.html" as ui %}
+{% set on_track = {True: "yes", False: "no", None: "unknown"}[forecast.on_track] %}
+<section id="path" class="{{ ui.card }}">
+  <h3 class="{{ ui.heading }}">Learning path <span class="{{ ui.muted }}">· {{ step_rows | length }} step{{ "s" if step_rows | length != 1 }} at {{ roadmap.hours_per_week }} hours a week</span></h3>
+  <p data-finish="{{ forecast.finish_date.isoformat() }}" data-weeks="{{ forecast.weeks }}" data-on-track="{{ on_track }}"
+     class="mb-6 flex flex-wrap items-center gap-3 text-sm text-slate-700">
+    <span>Expected finish: <strong class="font-semibold text-slate-900">{{ forecast.finish_date.day }} {{ forecast.finish_date.strftime("%b %Y") }}</strong> ({{ forecast.weeks }} week{{ "s" if forecast.weeks != 1 }})</span>
+    {% if forecast.on_track is none %}<span class="{{ ui.muted }}">No target date</span>
+    {% elif forecast.on_track %}<span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">On track for your target date ({{ roadmap.target_date.day }} {{ roadmap.target_date.strftime("%b %Y") }})</span>
+    {% else %}<span class="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Behind your target date ({{ roadmap.target_date.day }} {{ roadmap.target_date.strftime("%b %Y") }})</span>{% endif %}
+  </p>
+  {% if step_rows %}
+  <ol class="space-y-4">
+    {% for row in step_rows %}{% set step = row.step %}
+    <li data-step {% if step.skill_id is not none %}data-skill-id="{{ step.skill_id }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
+        data-position="{{ step.position }}" data-current="{{ step.current_level or 'none' }}" data-target="{{ step.target_level }}"
+        data-hours="{{ step.estimate_hours }}" data-weeks="{{ step.estimate_weeks }}" data-status="{{ step.status }}"
+        data-next="{{ 'true' if row.is_next else 'false' }}"
+        class="rounded-lg border p-4 {{ 'border-indigo-300 bg-indigo-50 ring-2 ring-indigo-200' if row.is_next else 'border-slate-200' }}">
+      <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+        <h4 class="font-semibold text-slate-900">{{ step.position }}. {{ row.label }}
+          {% if row.is_next %}<small class="ml-1 rounded bg-indigo-600 px-1.5 py-0.5 text-xs font-semibold text-white">Next step</small>{% endif %}
+        </h4>
+        <span class="{{ ui.muted }}">{{ step.current_level or "none" }} → {{ step.target_level }} · {{ step.estimate_hours }} h · about {{ step.estimate_weeks }} week{{ "s" if step.estimate_weeks != 1 }}</span>
+      </div>
+      <p class="mb-2 text-xs font-medium text-indigo-700">Why now: {{ step.why_now }}</p>
+      <dl class="space-y-1 text-sm">
+        <div><dt class="inline font-medium text-slate-900">Learning objective:</dt> <dd class="inline">{{ step.objective }}</dd></div>
+        <div><dt class="inline font-medium text-slate-900">Checkpoint:</dt> <dd class="inline">{{ step.checkpoint }}</dd></div>
+        <div><dt class="inline font-medium text-slate-900">Resources:</dt>
+          <dd class="inline">{% for resource in step.resources %}<a href="{{ resource.url }}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline hover:text-indigo-900">{{ resource.title }}</a>{{ ", " if not loop.last }}{% endfor %}</dd></div>
+      </dl>
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="{{ ui.muted }}">No steps: your skill profile already covers this goal.</p>
+  {% endif %}
+</section>

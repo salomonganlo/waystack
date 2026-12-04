@@ -11,6 +11,7 @@
 {%- endmacro %}
 <div id="gap-view" class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML">
 {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+{% include "partials/path_view.html" %}
 <section id="gap" class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Gap <span class="{{ ui.muted }}">· {{ gap_rows | length }} skill{{ "s" if gap_rows | length != 1 }} to learn</span></h3>
   {% if gap_rows %}

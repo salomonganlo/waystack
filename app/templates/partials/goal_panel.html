@@ -4,15 +4,31 @@
   <h2 class="{{ ui.heading }}">Active roadmap</h2>
   <p class="flex flex-wrap items-center justify-between gap-3">
     <span class="text-lg font-semibold text-slate-900">{{ active_roadmap.goal_text }}</span>
-    <a href="/roadmaps/{{ active_roadmap.id }}" class="{{ ui.button }}">See the gap</a>
+    <a href="/roadmaps/{{ active_roadmap.id }}" class="{{ ui.button }}">See the path</a>
   </p>
   {% else %}
   <h2 class="{{ ui.heading }}">Choose a goal</h2>
-  <p class="mb-4 {{ ui.muted }}">Pick a ready-made goal to see the skills you are missing for it.</p>
-  <form method="post" action="/roadmaps" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-    {% for template in goal_templates.values() %}
-    <button type="submit" name="template_id" value="{{ template.id }}" class="{{ ui.button_secondary }} text-left">{{ template.name }}</button>
-    {% endfor %}
+  <p class="mb-4 {{ ui.muted }}">Answer three questions, then pick a ready-made goal to see your gap and learning path.</p>
+  {% if goal_error %}<p class="{{ ui.error }}" role="alert">{{ goal_error }}</p>{% endif %}
+  <form method="post" action="/roadmaps" hx-post="/roadmaps" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
+    <div class="flex flex-wrap items-end gap-3">
+      <label class="{{ ui.label }}">Hours per week
+        <input name="hours_per_week" type="number" min="1" max="60" value="{{ answers.hours_per_week }}" required class="{{ ui.field }} w-28">
+      </label>
+      <label class="{{ ui.label }}">Target date <span class="font-normal text-slate-500">(optional)</span>
+        <input name="target_date" type="date" value="{{ answers.target_date }}" class="{{ ui.field }}">
+      </label>
+      <label class="{{ ui.label }}">Preferred format
+        <select name="preferred_format" class="{{ ui.field }}">
+          {% for format in formats %}<option value="{{ format }}"{% if answers.preferred_format == format %} selected{% endif %}>{{ format }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {% for template in goal_templates.values() %}
+      <button type="submit" name="template_id" value="{{ template.id }}" class="{{ ui.button_secondary }} text-left">{{ template.name }}</button>
+      {% endfor %}
+    </div>
   </form>
   {% endif %}
 </section>

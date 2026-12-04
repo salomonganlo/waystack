@@ -1,0 +1,245 @@
+"""Capability 3 — learning path, through the HTTP seam (TestClient + temporary SQLite)."""
+
+import re
+from datetime import date, timedelta
+from typing import cast
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel import Session, col, select
+
+from app.domain.path import StepStatus
+from app.models import PathVersion, Roadmap, Step
+from app.web import get_today
+from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_choosing_a_goal_asks_hours_per_week_target_date_and_format(client: TestClient) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert 'name="hours_per_week" type="number" min="1" max="60" value="5"' in page
+    assert 'name="target_date" type="date"' in page
+    for value in ("video", "reading", "hands-on"):
+        assert f'<option value="{value}"' in page
+
+
+HOURS_ERROR = "Hours per week must be a whole number from 1 to 60."
+DATE_ERROR = "The target date must be a date in the future."
+FORMAT_ERROR = "Choose a preferred format: video, reading or hands-on."
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("hours_per_week", "0", HOURS_ERROR),
+        ("hours_per_week", "61", HOURS_ERROR),
+        ("hours_per_week", "2.5", HOURS_ERROR),
+        ("hours_per_week", "five", HOURS_ERROR),
+        ("target_date", date.today().isoformat(), DATE_ERROR),
+        ("target_date", (date.today() - timedelta(days=3)).isoformat(), DATE_ERROR),
+        ("target_date", "next spring", DATE_ERROR),
+        ("preferred_format", "podcast", FORMAT_ERROR),
+    ],
+)
+def test_invalid_answers_re_render_the_goal_form_with_errors_and_store_nothing(
+    client: TestClient, field: str, value: str, message: str
+) -> None:
+    create_developer(client)
+    answers = {"hours_per_week": "8", "target_date": "", "preferred_format": "video"}
+
+    response = client.post(
+        "/roadmaps",
+        data={"template_id": "python-backend", **answers, field: value},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert 'id="goal-panel"' in response.text
+    assert message in response.text
+    assert f'value="{value}"' in response.text or field == "preferred_format"
+    assert 'name="template_id"' in client.get("/profile").text  # no roadmap was made
+
+
+TODAY = date(2026, 12, 7)
+GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
+
+
+@pytest.fixture
+def today(client: TestClient) -> date:
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY
+    return TODAY
+
+
+def open_python_backend(client: TestClient, target_date: str = "") -> str:
+    """A seeded profile (Python above target, SQL at it, Git below it) choosing the
+    Python backend template at 10 hours a week; returns the roadmap page's path."""
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Advanced", "4")
+    add_graph_skill(client, SQL, "Intermediate", "2")
+    add_graph_skill(client, GIT, "Beginner", "1")
+    add_custom_skill(client, "Rust", "Expert", "3")  # not a target: no step
+    response = client.post(
+        "/roadmaps",
+        data={
+            "template_id": "python-backend",
+            "hours_per_week": "10",
+            "target_date": target_date,
+            "preferred_format": "reading",
+        },
+    )
+    assert response.status_code == 200
+    return response.url.path
+
+
+def test_the_roadmap_page_shows_the_ordered_steps_and_highlights_the_next_one(
+    client: TestClient, today: date
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    steps = rows(page, "data-step")
+    # Priority 1 Git; priority 2 API before REST API (parent first); priority 3 by name.
+    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert [step["position"] for step in steps.values()] == ["1", "2", "3", "4", "5", "6"]
+    assert steps[GIT] == {
+        "position": "1",
+        "current": "Beginner",
+        "target": "Intermediate",
+        "hours": "20",
+        "weeks": "2",
+        "status": "pending",
+        "next": "true",
+    }
+    assert [step["next"] for step in steps.values()].count("true") == 1
+    assert steps[REST_API]["hours"] == "30"  # missing → Intermediate: 10 + 20
+    assert steps[DOCKER]["weeks"] == "1"
+    assert "Build and explain Git features at Intermediate level" in page
+    assert "Build a small project that uses REST API to implement one feature end to end" in page
+    assert "Needed before REST API" in page  # why now, for API
+    assert "Highest priority for your goal" in page  # why now, for Git
+    assert 'href="https://fastapi.tiangolo.com/tutorial/"' in page
+    assert "Next step" in page
+
+
+@pytest.mark.parametrize(
+    ("target_date", "on_track", "message"),
+    [
+        ("2027-03-01", "no", "Behind your target date"),
+        ("2027-03-08", "yes", "On track for your target date"),
+        ("", "unknown", "No target date"),
+    ],
+)
+def test_the_roadmap_shows_its_expected_finish_date_and_whether_it_is_on_track(
+    client: TestClient, today: date, target_date: str, on_track: str, message: str
+) -> None:
+    page = client.get(open_python_backend(client, target_date)).text
+
+    # 130 hours at 10 hours a week: 13 weeks from today.
+    (finish,) = rows_without_skill(page, "data-finish")
+    assert finish == {"finish": "2027-03-08", "weeks": "13", "on-track": on_track}
+    assert "8 Mar 2027" in page
+    assert message in page
+
+
+def test_path_version_1_and_its_steps_are_stored(client: TestClient, today: date) -> None:
+    roadmap_id = int(open_python_backend(client).rsplit("/", 1)[1])
+
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        roadmap = session.get(Roadmap, roadmap_id)
+        assert roadmap is not None
+        assert (roadmap.hours_per_week, roadmap.preferred_format) == (10, "reading")
+        (version,) = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == roadmap_id)
+        ).all()
+        assert version.number == 1
+        steps = session.exec(
+            select(Step).where(Step.path_version_id == version.id).order_by(col(Step.position))
+        ).all()
+
+    assert [step.skill_id for step in steps] == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert {step.status for step in steps} == {StepStatus.PENDING}
+    git = steps[0]
+    assert (git.position, git.current_level, git.target_level) == (1, "Beginner", "Intermediate")
+    assert git.objective.startswith("Build and explain Git features at Intermediate level")
+    assert git.checkpoint.startswith("Build a small project that uses Git")
+    assert git.why_now == "Highest priority for your goal"
+    assert git.resources == [
+        {"title": "Git official documentation", "url": "https://git-scm.com/doc"}
+    ]
+    assert (git.estimate_hours, git.estimate_weeks) == (20, 2)
+
+
+def rows_without_skill(page: str, marker: str) -> list[dict[str, str]]:
+    """The data attributes of every element carrying `marker`."""
+    return [
+        dict(re.findall(r'data-([a-z-]+)="([^"]*)"', opening))
+        for opening in re.findall(r"<[a-z]+ [^>]*>", page)
+        if marker in opening
+    ]
+
+
+def stored_versions(client: TestClient, roadmap: str) -> list[list[int | None]]:
+    """The stored path versions of a roadmap, each as its steps' graph skill ids."""
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        versions = session.exec(
+            select(PathVersion)
+            .where(PathVersion.roadmap_id == int(roadmap.rsplit("/", 1)[1]))
+            .order_by(col(PathVersion.number))
+        ).all()
+        return [[step.skill_id for step in version.steps] for version in versions]
+
+
+def test_gap_adjustments_after_the_path_exists_are_reflected_in_version_1(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    assert list(rows(page, "data-step")) == [GIT, API, REST_API, FASTAPI, POSTGRESQL]
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
+    ).text
+    steps = rows(page, "data-step")
+    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, "Elixir"]
+    assert steps["Elixir"]["next"] == "false"
+    assert "Added by you" in page
+    (finish,) = rows_without_skill(page, "data-finish")
+    assert finish["weeks"] == "13"  # 120 + 10 hours at 10 a week
+
+    assert stored_versions(client, roadmap) == [[GIT, API, REST_API, FASTAPI, POSTGRESQL, None]]
+
+
+def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) -> None:
+    create_developer(client)
+
+    response = client.post("/roadmaps", data={"template_id": "ai-engineer"}, headers=HTMX)
+
+    assert response.status_code == 200
+    roadmap = response.headers["HX-Redirect"]
+    assert rows(client.get(roadmap).text, "data-step")  # a path from the defaults
+
+
+def test_once_a_step_is_done_version_1_is_no_longer_rebuilt(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    with Session(cast(FastAPI, client.app).state.engine) as session:  # no route marks it yet
+        git = session.exec(select(Step).where(Step.skill_id == GIT)).one()
+        git.status = StepStatus.DONE_SELF_REPORTED
+        session.add(git)
+        session.commit()
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    steps = rows(page, "data-step")
+    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert steps[API]["next"] == "true"  # the first step not done
+    assert steps[GIT]["status"] == "done_self_reported"
+    (finish,) = rows_without_skill(page, "data-finish")
+    assert finish["weeks"] == "11"  # only the 110 hours not done yet
