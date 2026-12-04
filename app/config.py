@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     database_url: str = f"sqlite:///{PROJECT_ROOT / 'waystack.db'}"
+    # How long a write waits for another one to finish before "database is locked".
+    database_busy_timeout_seconds: float = Field(default=15.0, gt=0)
     skill_graph_path: Path = PROJECT_ROOT / "skills.json"
     goal_templates_path: Path = PROJECT_ROOT / "app" / "data" / "goal_templates.json"
     # Signs the session cookie. When unset, a random key is made at startup,

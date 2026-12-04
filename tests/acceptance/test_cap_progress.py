@@ -1,11 +1,13 @@
 """Capability 4 — progress check, through the HTTP seam (TestClient + temporary SQLite)."""
 
 import re
+import threading
 from dataclasses import replace
 from typing import cast
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlmodel import Session
 
 from app.api.roadmaps import current_path, roadmap_gap
@@ -164,3 +166,20 @@ def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) ->
     steps = rows(client.get(roadmap_url).text, "data-step")
     assert steps[GIT]["status"] == "done_self_reported"
     assert next(iter(steps)) == GIT
+
+
+def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    engine = cast(FastAPI, client.app).state.engine
+
+    with engine.connect() as other:  # another request is writing, and holds the lock
+        other.execute(text("UPDATE roadmap SET hours_per_week = hours_per_week"))
+        finish = threading.Timer(0.3, other.commit)
+        finish.start()
+        response = complete(client, page, 1)
+        finish.join()
+
+    assert response.status_code == 200
+    assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"

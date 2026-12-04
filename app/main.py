@@ -55,7 +55,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.goal_templates = load_goal_templates(
             settings.goal_templates_path, app.state.skill_graph
         )
-        app.state.engine = create_db_engine(settings.database_url)
+        app.state.engine = create_db_engine(
+            settings.database_url, settings.database_busy_timeout_seconds
+        )
         app.state.chat_models = build_chat_models(settings)
         app.state.ai_outage = settings.ai_outage
         try:
