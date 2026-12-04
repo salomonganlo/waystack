@@ -183,6 +183,32 @@ def test_adding_an_unknown_graph_skill_is_refused(client: TestClient) -> None:
     assert "not in the skill graph" in response.text
 
 
+@pytest.mark.parametrize(
+    "skill_id",
+    ["²", "٣", "١١٣", "-1", "1.5", "abc", "", "1" * 30],
+    ids=[
+        "superscript-two",
+        "arabic-indic-three",
+        "arabic-indic-next-js",
+        "negative",
+        "decimal",
+        "letters",
+        "empty",
+        "30-digits",
+    ],
+)
+def test_a_malformed_graph_skill_id_is_refused_like_an_unknown_one(
+    client: TestClient, skill_id: str
+) -> None:
+    create_developer(client)
+
+    response = add_graph_skill(client, skill_id)
+
+    assert response.status_code == 422
+    assert "not in the skill graph" in response.text
+    assert 'data-skill-id="' not in client.get("/profile").text
+
+
 def add_custom_skill(client: TestClient, name: str, level: str = "Beginner", years: str = "0.5"):
     return client.post(
         "/profile/custom-skills",

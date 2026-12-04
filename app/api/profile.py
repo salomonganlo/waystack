@@ -9,7 +9,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
@@ -115,11 +115,19 @@ def render_skill_list(
     )
 
 
+SKILL_ID = TypeAdapter(int)
+
+
 def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
-    """The posted id of a skill in the graph; anything else is refused."""
-    if not raw_id.isdigit() or int(raw_id) not in graph:
-        raise ProfileError("That skill is not in the skill graph: add it as a custom skill.")
-    return int(raw_id)
+    """The posted id of a skill in the graph; anything else, malformed or unknown, is refused."""
+    unknown = ProfileError("That skill is not in the skill graph: add it as a custom skill.")
+    try:
+        skill_id = SKILL_ID.validate_python(raw_id)
+    except ValidationError as exc:
+        raise unknown from exc
+    if skill_id not in graph:
+        raise unknown
+    return skill_id
 
 
 def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
