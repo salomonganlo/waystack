@@ -1,6 +1,6 @@
 ---
 name: work-issues
-description: Implement every open GitHub issue one by one, each on its own git-flow feature branch through a red-green-refactor subagent, gated by the spec-reviewer before a PR into develop.
+description: Implement every open GitHub issue one by one, each on its own git-flow feature branch through a red-green-refactor subagent, gated by the spec-reviewer before a PR into develop, then turns each issue's feedback into prioritised follow-up ticket proposals.
 disable-model-invocation: true
 ---
 
@@ -27,6 +27,10 @@ Always pick the **lowest-numbered ready issue**. Issues are taken in ascending n
 
 Before each pick, re-check the blockers of waiting issues with `gh issue view <x> --json state`: a blocker closes when the user merges its PR, which can happen while you work. A blocker that only has an open PR still counts as open, because its code is not in `develop` yet.
 
+GitHub auto-closes `Closes #N` only on merges into the default branch (`main`). So for each of this run's PRs that the user has merged into `develop` (`gh pr view <PR> --json state,mergedAt`), close its issue yourself: `gh issue close N --comment "Done in #PR (merged into develop)."`.
+
+Tickets created from proposals (2e) join the queue by this same rule; a `priority:high` one does not jump ahead. At each pick, name any open `priority:high` tickets to the user so they can reorder.
+
 When no ready issue is left, stop: report every still-waiting issue with its open blockers.
 
 ## 2. Per issue
@@ -47,20 +51,20 @@ Dispatch a `general-purpose` agent (foreground) with this prompt, filled in:
 >
 > Done means: every acceptance criterion of the issue has a test that asserts it, and `uv run pytest`, `uv run ruff check` and `uv run pyright` all pass.
 >
-> Commit through the Skill tool "commit" only (small commits per slice are fine). If the work carries out a real choice between options that is not logged, call the Skill tool "decision" first. Stay on this branch: the orchestrator handles push, PR and branch changes. If the issue is ambiguous or blocked, stop and report BLOCKED with the question.
+> Commit through the Skill tool "commit" only (small commits per slice are fine). If the work carries out a real choice between options that is not logged, call the Skill tool "decision" first. Pick its ID above the highest one anywhere: `git fetch origin`, then the highest `Decision: Dn` in `git log --all --format=%B` and the highest `### Dn` heading in `.worklog/README.md` on every remote branch (`git show origin/<branch>:.worklog/README.md`). Stay on this branch: the orchestrator handles push, PR and branch changes. If the issue is ambiguous or blocked, stop and report BLOCKED with the question.
 >
-> Report: seams tested, tests added, commits (short hashes), decisions logged, and anything left open.
+> Report: seams tested, tests added, commits (short hashes), decisions logged, rules you chose where the issue was silent, review items you did not apply, and anything left open.
 
 Keep the agent's ID: fixes go back to it via SendMessage, so it keeps its context.
 
-If it reports BLOCKED, record the question for the final report and go to the next issue.
+If it reports BLOCKED, record the question for the final report, run 2e, and go to the next issue.
 
 ### 2c. Review gate (spec-reviewer)
 
 Dispatch the `spec-reviewer` agent with: issue number `N`, base branch `develop`. It returns `STATUS: PASS` or `FAIL`.
 
 - **PASS** → 2d.
-- **FAIL** → send the BLOCKING FINDINGS verbatim to the implementer via SendMessage, ask it to fix them test-first and commit, then dispatch a **fresh** `spec-reviewer` again. At most **2 fix rounds**. Still FAIL after that: leave the branch unpushed, record the findings for the final report, go to the next issue.
+- **FAIL** → send the BLOCKING FINDINGS verbatim to the implementer via SendMessage, ask it to fix them test-first and commit, then dispatch a **fresh** `spec-reviewer` again. At most **2 fix rounds**. Still FAIL after that: leave the branch unpushed, record the findings for the final report, run 2e, go to the next issue.
 
 A FAIL never reaches a PR.
 
@@ -72,8 +76,27 @@ A FAIL never reaches a PR.
 
 The repo is public: the title and body carry only project content (no names, emails, home paths, account IDs, secrets or client data). Never merge the PR.
 
-Then `git switch develop` and take the next issue by the pick order. A waiting issue is never stacked on an unmerged feature branch.
+Report the PR to the user, run 2e, then `git switch develop` and take the next issue by the pick order. A waiting issue is never stacked on an unmerged feature branch.
+
+### 2e. Proposed tickets
+
+Turn this issue's feedback into **proposed follow-up tickets** for the user. Runs after 2d, and after a review FAIL or BLOCKED (their findings are the best material). Proposals never delay or block a PR.
+
+**Sources:** the implementer's report (left open, rules it chose, review items not applied); the spec-reviewer's RISKS FOR HUMAN REVIEWER and non-blocking findings; what you noticed yourself (merge conflicts, decision-ID clashes, worklog near 200 lines).
+
+**Filter.** Keep an item only if it is concrete, actionable and inside the project's scope: spec #1, `docs/CHALLENGE.md`, the five capabilities, `docs/backlog.md` extensions. Drop style nits and anything this PR already fixed. Before proposing, search for an owner: `gh issue list --state open --search "<keywords>"`. When an open issue already covers the item, or the risk lands in its scope before it starts (e.g. a race in a page that issue builds), propose a comment or extra acceptance criteria on that issue instead of a new ticket.
+
+**Priority**, each with a one-line reason:
+- **high**: central to the five capabilities or the demo; security, data loss, races, performance.
+- **medium**: between high and low.
+- **low**: a nice add-on or polish.
+
+**Shape** (the repo's issue style, see `gh issue view 3`): title; priority and reason; `## Parent` (#1); `## What to build` (short); `## Acceptance criteria` (testable checkboxes); `## Blocked by` (real blockers only); `## Source` (issue/PR and the report that raised it). An addition to an existing issue gives the target number and the comment or criteria to add.
+
+**Present, then create on approval.** Show a compact table sorted high → low (priority, title, source), with full bodies on request. Write to GitHub only what the user approves (D8). An approved ticket gets `ready-for-agent`, or `needs-triage` if the user says it needs discussion, plus `priority:high|medium|low`; create a missing priority label with `gh label create` once the user has approved the first ticket. Tickets are public: project content only (no names, emails, home paths, account IDs, secrets or client data).
+
+Keep every proposal and its outcome (created as #x / comment on #x / declined / pending) for the final report.
 
 ## 3. Final report
 
-One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `BLOCKED` / `waiting on #x` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on.
+One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `BLOCKED` / `waiting on #x` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on, then a **Proposed tickets** table: every proposal from the run with priority, title, source and outcome (created as #x / comment on #x / declined / pending).
