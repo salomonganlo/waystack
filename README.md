@@ -10,6 +10,18 @@ The original challenge brief is in [`docs/CHALLENGE.md`](docs/CHALLENGE.md); the
 
 TODO — filled in as the app is built (uv sync, env setup, start command, no-key mode with Ollama or the deterministic fallback).
 
+### Database migrations
+
+The schema is managed by [Alembic](https://alembic.sqlalchemy.org/) in batch mode, so column changes work on SQLite. The app upgrades its database (`DATABASE_URL`, default `waystack.db`) to the latest revision when it starts; the tests build theirs the same way.
+
+```sh
+uv run alembic upgrade head                                  # migrate without starting the app
+uv run alembic revision --autogenerate -m "Add goal table"   # after changing app/models.py; review the file
+uv run alembic check                                         # models and migrations agree
+```
+
+A `waystack.db` made before migrations existed has the tables but no revision: delete it (demo data only), or run `uv run alembic stamp head` once.
+
 ### Styles (Tailwind CSS, no Node)
 
 The compiled stylesheet `app/static/css/app.css` is committed, so a fresh clone renders styled pages with no build step. After changing classes in `app/templates/`, rebuild it:

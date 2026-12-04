@@ -160,7 +160,19 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Tailwind built by the standalone CLI (no Node, no npm). Alembic from now on, with `render_as_batch=True` in `context.configure()` so autogenerate writes batch operations that work on SQLite.
 - **Why:** Tailwind gives a polished demo without hand-written CSS; the standalone CLI keeps the repo Python-only (D1), and the Play CDN is meant for development only. Batch mode copies and recreates the table on SQLite, so later column edits never fail. Trade-off: a CSS build step, and a migration for every schema change.
 - **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
-- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`
+- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`
+- **Looking back:** —
+
+### D11. The app migrates its database to head at startup
+
+- **When:** day 1
+- **Area:** data, tooling
+- **Context:** with Alembic (D10) the schema no longer appears by itself; someone has to run the migrations on each fresh DB, the dev DB and the test DB alike.
+- **Options considered:** a documented `uv run alembic upgrade head` step before starting the app; the app's lifespan runs `command.upgrade(cfg, "head")` on its own engine connection.
+- **Choice:** upgrade at startup, sharing the app's connection through `Config.attributes`; the CLI stays for authoring and inspecting revisions, with the DB URL from `Settings`.
+- **Why:** a fresh clone and every test DB reach `head` through the same code path, and nobody can forget the step. Trade-off: a slower startup by a few ms and a risk with several app processes migrating at once (one process here).
+- **Agent's role:** the issue allowed either; the agent chose startup on its own while implementing #16 (no human in the loop).
+- **Commits:** `8a2c9df`, `07df19f`, `db2b8a4`, `3f1edf2`
 - **Looking back:** —
 
 ### D12. Get the Tailwind binary from a Python dev dependency, and commit the compiled CSS
@@ -172,14 +184,12 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** `pytailwindcss` in the uv dev group; `scripts/build_css.py` pins Tailwind v4.3.5 and runs it (`--watch` for dev). The minified `app/static/css/app.css` is committed; a slow test rebuilds it and fails if the committed file is stale.
 - **Why:** the package downloads the official binary and checks its SHA-256, so we write no download code; `uv sync` is the only setup. Committing the CSS means no network or binary is needed to run the app or its fast tests. Trade-off: a generated file in git, which must be rebuilt after template changes.
 - **Agent's role:** the orchestrator left this choice to the agent; it checked the Tailwind v4 and `pytailwindcss` docs and chose.
-- **Commits:** filled in the next commit
+- **Commits:** `2c4d263`
 - **Looking back:** —
 
 ## Anything else
 
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
-
-Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
 
 ## Plan Mode
 
