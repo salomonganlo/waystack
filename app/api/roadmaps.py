@@ -382,14 +382,14 @@ def _store_steps(session: Session, version: PathVersion, planned: Sequence[Plann
 
 def _delete_steps_while_none_done(session: Session, version: PathVersion) -> bool:
     """Delete the version's steps in one statement, unless one is done; True if deleted."""
-    done = aliased(Step)
+    any_done = aliased(Step)
     deleted = session.exec(
         delete(Step)
         .where(
             col(Step.path_version_id) == version.id,
             ~exists().where(
-                col(done.path_version_id) == version.id,
-                col(done.status) != StepStatus.PENDING,
+                col(any_done.path_version_id) == version.id,
+                col(any_done.status) != StepStatus.PENDING,
             ),
         )
         .execution_options(synchronize_session=False)

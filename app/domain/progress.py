@@ -25,7 +25,7 @@ def next_step[S: HasStatus](steps: Iterable[S]) -> S | None:
     return next((step for step in steps if step.status is StepStatus.PENDING), None)
 
 
-def completed(status: StepStatus) -> StepStatus:
+def self_reported(status: StepStatus) -> StepStatus:
     """A step's status once the developer self-reports it: a done step stays as it is."""
     return StepStatus.DONE_SELF_REPORTED if status is StepStatus.PENDING else status
 
@@ -39,8 +39,8 @@ class Progress:
 
     @classmethod
     def of(cls, steps: Iterable[HasStatus]) -> Self:
-        statuses = [step.status for step in steps]
-        return cls(sum(status is not StepStatus.PENDING for status in statuses), len(statuses))
+        steps = list(steps)
+        return cls(sum(step.status is not StepStatus.PENDING for step in steps), len(steps))
 
     @property
     def percent(self) -> int:

@@ -5,6 +5,7 @@ import threading
 from dataclasses import replace
 from typing import cast
 
+import httpx2  # the HTTP client TestClient is built on
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -30,7 +31,7 @@ def completion_url(page: str, position: int) -> str:
     return match.group(1)
 
 
-def complete(client: TestClient, page: str, position: int):
+def complete(client: TestClient, page: str, position: int) -> httpx2.Response:
     return client.post(completion_url(page, position), headers=HTMX)
 
 
@@ -178,8 +179,10 @@ def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
         other.execute(text("UPDATE roadmap SET hours_per_week = hours_per_week"))
         finish = threading.Timer(0.3, other.commit)
         finish.start()
-        response = complete(client, page, 1)
-        finish.join()
+        try:
+            response = complete(client, page, 1)
+        finally:
+            finish.join()
 
     assert response.status_code == 200
     assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"

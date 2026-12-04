@@ -184,7 +184,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the rebuild deletes the old steps in one `DELETE … WHERE NOT EXISTS (a done step)` and drops the rebuild when nothing was deleted; the completion is an `UPDATE … WHERE status = <the status read>`, so a repeat or racing completion counts once. The engine gets an explicit busy timeout setting.
 - **Why:** each check and write is one statement, atomic in SQLite, with no lock to forget or hold across a request; whichever commits first wins and the other backs off. Every write transaction starts with its write, so the busy handler can always wait it out. Trade-off: a completion posted from a page whose steps were just replaced does nothing.
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #7, after a review of PR #32 raised both races.
-- **Commits:** `b76c741`
+- **Commits:** `b76c741`, `15a9535`
 - **Looking back:** —
 
 ## Anything else

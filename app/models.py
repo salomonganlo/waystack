@@ -250,3 +250,7 @@ class Step(SQLModel, table=True):
     @property
     def is_done(self) -> bool:
         return self.status is not StepStatus.PENDING
+
+    @property
+    def is_self_reported(self) -> bool:
+        return self.status is StepStatus.DONE_SELF_REPORTED

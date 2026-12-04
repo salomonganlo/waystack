@@ -10,7 +10,7 @@ from sqlmodel import Session, col, select, update
 
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.profile import SkillSource
-from app.domain.progress import completed, raised_level
+from app.domain.progress import raised_level, self_reported
 from app.models import Developer, PathVersion, ProfileSkill, Roadmap, Step
 from app.web import CurrentDeveloper, DbSession, Graph, Today
 
@@ -34,7 +34,7 @@ def _mark_done(session: Session, step: Step) -> bool:
 
     The status is checked in the UPDATE itself, so a concurrent completion counts once.
     """
-    done = completed(step.status)
+    done = self_reported(step.status)
     if done is step.status:
         return False
     marked = session.exec(

@@ -6,7 +6,7 @@ import pytest
 
 from app.domain.path import StepStatus
 from app.domain.profile import Level
-from app.domain.progress import Progress, completed, next_step, raised_level
+from app.domain.progress import Progress, next_step, raised_level, self_reported
 
 
 @pytest.mark.parametrize(
@@ -62,8 +62,8 @@ def test_the_next_step_is_the_first_step_not_done(
 def test_self_reporting_a_step_marks_it_once_and_leaves_a_done_step_as_it_is(
     status: StepStatus, after: StepStatus
 ) -> None:
-    assert completed(status) is after
-    assert completed(completed(status)) is after
+    assert self_reported(status) is after
+    assert self_reported(self_reported(status)) is after
 
 
 @pytest.mark.parametrize(
