@@ -188,7 +188,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ## Anything else
-
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
 
 ## Plan Mode
