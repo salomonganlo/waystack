@@ -1,7 +1,7 @@
 """Create the roadmap follow-up table
 
 Revision ID: 6ee07248b7d5
-Revises: 18ef765fb5ec
+Revises: 9b2b1da724f7
 Create Date: 2026-12-04 16:58:41.197912
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "6ee07248b7d5"
-down_revision: str | Sequence[str] | None = "18ef765fb5ec"
+down_revision: str | Sequence[str] | None = "9b2b1da724f7"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
