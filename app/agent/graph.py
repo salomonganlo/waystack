@@ -16,7 +16,7 @@ keyword, or none when no keyword matches.
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, Required, TypedDict
+from typing import Required, TypedDict
 
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
@@ -121,15 +121,17 @@ def _goal_target(target: TargetSkill) -> GoalTarget:
     return GoalTarget(target.skill_id, Level(target.level), target.priority)
 
 
-def _after_interpretation(state: GoalState) -> Literal["match_template", "__end__"]:
-    return "__end__" if state.get("ai_available") else "match_template"  # "__end__" is END
+def _ai_answered(state: GoalState) -> bool:
+    return state.get("ai_available", False)
 
 
 _builder = StateGraph(GoalState, context_schema=PlannerContext)
 _builder.add_node("interpret_goal", interpret_goal)
 _builder.add_node("match_template", match_template)
 _builder.add_edge(START, "interpret_goal")
-_builder.add_conditional_edges("interpret_goal", _after_interpretation)
+_builder.add_conditional_edges(
+    "interpret_goal", _ai_answered, path_map={True: END, False: "match_template"}
+)
 _builder.add_edge("match_template", END)
 planner = _builder.compile()
 

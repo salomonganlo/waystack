@@ -7,6 +7,7 @@ from langchain_core.exceptions import OutputParserException
 from pydantic import ValidationError
 
 from app.domain.goal_interpretation import InvalidInterpretation
+from app.llm.factory import NoChatModel
 
 OUTAGE = "AI calls are switched off"
 NOT_CONFIGURED = "no AI provider is configured"
@@ -39,7 +40,7 @@ def failure_reason(error: Exception) -> str:
     match error:
         case AIOutage():
             return OUTAGE
-        case LookupError():
+        case NoChatModel():
             return NOT_CONFIGURED
         case TimeoutError():
             return TIMED_OUT

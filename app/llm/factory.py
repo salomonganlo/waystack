@@ -35,6 +35,10 @@ INTEGRATION_PACKAGES: dict[LLMProvider, str] = {
 type InitChatModel = Callable[..., BaseChatModel]
 
 
+class NoChatModel(LookupError):
+    """No chat model is configured: no provider has its key and its package."""
+
+
 @dataclass(frozen=True, slots=True)
 class ChatModels:
     """The configured chat models, primary first, and the tracing callbacks (if any)."""
@@ -45,10 +49,11 @@ class ChatModels:
     def structured[S: BaseModel](self, schema: type[S]) -> Runnable[LanguageModelInput, S]:
         """A runnable answering with `schema`, falling through the models in order.
 
-        Raises `LookupError` when no model is configured.
+        Raises `NoChatModel` when none is configured. The fallbacks cover provider
+        errors only: an answer that parses but fails the caller's checks is not retried.
         """
         if not self.models:
-            raise LookupError("no chat model is configured")
+            raise NoChatModel("no chat model is configured")
         primary, *fallbacks = (
             cast(Runnable[LanguageModelInput, S], model.with_structured_output(schema))
             for model in self.models
@@ -59,9 +64,9 @@ class ChatModels:
 
 def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model) -> ChatModels:
     """The chat models of `settings`; `init` builds one model (a seam for tests)."""
-    chain = [ModelChoice(provider=settings.llm_provider, model=settings.llm_model)]
+    primary = ModelChoice(provider=settings.llm_provider, model=settings.llm_model)
     models: list[BaseChatModel] = []
-    for choice in [*chain, *settings.llm_fallbacks]:
+    for choice in (primary, *settings.llm_fallbacks):
         connection = _connection(settings, choice.provider)
         if connection is None:
             logger.info("LLM provider %s has no key set: left out", choice.provider)

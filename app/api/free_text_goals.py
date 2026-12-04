@@ -8,7 +8,7 @@ developer is asked to pick one.
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request, status
-from fastapi.responses import Response
+from fastapi.responses import HTMLResponse, Response
 from sqlmodel import Session
 
 from app.agent.graph import GoalPlan, plan_goal
@@ -67,11 +67,12 @@ async def choose_free_text_goal(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     answers = validated_answers(request, session, developer, form, today)
-    if isinstance(answers, Response):
+    if isinstance(answers, HTMLResponse):
         return answers
     ensure_no_active_roadmap(session, developer)  # before spending an AI call
 
-    result = await plan_goal(text, GoalType(goal_type), planner)
+    kind = GoalType(goal_type)  # checked by _goal_error
+    result = await plan_goal(text, kind, planner)
     if result.value is None:
         return render_goal_panel(
             request,
@@ -84,7 +85,7 @@ async def choose_free_text_goal(
     assert developer.id is not None  # a stored developer
     roadmap = Roadmap(
         developer_id=developer.id,
-        goal_type=GoalType(goal_type),
+        goal_type=kind,
         goal_text=text,
         template_id=result.value.template.id if result.value.template else None,
         goal_source=GoalSource.AI if result.ai_available else GoalSource.FALLBACK,
