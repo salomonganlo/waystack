@@ -30,6 +30,7 @@ class GoalType(StrEnum):
 
 class SkillSource(StrEnum):
     MANUAL = "manual"
+    GITHUB = "github"
 
 
 MAX_YEARS = 50

@@ -44,7 +44,6 @@ The first command should list the commits for that decision. The second should s
 ## Decisions
 
 ### D1. Python-only stack, and rules enforced by agent hooks rather than only by instructions
-
 - **When:** day 1
 - **Area:** agent setup, architecture
 - **Context:** the challenge has many rules that are easy to break by accident (no secrets, no history rewrites, decision trailers, clean logs, assigned stack only). A coding agent forgets instructions over a long week.
@@ -56,7 +55,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D2. Export session logs automatically, redacted, inside the repo
-
 - **When:** day 1
 - **Area:** agent setup, tooling
 - **Context:** session logs are part of the submission but must not contain paths, emails or account IDs, and a leak committed once cannot be removed without rewriting history.
@@ -68,7 +66,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D3. Onboarding from a public GitHub username, self-rated levels, no sign-in
-
 - **When:** day 1
 - **Area:** interface, data
 - **Context:** the skill profile should not start with a long questionnaire, but four days leave little room for OAuth, sign-in or assessments.
@@ -80,7 +77,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
-
 - **When:** day 1
 - **Area:** data, agent setup
 - **Context:** the skill graph has names and parents only: no roles, no levels, no prerequisites. Something must turn "AI engineer" or "build a RAG chatbot" into target skills.
@@ -88,11 +84,10 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
 - **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
 - **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them.
-- **Commits:** `bc35835`, `edab7d4`, `1ed4980`
+- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`
 - **Looking back:** —
 
 ### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal
-
 - **When:** day 1
 - **Area:** architecture, data
 - **Context:** the path must be ordered, show when a step is done and what comes next, and explain what happens when it changes.
@@ -100,11 +95,10 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
 - **Why:** ordering stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. Trade-off: less "creative" paths, more tables.
 - **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable.
-- **Commits:** `1ed4980`
+- **Commits:** `1ed4980`, `e0a92e4`
 - **Looking back:** —
 
 ### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere
-
 - **When:** day 1
 - **Area:** agent setup
 - **Context:** the agent feature is scored on how it changes the experience and on how it behaves when the LLM call fails.
@@ -116,7 +110,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D7. Build the deterministic core first, the AI layer on top
-
 - **When:** day 1
 - **Area:** process
 - **Context:** four days, solo, five capabilities plus an agent feature that must survive failure.
@@ -128,7 +121,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D8. Adopt a third-party agent skill set, adapted to the challenge rules
-
 - **When:** day 1
 - **Area:** agent setup, tooling
 - **Context:** I installed an open-source set of 24 engineering skills (planning, TDD, review, debugging, domain modelling). Several were written for a different workflow: branches and worktrees, TypeScript examples, a `GLOSSARY.md`, `/tmp` files, direct commits.
@@ -140,7 +132,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D9. Work issues one at a time through an orchestrator, a git flow and an independent review gate
-
 - **When:** day 1
 - **Area:** agent setup, tooling
 - **Context:** the MVP is split into GitHub issues. One long agent session that codes everything on `main` loses context, and an agent reviewing its own code misses what it misunderstood.
@@ -152,7 +143,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D10. Tailwind CSS through its standalone CLI, and Alembic migrations in batch mode
-
 - **When:** day 1
 - **Area:** interface, data
 - **Context:** the walking skeleton used Pico CSS from a CDN and `create_all` for the schema. More tables and columns are coming every ticket, and SQLite cannot alter most columns in place.
@@ -164,7 +154,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D11. The app migrates its database to head at startup
-
 - **When:** day 1
 - **Area:** data, tooling
 - **Context:** with Alembic (D10) the schema no longer appears by itself; someone has to run the migrations on each fresh DB, the dev DB and the test DB alike.
@@ -176,7 +165,6 @@ The first command should list the commits for that decision. The second should s
 - **Looking back:** —
 
 ### D12. Get the Tailwind binary from a Python dev dependency, and commit the compiled CSS
-
 - **When:** day 1
 - **Area:** tooling, interface
 - **Context:** D10 picked the standalone Tailwind CLI. Someone has to fetch that binary, and a fresh clone must render styled pages.
@@ -185,6 +173,17 @@ The first command should list the commits for that decision. The second should s
 - **Why:** the package downloads the official binary and checks its SHA-256, so we write no download code; `uv sync` is the only setup. Committing the CSS means no network or binary is needed to run the app or its fast tests. Trade-off: a generated file in git, which must be rebuilt after template changes.
 - **Agent's role:** the orchestrator left this choice to the agent; it checked the Tailwind v4 and `pytailwindcss` docs and chose.
 - **Commits:** `2c4d263`
+- **Looking back:** —
+
+### D13. GitHub import: detected skills live only in the page; a token is optional
+- **When:** day 1
+- **Area:** interface, data, architecture
+- **Context:** issue #3 imports public GitHub evidence. Nothing but confirmed skills may be stored, and unauthenticated GitHub allows 60 API requests an hour.
+- **Options considered:** detected skills stored in a table, in the session cookie, or only in the page with each confirm posting skill, level and years back. Contents: one API call per manifest; raw.githubusercontent.com. Rate limit: fail the import; keep the repos read so far. Token: never; optional setting.
+- **Choice:** stateless page with confirm posting back. httpx client behind a `GitHubClient` Protocol (faked in tests); per repo, languages and a recursive tree from the API, manifest text from the raw host. Unreadable repos are left out with a notice. An optional `GITHUB_TOKEN` setting, sent to the API host only.
+- **Why:** nothing to clean up or leak, and confirm is the same upsert as manual entry. About 61 API calls for 30 repos, so a partial import beats an error. Trade-off: a reload loses unconfirmed skills.
+- **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #3.
+- **Commits:** `970f1f7`, `c9bdbc5`
 - **Looking back:** —
 
 ## Anything else

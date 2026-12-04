@@ -111,3 +111,21 @@ def test_app_startup_brings_a_fresh_db_to_head(settings: Settings) -> None:
         current = MigrationContext.configure(connection).get_current_revision()
     head = ScriptDirectory.from_config(Config(PROJECT_ROOT / "alembic.ini")).get_current_head()
     assert current == head
+
+
+def test_downgrading_below_the_github_source_turns_github_skills_into_manual_ones(
+    engine: Engine,
+) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "head")
+        connection.execute(
+            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
+        )
+        connection.execute(
+            text("INSERT INTO profileskill VALUES (1, 1, 75, NULL, 'BEGINNER', 1.0, 'GITHUB')")
+        )
+        command.downgrade(_config(connection), "32b85dc5a0ea")
+
+        source = connection.execute(text("SELECT source FROM profileskill")).scalar_one()
+
+    assert source == "MANUAL"

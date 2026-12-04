@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -17,3 +17,10 @@ class Settings(BaseSettings):
     # Signs the session cookie. When unset, a random key is made at startup,
     # so sessions last only until the server restarts.
     session_secret: SecretStr | None = None
+
+    # Import from GitHub reads public data and needs no token. An optional token only
+    # raises the API rate limit; it is sent to the API host only and never stored.
+    github_token: SecretStr | None = None
+    github_api_url: str = "https://api.github.com"
+    github_raw_url: str = "https://raw.githubusercontent.com"
+    github_timeout_seconds: float = Field(default=10.0, gt=0)

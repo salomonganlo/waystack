@@ -18,6 +18,16 @@
   <h2 class="{{ ui.heading }}">Skill profile</h2>
   {% include "partials/skill_list.html" %}
 </section>
+<section class="{{ ui.card }}">
+  <h3 class="{{ ui.heading }}">Import from GitHub</h3>
+  <p class="mb-4 {{ ui.muted }}">Enter a public GitHub username to get suggested skills from its public repositories (languages, topics, manifest files). Nothing is added until you confirm it.</p>
+  <form hx-post="/profile/github-import" hx-target="#detected-skills" hx-swap="outerHTML" hx-indicator="#github-import-busy" class="mb-4 flex flex-wrap items-end gap-3">
+    <label class="{{ ui.label }}">GitHub username <input name="username" required maxlength="39" pattern="[A-Za-z0-9](-?[A-Za-z0-9])*" placeholder="e.g. octocat" autocomplete="off" class="{{ ui.field }}"></label>
+    <button type="submit" class="{{ ui.button }}">Import</button>
+    <span id="github-import-busy" class="htmx-indicator {{ ui.muted }}">Reading public repositories…</span>
+  </form>
+  {% include "partials/detected_skills.html" %}
+</section>
 <div class="grid gap-8 md:grid-cols-2">
   <section class="{{ ui.card }}">
     <h3 class="{{ ui.heading }}">Add a skill from the skill graph</h3>
