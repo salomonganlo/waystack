@@ -19,7 +19,7 @@ from app.domain.path import StepStatus
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.models import Developer, GapAdjustment, ProfileSkill, Roadmap
-from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_gap import PYTHON, rows
 from tests.acceptance.test_cap_path import (
     API,
     DOCKER,
@@ -346,3 +346,29 @@ def test_when_the_path_changes_each_change_is_a_new_version_with_its_reason(
     version_2 = rows(client.get(f"{roadmap}/versions/2").text, "data-step")
     assert version_2[first[0]]["status"] == "done_self_reported"
     assert DOCKER in version_2
+
+
+def test_progress_in_one_roadmap_shrinks_the_gap_of_a_new_one_and_leaves_it_unchanged(
+    client: TestClient,
+) -> None:
+    roadmap_a = open_python_backend(client)  # Python backend: FastAPI to Intermediate
+    complete(client, client.get(roadmap_a).text, 4)  # FastAPI done
+    a_before = client.get(roadmap_a).text
+    a_versions = stored_versions(client, roadmap_a)
+
+    b = client.post("/roadmaps", data={"template_id": "ai-engineer"})
+
+    roadmap_b = b.url.path
+    assert roadmap_b != roadmap_a
+    b_steps = rows(b.text, "data-step")
+    assert b_steps  # AI engineer still has skills to learn
+    assert FASTAPI not in b_steps  # Beginner wanted, Intermediate in the profile
+    assert PYTHON not in b_steps  # Advanced in the profile
+    assert {FASTAPI, PYTHON} <= set(rows(b.text, "data-covered-item"))
+
+    a_after = client.post(f"{roadmap_a}/activation")
+
+    assert a_after.url.path == roadmap_a
+    assert rows(a_after.text, "data-step") == rows(a_before, "data-step")
+    assert rows(a_after.text, "data-step")[FASTAPI]["status"] == "done_self_reported"
+    assert stored_versions(client, roadmap_a) == a_versions  # no re-plan on the way back
