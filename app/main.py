@@ -16,6 +16,7 @@ from app.api import (
     gap_adjustments,
     github_import,
     profile,
+    progress,
     roadmaps,
 )
 from app.config import PROJECT_ROOT, Settings
@@ -73,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(roadmaps.router)
     app.include_router(free_text_goals.router)
     app.include_router(gap_adjustments.router)
+    app.include_router(progress.router)
     return app
 
 

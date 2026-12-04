@@ -28,6 +28,7 @@ from app.domain.gap import (
 )
 from app.domain.path import PlannedStep, forecast, plan_path
 from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
+from app.domain.progress import Progress, next_step
 from app.domain.skill_graph import SkillGraph
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
@@ -399,7 +400,7 @@ def render_gap_view(
         + [step.skill for step in steps]
         + [target.skill for target in roadmap.targets],
     )
-    next_step = next((step for step in steps if not step.is_done), None)
+    upcoming = next_step(steps)
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -416,7 +417,8 @@ def render_gap_view(
             "adjustments": [
                 AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
-            "step_rows": [StepRow(step, label(step.skill), step is next_step) for step in steps],
+            "step_rows": [StepRow(step, label(step.skill), step is upcoming) for step in steps],
+            "progress": Progress.of(steps),
             **_goal_source_context(request, roadmap, label),
             "forecast": forecast(
                 sum(step.estimate_hours for step in steps if not step.is_done),
