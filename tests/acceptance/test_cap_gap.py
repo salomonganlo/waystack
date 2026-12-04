@@ -387,3 +387,15 @@ def test_adding_a_custom_skill_the_profile_already_covers_keeps_the_adjustment(
         "role": "target",
     }
     assert rows(page, "data-adjustment")["Rust"]["kind"] == "add"
+
+
+def test_adding_the_same_custom_skill_in_another_case_reuses_it(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, "Ärlang", "Beginner")
+
+    page = add_to_gap(client, roadmap, "ärlang", "Advanced").text
+
+    custom = {
+        key: item for key, item in rows(page, "data-gap-item").items() if isinstance(key, str)
+    }
+    assert custom == {"Ärlang": gap_item("missing", "none", "Advanced")}

@@ -1,7 +1,7 @@
 """Create gap adjustment table
 
 Revision ID: dc71d8c00a08
-Revises: 0c851892a6ee
+Revises: 90e0d4f0de19
 Create Date: 2026-12-04 15:16:04.887734
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "dc71d8c00a08"
-down_revision: str | Sequence[str] | None = "0c851892a6ee"
+down_revision: str | Sequence[str] | None = "90e0d4f0de19"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
