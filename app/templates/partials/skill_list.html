@@ -1,5 +1,5 @@
 {% import "_ui.html" as ui %}
-<section id="skill-list">
+<section id="skill-list"{% if out_of_band %} hx-swap-oob="true"{% endif %}>
   {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
   {% if rows %}
   <div class="overflow-x-auto">

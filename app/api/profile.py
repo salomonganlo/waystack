@@ -63,7 +63,7 @@ def _skill_options(graph: SkillGraph, query: str = "") -> list[SkillOption]:
     )
 
 
-def _profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> list[ProfileRow]:
+def profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> list[ProfileRow]:
     profile_skills = session.exec(
         select(ProfileSkill).where(ProfileSkill.developer_id == developer.id)
     ).all()
@@ -86,33 +86,43 @@ def _profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> 
     return sorted(rows, key=lambda row: row.label.casefold())
 
 
-def _parse_rating(level: str, years: str) -> SkillRating:
+def parse_rating(level: str, years: str) -> SkillRating:
     try:
         return SkillRating.model_validate({"level": level, "years": years})
     except ValidationError as exc:
         raise ProfileError(RATING_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
 
 
-def _render_skill_list(
+def render_skill_list(
     request: Request,
     session: Session,
     graph: SkillGraph,
     developer: Developer,
     error: str | None = None,
+    *,
+    out_of_band: bool = False,
 ) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "partials/skill_list.html",
         {
-            "rows": _profile_rows(session, graph, developer),
+            "rows": profile_rows(session, graph, developer),
             "levels": list(Level),
             "error": error,
+            "out_of_band": out_of_band,
         },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
 
 
-def _custom_skill(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
+def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
+    """The posted id of a skill in the graph; anything else is refused."""
+    if not raw_id.isdigit() or int(raw_id) not in graph:
+        raise ProfileError("That skill is not in the skill graph: add it as a custom skill.")
+    return int(raw_id)
+
+
+def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
     """The custom skill with this name (any case), created if new; graph names are refused."""
     name = " ".join(name.split())
     if not name:
@@ -135,13 +145,14 @@ def _custom_skill(session: Session, graph: SkillGraph, name: str) -> CustomSkill
     return custom_skill
 
 
-def _upsert(
+def upsert_profile_skill(
     session: Session,
     developer: Developer,
     rating: SkillRating,
     *,
     skill_id: int | None = None,
     custom_skill_id: int | None = None,
+    source: SkillSource = SkillSource.MANUAL,
 ) -> None:
     """Add a skill to the profile, or update it when the developer already has it."""
     same_skill = (
@@ -158,7 +169,7 @@ def _upsert(
         custom_skill_id=custom_skill_id,
         **rating.model_dump(),
     )
-    profile_skill.sqlmodel_update(rating.model_dump() | {"source": SkillSource.MANUAL})
+    profile_skill.sqlmodel_update(rating.model_dump() | {"source": source})
     session.add(profile_skill)
     session.commit()
 
@@ -180,7 +191,7 @@ async def skill_profile(
         "profile.html",
         {
             "developer": developer,
-            "rows": _profile_rows(session, graph, developer),
+            "rows": profile_rows(session, graph, developer),
             "levels": list(Level),
             "options": _skill_options(graph),
         },
@@ -207,12 +218,11 @@ async def add_graph_skill(
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     try:
-        if not skill_id.isdigit() or int(skill_id) not in graph:
-            raise ProfileError("That skill is not in the skill graph: add it as a custom skill.")
-        _upsert(session, developer, _parse_rating(level, years), skill_id=int(skill_id))
+        rating = parse_rating(level, years)
+        upsert_profile_skill(session, developer, rating, skill_id=graph_skill_id(graph, skill_id))
     except ProfileError as exc:
-        return _render_skill_list(request, session, graph, developer, str(exc))
-    return _render_skill_list(request, session, graph, developer)
+        return render_skill_list(request, session, graph, developer, str(exc))
+    return render_skill_list(request, session, graph, developer)
 
 
 @router.post("/custom-skills", response_class=HTMLResponse)
@@ -226,12 +236,12 @@ async def add_custom_skill(
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     try:
-        rating = _parse_rating(level, years)
-        custom_skill = _custom_skill(session, graph, name)
-        _upsert(session, developer, rating, custom_skill_id=custom_skill.id)
+        rating = parse_rating(level, years)
+        custom_skill = custom_skill_named(session, graph, name)
+        upsert_profile_skill(session, developer, rating, custom_skill_id=custom_skill.id)
     except ProfileError as exc:
-        return _render_skill_list(request, session, graph, developer, str(exc))
-    return _render_skill_list(request, session, graph, developer)
+        return render_skill_list(request, session, graph, developer, str(exc))
+    return render_skill_list(request, session, graph, developer)
 
 
 @router.put("/skills/{row_id}", response_class=HTMLResponse)
@@ -246,13 +256,13 @@ async def edit_skill(
 ) -> HTMLResponse:
     profile_skill = _owned_profile_skill(session, developer, row_id)
     try:
-        rating = _parse_rating(level, years)
+        rating = parse_rating(level, years)
     except ProfileError as exc:
-        return _render_skill_list(request, session, graph, developer, str(exc))
+        return render_skill_list(request, session, graph, developer, str(exc))
     profile_skill.sqlmodel_update(rating.model_dump())
     session.add(profile_skill)
     session.commit()
-    return _render_skill_list(request, session, graph, developer)
+    return render_skill_list(request, session, graph, developer)
 
 
 @router.delete("/skills/{row_id}", response_class=HTMLResponse)
@@ -261,4 +271,4 @@ async def remove_skill(
 ) -> HTMLResponse:
     session.delete(_owned_profile_skill(session, developer, row_id))
     session.commit()
-    return _render_skill_list(request, session, graph, developer)
+    return render_skill_list(request, session, graph, developer)

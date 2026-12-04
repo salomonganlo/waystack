@@ -5,14 +5,16 @@ import secrets
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import developers, profile
+from app.api import developers, github_import, profile
 from app.config import PROJECT_ROOT, Settings
 from app.db import create_db_engine
 from app.domain.skill_graph import load_skill_graph
+from app.github import PublicGitHubClient
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +26,16 @@ def _session_key(settings: Settings) -> str:
     return secrets.token_urlsafe(32)
 
 
+def _github_client(settings: Settings, http: httpx.AsyncClient) -> PublicGitHubClient:
+    token = settings.github_token
+    return PublicGitHubClient(
+        http,
+        api_url=settings.github_api_url,
+        raw_url=settings.github_raw_url,
+        token=token.get_secret_value() if token else None,
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
 
@@ -31,14 +43,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.engine = create_db_engine(settings.database_url)
         app.state.skill_graph = load_skill_graph(settings.skill_graph_path)
-        yield
-        app.state.engine.dispose()
+        try:
+            async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
+                app.state.github_client = _github_client(settings, http)
+                yield
+        finally:
+            app.state.engine.dispose()
 
     app = FastAPI(title="Waystack", lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=_session_key(settings), same_site="lax")
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)
     app.include_router(profile.router)
+    app.include_router(github_import.router)
     return app
 
 

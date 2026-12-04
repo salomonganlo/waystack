@@ -5,6 +5,10 @@ from html.parser import HTMLParser
 
 from fastapi.testclient import TestClient
 
+from app.github import GitHubRateLimited
+from tests.acceptance.test_cap_profile import DEMO_REPOS, import_github
+from tests.conftest import FakeGitHub
+
 STYLESHEET_LINK = re.compile(r'<link rel="stylesheet" href="([^"]+)">')
 
 
@@ -37,8 +41,13 @@ def test_the_profile_page_links_the_same_stylesheet(client: TestClient) -> None:
     assert stylesheet_url(open_profile(client)) == picker_url
 
 
-# Classes that only mark elements for tests, never for styling.
-HOOK_CLASSES = {"graph-skill-option"}
+# Classes that mark elements for tests or for htmx (which styles its indicator itself).
+HOOK_CLASSES = {
+    "graph-skill-option",
+    "detected-skill",
+    "detected-skill-confirmed",
+    "htmx-indicator",
+}
 
 
 class ClassCollector(HTMLParser):
@@ -63,8 +72,8 @@ def css_selector(class_name: str) -> str:
     return "." + re.sub(r"([^\w-])", r"\\\1", class_name)
 
 
-def rendered_pages(client: TestClient) -> dict[str, str]:
-    """The picker, its error state, the profile page and the skill list partial states."""
+def rendered_pages(client: TestClient, fake_github: FakeGitHub) -> dict[str, str]:
+    """The picker, its error state, the profile page and the partial states."""
     htmx = {"HX-Request": "true"}
     pages = {
         "picker": client.get("/").text,
@@ -86,11 +95,24 @@ def rendered_pages(client: TestClient) -> dict[str, str]:
     pages["skill options"] = client.get(
         "/profile/skill-options", params={"q": "node"}, headers=htmx
     ).text
+    fake_github.repos = DEMO_REPOS
+    fake_github.complete = False
+    pages["detected skills"] = import_github(client).text
+    pages["detected skill confirmed"] = client.post(
+        "/profile/github-import/confirm",
+        data={"custom_name": "Rust", "level": "Beginner", "years": "1"},
+        headers=htmx,
+    ).text
+    pages["import refused"] = import_github(client, "-bad-").text
+    fake_github.error = GitHubRateLimited()
+    pages["import failed"] = import_github(client).text
     return pages
 
 
-def test_pages_and_partials_are_styled_by_the_compiled_stylesheet(client: TestClient) -> None:
-    pages = rendered_pages(client)
+def test_pages_and_partials_are_styled_by_the_compiled_stylesheet(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    pages = rendered_pages(client, fake_github)
     stylesheet = client.get(stylesheet_url(pages["picker"])).text
 
     used = {name: classes_in(html) for name, html in pages.items()}

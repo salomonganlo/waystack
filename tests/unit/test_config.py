@@ -26,6 +26,31 @@ def test_an_empty_session_secret_counts_as_unset(monkeypatch: pytest.MonkeyPatch
     assert Settings(_env_file=None).session_secret is None  # pyright: ignore[reportCallIssue]
 
 
-@pytest.mark.parametrize("name", ["SESSION_SECRET", "DATABASE_URL", "SKILL_GRAPH_PATH"])
+def test_github_needs_no_token_and_an_optional_one_is_never_shown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert Settings(_env_file=None).github_token is None  # pyright: ignore[reportCallIssue]
+
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    settings = Settings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    assert settings.github_token is not None
+    assert "test-token" not in repr(settings)
+    assert "test-token" not in settings.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "SESSION_SECRET",
+        "DATABASE_URL",
+        "SKILL_GRAPH_PATH",
+        "GITHUB_TOKEN",
+        "GITHUB_API_URL",
+        "GITHUB_RAW_URL",
+        "GITHUB_TIMEOUT_SECONDS",
+    ],
+)
 def test_every_setting_is_named_in_the_example_env_file_with_an_empty_value(name: str) -> None:
     assert f"\n{name}=\n" in ENV_EXAMPLE.read_text()

@@ -1,5 +1,6 @@
 """Capability 1 — skill profile, through the HTTP seam (TestClient + temporary SQLite)."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -7,9 +8,11 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, create_engine, delete
 
 from app.config import Settings
+from app.domain.github_import import Repo
+from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
 from app.models import Developer
-from tests.conftest import FAKE_SESSION_KEY
+from tests.conftest import FAKE_SESSION_KEY, FakeGitHub
 
 
 def test_without_a_session_the_root_page_shows_the_profile_picker(client: TestClient) -> None:
@@ -374,3 +377,254 @@ def test_no_secret_value_is_stored_in_the_database(client: TestClient, settings:
 
     database_file = Path(settings.database_url.removeprefix("sqlite:///"))
     assert FAKE_SESSION_KEY.encode() not in database_file.read_bytes()
+
+
+# --- Import from GitHub: detected skills the developer confirms ------------------------------
+
+
+def pushed(day: str) -> datetime:
+    return datetime.fromisoformat(day).replace(tzinfo=UTC)
+
+
+DEMO_REPOS = [
+    Repo(
+        name="shop-api",
+        pushed_at=pushed("2025-06-01"),
+        languages={"Python": 9_000, "Rust": 1_000},
+        topics=("fastapi",),
+        files={"pyproject.toml": '[project]\ndependencies = ["fastapi"]', "Dockerfile": ""},
+    ),
+    Repo(
+        name="data-notebooks",
+        pushed_at=pushed("2023-12-01"),
+        languages={"Python": 5_000},
+        topics=(),
+        files={},
+    ),
+]
+PYTHON = 75
+
+
+def import_github(client: TestClient, username: str = "dev-example"):
+    return client.post("/profile/github-import", data={"username": username}, headers=HTMX)
+
+
+def detected_item(page: str, marker: str) -> str:
+    """The detected skill entry (opening tag up to its end) carrying `marker`."""
+    items = [item for item in page.split('<li class="detected-skill"')[1:] if marker in item]
+    assert len(items) == 1, f"expected one detected skill with {marker}, found {len(items)}"
+    return items[0]
+
+
+def test_importing_a_username_lists_detected_skills_with_evidence_level_and_years(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    assert fake_github.usernames == ["dev-example"]
+    python = detected_item(response.text, f'data-skill-id="{PYTHON}"')
+    assert "shop-api: language, Python, 90% of bytes" in python
+    assert "data-notebooks: language, Python, 100% of bytes" in python
+    assert 'data-level="Intermediate"' in python  # 2 repos
+    assert 'data-years="1.5"' in python  # Dec 2023 → Jun 2025
+    fastapi = detected_item(response.text, "FastAPI")
+    assert "shop-api: dependency, pyproject.toml depends on fastapi" in fastapi
+    assert "shop-api: topic, fastapi" in fastapi
+    assert 'data-level="Beginner"' in fastapi
+    assert 'data-years="0.0"' in fastapi
+    assert 'data-custom-name="Rust"' in response.text
+
+
+def confirm_detected(client: TestClient, level: str, years: str, **skill: str):
+    return client.post(
+        "/profile/github-import/confirm",
+        data={"level": level, "years": years, **skill},
+        headers=HTMX,
+    )
+
+
+def test_importing_writes_nothing_until_a_detected_skill_is_confirmed(
+    client: TestClient, fake_github: FakeGitHub, settings: Settings
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    import_github(client)
+
+    assert "No skills yet" in client.get("/profile").text
+    database = Path(settings.database_url.removeprefix("sqlite:///")).read_bytes()
+    for from_github in (b"shop-api", b"dev-example", b"Rust", b"pyproject"):
+        assert from_github not in database
+
+
+def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_source(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    response = confirm_detected(client, "Advanced", "3", skill_id=str(PYTHON))
+
+    assert response.status_code == 200
+    assert "Added to your profile" in response.text
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Advanced"', 'data-years="3.0"', 'data-source="github"'):
+        assert shown in row
+
+
+def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    confirm_detected(client, "Beginner", "0", custom_name="Rust")
+
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert 'data-source="github"' in row
+
+
+@pytest.mark.parametrize(
+    ("skill", "years", "message"),
+    [
+        ({"skill_id": "999999"}, "1", "not in the skill graph"),
+        ({"custom_name": "Python"}, "1", "is in the skill graph"),
+        ({"skill_id": str(PYTHON)}, "51", "from 0 to 50"),
+    ],
+    ids=["unknown-skill", "custom-named-like-graph", "too-many-years"],
+)
+def test_a_refused_confirmation_keeps_the_detected_skill_and_stores_nothing(
+    client: TestClient, skill: dict[str, str], years: str, message: str
+) -> None:
+    create_developer(client)
+
+    response = confirm_detected(client, "Beginner", years, **skill)
+
+    assert response.status_code == 422
+    assert response.headers["HX-Reswap"] == "none"  # the detected entry stays editable
+    assert message in response.text
+    assert "No skills yet" in client.get("/profile").text
+
+
+def test_a_detected_skill_already_in_the_profile_is_labelled_and_kept_until_confirmed(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    assert "already in profile" in detected_item(page, f'data-skill-id="{PYTHON}"')
+    assert "already in profile" not in detected_item(page, "FastAPI")
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
+    assert 'data-level="Expert"' in row
+    assert 'data-source="manual"' in row
+
+    confirm_detected(client, "Intermediate", "1.5", skill_id=str(PYTHON))
+
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Intermediate"', 'data-years="1.5"', 'data-source="github"'):
+        assert shown in row
+
+
+def test_each_detected_skill_offers_confirm_with_editable_level_and_years_and_reject(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    fastapi = detected_item(import_github(client).text, "FastAPI")
+
+    assert 'hx-post="/profile/github-import/confirm"' in fastapi
+    assert 'name="skill_id" value="430"' in fastapi
+    assert "<option selected>Beginner</option>" in fastapi
+    assert 'name="years"' in fastapi and 'value="0.0"' in fastapi
+    assert "Confirm" in fastapi
+    assert "Reject" in fastapi  # discards the entry in the page; nothing is sent or stored
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (GitHubUserNotFound(), "No public GitHub user has that username"),
+        (GitHubRateLimited(), "GitHub is limiting requests"),
+        (GitHubTimeout(), "GitHub took too long to answer"),
+        (GitHubError(), "GitHub could not be reached"),
+    ],
+    ids=["unknown-user-404", "rate-limited-403-429", "timeout", "network-error"],
+)
+def test_a_github_failure_shows_a_friendly_message_and_manual_entry_still_works(
+    client: TestClient, fake_github: FakeGitHub, error: GitHubError, message: str
+) -> None:
+    create_developer(client)
+    fake_github.error = error
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert message in response.text
+    assert "add your skills by hand" in response.text
+    assert 'class="detected-skill"' not in response.text
+    assert add_graph_skill(client, PYTHON, "Beginner", "1").status_code == 200
+    assert 'data-source="manual"' in profile_row(client.get("/profile").text, 'data-skill-id="75"')
+
+
+@pytest.mark.parametrize("username", ["", "-dev", "dev_example", "../../rate_limit", "a" * 40])
+def test_an_invalid_username_is_refused_before_any_request_to_github(
+    client: TestClient, fake_github: FakeGitHub, username: str
+) -> None:
+    create_developer(client)
+
+    response = import_github(client, username)
+
+    assert response.status_code == 422
+    assert "valid GitHub username" in response.text
+    assert fake_github.usernames == []
+
+
+def test_a_partial_import_says_some_repos_could_not_be_read(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    fake_github.complete = False
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert "Some repositories could not be read" in response.text
+    detected_item(response.text, f'data-skill-id="{PYTHON}"')
+
+
+def test_a_user_without_usable_public_repos_is_told_so(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert "No skills could be detected" in response.text
+
+
+def test_the_skill_profile_page_offers_an_import_from_a_public_github_username(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert "Import from GitHub" in page
+    assert 'hx-post="/profile/github-import"' in page
+    assert 'name="username"' in page
+    assert 'id="detected-skills"' in page
+    assert "No skills could be detected" not in page  # nothing imported yet
+    assert "token" not in page.lower()  # public data only, no sign-in
