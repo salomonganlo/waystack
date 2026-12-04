@@ -32,6 +32,7 @@ Priority: the 5 capabilities → idiomatic code → LLM failure handling → ext
 
 ## Commands
 - `uv sync` · `uv run fastapi dev app/main.py` · `uv run pytest` · `uv run ruff check` · `uv run pyright`
+- `uv run python scripts/build_css.py [--watch]` — rebuild the committed Tailwind CSS after template class changes
 - `python3 scripts/check_submission.py [--brief|--final]` — rule status
 - Fresh clone: `git config core.hooksPath .githooks && git config pull.rebase false && git config pull.ff only`
 
