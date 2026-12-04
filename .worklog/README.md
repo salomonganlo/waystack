@@ -163,6 +163,18 @@ The first command should list the commits for that decision. The second should s
 - **Commits:** `826c573`
 - **Looking back:** —
 
+### D11. The app migrates its database to head at startup
+
+- **When:** day 1
+- **Area:** data, tooling
+- **Context:** with Alembic (D10) the schema no longer appears by itself; someone has to run the migrations on each fresh DB, the dev DB and the test DB alike.
+- **Options considered:** a documented `uv run alembic upgrade head` step before starting the app; the app's lifespan runs `command.upgrade(cfg, "head")` on its own engine connection.
+- **Choice:** upgrade at startup, sharing the app's connection through `Config.attributes`; the CLI stays for authoring and inspecting revisions, with the DB URL from `Settings`.
+- **Why:** a fresh clone and every test DB reach `head` through the same code path, and nobody can forget the step. Trade-off: a slower startup by a few ms and a risk with several app processes migrating at once (one process here).
+- **Agent's role:** the issue allowed either; the agent chose startup on its own while implementing #16 (no human in the loop).
+- **Commits:** filled in the next commit
+- **Looking back:** —
+
 ## Anything else
 
 Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
