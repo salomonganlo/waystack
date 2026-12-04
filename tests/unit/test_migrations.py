@@ -23,6 +23,7 @@ APP_TABLES = {
     "custom_skills",
     "roadmap",
     "roadmaptarget",
+    "roadmap_follow_up",
     "gapadjustment",
     "path_version",
     "step",

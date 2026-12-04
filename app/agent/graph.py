@@ -22,6 +22,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
+from app.domain.follow_ups import FollowUpAnswer, answers_context
 from app.domain.gap import TargetSkill
 from app.domain.goal_interpretation import (
     MAX_TARGETS,
@@ -67,6 +68,7 @@ class GoalUpdate(TypedDict, total=False):
 class GoalState(GoalUpdate):
     goal_text: Required[str]
     goal_type: Required[GoalType]
+    follow_up_answers: Required[tuple[FollowUpAnswer, ...]]
 
 
 GOAL_PROMPT = ChatPromptTemplate.from_messages(
@@ -80,7 +82,10 @@ GOAL_PROMPT = ChatPromptTemplate.from_messages(
             f" Give at most {MAX_TARGETS} skills; leave out their parent skills, they are"
             " added for you.\nSkill graph (id: name):\n{skills}",
         ),
-        ("human", "Goal type: {goal_type}\nGoal: {goal_text}"),
+        (
+            "human",
+            "Goal type: {goal_type}\nGoal: {goal_text}\nFollow-up answers:\n{follow_up_answers}",
+        ),
     ]
 )
 
@@ -97,6 +102,7 @@ async def interpret_goal(state: GoalState, runtime: Runtime[PlannerContext]) -> 
                 "skills": "\n".join(f"{skill.id}: {skill.name}" for skill in context.skill_graph),
                 "goal_type": state["goal_type"].value,
                 "goal_text": state["goal_text"],
+                "follow_up_answers": answers_context(state["follow_up_answers"]),
             }
         )
         targets = validated_targets(answer, context.skill_graph)
@@ -137,8 +143,15 @@ planner = _builder.compile()
 
 
 async def plan_goal(
-    goal_text: str, goal_type: GoalType, context: PlannerContext
+    goal_text: str,
+    goal_type: GoalType,
+    context: PlannerContext,
+    follow_up_answers: tuple[FollowUpAnswer, ...] = (),
 ) -> AIResult[GoalPlan | None]:
-    """The target skills for a free-text goal; `value` is None when nothing matched."""
-    state = await planner.ainvoke({"goal_text": goal_text, "goal_type": goal_type}, context=context)
+    """The target skills for a free-text goal, with the developer's follow-up answers as
+    context; `value` is None when nothing matched."""
+    state = await planner.ainvoke(
+        {"goal_text": goal_text, "goal_type": goal_type, "follow_up_answers": follow_up_answers},
+        context=context,
+    )
     return AIResult(state["plan"], state["ai_available"], reason=state.get("ai_unavailable_reason"))
