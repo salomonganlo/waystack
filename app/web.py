@@ -10,6 +10,7 @@ from sqlmodel import Session
 
 from app.config import PROJECT_ROOT
 from app.domain.skill_graph import SkillGraph
+from app.github import GitHubClient
 from app.models import Developer
 
 templates = Jinja2Templates(directory=PROJECT_ROOT / "app" / "templates")
@@ -25,8 +26,13 @@ def get_skill_graph(request: Request) -> SkillGraph:
     return request.app.state.skill_graph
 
 
+def get_github_client(request: Request) -> GitHubClient:
+    return request.app.state.github_client
+
+
 DbSession = Annotated[Session, Depends(get_session)]
 Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
+GitHub = Annotated[GitHubClient, Depends(get_github_client)]
 
 
 SESSION_KEY = "developer_id"

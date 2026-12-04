@@ -1,0 +1,118 @@
+"""Import from GitHub: detected skills from a public username, confirmed one by one.
+
+Nothing read from GitHub is stored: the detected skills live only in the page, and a
+confirmed one is posted back like a manual entry, with source "github".
+"""
+
+from collections.abc import Sequence, Set
+from typing import Annotated
+
+from fastapi import APIRouter, Form, Request, status
+from fastapi.responses import HTMLResponse
+
+from app.api.profile import (
+    ProfileError,
+    custom_skill_named,
+    parse_rating,
+    profile_rows,
+    render_skill_list,
+    upsert_profile_skill,
+)
+from app.domain.github_import import DetectedSkill, detect_skills, is_github_username
+from app.domain.profile import Level, SkillSource
+from app.github import GitHubError
+from app.web import CurrentDeveloper, DbSession, GitHub, Graph, templates
+
+router = APIRouter(prefix="/profile/github-import")
+
+INVALID_USERNAME = (
+    "Enter a valid GitHub username: up to 39 letters, digits or single hyphens,"
+    " not starting or ending with a hyphen."
+)
+
+
+def _render_detected(
+    request: Request,
+    *,
+    detected: Sequence[DetectedSkill] = (),
+    complete: bool = True,
+    owned_skill_ids: Set[int | None] = frozenset(),
+    owned_custom_names: Set[str] = frozenset(),
+    error: str | None = None,
+    status_code: int = status.HTTP_200_OK,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "partials/detected_skills.html",
+        {
+            "detected": detected,
+            "complete": complete,
+            "owned_skill_ids": owned_skill_ids,
+            "owned_custom_names": owned_custom_names,
+            "error": error,
+            "levels": list(Level),
+        },
+        status_code=status_code,
+    )
+
+
+@router.post("", response_class=HTMLResponse)
+async def import_from_github(
+    request: Request,
+    graph: Graph,
+    session: DbSession,
+    github: GitHub,
+    developer: CurrentDeveloper,
+    username: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    username = username.strip()
+    if not is_github_username(username):
+        return _render_detected(request, error=INVALID_USERNAME, status_code=422)
+    try:
+        scan = await github.scan(username)
+    except GitHubError as exc:
+        return _render_detected(request, error=exc.message)
+    rows = profile_rows(session, graph, developer)
+    return _render_detected(
+        request,
+        detected=detect_skills(scan.repos, graph),
+        complete=scan.complete,
+        owned_skill_ids={row.skill_id for row in rows if not row.is_custom},
+        owned_custom_names={row.label.casefold() for row in rows if row.is_custom},
+    )
+
+
+@router.post("/confirm", response_class=HTMLResponse)
+async def confirm_detected_skill(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    skill_id: Annotated[str, Form()] = "",
+    custom_name: Annotated[str, Form()] = "",
+    level: Annotated[str, Form()] = "",
+    years: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Add (or update) a confirmed detected skill with source "github".
+
+    The detected entry becomes an "added" note and the skill list is swapped out of band.
+    A refusal leaves the entry in place and shows the message in the skill list.
+    """
+    try:
+        rating = parse_rating(level, years)
+        if skill_id:
+            if not skill_id.isdigit() or int(skill_id) not in graph:
+                raise ProfileError("That skill is not in the skill graph.")
+            skill = {"skill_id": int(skill_id)}
+        else:
+            skill = {"custom_skill_id": custom_skill_named(session, graph, custom_name).id}
+        upsert_profile_skill(session, developer, rating, source=SkillSource.GITHUB, **skill)
+    except ProfileError as exc:
+        refused = render_skill_list(request, session, graph, developer, str(exc), out_of_band=True)
+        refused.headers["HX-Reswap"] = "none"
+        return refused
+    return templates.TemplateResponse(
+        request,
+        "partials/detected_confirmed.html",
+        {"rows": profile_rows(session, graph, developer), "levels": list(Level)},
+    )
