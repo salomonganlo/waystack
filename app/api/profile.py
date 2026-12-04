@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
+from app.api.roadmaps import goal_panel
 from app.domain.profile import MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
@@ -197,6 +198,7 @@ async def skill_profile(
             "rows": profile_rows(session, graph, developer),
             "levels": list(Level),
             "options": _skill_options(graph),
+            **goal_panel(request, session, developer),
         },
     )
 

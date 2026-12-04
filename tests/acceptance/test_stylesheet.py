@@ -73,7 +73,7 @@ def css_selector(class_name: str) -> str:
 
 
 def rendered_pages(client: TestClient, fake_github: FakeGitHub) -> dict[str, str]:
-    """The picker, its error state, the profile page and the partial states."""
+    """The picker, its error state, the profile page, the partial states and the roadmap."""
     htmx = {"HX-Request": "true"}
     pages = {
         "picker": client.get("/").text,
@@ -106,6 +106,11 @@ def rendered_pages(client: TestClient, fake_github: FakeGitHub) -> dict[str, str
     pages["import refused"] = import_github(client, "-bad-").text
     fake_github.error = GitHubRateLimited()
     pages["import failed"] = import_github(client).text
+    client.post(
+        "/profile/skills", data={"skill_id": "75", "level": "Advanced", "years": "3"}, headers=htmx
+    )
+    pages["roadmap"] = client.post("/roadmaps", data={"template_id": "python-backend"}).text
+    pages["profile with roadmap"] = client.get("/profile").text
     return pages
 
 

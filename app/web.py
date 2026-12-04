@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session
 
 from app.config import PROJECT_ROOT
+from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.models import Developer
@@ -26,12 +27,17 @@ def get_skill_graph(request: Request) -> SkillGraph:
     return request.app.state.skill_graph
 
 
+def get_goal_templates(request: Request) -> dict[str, GoalTemplate]:
+    return request.app.state.goal_templates
+
+
 def get_github_client(request: Request) -> GitHubClient:
     return request.app.state.github_client
 
 
 DbSession = Annotated[Session, Depends(get_session)]
 Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
+GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]
 GitHub = Annotated[GitHubClient, Depends(get_github_client)]
 
 
