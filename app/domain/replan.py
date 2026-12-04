@@ -4,7 +4,7 @@ Pure: no I/O. Done steps come first, in their previous order, then the planned s
 still to do, in the gap's order.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -59,7 +59,7 @@ class VersionStep:
 
 @dataclass(frozen=True, slots=True)
 class Replan:
-    """The steps of the next path version."""
+    """The steps of the next path version, and its path diff from the previous one."""
 
     steps: tuple[VersionStep, ...]
     changes: tuple[StepChange, ...]
@@ -80,9 +80,9 @@ def replan(
     pending step while its skill is in the gap. The planned steps a kept done step
     already covers are left out.
     """
+    done = done or {}
     marked = [
-        replace(step, status=(done or {}).get(step.planned.position, step.status))
-        for step in previous
+        replace(step, status=done.get(step.planned.position, step.status)) for step in previous
     ]
     in_goal = {item.skill for item in (*gap.items, *gap.covered)}
     kept_done = [step for step in marked if step.is_done and step.planned.skill in in_goal]
@@ -96,21 +96,38 @@ def replan(
 
     pending_before = {step.planned.skill for step in marked if not step.is_done}
     items = {item.skill: item for item in gap.items}
-    changes = [
-        _change(step.planned, ChangeKind.KEPT, ChangeReason.COMPLETED)
-        if step.is_done
-        else _change(step.planned, ChangeKind.KEPT, ChangeReason.STILL_NEEDED)
-        if step.planned.skill in pending_before
-        else _added(step.planned, gap, items[step.planned.skill], graph)
-        for step in steps
-    ]
+    changes = [_kept_or_added(step, pending_before, items, gap, graph) for step in steps]
+    kept_positions = {step.planned.position for step in kept_done}
     to_do_skills = {step.skill for step in to_do}
     changes += [
         _change(step.planned, ChangeKind.DROPPED, _dropped_because(step.planned.skill, gap))
         for step in marked
-        if (step not in kept_done if step.is_done else step.planned.skill not in to_do_skills)
+        if not _carried(step, kept_positions, to_do_skills)
     ]
     return Replan(steps, tuple(changes))
+
+
+def _kept_or_added(
+    step: VersionStep,
+    pending_before: Set[SkillKey],
+    items: Mapping[SkillKey, GapItem],
+    gap: Gap,
+    graph: SkillGraph,
+) -> StepChange:
+    """A step of the new version: a done step kept, a pending one kept, or a new one."""
+    if step.is_done:
+        return _change(step.planned, ChangeKind.KEPT, ChangeReason.COMPLETED)
+    if step.planned.skill in pending_before:
+        return _change(step.planned, ChangeKind.KEPT, ChangeReason.STILL_NEEDED)
+    return _added(step.planned, gap, items[step.planned.skill], graph)
+
+
+def _carried(step: VersionStep, kept_positions: Set[int], to_do_skills: Set[SkillKey]) -> bool:
+    """A previous step lives on in the new version: as itself when done (by its previous
+    position), as the planned step for its skill when pending."""
+    if step.is_done:
+        return step.planned.position in kept_positions
+    return step.planned.skill in to_do_skills
 
 
 def _covers(done: VersionStep, step: PlannedStep) -> bool:

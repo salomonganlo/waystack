@@ -23,6 +23,11 @@ from app.web import CurrentDeveloper, DbSession, Graph, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/steps/{step_id}")
 
+STALE_STEP = (
+    "That step is from an earlier version of your path, so it was not marked done."
+    " This is the current version."
+)
+
 
 def _roadmap_step(session: Session, roadmap: Roadmap, step_id: int) -> Step:
     """A step of one of the roadmap's path versions; any other id is "not found"."""
@@ -62,12 +67,6 @@ def _raise_profile_level(session: Session, developer: Developer, step: Step) -> 
     session.add(profile_skill)
 
 
-STALE_STEP = (
-    "That step is from an earlier version of your path, so it was not marked done."
-    " This is the current version."
-)
-
-
 @router.post("/completion", response_class=HTMLResponse)
 async def complete_step(
     request: Request,
@@ -87,13 +86,16 @@ async def complete_step(
     roadmap = owned_roadmap(session, developer, roadmap_id)
     step = _roadmap_step(session, roadmap, step_id)
     latest = latest_version(session, roadmap)
-    stale = latest is None or step.path_version_id != latest.id
-    if not stale and not step.is_done:
+    not_latest = latest is None or step.path_version_id != latest.id
+    lost_race = False
+    if not not_latest and not step.is_done:
         _raise_profile_level(session, developer, step)
         gap = roadmap_gap(session, graph, developer, roadmap)
         done = {step.position: self_reported(step.status)}
-        stale = replanned(session, graph, roadmap, gap, done=done) is None
-    if stale:
+        # None: a concurrent request stored the next version first; the rollback undid
+        # the level raise too, so nothing of this completion is kept.
+        lost_race = replanned(session, graph, roadmap, gap, done=done) is None
+    if not_latest or lost_race:
         return render_gap_view(
             request,
             session,

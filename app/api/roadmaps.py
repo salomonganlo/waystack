@@ -388,8 +388,10 @@ def replanned(
 
 def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap) -> PathVersion:
     """The roadmap's latest path version, re-planned against `gap` first."""
-    version = replanned(session, graph, roadmap, gap) or latest_version(session, roadmap)
-    assert version is not None  # stored by the concurrent request
+    version = replanned(session, graph, roadmap, gap)
+    if version is None:  # a concurrent request stored the next version first: use theirs
+        version = latest_version(session, roadmap)
+        assert version is not None  # stored by that request
     return version
 
 
@@ -398,6 +400,14 @@ def replan_active_roadmap(session: Session, graph: SkillGraph, developer: Develo
     when next viewed."""
     if roadmap := _active_roadmap(session, developer):
         current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
+
+
+def path_version(session: Session, roadmap: Roadmap, number: int) -> PathVersion | None:
+    return session.exec(
+        select(PathVersion).where(
+            PathVersion.roadmap_id == roadmap.id, PathVersion.number == number
+        )
+    ).one_or_none()
 
 
 def latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
@@ -545,11 +555,7 @@ async def show_path_version(
     """One path version of the roadmap, read-only: its steps with their statuses then,
     and its path diff."""
     roadmap = owned_roadmap(session, developer, roadmap_id)
-    version = session.exec(
-        select(PathVersion).where(
-            PathVersion.roadmap_id == roadmap.id, PathVersion.number == number
-        )
-    ).first()
+    version = path_version(session, roadmap, number)
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
     label = _labeller(
