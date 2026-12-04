@@ -9,7 +9,7 @@ work on SQLite (D10).
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import Connection
+from sqlalchemy import Connection, NullPool
 from sqlmodel import SQLModel, create_engine
 
 import app.models  # noqa: F401  (registers every table on SQLModel.metadata)
@@ -52,12 +52,9 @@ def run_migrations_online() -> None:
     if connection is not None:
         _run_migrations(connection)
         return
-    engine = create_engine(Settings().database_url)
-    try:
-        with engine.connect() as connection:
-            _run_migrations(connection)
-    finally:
-        engine.dispose()
+    engine = create_engine(Settings().database_url, poolclass=NullPool)
+    with engine.connect() as connection:
+        _run_migrations(connection)
 
 
 if context.is_offline_mode():

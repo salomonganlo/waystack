@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, Engine, inspect, text
+from sqlalchemy import Connection, Engine, NullPool, inspect, text
 from sqlmodel import create_engine
 
 from app.config import PROJECT_ROOT, Settings
@@ -85,9 +86,7 @@ def test_cli_migrates_the_database_named_by_settings(
 
     command.upgrade(Config(PROJECT_ROOT / "alembic.ini"), "head")
 
-    engine = create_engine(f"sqlite:///{db}")
-    assert _tables(engine) >= APP_TABLES
-    engine.dispose()
+    assert _tables(create_engine(f"sqlite:///{db}", poolclass=NullPool)) >= APP_TABLES
 
 
 def test_offline_mode_writes_the_schema_as_sql(
@@ -107,9 +106,8 @@ def test_app_startup_brings_a_fresh_db_to_head(settings: Settings) -> None:
     with TestClient(create_app(settings)):
         pass
 
-    engine = create_engine(settings.database_url)
+    engine = create_engine(settings.database_url, poolclass=NullPool)
     with engine.connect() as connection:
-        current = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
-    engine.dispose()
+        current = MigrationContext.configure(connection).get_current_revision()
     head = ScriptDirectory.from_config(Config(PROJECT_ROOT / "alembic.ini")).get_current_head()
     assert current == head
