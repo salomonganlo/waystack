@@ -1,6 +1,6 @@
 """Goals and roadmaps: choose a goal template, then see the roadmap's gap."""
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Annotated, Any, cast
@@ -15,10 +15,8 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
-from sqlalchemy import exists
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import aliased
-from sqlmodel import Session, col, delete, select
+from sqlmodel import Session, col, select
 
 from app.domain.follow_ups import answered
 from app.domain.gap import (
@@ -29,15 +27,18 @@ from app.domain.gap import (
     TargetSkill,
     compute_gap,
 )
-from app.domain.path import PlannedStep, StepStatus, forecast, plan_path
+from app.domain.path import StepStatus, forecast, plan_path
 from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
 from app.domain.progress import Progress, next_step
+from app.domain.replan import replan
 from app.domain.skill_graph import SkillGraph
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     CustomSkill,
     Developer,
+    EvidenceSubmission,
     GapAdjustment,
+    PathChange,
     PathVersion,
     ProfileSkill,
     Roadmap,
@@ -73,6 +74,26 @@ class StepRow:
     step: Step
     label: str
     is_next: bool
+    attempts: Sequence[EvidenceSubmission] = ()  # newest first
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceFeedback:
+    """What the evidence form of one step shows after a refused submission."""
+
+    step_id: int
+    text: str = ""
+    link: str = ""
+    errors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeRow:
+    """A line of a path diff as the "What changed" panel shows it."""
+
+    change: PathChange
+    label: str
+    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +209,11 @@ def _labeller(
         return graph.path_label(skill)
 
     return label
+
+
+def skill_label(session: Session, graph: SkillGraph, step: Step) -> str:
+    """The step's skill name: a graph skill with its parent path, or a custom skill."""
+    return _labeller(session, graph, [step.skill])(step.skill)
 
 
 def validated_answers(
@@ -332,12 +358,23 @@ def roadmap_gap(
     )
 
 
-def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap) -> PathVersion:
-    """The roadmap's path version, planned from `gap`.
+def replanned(
+    session: Session,
+    graph: SkillGraph,
+    roadmap: Roadmap,
+    gap: Gap,
+    *,
+    based_on: PathVersion | None = None,
+    done: Mapping[int, StepStatus] | None = None,
+) -> PathVersion | None:
+    """Re-plan the roadmap against `gap`, with the latest version's steps at the positions
+    in `done` completed now: the new path version, stored with its path diff, or the
+    latest one when nothing changed. Version 1 is made on first use.
 
-    Version 1 is made on first use, and rebuilt in place while none of its steps is done
-    so that gap and profile changes show at once. Re-plans into new versions come later.
-    A step completed while this runs wins: the rebuild is dropped (see `_store_steps`).
+    None, with the session rolled back, when the latest version is no longer `based_on`
+    (the version the caller checked) or a concurrent request stored the next version
+    first: the unique version number is the check, so whichever commits first wins and
+    the other was planned from a stale version.
     """
     assert roadmap.id is not None  # a stored roadmap
     planned = plan_path(
@@ -346,23 +383,63 @@ def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap
         _custom_names(session, (item.skill for item in gap.items)),
         hours_per_week=roadmap.hours_per_week,
     )
-    version = _latest_version(session, roadmap)
-    if version is None:
-        version = PathVersion(roadmap_id=roadmap.id, number=1)
-    elif any(step.is_done for step in version.steps) or _same_steps(version.steps, planned):
-        return version
-    try:
-        stored = _store_steps(session, version, planned)
-    except IntegrityError:  # a concurrent request stored version 1 first: use theirs
-        stored = False
-    if not stored:
+    latest = latest_version(session, roadmap)
+    if based_on is not None and (latest is None or latest.id != based_on.id):
         session.rollback()
-        version = _latest_version(session, roadmap)
-        assert version is not None  # stored by the concurrent request
+        return None
+    if latest is None:
+        version = PathVersion(
+            roadmap_id=roadmap.id, number=1, steps=[Step.planned(step) for step in planned]
+        )
+    else:
+        previous = [step.as_version_step() for step in latest.steps]
+        result = replan(previous, planned, gap, graph, done=done)
+        if result is None:
+            return latest
+        version = PathVersion(
+            roadmap_id=roadmap.id,
+            number=latest.number + 1,
+            steps=[Step.planned(step.planned, step.status) for step in result.steps],
+            changes=[
+                PathChange.storing(position, change)
+                for position, change in enumerate(result.changes, start=1)
+            ],
+        )
+    session.add(version)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        return None
+    session.refresh(version)
     return version
 
 
-def _latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
+def current_path(session: Session, graph: SkillGraph, roadmap: Roadmap, gap: Gap) -> PathVersion:
+    """The roadmap's latest path version, re-planned against `gap` first."""
+    version = replanned(session, graph, roadmap, gap)
+    if version is None:  # a concurrent request stored the next version first: use theirs
+        version = latest_version(session, roadmap)
+        assert version is not None  # stored by that request
+    return version
+
+
+def replan_active_roadmap(session: Session, graph: SkillGraph, developer: Developer) -> None:
+    """Re-plan the developer's active roadmap after a profile change; the others re-plan
+    when next viewed."""
+    if roadmap := _active_roadmap(session, developer):
+        current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
+
+
+def path_version(session: Session, roadmap: Roadmap, number: int) -> PathVersion | None:
+    return session.exec(
+        select(PathVersion).where(
+            PathVersion.roadmap_id == roadmap.id, PathVersion.number == number
+        )
+    ).one_or_none()
+
+
+def latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
     return session.exec(
         select(PathVersion)
         .where(PathVersion.roadmap_id == roadmap.id)
@@ -370,42 +447,16 @@ def _latest_version(session: Session, roadmap: Roadmap) -> PathVersion | None:
     ).first()
 
 
-def _store_steps(session: Session, version: PathVersion, planned: Sequence[PlannedStep]) -> bool:
-    """Replace the version's steps with the planned ones (storing the version if new).
-
-    False, with nothing written yet, when one of its steps was done meanwhile: the steps
-    read earlier may be stale, so the "none done" check is part of the DELETE itself.
-    """
-    if version.steps:
-        if not _delete_steps_while_none_done(session, version):
-            return False
-        session.expire(version, ["steps"])  # deleted in SQL, behind the ORM's back
-    version.steps = [Step.planned(step) for step in planned]
-    session.add(version)
-    session.commit()
-    session.refresh(version)
-    return True
-
-
-def _delete_steps_while_none_done(session: Session, version: PathVersion) -> bool:
-    """Delete the version's steps in one statement, unless one is done; True if deleted."""
-    any_done = aliased(Step)
-    deleted = session.exec(
-        delete(Step)
-        .where(
-            col(Step.path_version_id) == version.id,
-            ~exists().where(
-                col(any_done.path_version_id) == version.id,
-                col(any_done.status) != StepStatus.PENDING,
-            ),
-        )
-        .execution_options(synchronize_session=False)
-    )
-    return deleted.rowcount > 0
-
-
-def _same_steps(stored: Sequence[Step], planned: Sequence[PlannedStep]) -> bool:
-    return [step.as_planned() for step in stored] == list(planned)
+def _attempts(session: Session, roadmap: Roadmap) -> dict[SkillKey, list[EvidenceSubmission]]:
+    """The roadmap's evidence attempts by skill, newest first."""
+    attempts: dict[SkillKey, list[EvidenceSubmission]] = {}
+    for attempt in session.exec(
+        select(EvidenceSubmission)
+        .where(EvidenceSubmission.roadmap_id == roadmap.id)
+        .order_by(col(EvidenceSubmission.created_at).desc(), col(EvidenceSubmission.id).desc())
+    ):
+        attempts.setdefault(attempt.skill, []).append(attempt)
+    return attempts
 
 
 def render_gap_view(
@@ -418,24 +469,32 @@ def render_gap_view(
     *,
     page: bool = False,
     error: str | None = None,
+    feedback: EvidenceFeedback | None = None,
+    ai_unavailable_reason: str | None = None,
+    error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
-    stored data.
+    stored data: a change since the last view is re-planned into a new path version.
 
-    With an `error`, the view shows it and answers 422.
+    With an `error`, the view shows it and answers `error_status`; a step's evidence
+    `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
+    unavailable notice is swapped out of band into the page's notice slot.
     """
     adjustments = _adjustments(session, roadmap)
     gap = roadmap_gap(session, graph, developer, roadmap, adjustments)
-    steps = current_path(session, graph, roadmap, gap).steps
+    version = current_path(session, graph, roadmap, gap)
+    steps = version.steps
     label = _labeller(
         session,
         graph,
         [item.skill for item in (*gap.items, *gap.covered)]
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in steps]
+        + [change.skill for change in version.changes]
         + [target.skill for target in roadmap.targets],
     )
     upcoming = next_step(steps)
+    attempts = _attempts(session, roadmap)
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -452,8 +511,16 @@ def render_gap_view(
             "adjustments": [
                 AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
-            "step_rows": [StepRow(step, label(step.skill), step is upcoming) for step in steps],
+            "step_rows": [
+                StepRow(step, label(step.skill), step is upcoming, attempts.get(step.skill, ()))
+                for step in steps
+            ],
             "progress": Progress.of(steps),
+            "version": version,
+            "change_rows": change_rows(version, graph, label),
+            "upcoming_step": upcoming,
+            "next_label": label(upcoming.skill) if upcoming else None,
+            "version_numbers": _version_numbers(session, roadmap),
             **_goal_source_context(request, roadmap, label),
             "forecast": forecast(
                 sum(step.estimate_hours for step in steps if not step.is_done),
@@ -464,8 +531,49 @@ def render_gap_view(
             "levels": list(Level),
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
             "error": error,
+            "feedback": feedback,
+            **(
+                {
+                    "ai_unavailable": True,
+                    "ai_unavailable_reason": ai_unavailable_reason,
+                    "ai_notice_oob": True,
+                }
+                if ai_unavailable_reason
+                else {}
+            ),
         },
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+        status_code=error_status
+        if error
+        else status.HTTP_422_UNPROCESSABLE_CONTENT
+        if feedback and feedback.errors
+        else status.HTTP_200_OK,
+    )
+
+
+def change_rows(
+    version: PathVersion, graph: SkillGraph, label: Callable[[SkillKey], str]
+) -> list[ChangeRow]:
+    """The version's path diff, each line with its skill's label and its reason in words."""
+    return [
+        ChangeRow(
+            change,
+            label(change.skill),
+            change.reason
+            if change.implied_for is None
+            else f"{change.reason} {graph[change.implied_for].name}",
+        )
+        for change in version.changes
+    ]
+
+
+def _version_numbers(session: Session, roadmap: Roadmap) -> list[int]:
+    """The numbers of the roadmap's path versions, latest first."""
+    return list(
+        session.exec(
+            select(PathVersion.number)
+            .where(PathVersion.roadmap_id == roadmap.id)
+            .order_by(col(PathVersion.number).desc())
+        ).all()
     )
 
 
@@ -496,3 +604,36 @@ async def show_roadmap(
 ) -> HTMLResponse:
     roadmap = owned_roadmap(session, developer, roadmap_id)
     return render_gap_view(request, session, graph, developer, roadmap, today, page=True)
+
+
+@router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)
+async def show_path_version(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    roadmap_id: int,
+    number: int,
+) -> HTMLResponse:
+    """One path version of the roadmap, read-only: its steps with their statuses then,
+    and its path diff."""
+    roadmap = owned_roadmap(session, developer, roadmap_id)
+    version = path_version(session, roadmap, number)
+    if version is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
+    label = _labeller(
+        session,
+        graph,
+        [step.skill for step in version.steps] + [change.skill for change in version.changes],
+    )
+    return templates.TemplateResponse(
+        request,
+        "path_version.html",
+        {
+            "developer": developer,
+            "roadmap": roadmap,
+            "version": version,
+            "step_rows": [StepRow(step, label(step.skill), False) for step in version.steps],
+            "change_rows": change_rows(version, graph, label),
+        },
+    )

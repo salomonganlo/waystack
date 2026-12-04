@@ -2,26 +2,48 @@
 
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 import httpx2  # the HTTP client TestClient is built on
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.runnables import Runnable, RunnableLambda
+from sqlalchemy import event, text
 from sqlmodel import Session
 
-from app.api.roadmaps import current_path, roadmap_gap
-from app.models import Developer, Roadmap
+from app.api.roadmaps import current_path, latest_version, replanned, roadmap_gap
+from app.domain import gap
+from app.domain.evidence import ReviewAnswer, Verdict
+from app.domain.path import StepStatus
+from app.domain.profile import Level
+from app.domain.skill_graph import SkillGraph
+from app.models import Developer, GapAdjustment, ProfileSkill, Roadmap
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
     API,
+    DOCKER,
+    FASTAPI,
     GIT,
     HTMX,
+    STILL_NEEDED,
+    V1,
+    diff,
     open_python_backend,
+    path_version,
     rows_without_skill,
+    stored_versions,
 )
-from tests.acceptance.test_cap_profile import add_graph_skill, create_developer, profile_row
+from tests.acceptance.test_cap_profile import (
+    add_graph_skill,
+    create_developer,
+    profile_row,
+    profile_skill_id,
+)
+from tests.conftest import FakeChatModel, use_chat_models
 
 
 def completion_url(page: str, position: int) -> str:
@@ -79,18 +101,36 @@ def test_a_higher_level_already_in_the_profile_is_kept(client: TestClient) -> No
         assert shown in api
 
 
-def test_completing_a_step_that_is_done_already_returns_the_same_view(
+def test_completing_a_step_re_plans_into_one_new_version_that_names_it_completed(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = complete(client, client.get(roadmap).text, 1).text
+
+    assert stored_versions(client, roadmap) == [V1, V1]
+    assert path_version(page) == "2"
+    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1[1:], STILL_NEEDED)}
+    assert list(rows(page, "data-next-step")) == [API]  # in the "What changed" panel
+
+
+STALE = "That step is from an earlier version of your path"
+
+
+def test_a_step_of_an_earlier_version_cannot_be_completed_and_the_latest_is_shown(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    first = complete(client, page, 1)
+    complete(client, page, 1)  # version 2
 
-    again = complete(client, page, 1)
+    again = complete(client, page, 2)  # from the version 1 page
 
-    assert again.status_code == 200
-    assert again.text == first.text
+    assert again.status_code == 409
+    assert STALE in again.text
+    assert path_version(again.text) == "2"
     (progress,) = rows_without_skill(again.text, "data-progress")
     assert progress == {"done": "1", "total": "6"}
+    assert f'data-skill-id="{API}"' not in client.get("/profile").text  # not raised
 
 
 def test_completing_a_done_step_again_leaves_the_profile_alone(client: TestClient) -> None:
@@ -98,8 +138,11 @@ def test_completing_a_done_step_again_leaves_the_profile_alone(client: TestClien
     complete(client, page, 1)
     add_graph_skill(client, GIT, "Beginner", "1")  # lowered by hand after completing
 
-    complete(client, page, 1)
+    response = complete(client, page, 1)
 
+    assert response.status_code == 409
+    assert "That step is already done." in response.text
+    assert STALE not in response.text
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Beginner"' in git
 
@@ -156,17 +199,86 @@ def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) ->
         developer = view.get(Developer, roadmap.developer_id)
         assert developer is not None
         gap = roadmap_gap(view, graph, developer, roadmap)
-        # Reads version 1 with no step done, and holds it, as a request does mid-call.
-        stale = current_path(view, graph, roadmap, gap)
-        assert not any(step.is_done for step in stale.steps)
+        # The view re-plans version 1 (a change it saw: Docker left out) into version 2 …
+        stale = replace(gap, items=gap.items[:-1], excluded=(DOCKER,))
 
-        complete(client, page, 1)  # meanwhile, Git is completed and Git leaves the gap
+        @event.listens_for(view, "before_flush", once=True)
+        def complete_meanwhile(*_: object) -> None:  # … while Git is completed first
+            complete(client, page, 1)
 
-        current_path(view, graph, roadmap, replace(gap, items=gap.items[1:]))
+        version = current_path(view, graph, roadmap, stale)
 
-    steps = rows(client.get(roadmap_url).text, "data-step")
-    assert steps[GIT]["status"] == "done_self_reported"
-    assert next(iter(steps)) == GIT
+        assert version.number == 2
+        assert version.steps[0].status == "done_self_reported"
+
+    assert stored_versions(client, roadmap_url) == [V1, V1]
+    assert rows(client.get(roadmap_url).text, "data-step")[GIT]["status"] == "done_self_reported"
+
+
+type Write = Callable[[Session, SkillGraph, Roadmap, Developer], object]
+
+
+def complete_while_another_write_lands_first(
+    client: TestClient, page: str, position: int, write: Write
+) -> httpx2.Response:
+    """Complete the step at `position` of `page`'s version, while `write` commits in its
+    own session after the completion's checks and before its first write, as a
+    concurrent request finishing in between would."""
+    app = cast(FastAPI, client.app)
+    roadmap_id = int(completion_url(page, position).split("/")[2])
+
+    def other_request(*_: object) -> None:
+        with Session(app.state.engine) as other:
+            roadmap = other.get(Roadmap, roadmap_id)
+            assert roadmap is not None
+            developer = other.get(Developer, roadmap.developer_id)
+            assert developer is not None
+            write(other, app.state.skill_graph, roadmap, developer)
+
+    event.listen(Session, "before_flush", other_request, once=True)
+    try:
+        return complete(client, page, position)
+    finally:
+        event.remove(Session, "before_flush", other_request)
+
+
+def exclude_git(session: Session, graph: SkillGraph, roadmap: Roadmap, developer: Developer):
+    """A gap change re-planned into version 2: Git leaves, so every step moves up."""
+    assert roadmap.id is not None
+    session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(GIT)))
+    session.commit()
+    return current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
+
+
+def complete_api(session: Session, graph: SkillGraph, roadmap: Roadmap, developer: Developer):
+    """Another completion of API (step 2), stored as version 2 with API moved first."""
+    version_1 = latest_version(session, roadmap)
+    assert version_1 is not None
+    assert developer.id is not None
+    api = ProfileSkill(developer_id=developer.id, skill_id=API, level=Level.BEGINNER, years=0)
+    session.add(api)
+    gap_now = roadmap_gap(session, graph, developer, roadmap)
+    done = {2: StepStatus.DONE_SELF_REPORTED}
+    return replanned(session, graph, roadmap, gap_now, based_on=version_1, done=done)
+
+
+@pytest.mark.parametrize("other_write", [exclude_git, complete_api])
+def test_a_completion_checked_against_a_replaced_version_is_refused(
+    client: TestClient, other_write: Write
+) -> None:
+    roadmap_url = open_python_backend(client)
+    page = client.get(roadmap_url).text
+
+    response = complete_while_another_write_lands_first(client, page, 2, other_write)  # API
+
+    assert response.status_code == 409
+    assert path_version(response.text) == "2"
+    steps = rows(response.text, "data-step")
+    if GIT in steps:
+        assert steps[GIT]["status"] == "pending"  # not completed by position
+    assert len(stored_versions(client, roadmap_url)) == 2
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Beginner"' in git
 
 
 def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
@@ -186,3 +298,248 @@ def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
 
     assert response.status_code == 200
     assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
+
+
+def test_when_the_path_changes_each_change_is_a_new_version_with_its_reason(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    fastapi_row = profile_skill_id(
+        add_graph_skill(client, FASTAPI, "Beginner", "1").text, f'data-skill-id="{FASTAPI}"'
+    )
+    opened = client.post("/roadmaps", data={"template_id": "python-backend"})
+    roadmap, page = opened.url.path, opened.text
+    first = list(rows(page, "data-step"))
+    assert path_version(page) == "1"
+    assert DOCKER in first
+    assert rows(page, "data-step")[FASTAPI]["current"] == "Beginner"
+
+    # 1. Complete step 1: kept as done, named "completed"; the next step moves on.
+    page = complete(client, page, 1).text
+    assert path_version(page) == "2"
+    assert diff(page)[first[0]] == ("kept", "completed")
+    assert list(rows(page, "data-next-step")) == [first[1]]
+
+    # 2. Exclude Docker: dropped, "excluded by you"; step 1 stays done.
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    assert path_version(page) == "3"
+    assert diff(page)[DOCKER] == ("dropped", "excluded by you")
+    assert diff(page)[first[0]] == ("kept", "completed")
+
+    # 3. Raise FastAPI to its target in the profile: dropped with that reason.
+    client.put(
+        f"/profile/skills/{fastapi_row}",
+        data={"level": "Intermediate", "years": "1"},
+        headers=HTMX,
+    )
+    page = client.get(roadmap).text
+    assert path_version(page) == "4"
+    assert diff(page)[FASTAPI] == ("dropped", "already at target level in your profile")
+
+    steps = rows(page, "data-step")
+    assert list(steps) == [s for s in first if s not in (DOCKER, FASTAPI)]
+    assert steps[first[0]]["status"] == "done_self_reported"
+    assert steps[first[1]]["next"] == "true"  # the first step not done
+    assert list(rows(page, "data-next-step")) == [first[1]]
+    assert len(stored_versions(client, roadmap)) == 4
+
+    # Earlier versions keep their own steps and statuses.
+    version_1 = rows(client.get(f"{roadmap}/versions/1").text, "data-step")
+    assert list(version_1) == first
+    assert version_1[first[0]]["status"] == "pending"
+    version_2 = rows(client.get(f"{roadmap}/versions/2").text, "data-step")
+    assert version_2[first[0]]["status"] == "done_self_reported"
+    assert DOCKER in version_2
+
+
+# Evidence: the developer submits a written answer (and optionally a public link) for a
+# step's checkpoint, and the review decides whether the step is done.
+
+EVIDENCE = "I built a small FastAPI service and wrote tests for each endpoint."
+
+
+def evidence_url(page: str, position: int) -> str:
+    """The URL that submits evidence for the step at `position`."""
+    match = re.search(rf'hx-post="([^"]+)" data-evidence-for="{position}"', page)
+    assert match, f"no evidence form for step {position}"
+    return match.group(1)
+
+
+def submit_evidence(
+    client: TestClient, page: str, position: int, text: str = EVIDENCE, link: str = ""
+) -> httpx2.Response:
+    return client.post(
+        evidence_url(page, position), data={"text": text, "link": link}, headers=HTMX
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "link", "error"),
+    [
+        ("Too short.", "", "Write 20 to 10,000 characters"),
+        ("x" * 10_001, "", "Write 20 to 10,000 characters"),
+        ("   " + "x" * 19 + "   ", "", "Write 20 to 10,000 characters"),  # spaces don't count
+        (EVIDENCE, "ftp://example.com/repo", "The link must start with http:// or https://"),
+        (EVIDENCE, "javascript:alert(1)", "The link must start with http:// or https://"),
+        (EVIDENCE, "not a link", "The link must start with http:// or https://"),
+    ],
+)
+def test_invalid_evidence_re_renders_the_step_with_the_error(
+    client: TestClient, text: str, link: str, error: str
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, text, link)
+
+    assert response.status_code == 422
+    (shown,) = rows_without_skill(response.text, "data-evidence-error")
+    assert shown == {"evidence-error": str(1)}
+    assert error in response.text
+    assert rows(response.text, "data-step")[GIT]["status"] == "pending"
+    assert "data-evidence-attempt" not in response.text
+
+
+HINT = "Add a test for the 404 path of your GET endpoint, then submit again."
+
+
+def attempts(page: str) -> list[dict[str, str]]:
+    """The listed evidence attempts, newest first."""
+    return rows_without_skill(page, "data-evidence-attempt")
+
+
+def test_a_not_yet_review_keeps_the_step_pending_shows_the_hint_and_lists_the_attempt(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT)))
+
+    response = submit_evidence(client, page, 1)
+
+    assert response.status_code == 200
+    steps = rows(response.text, "data-step")
+    assert steps[GIT]["status"] == "pending"
+    assert steps[GIT]["next"] == "true"
+    assert HINT in response.text
+    assert attempts(response.text) == [
+        {"evidence-attempt": "1", "verdict": "not_yet", "ai": "true", "link-read": "none"}
+    ]
+    assert EVIDENCE in response.text  # the attempt shows what was submitted
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Beginner"' in git
+
+    again = submit_evidence(client, client.get(roadmap).text, 1)
+
+    assert [attempt["evidence-attempt"] for attempt in attempts(again.text)] == ["2", "1"]
+
+
+def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    assert path_version(page) == "1"
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
+
+    response = submit_evidence(client, page, 1)  # Git: Beginner → Intermediate
+
+    assert response.status_code == 200
+    assert path_version(response.text) == "2"
+    assert diff(response.text)[GIT] == ("kept", "completed")
+    steps = rows(response.text, "data-step")
+    assert steps[GIT]["status"] == "done"  # reviewed, not self-reported
+    assert steps[GIT]["next"] == "false"
+    assert steps[API]["next"] == "true"
+    assert "Done · self-reported" not in response.text
+    assert attempts(response.text) == [
+        {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
+    ]
+    (progress,) = rows_without_skill(response.text, "data-progress")
+    assert progress == {"done": "1", "total": "6"}
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Intermediate"' in git
+
+
+def test_evidence_for_a_step_that_is_done_already_is_refused_without_a_review(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    complete(client, page, 1)  # version 2
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT))
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 1)  # from the version 1 page
+
+    assert response.status_code == 409
+    assert "That step is already done." in response.text
+    assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
+    assert attempts(response.text) == []
+    assert model.received == []
+
+
+def test_evidence_for_a_step_of_an_earlier_version_is_refused_without_a_review(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    complete(client, page, 1)  # version 2
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE))
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 2)  # API, from the version 1 page
+
+    assert response.status_code == 409
+    assert STALE in response.text
+    assert path_version(response.text) == "2"
+    assert rows(response.text, "data-step")[API]["status"] == "pending"
+    assert attempts(response.text) == []
+    assert model.received == []
+
+
+class ReviewWhileAnotherWriteLands(FakeChatModel):
+    """Answers like FakeChatModel, after `meanwhile` ran: a concurrent request finishing
+    while the review is under way."""
+
+    meanwhile: Callable[[], object] = lambda: None
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        answer = super().with_structured_output(schema, **kwargs)
+
+        def respond(prompt: LanguageModelInput) -> Any:
+            self.meanwhile()
+            return answer.invoke(prompt)
+
+        return RunnableLambda(respond)
+
+
+def test_a_done_review_whose_step_was_replaced_meanwhile_keeps_the_attempt_and_answers_409(
+    client: TestClient,
+) -> None:
+    roadmap_url = open_python_backend(client)
+    page = client.get(roadmap_url).text
+    app = cast(FastAPI, client.app)
+
+    def api_completed_elsewhere() -> None:
+        with Session(app.state.engine) as other:
+            roadmap = other.get(Roadmap, int(roadmap_url.rsplit("/", 1)[1]))
+            assert roadmap is not None
+            developer = other.get(Developer, roadmap.developer_id)
+            assert developer is not None
+            complete_api(other, app.state.skill_graph, roadmap, developer)  # version 2
+
+    model = ReviewWhileAnotherWriteLands(
+        answer=ReviewAnswer(verdict=Verdict.DONE), meanwhile=api_completed_elsewhere
+    )
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 1)  # Git, checked against version 1
+
+    assert response.status_code == 409
+    assert STALE in response.text
+    assert path_version(response.text) == "2"
+    assert rows(response.text, "data-step")[GIT]["status"] == "pending"
+    assert attempts(response.text) == [  # the review happened, so the attempt is kept
+        {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
+    ]
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Beginner"' in git

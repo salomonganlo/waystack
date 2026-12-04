@@ -13,7 +13,13 @@ from app.domain.path import StepStatus
 from app.models import PathVersion, Roadmap, Step
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
-from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
+from tests.acceptance.test_cap_profile import (
+    add_custom_skill,
+    add_graph_skill,
+    confirm_detected,
+    create_developer,
+    profile_skill_id,
+)
 
 HTMX = {"HX-Request": "true"}
 
@@ -68,6 +74,7 @@ def test_invalid_answers_re_render_the_goal_form_with_errors_and_store_nothing(
 
 TODAY = date(2026, 12, 7)
 GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
+JAVASCRIPT, NODE, NEXT_JS = 7, 33, 113
 
 
 @pytest.fixture
@@ -194,25 +201,161 @@ def stored_versions(client: TestClient, roadmap: str) -> list[list[int | None]]:
         return [[step.skill_id for step in version.steps] for version in versions]
 
 
-def test_gap_adjustments_after_the_path_exists_are_reflected_in_version_1(
+V1 = [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+
+
+def diff(page: str) -> dict[int | str, tuple[str, str]]:
+    """The "What changed" panel: each step's skill → (kept / added / dropped, reason)."""
+    return {
+        skill: (row["change"], row["reason"]) for skill, row in rows(page, "data-change").items()
+    }
+
+
+def path_version(page: str) -> str:
+    (version,) = rows_without_skill(page, "data-path-version")
+    return version["path-version"]
+
+
+STILL_NEEDED = ("kept", "still needed for your goal")
+
+
+def test_excluding_a_skill_re_plans_into_one_new_version_with_its_diff(
     client: TestClient, today: date
 ) -> None:
     roadmap = open_python_backend(client)
 
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
-    assert list(rows(page, "data-step")) == [GIT, API, REST_API, FASTAPI, POSTGRESQL]
+
+    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    assert path_version(page) == "2"
+    assert diff(page) == {
+        **dict.fromkeys(V1[:-1], STILL_NEEDED),
+        DOCKER: ("dropped", "excluded by you"),
+    }
+
+
+def test_adding_a_skill_re_plans_with_the_skill_added_by_you(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
 
     page = client.post(
         f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
     ).text
-    steps = rows(page, "data-step")
-    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, "Elixir"]
-    assert steps["Elixir"]["next"] == "false"
-    assert "Added by you" in page
-    (finish,) = rows_without_skill(page, "data-finish")
-    assert finish["weeks"] == "13"  # 120 + 10 hours at 10 a week
 
-    assert stored_versions(client, roadmap) == [[GIT, API, REST_API, FASTAPI, POSTGRESQL, None]]
+    assert stored_versions(client, roadmap) == [V1, [*V1, None]]
+    assert diff(page)["Elixir"] == ("added", "added by you")
+    steps = rows(page, "data-step")
+    assert steps["Elixir"]["next"] == "false"
+    (finish,) = rows_without_skill(page, "data-finish")
+    assert finish["weeks"] == "14"  # 130 + 10 hours at 10 a week
+
+
+def test_undoing_an_adjustment_re_plans_into_one_new_version(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    (undo,) = re.findall(r'data-undo="([^"]+)"', page)
+
+    page = client.delete(undo, headers=HTMX).text
+
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
+    assert path_version(page) == "3"
+    assert diff(page)[DOCKER] == ("added", "needed for your goal")
+
+
+def test_each_profile_change_re_plans_the_active_roadmap_into_one_new_version(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = add_graph_skill(client, DOCKER, "Beginner", "1").text  # Docker at its target
+    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    docker_row = profile_skill_id(page, f'data-skill-id="{DOCKER}"')
+
+    client.put(f"/profile/skills/{docker_row}", data={"level": "Expert", "years": "2"})
+    assert len(stored_versions(client, roadmap)) == 2  # still at target: no new version
+
+    client.delete(f"/profile/skills/{docker_row}", headers=HTMX)  # Docker below target again
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
+
+    add_custom_skill(client, "Elixir", "Expert", "3")  # not in the goal: no new version
+    assert len(stored_versions(client, roadmap)) == 3
+
+    confirm_detected(client, "Beginner", "1", skill_id=str(DOCKER))  # from a GitHub import
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1, V1[:-1]]
+
+    page = client.get(roadmap).text
+    assert path_version(page) == "4"
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_a_skill_at_target_level_in_the_profile_is_dropped_with_that_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    add_graph_skill(client, DOCKER, "Beginner", "1")
+
+    page = client.get(roadmap).text
+
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_a_graph_skill_added_to_the_gap_brings_new_implied_skills_with_their_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Next.js", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    changes = diff(page)
+    assert changes[NEXT_JS] == ("added", "added by you")
+    assert changes[NODE] == ("added", "new implied skill for Next.js")
+    assert changes[JAVASCRIPT] == ("added", "new implied skill for Node.js")
+
+
+def test_earlier_versions_stay_viewable_read_only_with_their_steps_and_statuses(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    history = re.findall(r'href="([^"]+)" data-version-link="(\d+)"', page)
+    assert history == [(f"{roadmap}/versions/2", "2"), (f"{roadmap}/versions/1", "1")]
+
+    response = client.get(f"{roadmap}/versions/1")
+
+    assert response.status_code == 200
+    assert path_version(response.text) == "1"
+    steps = rows(response.text, "data-step")
+    assert list(steps) == V1
+    assert {step["status"] for step in steps.values()} == {"pending"}
+    assert "data-completes" not in response.text  # read-only
+    assert "Read-only" in response.text
+    assert len(stored_versions(client, roadmap)) == 2  # viewing re-plans nothing
+
+
+def test_an_unknown_version_or_another_developers_version_is_not_found(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    assert client.get(f"{roadmap}/versions/2").status_code == 404
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    assert client.get(f"{roadmap}/versions/1").status_code == 404
+
+
+def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, today: date) -> None:
+    roadmap = open_python_backend(client)
+
+    client.get(roadmap)
+    page = client.get(roadmap).text
+
+    assert stored_versions(client, roadmap) == [V1]
+    assert path_version(page) == "1"
+    assert "What changed" not in page
 
 
 def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) -> None:
@@ -223,23 +366,3 @@ def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) 
     assert response.status_code == 200
     roadmap = response.headers["HX-Redirect"]
     assert rows(client.get(roadmap).text, "data-step")  # a path from the defaults
-
-
-def test_once_a_step_is_done_version_1_is_no_longer_rebuilt(
-    client: TestClient, today: date
-) -> None:
-    roadmap = open_python_backend(client)
-    with Session(cast(FastAPI, client.app).state.engine) as session:  # profile left as it is
-        git = session.exec(select(Step).where(Step.skill_id == GIT)).one()
-        git.status = StepStatus.DONE_SELF_REPORTED
-        session.add(git)
-        session.commit()
-
-    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
-
-    steps = rows(page, "data-step")
-    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
-    assert steps[API]["next"] == "true"  # the first step not done
-    assert steps[GIT]["status"] == "done_self_reported"
-    (finish,) = rows_without_skill(page, "data-finish")
-    assert finish["weeks"] == "11"  # only the 110 hours not done yet

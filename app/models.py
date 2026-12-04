@@ -11,9 +11,11 @@ from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
+from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.path import PlannedStep, StepStatus
 from app.domain.profile import GoalSource, GoalType, LearningFormat, Level, SkillSource
+from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
 
 DEFAULT_HOURS_PER_WEEK = 5
@@ -201,6 +203,14 @@ class PathVersion(SQLModel, table=True):
         back_populates="path_version",
         sa_relationship_kwargs={"order_by": "Step.position", "cascade": "all, delete-orphan"},
     )
+    # The path diff from the version before; empty for version 1.
+    changes: list["PathChange"] = Relationship(
+        back_populates="path_version",
+        sa_relationship_kwargs={
+            "order_by": "PathChange.position",
+            "cascade": "all, delete-orphan",
+        },
+    )
 
 
 class Step(SQLModel, table=True):
@@ -232,8 +242,8 @@ class Step(SQLModel, table=True):
     status: StepStatus = StepStatus.PENDING
 
     @classmethod
-    def planned(cls, step: PlannedStep) -> Self:
-        """The row that stores a planned step, pending."""
+    def planned(cls, step: PlannedStep, status: StepStatus = StepStatus.PENDING) -> Self:
+        """The row that stores a planned step, pending unless told otherwise."""
         match step.skill:
             case gap.CustomSkillRef(id=custom_skill_id):
                 skill_id = None
@@ -251,6 +261,7 @@ class Step(SQLModel, table=True):
             resources=[{"title": r.title, "url": r.url} for r in step.resources],
             estimate_hours=step.hours,
             estimate_weeks=step.weeks,
+            status=status,
         )
 
     def as_planned(self) -> PlannedStep:
@@ -275,6 +286,9 @@ class Step(SQLModel, table=True):
         assert self.custom_skill_id is not None  # a graph skill or a custom skill
         return gap.CustomSkillRef(self.custom_skill_id)
 
+    def as_version_step(self) -> VersionStep:
+        return VersionStep(self.as_planned(), self.status)
+
     @property
     def is_done(self) -> bool:
         return self.status is not StepStatus.PENDING
@@ -282,3 +296,114 @@ class Step(SQLModel, table=True):
     @property
     def is_self_reported(self) -> bool:
         return self.status is StepStatus.DONE_SELF_REPORTED
+
+
+class PathChange(SQLModel, table=True):
+    """One line of a path version's path diff: a step's skill kept, added or dropped, and
+    why. `implied_for` is the child skill of a new implied skill."""
+
+    __tablename__ = "path_change"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        UniqueConstraint("path_version_id", "position"),
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_path_change_one_skill"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    path_version_id: int | None = Field(
+        default=None, foreign_key="path_version.id", index=True, nullable=False
+    )
+    path_version: PathVersion | None = Relationship(back_populates="changes")
+    position: int  # 1 for the first line of the diff
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    target_level: Level
+    kind: ChangeKind
+    reason: ChangeReason
+    implied_for: int | None = None  # id in the skill graph
+
+    @classmethod
+    def storing(cls, position: int, change: StepChange) -> Self:
+        """The row that stores `change` as line `position` of the diff."""
+        match change.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            position=position,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            target_level=change.target_level,
+            kind=change.kind,
+            reason=change.reason,
+            implied_for=change.implied_for,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+
+class EvidenceSubmission(SQLModel, table=True):
+    """Evidence submitted for a step's checkpoint, with its review. Every attempt is kept;
+    without the AI there is no verdict, and the step can be self-reported instead.
+
+    Kept by roadmap and skill, not by step row: a re-plan stores new step rows, and the
+    attempts must stay listed under the step for the same skill.
+    """
+
+    __tablename__ = "evidence_submission"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)",
+            name="ck_evidence_submission_one_skill",
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    text: str = Field(max_length=MAX_TEXT)
+    link: str | None = None
+    link_read: bool | None = None  # None without a link
+    verdict: Verdict | None = None  # None when the AI was unavailable
+    hint: str | None = Field(default=None, max_length=MAX_HINT)
+    ai_available: bool
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @classmethod
+    def storing(
+        cls,
+        roadmap_id: int,
+        step: Step,
+        evidence: Evidence,
+        review: Review | None,
+        *,
+        link_read: bool | None,
+    ) -> Self:
+        """The row that stores one attempt at the step's checkpoint and its review (None
+        when the AI was unavailable)."""
+        return cls(
+            roadmap_id=roadmap_id,
+            skill_id=step.skill_id,
+            custom_skill_id=step.custom_skill_id,
+            text=evidence.text,
+            link=evidence.link,
+            link_read=link_read,
+            verdict=review.verdict if review else None,
+            hint=review.hint if review else None,
+            ai_available=review is not None,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)

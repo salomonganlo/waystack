@@ -27,6 +27,7 @@ APP_TABLES = {
     "gapadjustment",
     "path_version",
     "step",
+    "path_change",
 }
 
 
