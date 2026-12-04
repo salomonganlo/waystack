@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import developers, github_import, profile, roadmaps
+from app.api import developers, gap_adjustments, github_import, profile, roadmaps
 from app.config import PROJECT_ROOT, Settings
 from app.db import create_db_engine
 from app.domain.goal_templates import load_goal_templates
@@ -61,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(profile.router)
     app.include_router(github_import.router)
     app.include_router(roadmaps.router)
+    app.include_router(gap_adjustments.router)
     return app
 
 

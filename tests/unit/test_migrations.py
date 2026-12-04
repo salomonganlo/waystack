@@ -11,12 +11,20 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, Engine, NullPool, inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import create_engine
 
 from app.config import PROJECT_ROOT, Settings
 from app.main import create_app
 
-APP_TABLES = {"developer", "profileskill", "custom_skills", "roadmap", "roadmaptarget"}
+APP_TABLES = {
+    "developer",
+    "profileskill",
+    "custom_skills",
+    "roadmap",
+    "roadmaptarget",
+    "gapadjustment",
+}
 
 
 @pytest.fixture
@@ -163,3 +171,28 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
 
     assert sorted(skills) == [(1, "Ärlang", "ärlang"), (2, "Rust", "rust")]
     assert profile == [(1, 1, 1), (3, 2, 1)]
+
+
+@pytest.mark.parametrize(
+    ("skill_id", "custom_skill_id", "kind", "level"),
+    [
+        ("NULL", "NULL", "'EXCLUDE'", "NULL"),  # no skill
+        ("75", "1", "'EXCLUDE'", "NULL"),  # two skills
+        ("75", "NULL", "'ADD'", "NULL"),  # an add without its level
+        ("75", "NULL", "'EXCLUDE'", "'BEGINNER'"),  # an exclusion with a level
+    ],
+    ids=["no-skill", "two-skills", "add-without-level", "exclude-with-level"],
+)
+def test_a_gap_adjustment_needs_one_skill_and_a_level_exactly_when_it_adds(
+    engine: Engine, skill_id: str, custom_skill_id: str, kind: str, level: str
+) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "head")
+        connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
+        connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust', 'rust')"))
+        connection.execute(
+            text("INSERT INTO roadmap VALUES (1, 1, 'ROLE', 'Python backend', NULL, 1)")
+        )
+        row = f"1, {kind}, {skill_id}, {custom_skill_id}, {level}, '2026-12-04 10:00:00'"
+        with pytest.raises(IntegrityError):
+            connection.execute(text(f"INSERT INTO gapadjustment VALUES (1, {row})"))

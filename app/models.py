@@ -3,9 +3,13 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from sqlalchemy import Index, UniqueConstraint, text
+from datetime import UTC, datetime
+from typing import Self
+
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
+from app.domain import gap
 from app.domain.profile import GoalType, Level, SkillSource
 
 
@@ -78,3 +82,51 @@ class RoadmapTarget(SQLModel, table=True):
     skill_id: int  # id in the skill graph
     level: Level
     priority: int
+
+
+class GapAdjustment(SQLModel, table=True):
+    """A developer's own change to a roadmap's gap: a graph or custom skill added with a
+    target level, or excluded. Reapplied in creation order on every re-plan."""
+
+    __table_args__ = (
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_gapadjustment_one_skill"
+        ),
+        CheckConstraint(
+            "(kind = 'ADD') = (level IS NOT NULL)", name="ck_gapadjustment_level_when_adding"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    kind: gap.AdjustmentKind
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    level: Level | None = None  # set for an add
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @classmethod
+    def storing(cls, roadmap_id: int, adjustment: gap.GapAdjustment) -> Self:
+        """The row that stores `adjustment` for the roadmap."""
+        match adjustment.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            roadmap_id=roadmap_id,
+            kind=adjustment.kind,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            level=adjustment.level,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+    def as_adjustment(self) -> gap.GapAdjustment:
+        return gap.GapAdjustment(self.kind, self.skill, self.level)
