@@ -32,7 +32,7 @@
   {% endif %}
   <ol class="space-y-4">
     {% for row in step_rows %}{% set step = row.step %}
-    <li data-step {% if step.skill_id is not none %}data-skill-id="{{ step.skill_id }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
+    <li {% if row.is_next %}id="next-step" {% endif %}data-step {% if step.skill_id is not none %}data-skill-id="{{ step.skill_id }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
         data-position="{{ step.position }}" data-current="{{ step.current_level or 'none' }}" data-target="{{ step.target_level }}"
         data-hours="{{ step.estimate_hours }}" data-weeks="{{ step.estimate_weeks }}" data-status="{{ step.status }}"
         data-next="{{ 'true' if row.is_next else 'false' }}"

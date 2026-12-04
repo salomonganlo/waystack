@@ -573,3 +573,52 @@ def test_a_refused_answer_for_a_new_goal_shows_the_goal_form_again(
     assert response.status_code == 422
     assert HOURS_ERROR in response.text
     assert 'name="template_id" value="ai-engineer"' in response.text
+
+
+def header(page: str) -> dict[str, str]:
+    """The header's active roadmap: its goal and link, and its next step and link."""
+    (found,) = rows_without_skill(page, "data-header-roadmap")
+    return found
+
+
+def test_the_header_shows_the_active_roadmap_and_links_its_next_step_on_every_page(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    expected = {
+        "header-roadmap": first,
+        "goal": "Python backend",
+        "next": "Git",
+        "next-link": f"{first}#next-step",
+    }
+
+    for url in ("/profile", first, f"{first}/versions/1", "/roadmaps/new"):
+        assert header(client.get(url).text) == expected, url
+    assert 'id="next-step"' in client.get(first).text
+
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+    assert header(client.get(first).text)["header-roadmap"] == second  # first is inactive
+
+
+def test_completing_a_step_updates_the_header_s_next_step_in_place(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    url = re.search(r'hx-post="([^"]+)" data-completes="1"', page)
+    assert url
+
+    response = client.post(url.group(1), headers=HTMX)
+
+    assert 'hx-swap-oob="true"' in response.text
+    assert header(response.text)["next"] == "API"
+
+
+def test_a_profile_change_updates_the_header_s_next_step_in_place(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    response = add_graph_skill(client, GIT, "Intermediate", "2")  # Git leaves the path
+
+    assert header(response.text)["next"] == "API"

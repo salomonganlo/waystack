@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
-from app.api.roadmaps import goal_panel, replan_active_roadmap
+from app.api.roadmaps import active_header, goal_panel, replan_active_roadmap
 from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
@@ -110,6 +110,8 @@ def render_skill_list(
             "levels": list(Level),
             "error": error,
             "out_of_band": out_of_band,
+            **active_header(session, graph, developer),
+            "header_oob": True,
         },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
@@ -197,6 +199,7 @@ async def skill_profile(
             "levels": list(Level),
             "options": _skill_options(graph),
             **goal_panel(request, session, developer),
+            **active_header(session, graph, developer),
         },
     )
 

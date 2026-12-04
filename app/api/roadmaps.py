@@ -111,6 +111,15 @@ class RoadmapRow:
     updated: datetime | None
 
 
+@dataclass(frozen=True, slots=True)
+class ActiveHeader:
+    """The active roadmap as every page's header shows it, with its next step's label
+    (None when every step is done or it was never planned)."""
+
+    roadmap: Roadmap
+    next_label: str | None
+
+
 def _active_roadmap(session: Session, developer: Developer) -> Roadmap | None:
     return session.exec(
         select(Roadmap).where(Roadmap.developer_id == developer.id, col(Roadmap.is_active))
@@ -444,6 +453,19 @@ def replan_active_roadmap(session: Session, graph: SkillGraph, developer: Develo
         current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
 
 
+def active_header(
+    session: Session, graph: SkillGraph, developer: Developer
+) -> dict[str, ActiveHeader | None]:
+    """Context for the header: the active roadmap and its next step as last planned."""
+    roadmap = _active_roadmap(session, developer)
+    if roadmap is None:
+        return {"active_header": None}
+    latest = latest_version(session, roadmap)
+    upcoming = next_step(latest.steps) if latest else None
+    next_label = _labeller(session, graph, [upcoming.skill])(upcoming.skill) if upcoming else None
+    return {"active_header": ActiveHeader(roadmap, next_label)}
+
+
 def roadmap_rows(session: Session, developer: Developer) -> list[RoadmapRow]:
     """The developer's roadmaps, the latest updated first, as they were last planned: the
     list re-plans nothing."""
@@ -539,6 +561,8 @@ def render_gap_view(
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
             "error": error,
             **({"roadmap_rows": roadmap_rows(session, developer)} if page else {}),
+            **active_header(session, graph, developer),
+            "header_oob": not page,
         },
         status_code=error_status if error else status.HTTP_200_OK,
     )
@@ -589,13 +613,18 @@ def _goal_source_context(
 
 @router.get("/new", response_class=HTMLResponse)
 async def new_goal(
-    request: Request, session: DbSession, developer: CurrentDeveloper
+    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper
 ) -> HTMLResponse:
     """The goal form, to open another roadmap next to the active one."""
     return templates.TemplateResponse(
         request,
         "new_goal.html",
-        {"developer": developer, **goal_panel(request, session, developer), "choosing": True},
+        {
+            "developer": developer,
+            **goal_panel(request, session, developer),
+            **active_header(session, graph, developer),
+            "choosing": True,
+        },
     )
 
 
@@ -650,5 +679,6 @@ async def show_path_version(
             "version": version,
             "step_rows": [StepRow(step, label(step.skill), False) for step in version.steps],
             "change_rows": change_rows(version, graph, label),
+            **active_header(session, graph, developer),
         },
     )
