@@ -11,7 +11,7 @@ which matches `skill_name_key` for ASCII names, and the table copy that makes th
 NOT NULL starts from `_custom_skills_with_nullable_key()` instead of reflection.
 
 Revision ID: 90e0d4f0de19
-Revises: 5cf38b648d5f
+Revises: 0c851892a6ee
 Create Date: 2026-12-04 15:03:33.954509
 
 """
@@ -26,7 +26,7 @@ from app.domain.skill_graph import skill_name_key
 
 # revision identifiers, used by Alembic.
 revision: str = "90e0d4f0de19"
-down_revision: str | Sequence[str] | None = "5cf38b648d5f"
+down_revision: str | Sequence[str] | None = "0c851892a6ee"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

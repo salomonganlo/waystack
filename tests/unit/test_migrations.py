@@ -136,7 +136,7 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
 ) -> None:
     """Rows stored before the key existed get it; "ärlang" merges into "Ärlang"."""
     with engine.begin() as connection:
-        command.upgrade(_config(connection), "5cf38b648d5f")
+        command.upgrade(_config(connection), "0c851892a6ee")
         connection.execute(
             text(
                 "INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com'),"
