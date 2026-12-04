@@ -261,3 +261,32 @@ def test_a_roadmap_target_is_a_graph_skill_or_a_custom_skill_never_both(engine: 
                 " priority) VALUES (1, NULL, NULL, 'BEGINNER', 1)"
             )
         )
+
+
+def _insert_roadmap(
+    connection: Connection, roadmap_id: int, developer_id: int, active: int
+) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, is_active,"
+            " hours_per_week, preferred_format, goal_source)"
+            f" VALUES ({roadmap_id}, {developer_id}, 'ROLE', 'Goal', {active}, 5, 'HANDS_ON',"
+            " 'AI')"
+        )
+    )
+
+
+def test_a_developer_has_at_most_one_active_roadmap(engine: Engine) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "head")
+        connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
+        connection.execute(text("INSERT INTO developer VALUES (2, 'Bo Example', 'b@example.com')"))
+        _insert_roadmap(connection, 1, developer_id=1, active=1)
+        _insert_roadmap(connection, 2, developer_id=1, active=0)  # inactive ones: any number
+        _insert_roadmap(connection, 3, developer_id=1, active=0)
+        _insert_roadmap(connection, 4, developer_id=2, active=1)  # another developer's
+
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        _insert_roadmap(connection, 5, developer_id=1, active=1)
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(text("UPDATE roadmap SET is_active = 1 WHERE id = 2"))

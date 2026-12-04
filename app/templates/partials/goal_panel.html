@@ -4,7 +4,7 @@
   <h2 class="{{ ui.heading }}">Active roadmap</h2>
   <p class="flex flex-wrap items-center justify-between gap-3">
     <span class="text-lg font-semibold text-slate-900">{{ active_roadmap.goal_text }}</span>
-    <a href="/roadmaps/{{ active_roadmap.id }}" class="{{ ui.button }}">See the path</a>
+    <a href="/roadmaps/{{ active_roadmap.id }}" class="{{ ui.button }}" data-active-roadmap>See the path</a>
   </p>
   {% else %}
   <h2 class="{{ ui.heading }}">Choose a goal</h2>

@@ -366,3 +366,43 @@ def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) 
     assert response.status_code == 200
     roadmap = response.headers["HX-Redirect"]
     assert rows(client.get(roadmap).text, "data-step")  # a path from the defaults
+
+
+# Multiple roadmaps: one per goal, exactly one active, the profile shared.
+
+
+def active_roadmap(page: str) -> str:
+    """The link to the active roadmap in the profile's goal panel."""
+    (link,) = re.findall(r'href="([^"]+)"[^>]*data-active-roadmap', page)
+    return link
+
+
+def roadmap_list(page: str) -> dict[str, dict[str, str]]:
+    """The "My roadmaps" list: each roadmap's link → its data attributes."""
+    return {row.pop("roadmap"): row for row in rows_without_skill(page, "data-roadmap=")}
+
+
+def test_a_new_goal_opens_a_second_active_roadmap_and_keeps_the_first_intact(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    client.post(f"{first}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    page = client.get(first).text
+    url = re.search(r'hx-post="([^"]+)" data-completes="1"', page)
+    assert url
+    client.post(url.group(1), headers=HTMX)  # Git done: version 3
+    before = client.get(first).text
+
+    response = client.post("/roadmaps", data={"template_id": "ai-engineer"})
+
+    assert response.status_code == 200
+    second = response.url.path
+    assert second != first
+    assert "AI engineer" in response.text
+    assert active_roadmap(client.get("/profile").text) == second
+    assert stored_versions(client, first) == [V1, V1[:-1], V1[:-1]]
+    after = client.get(first).text
+    assert stored_versions(client, first) == [V1, V1[:-1], V1[:-1]]  # no re-plan
+    assert rows(after, "data-step") == rows(before, "data-step")  # statuses kept
+    assert rows(after, "data-adjustment") == rows(before, "data-adjustment")
+    assert DOCKER in rows(after, "data-excluded-item")

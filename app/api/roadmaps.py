@@ -15,6 +15,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -241,20 +242,17 @@ def render_goal_panel(
     )
 
 
-def ensure_no_active_roadmap(session: Session, developer: Developer) -> None:
-    # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
-    if _active_roadmap(session, developer) is not None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
-
-
 def open_roadmap(request: Request, session: Session, roadmap: Roadmap) -> Response:
-    """Store the new active roadmap and go to it: a redirect, as HTMX or a browser wants."""
+    """Make `roadmap` (new or stored) the developer's one active roadmap and go to it: a
+    redirect, as HTMX or a browser wants. The others stay as they are, only inactive."""
+    session.exec(
+        update(Roadmap)
+        .where(col(Roadmap.developer_id) == roadmap.developer_id, col(Roadmap.is_active))
+        .values(is_active=False)
+    )
+    roadmap.is_active = True
     session.add(roadmap)
-    try:
-        session.commit()
-    except IntegrityError as exc:  # a concurrent request opened the active roadmap first
-        session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.") from exc
+    session.commit()
     location = f"/roadmaps/{roadmap.id}"
     if request.headers.get("HX-Request"):
         return Response(headers={"HX-Redirect": location})
@@ -288,7 +286,6 @@ async def choose_goal_template(
     answers = validated_answers(request, session, developer, form, today)
     if isinstance(answers, HTMLResponse):
         return answers
-    ensure_no_active_roadmap(session, developer)
     assert developer.id is not None  # a stored developer
     roadmap = Roadmap(
         developer_id=developer.id,
