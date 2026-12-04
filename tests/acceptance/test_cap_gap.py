@@ -3,13 +3,17 @@
 import json
 import re
 from pathlib import Path
+from typing import cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from app.config import Settings
 from app.domain.goal_templates import GoalTemplateError
 from app.main import create_app
+from app.models import Roadmap, RoadmapTarget
 from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
 
 
@@ -283,3 +287,97 @@ def test_excluding_an_unknown_skill_is_refused_and_not_stored(
     assert response.status_code == 422
     assert "That skill is not in this gap" in response.text
     assert rows(client.get(roadmap).text, "data-adjustment") == {}
+
+
+def add_inactive_roadmap(client: TestClient, active_roadmap: str) -> str:
+    """A second roadmap of the same developer and goal, stored directly: switching
+    roadmaps has no route yet."""
+    app = cast(FastAPI, client.app)
+    with Session(app.state.engine) as session:
+        active = session.get(Roadmap, int(active_roadmap.rsplit("/", 1)[1]))
+        assert active is not None
+        targets = [
+            RoadmapTarget(skill_id=t.skill_id, level=t.level, priority=t.priority)
+            for t in active.targets
+        ]
+        other = Roadmap(
+            developer_id=active.developer_id,
+            goal_type=active.goal_type,
+            goal_text=active.goal_text,
+            is_active=False,
+            targets=targets,
+        )
+        session.add(other)
+        session.commit()
+        return f"/roadmaps/{other.id}"
+
+
+def test_adjustments_belong_to_one_roadmap_and_leave_the_others_unaffected(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    other = add_inactive_roadmap(client, roadmap)
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    page = add_to_gap(client, roadmap, "Rust").text
+
+    other_page = client.get(other).text
+    assert DOCKER in rows(other_page, "data-gap-item")
+    assert "Rust" not in rows(other_page, "data-gap-item")
+    assert rows(other_page, "data-adjustment") == {}
+
+    undo_from_other = undo_url(page, "exclude", DOCKER).replace(roadmap, other)
+    assert client.delete(undo_from_other, headers=HTMX).status_code == 404
+    assert DOCKER in rows(client.get(roadmap).text, "data-excluded-item")
+
+
+def test_another_developer_cannot_adjust_a_roadmap(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    page = add_to_gap(client, roadmap, "Rust").text
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    assert client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}).status_code == 404
+    assert add_to_gap(client, roadmap, "Elixir").status_code == 404
+    assert client.delete(undo_url(page, "add", "Rust")).status_code == 404
+
+
+def test_the_gap_respects_every_adjustment_after_a_profile_change(client: TestClient) -> None:
+    """The issue's walk-through: exclude Docker, add Rust, undo, change the profile."""
+    roadmap = open_roadmap(client)
+    initial = rows(client.get(roadmap).text, "data-gap-item")
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    assert DOCKER not in rows(page, "data-gap-item")
+    assert DOCKER in rows(page, "data-excluded-item")
+    after_exclusion = rows(page, "data-gap-item")
+
+    page = add_to_gap(client, roadmap, "Rust", "Beginner").text
+    assert rows(page, "data-gap-item")["Rust"] == gap_item("missing", "none", "Beginner")
+
+    page = client.delete(undo_url(page, "add", "Rust"), headers=HTMX).text
+    assert rows(page, "data-gap-item") == after_exclusion
+
+    add_graph_skill(client, FASTAPI, "Expert", "3")  # the profile changes
+    add_custom_skill(client, "Rust", "Expert", "3")
+    page = client.get(roadmap).text
+    assert DOCKER not in rows(page, "data-gap-item") | rows(page, "data-covered-item")
+    assert DOCKER in rows(page, "data-excluded-item")
+    assert FASTAPI in rows(page, "data-covered-item")
+    assert set(rows(page, "data-gap-item")) == set(initial) - {DOCKER, FASTAPI}
+
+
+def test_adding_a_custom_skill_the_profile_already_covers_keeps_the_adjustment(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    add_custom_skill(client, "Rust", "Advanced", "2")
+
+    page = add_to_gap(client, roadmap, "rust", "Intermediate").text
+
+    assert "Rust" not in rows(page, "data-gap-item")
+    assert rows(page, "data-covered-item")["Rust"] == {
+        "current": "Advanced",
+        "target": "Intermediate",
+        "role": "target",
+    }
+    assert rows(page, "data-adjustment")["Rust"]["kind"] == "add"

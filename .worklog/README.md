@@ -84,7 +84,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
 - **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
 - **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them.
-- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`, `052df99`, `12ca4d0`, `4a475b2`
+- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`, `052df99`, `12ca4d0`, `4a475b2`, `d3bdeab`
 - **Looking back:** —
 
 ### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal

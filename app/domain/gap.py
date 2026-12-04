@@ -1,8 +1,9 @@
-"""Planning core, gap rules: target skills + skill profile → gap. Pure: no I/O.
+"""Planning core, gap rules: targets + skill profile + gap adjustments → gap. Pure: no I/O.
 
 Every ancestor of a target skill joins as an implied skill at Beginner, unless the
 targets already ask for it (then the target's level wins). A gap item exists when the
 developer's current level is below the target level; no level counts as below Beginner.
+Custom skills can be targets (added by a gap adjustment); they have no parents.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -138,9 +139,12 @@ def _ancestors(graph: SkillGraph, skill: SkillKey) -> list[Skill]:
 
 
 def _order(graph: SkillGraph, item: GapItem) -> tuple[int, int, bool, int]:
-    custom = isinstance(item.skill, CustomSkillRef)
-    skill_id = item.skill.id if isinstance(item.skill, CustomSkillRef) else item.skill
-    return (item.priority, len(_ancestors(graph, item.skill)), custom, skill_id)
+    """Priority, then depth (parents first), then graph skills before custom ones, by id."""
+    match item.skill:
+        case CustomSkillRef(id=custom_skill_id):
+            return (item.priority, 0, True, custom_skill_id)
+        case skill_id:
+            return (item.priority, len(graph.ancestors(skill_id)), False, skill_id)
 
 
 def _below_target(item: GapItem) -> bool:
