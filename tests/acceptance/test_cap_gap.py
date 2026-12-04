@@ -51,14 +51,15 @@ def test_without_a_roadmap_the_profile_offers_every_goal_template(client: TestCl
 GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
 
 
-def rows(page: str, marker: str) -> dict[int, dict[str, str]]:
-    """The data attributes of every table row carrying `marker`, by skill id."""
-    found: dict[int, dict[str, str]] = {}
-    for tag in page.split("<tr ")[1:]:
-        opening = tag.split(">", 1)[0]
+def rows(page: str, marker: str) -> dict[int | str, dict[str, str]]:
+    """The data attributes of every element carrying `marker`, by graph skill id or by
+    custom skill name."""
+    found: dict[int | str, dict[str, str]] = {}
+    for opening in re.findall(r"<[a-z]+ [^>]*>", page):
         if marker in opening:
             attributes = dict(re.findall(r'data-([a-z-]+)="([^"]*)"', opening))
-            found[int(attributes.pop("skill-id"))] = attributes
+            key = attributes.pop("custom-skill", None) or int(attributes.pop("skill-id"))
+            found[key] = attributes
     return found
 
 
@@ -144,3 +145,27 @@ def test_a_developer_cannot_see_another_developers_roadmap(client: TestClient) -
     assert 'name="template_id"' in client.get("/profile").text  # Bo has no roadmap yet
     client.cookies.clear()
     assert client.get(adas_roadmap, follow_redirects=False).headers["location"] == "/"
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def open_roadmap(client: TestClient, template_id: str = "python-backend") -> str:
+    create_developer(client)
+    return choose_template(client, template_id).url.path
+
+
+def test_excluding_a_gap_item_moves_it_to_the_excluded_list_and_persists(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert 'id="gap-view"' in response.text
+    assert "<html" not in response.text  # a partial, swapped in place
+    for page in (response.text, client.get(roadmap).text):
+        assert DOCKER not in rows(page, "data-gap-item")
+        assert DOCKER in rows(page, "data-excluded-item")
+        assert FASTAPI in rows(page, "data-gap-item")

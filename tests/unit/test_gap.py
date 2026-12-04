@@ -177,7 +177,7 @@ def test_an_exclusion_after_an_add_wins() -> None:
 
 def test_undoing_the_last_adjustment_restores_the_previous_gap() -> None:
     targets = [target(NEXT), target(FASTAPI, Level.ADVANCED)]
-    profile = {PYTHON: Level.BEGINNER}
+    profile: dict[SkillKey, Level] = {PYTHON: Level.BEGINNER}
     before = [GapAdjustment.exclude(NODE), GapAdjustment.add(RUST, Level.INTERMEDIATE)]
 
     with_last = compute_gap(targets, profile, GRAPH, [*before, GapAdjustment.exclude(FASTAPI)])

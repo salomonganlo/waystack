@@ -8,10 +8,17 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from app.domain.gap import CustomSkillRef, GapItem, SkillKey, TargetSkill, compute_gap
+from app.domain.gap import (
+    AdjustmentKind,
+    CustomSkillRef,
+    GapItem,
+    SkillKey,
+    TargetSkill,
+    compute_gap,
+)
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
-from app.models import CustomSkill, Developer, ProfileSkill, Roadmap, RoadmapTarget
+from app.models import CustomSkill, Developer, GapAdjustment, ProfileSkill, Roadmap, RoadmapTarget
 from app.web import CurrentDeveloper, DbSession, GoalTemplates, Graph, get_goal_templates, templates
 
 router = APIRouter(prefix="/roadmaps")
@@ -92,6 +99,59 @@ async def choose_goal_template(
     return RedirectResponse(f"/roadmaps/{roadmap.id}", status_code=status.HTTP_303_SEE_OTHER)
 
 
+def _owned_roadmap(session: Session, developer: Developer, roadmap_id: int) -> Roadmap:
+    """A roadmap of this developer; any other id is "not found", even if it exists."""
+    roadmap = session.get(Roadmap, roadmap_id)
+    if roadmap is None or roadmap.developer_id != developer.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
+    return roadmap
+
+
+def _adjustments(session: Session, roadmap: Roadmap) -> list[GapAdjustment]:
+    """The roadmap's gap adjustments in creation order."""
+    return list(
+        session.exec(
+            select(GapAdjustment)
+            .where(GapAdjustment.roadmap_id == roadmap.id)
+            .order_by(col(GapAdjustment.created_at), col(GapAdjustment.id))
+        ).all()
+    )
+
+
+def _gap_view(
+    request: Request,
+    session: Session,
+    graph: SkillGraph,
+    developer: Developer,
+    roadmap: Roadmap,
+    *,
+    page: bool = False,
+) -> HTMLResponse:
+    """The roadmap page, or (for HTMX) only its gap view, recomputed from stored data."""
+    adjustments = _adjustments(session, roadmap)
+    gap = compute_gap(
+        (TargetSkill(t.skill_id, t.level, t.priority) for t in roadmap.targets),
+        _profile_levels(session, developer),
+        graph,
+        [adjustment.as_adjustment() for adjustment in adjustments],
+    )
+
+    def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
+        return [GapRow(item, _label(session, graph, item.skill)) for item in items]
+
+    return templates.TemplateResponse(
+        request,
+        "roadmap.html" if page else "partials/gap_view.html",
+        {
+            "developer": developer,
+            "roadmap": roadmap,
+            "gap_rows": rows(gap.items),
+            "covered_rows": rows(gap.covered),
+            "excluded": [(skill, _label(session, graph, skill)) for skill in gap.excluded],
+        },
+    )
+
+
 @router.get("/{roadmap_id}", response_class=HTMLResponse)
 async def show_roadmap(
     request: Request,
@@ -100,25 +160,23 @@ async def show_roadmap(
     developer: CurrentDeveloper,
     roadmap_id: int,
 ) -> HTMLResponse:
-    roadmap = session.get(Roadmap, roadmap_id)
-    if roadmap is None or roadmap.developer_id != developer.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
-    gap = compute_gap(
-        (TargetSkill(t.skill_id, t.level, t.priority) for t in roadmap.targets),
-        _profile_levels(session, developer),
-        graph,
-    )
+    roadmap = _owned_roadmap(session, developer, roadmap_id)
+    return _gap_view(request, session, graph, developer, roadmap, page=True)
 
-    def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
-        return [GapRow(item, _label(session, graph, item.skill)) for item in items]
 
-    return templates.TemplateResponse(
-        request,
-        "roadmap.html",
-        {
-            "developer": developer,
-            "roadmap": roadmap,
-            "gap_rows": rows(gap.items),
-            "covered_rows": rows(gap.covered),
-        },
+@router.post("/{roadmap_id}/exclusions", response_class=HTMLResponse)
+async def exclude_skill(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    roadmap_id: int,
+    skill_id: Annotated[int, Form()],
+) -> HTMLResponse:
+    roadmap = _owned_roadmap(session, developer, roadmap_id)
+    assert roadmap.id is not None  # a stored roadmap
+    session.add(
+        GapAdjustment(roadmap_id=roadmap.id, kind=AdjustmentKind.EXCLUDE, skill_id=skill_id)
     )
+    session.commit()
+    return _gap_view(request, session, graph, developer, roadmap)

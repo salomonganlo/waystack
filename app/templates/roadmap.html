@@ -4,66 +4,10 @@
 {% block header %}
 <p class="text-sm font-medium text-slate-700">{{ developer.display_name }} · <a href="/profile" class="text-indigo-700 hover:text-indigo-900">Skill profile</a></p>
 {% endblock %}
-{% macro role_badge(item) %}
-{% if item.implied %}<small class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-normal text-amber-800" title="A parent in the skill graph, needed at Beginner to learn the skills built on it">implied skill</small>
-{% else %}<small class="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-normal text-indigo-700">target skill</small>{% endif %}
-{% endmacro %}
-{% macro skill_attribute(row) -%}
-{% if row.item.skill is integer %}data-skill-id="{{ row.item.skill }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
-{%- endmacro %}
 {% block content %}
 <section class="{{ ui.card }}">
   <p class="text-xs font-semibold tracking-wide text-slate-500 uppercase">Goal · {{ roadmap.goal_type }}</p>
   <h2 class="text-2xl font-bold text-slate-900">{{ roadmap.goal_text }}</h2>
 </section>
-<section id="gap" class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Gap <span class="{{ ui.muted }}">· {{ gap_rows | length }} skill{{ "s" if gap_rows | length != 1 }} to learn</span></h3>
-  {% if gap_rows %}
-  <div class="overflow-x-auto">
-  <table class="w-full text-left text-sm">
-    <thead class="border-b border-slate-200 text-xs tracking-wide text-slate-500 uppercase">
-      <tr><th class="py-2 pr-4">Skill</th><th class="py-2 pr-4">Current level</th><th class="py-2 pr-4">Target level</th><th class="py-2">Gap</th></tr>
-    </thead>
-    <tbody class="divide-y divide-slate-100">
-      {% for row in gap_rows %}
-      <tr data-gap-item {{ skill_attribute(row) }} data-kind="{{ row.item.kind }}"
-          data-current="{{ row.item.current_level or 'none' }}" data-target="{{ row.item.target_level }}"
-          data-role="{{ 'implied' if row.item.implied else 'target' }}">
-        <td class="py-2 pr-4 font-medium text-slate-900">{{ row.label }} {{ role_badge(row.item) }}</td>
-        <td class="py-2 pr-4 {{ 'text-slate-400' if row.item.current_level is none }}">{{ row.item.current_level or "none" }}</td>
-        <td class="py-2 pr-4">{{ row.item.target_level }}</td>
-        <td class="py-2">{{ row.item.kind }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% else %}
-  <p class="{{ ui.muted }}">Nothing to learn: your skill profile already covers this goal.</p>
-  {% endif %}
-</section>
-<section id="covered" class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Already covered</h3>
-  {% if covered_rows %}
-  <div class="overflow-x-auto">
-  <table class="w-full text-left text-sm">
-    <thead class="border-b border-slate-200 text-xs tracking-wide text-slate-500 uppercase">
-      <tr><th class="py-2 pr-4">Skill</th><th class="py-2 pr-4">Current level</th><th class="py-2">Target level</th></tr>
-    </thead>
-    <tbody class="divide-y divide-slate-100">
-      {% for row in covered_rows %}
-      <tr data-covered-item {{ skill_attribute(row) }} data-current="{{ row.item.current_level }}"
-          data-target="{{ row.item.target_level }}" data-role="{{ 'implied' if row.item.implied else 'target' }}">
-        <td class="py-2 pr-4 font-medium text-slate-900">{{ row.label }} {{ role_badge(row.item) }}</td>
-        <td class="py-2 pr-4">{{ row.item.current_level }}</td>
-        <td class="py-2">{{ row.item.target_level }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% else %}
-  <p class="{{ ui.muted }}">None of the goal's skills are in your profile at the target level yet.</p>
-  {% endif %}
-</section>
+{% include "partials/gap_view.html" %}
 {% endblock %}

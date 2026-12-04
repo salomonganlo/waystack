@@ -16,7 +16,14 @@ from sqlmodel import create_engine
 from app.config import PROJECT_ROOT, Settings
 from app.main import create_app
 
-APP_TABLES = {"developer", "profileskill", "custom_skills", "roadmap", "roadmaptarget"}
+APP_TABLES = {
+    "developer",
+    "profileskill",
+    "custom_skills",
+    "roadmap",
+    "roadmaptarget",
+    "gapadjustment",
+}
 
 
 @pytest.fixture
