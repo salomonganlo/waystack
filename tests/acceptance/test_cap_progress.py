@@ -4,17 +4,20 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 import httpx2  # the HTTP client TestClient is built on
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.runnables import Runnable, RunnableLambda
 from sqlalchemy import event, text
 from sqlmodel import Session
 
 from app.api.roadmaps import current_path, latest_version, replanned, roadmap_gap
 from app.domain import gap
+from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.path import StepStatus
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
@@ -40,6 +43,7 @@ from tests.acceptance.test_cap_profile import (
     profile_row,
     profile_skill_id,
 )
+from tests.conftest import FakeChatModel, use_chat_models
 
 
 def completion_url(page: str, position: int) -> str:
@@ -346,3 +350,196 @@ def test_when_the_path_changes_each_change_is_a_new_version_with_its_reason(
     version_2 = rows(client.get(f"{roadmap}/versions/2").text, "data-step")
     assert version_2[first[0]]["status"] == "done_self_reported"
     assert DOCKER in version_2
+
+
+# Evidence: the developer submits a written answer (and optionally a public link) for a
+# step's checkpoint, and the review decides whether the step is done.
+
+EVIDENCE = "I built a small FastAPI service and wrote tests for each endpoint."
+
+
+def evidence_url(page: str, position: int) -> str:
+    """The URL that submits evidence for the step at `position`."""
+    match = re.search(rf'hx-post="([^"]+)" data-evidence-for="{position}"', page)
+    assert match, f"no evidence form for step {position}"
+    return match.group(1)
+
+
+def submit_evidence(
+    client: TestClient, page: str, position: int, text: str = EVIDENCE, link: str = ""
+) -> httpx2.Response:
+    return client.post(
+        evidence_url(page, position), data={"text": text, "link": link}, headers=HTMX
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "link", "error"),
+    [
+        ("Too short.", "", "Write 20 to 10,000 characters"),
+        ("x" * 10_001, "", "Write 20 to 10,000 characters"),
+        ("   " + "x" * 19 + "   ", "", "Write 20 to 10,000 characters"),  # spaces don't count
+        (EVIDENCE, "ftp://example.com/repo", "The link must start with http:// or https://"),
+        (EVIDENCE, "javascript:alert(1)", "The link must start with http:// or https://"),
+        (EVIDENCE, "not a link", "The link must start with http:// or https://"),
+    ],
+)
+def test_invalid_evidence_re_renders_the_step_with_the_error(
+    client: TestClient, text: str, link: str, error: str
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, text, link)
+
+    assert response.status_code == 422
+    (shown,) = rows_without_skill(response.text, "data-evidence-error")
+    assert shown == {"evidence-error": str(1)}
+    assert error in response.text
+    assert rows(response.text, "data-step")[GIT]["status"] == "pending"
+    assert "data-evidence-attempt" not in response.text
+
+
+HINT = "Add a test for the 404 path of your GET endpoint, then submit again."
+
+
+def attempts(page: str) -> list[dict[str, str]]:
+    """The listed evidence attempts, newest first."""
+    return rows_without_skill(page, "data-evidence-attempt")
+
+
+def test_a_not_yet_review_keeps_the_step_pending_shows_the_hint_and_lists_the_attempt(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT)))
+
+    response = submit_evidence(client, page, 1)
+
+    assert response.status_code == 200
+    steps = rows(response.text, "data-step")
+    assert steps[GIT]["status"] == "pending"
+    assert steps[GIT]["next"] == "true"
+    assert HINT in response.text
+    assert attempts(response.text) == [
+        {"evidence-attempt": "1", "verdict": "not_yet", "ai": "true", "link-read": "none"}
+    ]
+    assert EVIDENCE in response.text  # the attempt shows what was submitted
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Beginner"' in git
+
+    again = submit_evidence(client, client.get(roadmap).text, 1)
+
+    assert [attempt["evidence-attempt"] for attempt in attempts(again.text)] == ["2", "1"]
+
+
+def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    assert path_version(page) == "1"
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
+
+    response = submit_evidence(client, page, 1)  # Git: Beginner → Intermediate
+
+    assert response.status_code == 200
+    assert path_version(response.text) == "2"
+    assert diff(response.text)[GIT] == ("kept", "completed")
+    steps = rows(response.text, "data-step")
+    assert steps[GIT]["status"] == "done"  # reviewed, not self-reported
+    assert steps[GIT]["next"] == "false"
+    assert steps[API]["next"] == "true"
+    assert "Done · self-reported" not in response.text
+    assert attempts(response.text) == [
+        {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
+    ]
+    (progress,) = rows_without_skill(response.text, "data-progress")
+    assert progress == {"done": "1", "total": "6"}
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Intermediate"' in git
+
+
+def test_evidence_for_a_step_that_is_done_already_is_refused_without_a_review(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    complete(client, page, 1)  # version 2
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT))
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 1)  # from the version 1 page
+
+    assert response.status_code == 409
+    assert "That step is already done." in response.text
+    assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
+    assert attempts(response.text) == []
+    assert model.received == []
+
+
+def test_evidence_for_a_step_of_an_earlier_version_is_refused_without_a_review(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    complete(client, page, 1)  # version 2
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE))
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 2)  # API, from the version 1 page
+
+    assert response.status_code == 409
+    assert STALE in response.text
+    assert path_version(response.text) == "2"
+    assert rows(response.text, "data-step")[API]["status"] == "pending"
+    assert attempts(response.text) == []
+    assert model.received == []
+
+
+class ReviewWhileAnotherWriteLands(FakeChatModel):
+    """Answers like FakeChatModel, after `meanwhile` ran: a concurrent request finishing
+    while the review is under way."""
+
+    meanwhile: Callable[[], object] = lambda: None
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        answer = super().with_structured_output(schema, **kwargs)
+
+        def respond(prompt: LanguageModelInput) -> Any:
+            self.meanwhile()
+            return answer.invoke(prompt)
+
+        return RunnableLambda(respond)
+
+
+def test_a_done_review_whose_step_was_replaced_meanwhile_keeps_the_attempt_and_answers_409(
+    client: TestClient,
+) -> None:
+    roadmap_url = open_python_backend(client)
+    page = client.get(roadmap_url).text
+    app = cast(FastAPI, client.app)
+
+    def api_completed_elsewhere() -> None:
+        with Session(app.state.engine) as other:
+            roadmap = other.get(Roadmap, int(roadmap_url.rsplit("/", 1)[1]))
+            assert roadmap is not None
+            developer = other.get(Developer, roadmap.developer_id)
+            assert developer is not None
+            complete_api(other, app.state.skill_graph, roadmap, developer)  # version 2
+
+    model = ReviewWhileAnotherWriteLands(
+        answer=ReviewAnswer(verdict=Verdict.DONE), meanwhile=api_completed_elsewhere
+    )
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 1)  # Git, checked against version 1
+
+    assert response.status_code == 409
+    assert STALE in response.text
+    assert path_version(response.text) == "2"
+    assert rows(response.text, "data-step")[GIT]["status"] == "pending"
+    assert attempts(response.text) == [  # the review happened, so the attempt is kept
+        {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
+    ]
+    git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
+    assert 'data-level="Beginner"' in git
