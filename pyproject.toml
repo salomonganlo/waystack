@@ -1,0 +1,56 @@
+[project]
+name = "waystack"
+version = "0.1.0"
+description = "Learning paths in an unfamiliar stack: skill profile, gap, path, progress, with an AI layer that degrades gracefully."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "email-validator>=2.4.0",
+    "fastapi[standard]>=0.165.1",
+    "itsdangerous>=2.2.0",
+    "jinja2>=3.1.6",
+    "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.34",
+    "sqlmodel>=0.0.50",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "wip: intentionally red test during a TDD step",
+    "slow: slow test, skipped by the Stop hook",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# Agent tooling (hooks, submission scripts) is standalone stdlib code, not part of the app.
+extend-exclude = [".claude", ".agents", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC", "FAST"]
+# "›" separates a skill's parent path in the UI (e.g. "JavaScript › Node.js › Next.js").
+allowed-confusables = ["›"]
+
+[tool.pyright]
+include = ["app", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
+strict = ["app"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "tests"]
