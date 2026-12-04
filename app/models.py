@@ -3,10 +3,10 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
-from app.domain.profile import Level, SkillSource
+from app.domain.profile import GoalType, Level, SkillSource
 
 
 class Developer(SQLModel, table=True):
@@ -40,3 +40,40 @@ class ProfileSkill(SQLModel, table=True):
     level: Level
     years: float
     source: SkillSource = SkillSource.MANUAL
+
+
+class Roadmap(SQLModel, table=True):
+    """One goal of a developer, with its target skills; at most one roadmap is active."""
+
+    __table_args__ = (
+        Index(
+            "uq_roadmap_one_active_per_developer",
+            "developer_id",
+            unique=True,
+            sqlite_where=text("is_active"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    developer_id: int = Field(foreign_key="developer.id", index=True)
+    goal_type: GoalType
+    goal_text: str
+    template_id: str | None = None  # the goal template it was made from, if any
+    is_active: bool = True
+    targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
+
+
+class RoadmapTarget(SQLModel, table=True):
+    """A target skill of a roadmap's goal: kept with the roadmap, so later edits to the
+    goal templates do not change an existing roadmap behind the developer's back."""
+
+    __table_args__ = (UniqueConstraint("roadmap_id", "skill_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int | None = Field(
+        default=None, foreign_key="roadmap.id", index=True, nullable=False
+    )
+    roadmap: Roadmap | None = Relationship(back_populates="targets")
+    skill_id: int  # id in the skill graph
+    level: Level
+    priority: int

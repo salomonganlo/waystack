@@ -73,7 +73,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
 - **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog.
-- **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`
+- **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`, `c9bdbc5`
 - **Looking back:** —
 
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
@@ -84,7 +84,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
 - **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
 - **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them.
-- **Commits:** filled in the next commit
+- **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`
 - **Looking back:** —
 
 ### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal
@@ -95,7 +95,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
 - **Why:** ordering stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. Trade-off: less "creative" paths, more tables.
 - **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable.
-- **Commits:** filled in the next commit
+- **Commits:** `1ed4980`, `e0a92e4`
 - **Looking back:** —
 
 ### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere
@@ -183,7 +183,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** stateless page with confirm posting back. httpx client behind a `GitHubClient` Protocol (faked in tests); per repo, languages and a recursive tree from the API, manifest text from the raw host. Unreadable repos are left out with a notice. An optional `GITHUB_TOKEN` setting, sent to the API host only.
 - **Why:** nothing to clean up or leak, and confirm is the same upsert as manual entry. About 61 API calls for 30 repos, so a partial import beats an error. Trade-off: a reload loses unconfirmed skills.
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #3.
-- **Commits:** `970f1f7`
+- **Commits:** `970f1f7`, `c9bdbc5`
 - **Looking back:** —
 
 ## Anything else

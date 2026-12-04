@@ -13,6 +13,7 @@ class Settings(BaseSettings):
 
     database_url: str = f"sqlite:///{PROJECT_ROOT / 'waystack.db'}"
     skill_graph_path: Path = PROJECT_ROOT / "skills.json"
+    goal_templates_path: Path = PROJECT_ROOT / "app" / "data" / "goal_templates.json"
     # Signs the session cookie. When unset, a random key is made at startup,
     # so sessions last only until the server restarts.
     session_secret: SecretStr | None = None

@@ -10,9 +10,10 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import developers, github_import, profile
+from app.api import developers, github_import, profile, roadmaps
 from app.config import PROJECT_ROOT, Settings
 from app.db import create_db_engine
+from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.github import PublicGitHubClient
 
@@ -41,8 +42,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        app.state.engine = create_db_engine(settings.database_url)
         app.state.skill_graph = load_skill_graph(settings.skill_graph_path)
+        app.state.goal_templates = load_goal_templates(
+            settings.goal_templates_path, app.state.skill_graph
+        )
+        app.state.engine = create_db_engine(settings.database_url)
         try:
             async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
                 app.state.github_client = _github_client(settings, http)
@@ -56,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(developers.router)
     app.include_router(profile.router)
     app.include_router(github_import.router)
+    app.include_router(roadmaps.router)
     return app
 
 
