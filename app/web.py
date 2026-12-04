@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session
 
 from app.config import PROJECT_ROOT
+from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.models import Developer
 
@@ -25,8 +26,13 @@ def get_skill_graph(request: Request) -> SkillGraph:
     return request.app.state.skill_graph
 
 
+def get_goal_templates(request: Request) -> list[GoalTemplate]:
+    return request.app.state.goal_templates
+
+
 DbSession = Annotated[Session, Depends(get_session)]
 Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
+GoalTemplates = Annotated[list[GoalTemplate], Depends(get_goal_templates)]
 
 
 SESSION_KEY = "developer_id"

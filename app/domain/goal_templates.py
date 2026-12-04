@@ -5,6 +5,7 @@ so a typo in a skill id stops the app with a clear message instead of a wrong ga
 """
 
 from collections import Counter
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -12,6 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from app.domain.gap import TargetSkill
 from app.domain.skill_graph import SkillGraph
+
+
+class GoalType(StrEnum):
+    """What a goal aims at: a role, a project or a new stack."""
+
+    ROLE = "role"
+    PROJECT = "project"
+    NEW_STACK = "new stack"
 
 
 class GoalTemplateError(ValueError):

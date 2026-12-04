@@ -64,7 +64,7 @@ def css_selector(class_name: str) -> str:
 
 
 def rendered_pages(client: TestClient) -> dict[str, str]:
-    """The picker, its error state, the profile page and the skill list partial states."""
+    """The picker, its error state, the profile page, the skill list partials and the roadmap."""
     htmx = {"HX-Request": "true"}
     pages = {
         "picker": client.get("/").text,
@@ -86,6 +86,11 @@ def rendered_pages(client: TestClient) -> dict[str, str]:
     pages["skill options"] = client.get(
         "/profile/skill-options", params={"q": "node"}, headers=htmx
     ).text
+    client.post(
+        "/profile/skills", data={"skill_id": "75", "level": "Advanced", "years": "3"}, headers=htmx
+    )
+    pages["roadmap"] = client.post("/roadmaps", data={"template_id": "python-backend"}).text
+    pages["profile with roadmap"] = client.get("/profile").text
     return pages
 
 

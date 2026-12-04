@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.api import developers, profile
+from app.api import developers, profile, roadmaps
 from app.config import PROJECT_ROOT, Settings
 from app.db import create_db_engine
 from app.domain.goal_templates import load_goal_templates
@@ -43,6 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)
     app.include_router(profile.router)
+    app.include_router(roadmaps.router)
     return app
 
 

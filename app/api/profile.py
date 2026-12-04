@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import Session, col, func, select
 
+from app.api.roadmaps import goal_panel
 from app.domain.profile import MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph
 from app.models import CustomSkill, Developer, ProfileSkill
@@ -183,6 +184,7 @@ async def skill_profile(
             "rows": _profile_rows(session, graph, developer),
             "levels": list(Level),
             "options": _skill_options(graph),
+            **goal_panel(request, session, developer),
         },
     )
 

@@ -1,0 +1,110 @@
+"""Goals and roadmaps: choose a goal template, then see the roadmap's gap."""
+
+from dataclasses import asdict, dataclass
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Form, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlmodel import Session, col, select
+
+from app.domain.gap import GapItem, TargetSkill, compute_gap
+from app.domain.goal_templates import GoalType
+from app.domain.profile import Level
+from app.models import Developer, ProfileSkill, Roadmap, RoadmapTarget
+from app.web import CurrentDeveloper, DbSession, GoalTemplates, Graph, get_goal_templates, templates
+
+router = APIRouter(prefix="/roadmaps")
+
+
+@dataclass(frozen=True, slots=True)
+class GapRow:
+    """A gap item (or an already covered skill) as the roadmap page shows it."""
+
+    item: GapItem
+    label: str
+
+
+def _active_roadmap(session: Session, developer: Developer) -> Roadmap | None:
+    return session.exec(
+        select(Roadmap).where(Roadmap.developer_id == developer.id, col(Roadmap.is_active))
+    ).first()
+
+
+def goal_panel(request: Request, session: Session, developer: Developer) -> dict[str, Any]:
+    """Context for the goal panel of the profile page: the active roadmap, or the templates."""
+    return {
+        "active_roadmap": _active_roadmap(session, developer),
+        "goal_templates": get_goal_templates(request),
+    }
+
+
+def _profile_levels(session: Session, developer: Developer) -> dict[int, Level]:
+    profile_skills = session.exec(
+        select(ProfileSkill).where(
+            ProfileSkill.developer_id == developer.id, col(ProfileSkill.skill_id).is_not(None)
+        )
+    ).all()
+    return {ps.skill_id: ps.level for ps in profile_skills if ps.skill_id is not None}
+
+
+@router.post("")
+async def choose_goal_template(
+    session: DbSession,
+    goal_templates: GoalTemplates,
+    developer: CurrentDeveloper,
+    template_id: Annotated[str, Form()] = "",
+) -> RedirectResponse:
+    template = next((t for t in goal_templates if t.id == template_id), None)
+    if template is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
+    # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
+    if _active_roadmap(session, developer) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
+    roadmap = Roadmap(
+        developer_id=developer.id or 0,
+        goal_type=GoalType.ROLE,
+        goal_text=template.name,
+        template_id=template.id,
+    )
+    session.add(roadmap)
+    session.flush()
+    session.add_all(
+        RoadmapTarget(roadmap_id=roadmap.id or 0, **asdict(target)) for target in template.targets
+    )
+    session.commit()
+    return RedirectResponse(f"/roadmaps/{roadmap.id}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/{roadmap_id}", response_class=HTMLResponse)
+async def show_roadmap(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    roadmap_id: int,
+) -> HTMLResponse:
+    roadmap = session.get(Roadmap, roadmap_id)
+    if roadmap is None or roadmap.developer_id != developer.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
+    targets = session.exec(
+        select(RoadmapTarget).where(RoadmapTarget.roadmap_id == roadmap.id)
+    ).all()
+    gap = compute_gap(
+        (TargetSkill(t.skill_id, t.level, t.priority) for t in targets),
+        _profile_levels(session, developer),
+        graph,
+    )
+
+    def rows(items: list[GapItem]) -> list[GapRow]:
+        return [GapRow(item, graph.path_label(item.skill_id)) for item in items]
+
+    return templates.TemplateResponse(
+        request,
+        "roadmap.html",
+        {
+            "developer": developer,
+            "roadmap": roadmap,
+            "gap_rows": rows(gap.items),
+            "covered_rows": rows(gap.covered),
+        },
+    )
