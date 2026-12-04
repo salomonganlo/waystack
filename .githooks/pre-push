@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Reject non-fast-forward pushes (history must not be rewritten) and leaks.
+# Reject non-fast-forward pushes (history must not be rewritten), two Alembic heads,
+# and leaks.
 # Unfinished submission items only warn here; /submission-check runs --final.
 set -uo pipefail
 zero=0000000000000000000000000000000000000000
@@ -9,6 +10,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "pre-push: $remote_ref is not a fast-forward — history rewrite refused." >&2
     exit 1
   fi
+  python3 "$(git rev-parse --show-toplevel)/scripts/check_alembic_heads.py" --rev "$local_sha" || {
+    echo "pre-push: $remote_ref would push two Alembic heads." >&2; exit 1; }
 done
 python3 "$(git rev-parse --show-toplevel)/scripts/check_submission.py" || {
   echo "pre-push: a hard rule fails (see ❌ above)." >&2; exit 1; }

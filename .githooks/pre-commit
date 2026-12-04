@@ -16,6 +16,9 @@ if ! python3 "$root/scripts/sync_decision_commits.py" --check 2>/dev/null; then
   fi
 fi
 python3 "$root/scripts/scan_staged.py"
+# Merge leftovers: conflict markers, and a second Alembic head from a parallel branch.
+python3 "$root/scripts/check_conflict_markers.py"
+python3 "$root/scripts/check_alembic_heads.py" --staged
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks protect --staged --redact --no-banner
 fi
@@ -28,6 +31,7 @@ fi
 py=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py' || true)
 if [[ -n "$py" && -f "$root/pyproject.toml" ]]; then
   if [[ -x "$root/.venv/bin/ruff" ]]; then ruff="$root/.venv/bin/ruff"; else ruff="uvx --quiet ruff"; fi
+  # --force-exclude: paths named on the command line still honour pyproject's excludes.
   # shellcheck disable=SC2086
-  $ruff format --check $py && $ruff check $py
+  $ruff format --check --force-exclude $py && $ruff check --force-exclude $py
 fi
