@@ -11,6 +11,11 @@ class Level(StrEnum):
     ADVANCED = "Advanced"
     EXPERT = "Expert"
 
+    @property
+    def rank(self) -> int:
+        """0 for Beginner up to 3 for Expert, so levels compare by order, not by name."""
+        return list(Level).index(self)
+
 
 class SkillSource(StrEnum):
     MANUAL = "manual"
