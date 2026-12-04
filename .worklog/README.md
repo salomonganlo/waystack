@@ -160,10 +160,10 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** Tailwind built by the standalone CLI (no Node, no npm). Alembic from now on, with `render_as_batch=True` in `context.configure()` so autogenerate writes batch operations that work on SQLite.
 - **Why:** Tailwind gives a polished demo without hand-written CSS; the standalone CLI keeps the repo Python-only (D1), and the Play CDN is meant for development only. Batch mode copies and recreates the table on SQLite, so later column edits never fail. Trade-off: a CSS build step, and a migration for every schema change.
 - **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
-- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`
+- **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`
 - **Looking back:** —
 
-### D11. Get the Tailwind binary from a Python dev dependency, and commit the compiled CSS
+### D12. Get the Tailwind binary from a Python dev dependency, and commit the compiled CSS
 
 - **When:** day 1
 - **Area:** tooling, interface
@@ -172,10 +172,12 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** `pytailwindcss` in the uv dev group; `scripts/build_css.py` pins Tailwind v4.3.5 and runs it (`--watch` for dev). The minified `app/static/css/app.css` is committed; a slow test rebuilds it and fails if the committed file is stale.
 - **Why:** the package downloads the official binary and checks its SHA-256, so we write no download code; `uv sync` is the only setup. Committing the CSS means no network or binary is needed to run the app or its fast tests. Trade-off: a generated file in git, which must be rebuilt after template changes.
 - **Agent's role:** the orchestrator left this choice to the agent; it checked the Tailwind v4 and `pytailwindcss` docs and chose.
-- **Commits:** `8a2c9df`, `07df19f`, `db2b8a4`
+- **Commits:** filled in the next commit
 - **Looking back:** —
 
 ## Anything else
+
+- Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
 
 Optional: known limitations, shortcuts you took because of the five-day window, or what you'd build next.
 
