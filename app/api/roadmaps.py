@@ -1,6 +1,6 @@
 """Goals and roadmaps: choose a goal template, then see the roadmap's gap."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Annotated, Any
 
@@ -69,12 +69,26 @@ def _profile_key(profile_skill: ProfileSkill) -> SkillKey:
     return CustomSkillRef(profile_skill.custom_skill_id)
 
 
-def _label(session: Session, graph: SkillGraph, skill: SkillKey) -> str:
-    """A graph skill with its parent path, or a custom skill's name."""
-    if isinstance(skill, CustomSkillRef):
-        custom_skill = session.get(CustomSkill, skill.id)
-        return custom_skill.name if custom_skill else "(unknown skill)"
-    return graph.path_label(skill)
+def _labeller(
+    session: Session, graph: SkillGraph, skills: Iterable[SkillKey]
+) -> Callable[[SkillKey], str]:
+    """Names `skills`: a graph skill with its parent path, a custom skill by its name.
+
+    The custom skills among them are read in one query.
+    """
+    custom_ids = {skill.id for skill in skills if isinstance(skill, CustomSkillRef)}
+    custom_names = dict(
+        session.exec(
+            select(CustomSkill.id, CustomSkill.name).where(col(CustomSkill.id).in_(custom_ids))
+        ).all()
+    )
+
+    def label(skill: SkillKey) -> str:
+        if isinstance(skill, CustomSkillRef):
+            return custom_names[skill.id]
+        return graph.path_label(skill)
+
+    return label
 
 
 @router.post("")
@@ -161,9 +175,15 @@ def render_gap_view(
     """
     adjustments = _adjustments(session, roadmap)
     gap = roadmap_gap(session, graph, developer, roadmap, adjustments)
+    label = _labeller(
+        session,
+        graph,
+        [item.skill for item in (*gap.items, *gap.covered)]
+        + [adjustment.skill for adjustment in adjustments],
+    )
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
-        return [GapRow(item, _label(session, graph, item.skill)) for item in items]
+        return [GapRow(item, label(item.skill)) for item in items]
 
     return templates.TemplateResponse(
         request,
@@ -173,10 +193,9 @@ def render_gap_view(
             "roadmap": roadmap,
             "gap_rows": rows(gap.items),
             "covered_rows": rows(gap.covered),
-            "excluded": [(skill, _label(session, graph, skill)) for skill in gap.excluded],
+            "excluded": [(skill, label(skill)) for skill in gap.excluded],
             "adjustments": [
-                AdjustmentRow(adjustment, _label(session, graph, adjustment.skill))
-                for adjustment in adjustments
+                AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
             ],
             "levels": list(Level),
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),

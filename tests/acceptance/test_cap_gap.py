@@ -274,8 +274,14 @@ def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
 
 @pytest.mark.parametrize(
     "data",
-    [{"skill_id": "999999"}, {"custom_skill_id": "999999"}, {}, {"skill_id": "x"}],
-    ids=["unknown-graph-skill", "unknown-custom-skill", "no-skill", "not-an-id"],
+    [
+        {"skill_id": "999999"},
+        {"custom_skill_id": "999999"},
+        {},
+        {"skill_id": "x"},
+        {"custom_skill_id": "²"},  # a Unicode digit, but no integer
+    ],
+    ids=["unknown-graph-skill", "unknown-custom-skill", "no-skill", "not-an-id", "superscript"],
 )
 def test_excluding_an_unknown_skill_is_refused_and_not_stored(
     client: TestClient, data: dict[str, str]

@@ -6,7 +6,7 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 from datetime import UTC, datetime
 from typing import Self
 
-from sqlalchemy import Index, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
@@ -86,6 +86,15 @@ class RoadmapTarget(SQLModel, table=True):
 class GapAdjustment(SQLModel, table=True):
     """A developer's own change to a roadmap's gap: a graph or custom skill added with a
     target level, or excluded. Reapplied in creation order on every re-plan."""
+
+    __table_args__ = (
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_gapadjustment_one_skill"
+        ),
+        CheckConstraint(
+            "(kind = 'ADD') = (level IS NOT NULL)", name="ck_gapadjustment_level_when_adding"
+        ),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)

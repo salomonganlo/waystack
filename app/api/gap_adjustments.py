@@ -42,11 +42,16 @@ def _skill_named(session: Session, graph: SkillGraph, name: str) -> gap.SkillKey
 
 
 def _posted_skill(skill_id: str, custom_skill_id: str) -> gap.SkillKey | None:
-    if skill_id.isdigit():
+    """The posted graph skill id or custom skill id; None when neither is an ASCII number."""
+    if _is_id(skill_id):
         return int(skill_id)
-    if custom_skill_id.isdigit():
+    if _is_id(custom_skill_id):
         return gap.CustomSkillRef(int(custom_skill_id))
     return None
+
+
+def _is_id(raw: str) -> bool:
+    return raw.isascii() and raw.isdecimal()
 
 
 @router.post("/exclusions", response_class=HTMLResponse)

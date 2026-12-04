@@ -43,6 +43,12 @@ def upgrade() -> None:
             ["roadmap.id"],
         ),
         sa.PrimaryKeyConstraint("id"),
+        sa.CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_gapadjustment_one_skill"
+        ),
+        sa.CheckConstraint(
+            "(kind = 'ADD') = (level IS NOT NULL)", name="ck_gapadjustment_level_when_adding"
+        ),
     )
     with op.batch_alter_table("gapadjustment", schema=None) as batch_op:
         batch_op.create_index(
