@@ -5,6 +5,7 @@ confirmed one is posted back like a manual entry, with source "github".
 """
 
 from collections.abc import Sequence, Set
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request, status
@@ -14,6 +15,8 @@ from sqlmodel import Session
 
 from app.api.profile import (
     ProfileError,
+    SkillRating,
+    checked_custom_name,
     custom_skill_named,
     graph_skill_id,
     parse_rating,
@@ -102,6 +105,98 @@ def _render_scan(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Confirmation:
+    """A detected skill checked and ready to store: nothing is written until all are."""
+
+    rating: SkillRating
+    skill_id: int | None = None
+    custom_name: str = ""
+
+
+def _checked(graph: SkillGraph, key: str, level: str, years: str) -> _Confirmation:
+    """Validate one detected skill, named by its `key` ("id:<n>" or "custom:<name>")."""
+    kind, _, value = key.partition(":")
+    try:
+        rating = parse_rating(level, years)
+        if kind == "id":
+            return _Confirmation(rating, skill_id=graph_skill_id(graph, value))
+        return _Confirmation(rating, custom_name=checked_custom_name(graph, value))
+    except ProfileError as exc:
+        if kind == "id" and value.isdecimal() and int(value) in graph:
+            label = graph[int(value)].name
+        else:
+            label = value or "A skill"
+        raise ProfileError(f"{label}: {exc}") from exc
+
+
+def _store(
+    session: Session, graph: SkillGraph, developer: Developer, confirmation: _Confirmation
+) -> None:
+    if confirmation.skill_id is not None:
+        upsert_profile_skill(
+            session,
+            developer,
+            confirmation.rating,
+            skill_id=confirmation.skill_id,
+            source=SkillSource.GITHUB,
+        )
+    else:
+        upsert_profile_skill(
+            session,
+            developer,
+            confirmation.rating,
+            custom_skill_id=custom_skill_named(session, graph, confirmation.custom_name).id,
+            source=SkillSource.GITHUB,
+        )
+
+
+MISMATCHED_ENTRIES = "The detected skills could not be read: reload the list and try again."
+
+
+def _refused(
+    request: Request, session: Session, graph: SkillGraph, developer: Developer, message: str
+) -> HTMLResponse:
+    refused = render_skill_list(request, session, graph, developer, message, out_of_band=True)
+    refused.headers["HX-Reswap"] = "none"
+    return refused
+
+
+def _confirm_keys(
+    request: Request,
+    session: Session,
+    graph: SkillGraph,
+    developer: Developer,
+    ratings: Sequence[tuple[str, str, str]],
+    template: str,
+) -> HTMLResponse:
+    """Check every (key, level, years), then store them all, re-plan the active roadmap
+    once, and render `template`.
+
+    A refusal names the offending skill, shows in the skill list, and stores nothing.
+    """
+    try:
+        if not ratings:
+            raise ProfileError("Select at least one skill.")
+        checked = [_checked(graph, *entry) for entry in ratings]
+    except ProfileError as exc:
+        return _refused(request, session, graph, developer, str(exc))
+    for confirmation in checked:
+        _store(session, graph, developer, confirmation)
+    replan_active_roadmap(session, graph, developer)
+    return templates.TemplateResponse(
+        request,
+        template,
+        {
+            "rows": profile_rows(session, graph, developer),
+            "levels": list(Level),
+            "count": len(checked),
+            **active_header(session, graph, developer),
+            "header_oob": True,
+        },
+    )
+
+
 @router.post("/confirm", response_class=HTMLResponse)
 def confirm_detected_skill(
     request: Request,
@@ -118,36 +213,37 @@ def confirm_detected_skill(
     The detected entry becomes an "added" note and the skill list is swapped out of band.
     A refusal leaves the entry in place and shows the message in the skill list.
     """
-    try:
-        rating = parse_rating(level, years)
-        if skill_id:
-            upsert_profile_skill(
-                session,
-                developer,
-                rating,
-                skill_id=graph_skill_id(graph, skill_id),
-                source=SkillSource.GITHUB,
-            )
-        else:
-            upsert_profile_skill(
-                session,
-                developer,
-                rating,
-                custom_skill_id=custom_skill_named(session, graph, custom_name).id,
-                source=SkillSource.GITHUB,
-            )
-    except ProfileError as exc:
-        refused = render_skill_list(request, session, graph, developer, str(exc), out_of_band=True)
-        refused.headers["HX-Reswap"] = "none"
-        return refused
-    replan_active_roadmap(session, graph, developer)
-    return templates.TemplateResponse(
+    key = f"id:{skill_id}" if skill_id else f"custom:{custom_name}"
+    return _confirm_keys(
         request,
+        session,
+        graph,
+        developer,
+        [(key, level, years)],
         "partials/detected_confirmed.html",
-        {
-            "rows": profile_rows(session, graph, developer),
-            "levels": list(Level),
-            **active_header(session, graph, developer),
-            "header_oob": True,
-        },
+    )
+
+
+@router.post("/confirm-selected", response_class=HTMLResponse)
+def confirm_selected_skills(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    key: Annotated[list[str] | None, Form()] = None,
+    level: Annotated[list[str] | None, Form()] = None,
+    years: Annotated[list[str] | None, Form()] = None,
+    selected: Annotated[list[str] | None, Form()] = None,
+) -> HTMLResponse:
+    """Confirm the `selected` detected skills at once: one re-plan, so one path version.
+
+    `key`, `level` and `years` list every detected entry in the same order.
+    """
+    keys, levels, all_years = key or [], level or [], years or []
+    if not len(keys) == len(levels) == len(all_years):
+        return _refused(request, session, graph, developer, MISMATCHED_ENTRIES)
+    chosen = set(selected or ())
+    ratings = [entry for entry in zip(keys, levels, all_years, strict=True) if entry[0] in chosen]
+    return _confirm_keys(
+        request, session, graph, developer, ratings, "partials/detected_bulk_confirmed.html"
     )

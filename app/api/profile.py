@@ -136,11 +136,9 @@ def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
     return skill_id
 
 
-def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
-    """The custom skill with this name's `skill_name_key`, created if new.
-
-    Graph skill names are refused.
-    """
+def checked_custom_name(graph: SkillGraph, name: str) -> str:
+    """The custom skill name with its whitespace collapsed; a blank, too long or graph name
+    is refused."""
     name = " ".join(name.split())
     if not name:
         raise ProfileError("Enter the name of the custom skill.")
@@ -151,6 +149,15 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
             f"{graph_skill.name} is in the skill graph as {graph.path_label(graph_skill.id)}:"
             " add it from the skill graph instead."
         )
+    return name
+
+
+def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
+    """The custom skill with this name's `skill_name_key`, created if new.
+
+    Graph skill names are refused.
+    """
+    name = checked_custom_name(graph, name)
     key = skill_name_key(name)
     # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused.
     session.exec(
