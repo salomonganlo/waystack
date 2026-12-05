@@ -48,7 +48,7 @@ A merge into `develop` makes every other open PR of the run **stale**. Before th
 
 Parallel branches merge without a git conflict yet still collide: two migrations on the same parent, a stale generated stylesheet, worklog lines. On the feature branch:
 
-1. `git fetch origin && git merge origin/develop` (a plain merge). Resolve conflicts with the Skill tool "resolving-merge-conflicts".
+1. `git fetch origin && git merge origin/develop` (a plain merge). Resolve conflicts with the Skill tool "merge-develop".
 2. `uv run python scripts/build_css.py`: the rebuilt `app/static/css/app.css` replaces both sides.
 3. If the branch adds a migration, set its `down_revision` to develop's head, so that `uv run alembic heads` lists exactly one head.
 4. `uv run pytest`, `uv run ruff check`, `uv run pyright` pass; commit through the Skill tool "commit".

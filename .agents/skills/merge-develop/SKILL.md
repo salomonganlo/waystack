@@ -1,7 +1,9 @@
 ---
-name: resolving-merge-conflicts
-description: "Use when you need to resolve an in-progress git merge conflict."
+name: merge-develop
+description: "This project's merge procedure: a plain merge of develop, a Tailwind CSS rebuild, regenerated worklog Commits lines and a single Alembic head. Use when merging develop into a branch or resolving an in-progress merge conflict in this repo."
 ---
+
+Bring a branch up to date with `git fetch origin && git merge origin/develop`: a plain merge, never a rebase. If it stops on conflicts, or you find a merge already in progress:
 
 1. **See the current state** of the merge. Check git history, and the conflicting files.
 
