@@ -1,6 +1,5 @@
 # Work log
 Record the decisions that shaped your solution, and why you made them. Pick real choices you had to weigh, not every small step. Judges and reviewers read this alongside your code, demo and agent files. Keep it short: a few lines per field is enough. Don't put your name or other personal details in this file.
-
 ## Linking decisions to your git history
 Every decision must be traceable in your commits. Follow these three rules:
 
@@ -19,23 +18,19 @@ Every decision must be traceable in your commits. Follow these three rules:
 Don't squash, rebase or force-push your history, because that removes the link between this log and your code.
 
 Check your links before you submit:
-
 ```
 git log --grep="Decision: D4" --oneline
 git log --oneline -- .worklog/README.md
 ```
-
 The first command should list the commits for that decision. The second should show this file growing over the five days, not appearing in one commit at the end.
-
 ## About your build
 |                                 |                                                                                      |
 | ------------------------------- | ------------------------------------------------------------------------------------ |
 | Stack you built in              | Python: FastAPI, SQLModel, LangChain, LangGraph, LangSmith                           |
-| Interface (API, CLI, UI, other) | Web UI (Jinja2 + HTMX) on top of a JSON API                                          |
+| Interface (API, CLI, UI, other) | Server-rendered web UI: FastAPI + Jinja2 + HTMX (HTML fragments, no JSON API)        |
 | Coding agent(s) and model(s)    | Claude Code with Claude Opus 5.5                                                     |
 | LLM used in the agent feature   | Configurable: Ollama, OpenAI, Anthropic, Google Gemini or OpenRouter, with fallbacks |
 | Extensions built, if any        | None yet                                                                             |
-
 ## Decisions
 ### D1. Python-only stack, and rules enforced by agent hooks rather than only by instructions
 - **When:** day 1 · **Area:** agent setup, architecture
@@ -63,7 +58,7 @@ The first command should list the commits for that decision. The second should s
 - **Options considered:** GitHub OAuth; public GitHub (and GitLab) username lookup; manual entry only. For levels: self-rating; an LLM quiz in the core; a 0–5 number. For users: no sign-in with a profile picker; email + password; single user.
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
-- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog.
+- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog. I also caught that "About your build" called the interface a JSON API; every route renders HTML, so the agent corrected the row.
 - **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`, `c9bdbc5`
 - **Looking back:** —
 
@@ -186,12 +181,5 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #7, after a review of PR #32 raised both races. For #8 it replaced the guarded delete (no rebuild of version 1 any more) with a unique version number per roadmap: the first commit wins and a view shows the winner's version. A completion writes only on top of the version it checked (re-read after its first write); otherwise, or for a step not in the latest version, it rolls back and answers 409.
 - **Commits:** `b76c741`, `15a9535`, `06a5aac`, `bedee59`, `0ab5b57`, `5967e14`, `76f14c6`, `f695549`
 - **Looking back:** —
-
 ## Anything else
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
-
-## Plan Mode
-- Make the plan extremely concise. Sacrifice grammar for the sake of concision.
-- At the end of each plan, give me a list of unresolved questions to answer, if any.
-
-## NB: Always delegate to a subagent when possible! Never handle a mulitask directly to keep the global context clean and manageable.

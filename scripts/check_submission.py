@@ -24,6 +24,8 @@ from _leaks import find_leaks  # noqa: E402
 
 DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)  # Wed 9 Dec 09:00 CET
 WORKLOG = ROOT / ".worklog" / "README.md"
+WORKLOG_LIMIT = 200  # docs/CHALLENGE.md: "keep it under 200 lines"
+WORKLOG_ROOM = 15  # warn when fewer lines than this are left for new decisions
 CAPABILITIES = ("profile", "gap", "path", "progress", "agent")
 FIELDS = (
     "When",
@@ -53,6 +55,7 @@ class Result:
     ok: bool
     detail: str = ""
     hard: bool = False  # hard = fails the default mode too, not only --final
+    advisory: bool = False  # advisory = only ever a warning, even in --final
 
 
 def git(*args: str) -> str:
@@ -140,9 +143,20 @@ def untraced_decisions(ids: list[int]) -> list[str]:
 
 def check_worklog(final: bool) -> list[Result]:
     text = worklog_text()
-    lines = text.count("\n") + 1
+    lines = len(text.splitlines())  # as `wc -l` counts them
+    left = WORKLOG_LIMIT - lines
     ids = decision_ids(text)
-    res = [Result(f"Worklog under 200 lines ({lines})", lines < 200, hard=True)]
+    res = [
+        Result(f"Worklog under {WORKLOG_LIMIT} lines ({lines})", lines < WORKLOG_LIMIT, hard=True),
+        Result(
+            f"Worklog has room for new decisions "
+            f"({lines} lines, {left} left before {WORKLOG_LIMIT})",
+            left >= WORKLOG_ROOM,
+            f"fewer than {WORKLOG_ROOM} lines left: tighten non-decision text "
+            "before the next /decision",
+            advisory=True,
+        ),
+    ]
     res.append(
         Result(
             "Decision IDs D1..Dn with no gaps or duplicates",
@@ -253,7 +267,7 @@ def run(mode: str) -> int:
         return 0
     failed = False
     for r in results:
-        blocking = r.hard or final
+        blocking = r.hard or (final and not r.advisory)
         mark = "✅" if r.ok else ("❌" if blocking else "⚠️ ")
         print(f"{mark} {r.name}" + ("" if r.ok or not r.detail else f" — {r.detail}"))
         failed |= (not r.ok) and blocking
