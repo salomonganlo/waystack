@@ -111,7 +111,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged. After each issue the orchestrator proposes follow-up tickets (high/medium/low) from the reports; only the ones I approve are created.
 - **Why:** a fresh reviewer that did not write the code catches missed acceptance criteria; PRs give me a review point per capability. Trade-off: strictly serial and slower, and each subagent starts cold.
 - **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files; I chose to commit them to `main` before creating `develop`. I asked for ticket proposals and set their priorities (high: capabilities, demo, security, data loss, races, performance); the agent wrote them into the skill with two lessons from earlier runs (decision-ID clashes, closing issues merged into `develop`). After parallel PRs left two Alembic heads, stale branches and conflict markers, I named the guards (merge `develop` in before review and after each merge; hooks rejecting markers and a second head; a Stop hook that waits out a merge); the agent built them test-first and, finding no reliable sign of a subagent's red test, asks for `wip` marks. I dropped lowest-number-first: the orchestrator picks the ready issue it judges most important (score and demo, then what it unblocks, then the label) and says why. A review found git's own merge commits skip pre-commit and asked for `git merge --no-commit --no-ff` in both skills, a `pre-merge-commit` hook stopping automatic merges, a `post-merge` warning for `--no-verify`, and hooks that run on the system Python 3.9. I had the delegate note scoped to the main session. I set the model split: main agent and reviews on Opus 5.5, implementers on Sonnet 5.5; the user set that subagents commit and only the orchestrator pushes, after a PASS.
-- **Commits:** `3dcee80`, `ae4edf4`, `6abe231`, `01281ab`, `5c4d7ee`, `4028159`, `433a30d`, `764b888`, `bb2f52b`, `2f42328`, `90956ea`, `de539a2`, `38ba5d2`, `8181d96`, `6546ea3`, `500a01a`, `35fc395`, `21a16d9`, `4feb763`
+- **Commits:** `3dcee80`, `ae4edf4`, `6abe231`, `01281ab`, `5c4d7ee`, `4028159`, `433a30d`, `764b888`, `bb2f52b`, `2f42328`, `90956ea`, `de539a2`, `38ba5d2`, `8181d96`, `6546ea3`, `500a01a`, `35fc395`, `21a16d9`, `4feb763`, `13a533e`
 - **Looking back:** —
 ### D10. Tailwind CSS through its standalone CLI, and Alembic migrations in batch mode
 - **When:** day 1 · **Area:** interface, data
@@ -139,7 +139,7 @@ The first command should list the commits for that decision. The second should s
 - **Why:** the package downloads the official binary and checks its SHA-256, so we write no download code; `uv sync` is the only setup. Committing the CSS means no network or binary is needed to run the app or its fast tests. Trade-off: a generated file in git, which must be rebuilt after template changes.
 - **Agent's role:** the orchestrator left this choice to the agent; it checked the Tailwind v4 and `pytailwindcss` docs and chose.
 - **Commits:** `2c4d263`
-- **Looking back:** —
+- **Looking back:** commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake (two branches picked the same ID in parallel); they belong to D12. History is not rewritten.
 ### D13. GitHub import: detected skills live only in the page; a token is optional
 - **When:** day 1 · **Area:** interface, data, architecture
 - **Context:** issue #3 imports public GitHub evidence. Nothing but confirmed skills may be stored, and unauthenticated GitHub allows 60 API requests an hour.
@@ -185,5 +185,3 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator gave the issue and the constraints (one shared seam, no real waiting in tests); the agent chose the design alone. Both reviews then asked to rebalance the defaults and cap the link read; the agent applied that.
 - **Commits:** `6c9c0e2`, `b09e196`, `9552753`
 - **Looking back:** —
-## Anything else
-- Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
