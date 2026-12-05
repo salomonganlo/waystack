@@ -22,7 +22,7 @@ from app.domain.path import StepStatus
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.models import Developer, GapAdjustment, ProfileSkill, Roadmap
-from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_gap import PYTHON, rows
 from tests.acceptance.test_cap_path import (
     API,
     DOCKER,
@@ -32,6 +32,7 @@ from tests.acceptance.test_cap_path import (
     STILL_NEEDED,
     V1,
     diff,
+    header,
     open_python_backend,
     path_version,
     rows_without_skill,
@@ -352,6 +353,32 @@ def test_when_the_path_changes_each_change_is_a_new_version_with_its_reason(
     assert DOCKER in version_2
 
 
+def test_progress_in_one_roadmap_shrinks_the_gap_of_a_new_one_and_leaves_it_unchanged(
+    client: TestClient,
+) -> None:
+    roadmap_a = open_python_backend(client)  # Python backend: FastAPI to Intermediate
+    complete(client, client.get(roadmap_a).text, 4)  # FastAPI done
+    a_before = client.get(roadmap_a).text
+    a_versions = stored_versions(client, roadmap_a)
+
+    b = client.post("/roadmaps", data={"template_id": "ai-engineer"})
+
+    roadmap_b = b.url.path
+    assert roadmap_b != roadmap_a
+    b_steps = rows(b.text, "data-step")
+    assert b_steps  # AI engineer still has skills to learn
+    assert FASTAPI not in b_steps  # Beginner wanted, Intermediate in the profile
+    assert PYTHON not in b_steps  # Advanced in the profile
+    assert {FASTAPI, PYTHON} <= set(rows(b.text, "data-covered-item"))
+
+    a_after = client.post(f"{roadmap_a}/activation")
+
+    assert a_after.url.path == roadmap_a
+    assert rows(a_after.text, "data-step") == rows(a_before, "data-step")
+    assert rows(a_after.text, "data-step")[FASTAPI]["status"] == "done_self_reported"
+    assert stored_versions(client, roadmap_a) == a_versions  # no re-plan on the way back
+
+
 # Evidence: the developer submits a written answer (and optionally a public link) for a
 # step's checkpoint, and the review decides whether the step is done.
 
@@ -543,3 +570,12 @@ def test_a_done_review_whose_step_was_replaced_meanwhile_keeps_the_attempt_and_a
     ]
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Beginner"' in git
+
+
+def test_reviewing_evidence_updates_the_header_in_place(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1)  # no AI: the fallback review
+
+    assert 'hx-swap-oob="true"' in response.text
+    assert header(response.text)["goal"] == "Python backend"

@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
@@ -15,6 +15,7 @@ from pydantic import (
     ValidationInfo,
     field_validator,
 )
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
@@ -112,6 +113,25 @@ class AdjustmentRow:
     label: str
 
 
+@dataclass(frozen=True, slots=True)
+class RoadmapRow:
+    """A roadmap as the "My roadmaps" list shows it: its latest version's progress, and
+    when that version was made (None before the roadmap is first viewed)."""
+
+    roadmap: Roadmap
+    progress: Progress
+    updated: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveHeader:
+    """The active roadmap as every page's header shows it, with its next step's label
+    (None when every step is done or it was never planned)."""
+
+    roadmap: Roadmap
+    next_label: str | None
+
+
 def _active_roadmap(session: Session, developer: Developer) -> Roadmap | None:
     return session.exec(
         select(Roadmap).where(Roadmap.developer_id == developer.id, col(Roadmap.is_active))
@@ -162,6 +182,7 @@ def goal_panel(
     when refused or a `notice` when the goal needs a template)."""
     return {
         "active_roadmap": _active_roadmap(session, developer),
+        "roadmap_rows": roadmap_rows(session, developer),
         "goal_templates": get_goal_templates(request),
         "answers": answers or DEFAULT_ANSWERS,
         "formats": list(LearningFormat),
@@ -253,29 +274,39 @@ def render_goal_panel(
             "ai_unavailable": ai_unavailable_reason is not None,
             "ai_unavailable_reason": ai_unavailable_reason,
             "ai_notice_oob": True,
+            "choosing": True,
         },
         status_code=status_code,
     )
 
 
-def ensure_no_active_roadmap(session: Session, developer: Developer) -> None:
-    # Switching goals with a roadmap in place is the "multiple roadmaps" ticket.
-    if _active_roadmap(session, developer) is not None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.")
-
-
 def open_roadmap(request: Request, session: Session, roadmap: Roadmap) -> Response:
-    """Store the new active roadmap and go to it: a redirect, as HTMX or a browser wants."""
+    """Make `roadmap` (new or stored) the developer's one active roadmap and go to it: a
+    redirect, as HTMX or a browser wants. The others stay as they are, only inactive."""
+    session.exec(
+        update(Roadmap)
+        .where(col(Roadmap.developer_id) == roadmap.developer_id, col(Roadmap.is_active))
+        .values(is_active=False)
+    )
+    roadmap.is_active = True
     session.add(roadmap)
-    try:
-        session.commit()
-    except IntegrityError as exc:  # a concurrent request opened the active roadmap first
-        session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "You already have a roadmap.") from exc
+    session.commit()
     location = f"/roadmaps/{roadmap.id}"
     if request.headers.get("HX-Request"):
         return Response(headers={"HX-Redirect": location})
     return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
+
+
+def template_roadmap(session: Session, developer: Developer, template_id: str) -> Roadmap | None:
+    """The developer's roadmap made from this goal template, if any: choosing the template
+    again reopens it, with its own answers, instead of making a duplicate."""
+    return session.exec(
+        select(Roadmap).where(
+            col(Roadmap.developer_id) == developer.id,
+            col(Roadmap.template_id) == template_id,
+            col(Roadmap.goal_source) == GoalSource.TEMPLATE,
+        )
+    ).first()
 
 
 @router.post("")
@@ -292,11 +323,14 @@ async def choose_goal_template(
     follow_up_question: Annotated[list[str] | None, Form()] = None,
     follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
-    """Open a roadmap for a goal template, with the answered follow-up questions; answer
-    HTMX with a redirect, or the goal panel with an error (422) when an answer is refused."""
+    """Open a roadmap for a goal template, with the answered follow-up questions, or reopen
+    the earlier roadmap of that template; answer HTMX with a redirect, or the goal panel
+    with an error (422) when an answer is refused."""
     template = goal_templates.get(template_id)
     if template is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
+    if earlier := template_roadmap(session, developer, template_id):
+        return open_roadmap(request, session, earlier)
     form = {
         "hours_per_week": hours_per_week,
         "target_date": target_date,
@@ -305,7 +339,6 @@ async def choose_goal_template(
     answers = validated_answers(request, session, developer, form, today)
     if isinstance(answers, HTMLResponse):
         return answers
-    ensure_no_active_roadmap(session, developer)
     assert developer.id is not None  # a stored developer
     roadmap = Roadmap(
         developer_id=developer.id,
@@ -318,7 +351,16 @@ async def choose_goal_template(
             answered(follow_up_question or [], follow_up_answer or [])
         ),
     )
-    return open_roadmap(request, session, roadmap)
+    try:
+        return open_roadmap(request, session, roadmap)
+    except IntegrityError as exc:  # a concurrent request made this template's roadmap first
+        session.rollback()
+        earlier = template_roadmap(session, developer, template_id)
+        if earlier is None:  # some other clash: nothing was stored
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Your roadmaps changed meanwhile."
+            ) from exc
+        return open_roadmap(request, session, earlier)
 
 
 def owned_roadmap(session: Session, developer: Developer, roadmap_id: int) -> Roadmap:
@@ -431,6 +473,39 @@ def replan_active_roadmap(session: Session, graph: SkillGraph, developer: Develo
         current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
 
 
+def active_header(
+    session: Session, graph: SkillGraph, developer: Developer
+) -> dict[str, ActiveHeader | None]:
+    """Context for the header: the active roadmap and its next step as last planned."""
+    roadmap = _active_roadmap(session, developer)
+    if roadmap is None:
+        return {"active_header": None}
+    latest = latest_version(session, roadmap)
+    upcoming = next_step(latest.steps) if latest else None
+    next_label = _labeller(session, graph, [upcoming.skill])(upcoming.skill) if upcoming else None
+    return {"active_header": ActiveHeader(roadmap, next_label)}
+
+
+def roadmap_rows(session: Session, developer: Developer) -> list[RoadmapRow]:
+    """The developer's roadmaps, the latest updated first, as they were last planned: the
+    list re-plans nothing. Path version ids grow with time, so the latest version with the
+    highest id is the latest update; a roadmap never planned counts as its creation."""
+    roadmaps = session.exec(select(Roadmap).where(Roadmap.developer_id == developer.id)).all()
+    planned = [(roadmap, latest_version(session, roadmap)) for roadmap in roadmaps]
+
+    def updated_order(pair: tuple[Roadmap, PathVersion | None]) -> tuple[int, int]:
+        roadmap, latest = pair
+        return (latest.id or 0) if latest else 0, roadmap.id or 0
+
+    return [_roadmap_row(*pair) for pair in sorted(planned, key=updated_order, reverse=True)]
+
+
+def _roadmap_row(roadmap: Roadmap, latest: PathVersion | None) -> RoadmapRow:
+    if latest is None:
+        return RoadmapRow(roadmap, Progress.of(()), None)
+    return RoadmapRow(roadmap, Progress.of(latest.steps), latest.created_at)
+
+
 def path_version(session: Session, roadmap: Roadmap, number: int) -> PathVersion | None:
     return session.exec(
         select(PathVersion).where(
@@ -531,6 +606,9 @@ def render_gap_view(
             "levels": list(Level),
             "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
             "error": error,
+            **({"roadmap_rows": roadmap_rows(session, developer)} if page else {}),
+            **active_header(session, graph, developer),
+            "header_oob": not page,
             "feedback": feedback,
             **(
                 {
@@ -593,6 +671,23 @@ def _goal_source_context(
     }
 
 
+@router.get("/new", response_class=HTMLResponse)
+async def new_goal(
+    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper
+) -> HTMLResponse:
+    """The goal form, to open another roadmap next to the active one."""
+    return templates.TemplateResponse(
+        request,
+        "new_goal.html",
+        {
+            "developer": developer,
+            **goal_panel(request, session, developer),
+            **active_header(session, graph, developer),
+            "choosing": True,
+        },
+    )
+
+
 @router.get("/{roadmap_id}", response_class=HTMLResponse)
 async def show_roadmap(
     request: Request,
@@ -604,6 +699,15 @@ async def show_roadmap(
 ) -> HTMLResponse:
     roadmap = owned_roadmap(session, developer, roadmap_id)
     return render_gap_view(request, session, graph, developer, roadmap, today, page=True)
+
+
+@router.post("/{roadmap_id}/activation")
+async def switch_roadmap(
+    request: Request, session: DbSession, developer: CurrentDeveloper, roadmap_id: int
+) -> Response:
+    """Make one of the developer's roadmaps the active one and go to it; its page
+    re-plans it against the profile as it is now."""
+    return open_roadmap(request, session, owned_roadmap(session, developer, roadmap_id))
 
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)
@@ -635,5 +739,6 @@ async def show_path_version(
             "version": version,
             "step_rows": [StepRow(step, label(step.skill), False) for step in version.steps],
             "change_rows": change_rows(version, graph, label),
+            **active_header(session, graph, developer),
         },
     )

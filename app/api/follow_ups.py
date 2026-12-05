@@ -9,11 +9,17 @@ unavailable notice; the roadmap can be made either way.
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
-from app.api.roadmaps import DEFAULT_ANSWERS, render_goal_panel, validated_answers
+from app.api.roadmaps import (
+    DEFAULT_ANSWERS,
+    open_roadmap,
+    render_goal_panel,
+    template_roadmap,
+    validated_answers,
+)
 from app.domain.profile import GoalType, LearningFormat
 from app.web import CurrentDeveloper, DbSession, GoalTemplates, Planner, Today, templates
 
@@ -34,9 +40,10 @@ async def ask_questions(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
-) -> HTMLResponse:
+) -> Response:
     """The follow-up form for a goal: generated questions (if the AI answered), the fixed
-    ones with the answers given so far, and the button that makes the roadmap."""
+    ones with the answers given so far, and the button that makes the roadmap. A goal
+    template with an earlier roadmap reopens that roadmap at once, with no questions."""
     form = {
         "goal_text": goal_text,
         "goal_type": goal_type,
@@ -48,6 +55,8 @@ async def ask_questions(
         template = goal_templates.get(template_id)
         if template is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
+        if earlier := template_roadmap(session, developer, template_id):
+            return open_roadmap(request, session, earlier)
         text, kind = template.name, template.goal_type
     else:
         text = " ".join(goal_text.split())
