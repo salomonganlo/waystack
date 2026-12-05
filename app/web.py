@@ -11,12 +11,13 @@ from sqlmodel import Session
 
 from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
+from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.llm.factory import ChatModels
-from app.llm.tavily import ReadLink
+from app.llm.tavily import ReadLink, SearchResources
 from app.models import Developer
 
 templates = Jinja2Templates(directory=PROJECT_ROOT / "app" / "templates")
@@ -77,7 +78,26 @@ def get_reviewer_context(
     ai_outage: Annotated[bool, Depends(get_ai_outage)],
 ) -> ReviewerContext:
     return ReviewerContext(
-        chat_models, read_link, ai_outage, request.app.state.link_timeout_seconds
+        chat_models, read_link, ai_outage, request.app.state.tavily_timeout_seconds
+    )
+
+
+def get_resource_search(request: Request) -> SearchResources | None:
+    """Tavily Search for step resources (None without a key): tests replace it."""
+    return request.app.state.resource_search
+
+
+def get_enricher_context(
+    request: Request,
+    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
+    search: Annotated[SearchResources | None, Depends(get_resource_search)],
+    ai_outage: Annotated[bool, Depends(get_ai_outage)],
+) -> EnricherContext:
+    return EnricherContext(
+        chat_models=chat_models,
+        search=search,
+        ai_outage=ai_outage,
+        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
     )
 
 
@@ -93,6 +113,7 @@ GitHub = Annotated[GitHubClient, Depends(get_github_client)]
 Today = Annotated[date, Depends(get_today)]
 Planner = Annotated[PlannerContext, Depends(get_planner_context)]
 Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
+Enricher = Annotated[EnricherContext, Depends(get_enricher_context)]
 
 
 SESSION_KEY = "developer_id"

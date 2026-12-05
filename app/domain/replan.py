@@ -91,7 +91,9 @@ def replan(
         replace(step, planned=replace(step.planned, position=position))
         for position, step in enumerate([*kept_done, *map(VersionStep, to_do)], start=1)
     )
-    if steps == tuple(previous):
+    if [(s.planned.shape, s.status) for s in steps] == [
+        (s.planned.shape, s.status) for s in previous
+    ]:
         return None
 
     pending_before = {step.planned.skill for step in marked if not step.is_done}

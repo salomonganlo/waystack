@@ -651,3 +651,31 @@ def test_confirming_a_detected_skill_updates_the_header_s_next_step_in_place(
 
     assert 'hx-swap-oob="true"' in response.text
     assert header(response.text)["next"] == "API"
+
+
+def test_a_path_is_shown_at_once_with_template_text_and_asks_once_for_its_enrichment(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.get(roadmap).text
+
+    assert list(rows(page, "data-step")) == V1
+    assert re.findall(r'hx-post="([^"]+/enrichment)" hx-trigger="load"', page) == [
+        f"{roadmap}/versions/1/enrichment"
+    ]
+    assert set(re.findall(r'data-text-by="(\w+)"', page)) == {"pending"}
+    assert set(re.findall(r'data-resources-by="(\w+)"', page)) == {"pending"}
+    assert "Build and explain Git features at Intermediate level" in page
+    assert 'href="https://git-scm.com/doc"' in page
+
+
+def test_a_re_plan_stores_its_version_at_once_and_asks_for_its_own_enrichment(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    assert f'hx-post="{roadmap}/versions/2/enrichment"' in page
