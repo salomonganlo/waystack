@@ -3,6 +3,7 @@ committed conflict markers, and a Stop hook that fails on someone else's merge."
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -79,6 +80,18 @@ def test_the_staged_check_rejects_a_second_head(
     assert "b, c" in capsys.readouterr().err
 
 
+def test_a_migration_with_a_computed_down_revision_is_named_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    versions = tmp_path / "migrations" / "versions"
+    versions.mkdir(parents=True)
+    (versions / "a.py").write_text(migration("a", None))
+    (versions / "b.py").write_text('revision = "b"\ndown_revision = parent()\n')
+
+    assert heads_script.main([], root=tmp_path) == 1
+    assert "b.py: cannot read down_revision" in capsys.readouterr().err
+
+
 def test_the_commit_check_reads_the_pushed_commit_not_the_working_tree(tmp_path: Path) -> None:
     repo = init_repo(tmp_path / "repo")
     versions = repo / "migrations" / "versions"
@@ -125,6 +138,14 @@ def test_staged_files_with_markers_are_rejected(
 
     assert markers_script.main(root=repo) == 1
     assert "models.py:1" in capsys.readouterr().err
+
+
+def test_a_staged_submodule_is_skipped(tmp_path: Path) -> None:
+    repo = init_repo(tmp_path / "repo")
+    commit = "1" * 40  # a gitlink names a commit of another repo, absent from this one
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{commit},vendor/lib")
+
+    assert markers_script.main(root=repo) == 0
 
 
 # --- Stop hook ------------------------------------------------------------------------------
@@ -186,3 +207,109 @@ def test_the_stop_hook_skips_tests_while_a_merge_is_in_progress(
     assert result.returncode == 0
     assert not calls.exists()
     assert "in progress" in result.stdout
+
+
+# --- Merges through the git hooks ----------------------------------------------------------
+
+WORKLOG = """# Worklog
+
+### D1. Choose the stack
+- **Commits:** filled in the next commit
+"""
+
+
+GIT_AS_TEST_USER = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+
+
+@pytest.fixture
+def hooked_repo(tmp_path: Path) -> Path:
+    """A repo running this project's git hooks, with a decision commit on a side branch."""
+    repo = init_repo(tmp_path / "repo")
+    shutil.copytree(PROJECT_ROOT / ".githooks", repo / ".githooks")
+    shutil.copytree(
+        PROJECT_ROOT / "scripts", repo / "scripts", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    (repo / ".worklog").mkdir()
+    (repo / ".worklog" / "README.md").write_text(WORKLOG)
+    git(repo, "config", "core.hooksPath", ".githooks")
+    git(repo, "add", ".")
+    git(repo, "commit", "--no-verify", "-q", "-m", "Start")
+    git(repo, "switch", "-q", "-c", "side")
+    git(repo, "commit", "--allow-empty", "--no-verify", "-q", "-m", "Pick it\n\nDecision: D1")
+    git(repo, "switch", "-q", "main")
+    return repo
+
+
+def sync_check(repo: Path) -> int:
+    script = repo / "scripts" / "sync_decision_commits.py"
+    return subprocess.run(["python3", script, "--check"], cwd=repo, check=False).returncode
+
+
+def test_an_automatic_merge_warns_that_the_worklog_needs_a_follow_up_commit(
+    hooked_repo: Path,
+) -> None:
+    result = subprocess.run(
+        [*GIT_AS_TEST_USER, "merge", "--no-ff", "--no-edit", "side"],
+        cwd=hooked_repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "follow-up commit" in result.stderr
+    assert "sync_decision_commits.py" in result.stderr
+
+
+def test_a_merge_finished_by_a_commit_leaves_the_worklog_in_sync(hooked_repo: Path) -> None:
+    git(hooked_repo, "merge", "--no-commit", "--no-ff", "side")
+    git(hooked_repo, "commit", "-q", "-m", "Merge side")
+
+    assert sync_check(hooked_repo) == 0
+
+
+# --- The hooks' scripts on an older system Python ----------------------------------------
+
+SYSTEM_PYTHON = Path("/usr/bin/python3")
+
+
+def system_python_is_before_3_10() -> bool:
+    if not SYSTEM_PYTHON.exists():
+        return False
+    result = subprocess.run(
+        [SYSTEM_PYTHON, "-c", "import sys; sys.exit(sys.version_info < (3, 10))"], check=False
+    )
+    return result.returncode == 1
+
+
+@pytest.mark.skipif(
+    not system_python_is_before_3_10(),
+    reason="needs a system python3 older than 3.10 (a GUI git client may pick it)",
+)
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["sync_decision_commits.py", "--check"],
+        ["scan_staged.py"],
+        ["check_conflict_markers.py"],
+        ["check_alembic_heads.py", "--staged"],
+        ["check_submission.py", "--brief"],
+        ["validate_decision_trailer.py", "MSG"],
+    ],
+    ids=lambda args: args[0],
+)
+def test_the_hooks_scripts_run_on_python_3_9(tmp_path: Path, args: list[str]) -> None:
+    message = tmp_path / "msg"
+    message.write_text("Tidy the hooks\n")
+    script, *rest = args
+    rest = [str(message) if arg == "MSG" else arg for arg in rest]
+
+    result = subprocess.run(
+        [SYSTEM_PYTHON, PROJECT_ROOT / "scripts" / script, *rest],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert "Traceback" not in result.stderr, result.stderr
+    assert "SyntaxError" not in result.stderr, result.stderr

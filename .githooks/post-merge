@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Safety net for a merge that git committed on its own (no conflicts, no
+# --no-commit): pre-commit never ran on it, so the worklog sync and the Alembic
+# head guard did not either. post-merge cannot undo the merge; it only warns.
+# The normal path is `git merge --no-commit`, then a commit, so pre-commit runs.
+set -uo pipefail
+root=$(git rev-parse --show-toplevel)
+if ! python3 "$root/scripts/sync_decision_commits.py" --check 2>/dev/null; then
+  echo "post-merge: this merge commit's worklog Commits fields miss the merged-in commits." >&2
+  echo "Run: python3 scripts/sync_decision_commits.py && git add .worklog/README.md," >&2
+  echo "then make a follow-up commit (never amend)." >&2
+fi
+if ! python3 "$root/scripts/check_alembic_heads.py"; then
+  echo "post-merge: fix the Alembic heads, then make a follow-up commit." >&2
+fi
+exit 0

@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EDGE = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
 MIDDLE = re.compile(r"^={7}$")
+GITLINK = "160000"
 
 
 def marker_lines(text: str) -> list[int]:
@@ -34,10 +35,21 @@ def git(root: Path, *args: str) -> bytes:
     return subprocess.run(["git", *args], cwd=root, capture_output=True, check=True).stdout
 
 
+def staged_files(root: Path) -> list[str]:
+    """Added or changed paths in the index, without submodules (gitlinks hold no text)."""
+    raw = git(root, "diff", "--cached", "--raw", "--no-renames", "--diff-filter=ACM", "-z").decode()
+    fields = raw.split("\0")
+    # Each entry is ":old_mode new_mode old_sha new_sha status" then the path.
+    return [
+        path
+        for meta, path in zip(fields[0::2], fields[1::2])
+        if meta and meta.split()[1] != GITLINK
+    ]
+
+
 def main(root: Path = ROOT) -> int:
-    staged = git(root, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
     problems: list[str] = []
-    for name in filter(None, staged.decode().split("\0")):
+    for name in staged_files(root):
         blob = git(root, "show", f":{name}")
         if b"\0" in blob:  # binary
             continue

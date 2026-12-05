@@ -11,6 +11,8 @@ app's `upgrade head` at startup then fails.
 
 Standard library only: it reads `revision` and `down_revision` with `ast`
 instead of importing Alembic, so it runs before the app's environment exists.
+It also runs on Python 3.9 (a GUI git client may run hooks with the system
+`python3`), so no `match` statements.
 """
 
 from __future__ import annotations
@@ -25,26 +27,41 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = "migrations/versions"
 
 
+class UnreadableMigration(ValueError):
+    """A migration whose revision ids are not plain literals."""
+
+
+def assignment(node: ast.stmt) -> tuple[str, ast.expr] | None:
+    """`name = value` or `name: type = value` at module level, else None."""
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+        return node.target.id, node.value
+    if (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ):
+        return node.targets[0].id, node.value
+    return None
+
+
 def revision_ids(source: str) -> tuple[str | None, set[str]]:
     """The file's revision id and the ids it revises (several for a merge revision)."""
     values: dict[str, object] = {}
     for node in ast.parse(source).body:
-        match node:
-            case (
-                ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value)
-                | ast.Assign(targets=[ast.Name(id=name)], value=value)
-            ) if name in {"revision", "down_revision"}:
+        found = assignment(node)
+        if found and found[0] in {"revision", "down_revision"}:
+            name, value = found
+            try:
                 values[name] = ast.literal_eval(value)
-            case _:
-                pass
+            except ValueError:
+                raise UnreadableMigration(f"cannot read {name}") from None
     revision, down = values.get("revision"), values.get("down_revision")
-    match down:
-        case str():
-            parents = {down}
-        case tuple() | list():
-            parents = {str(p) for p in down}
-        case _:
-            parents = set[str]()
+    if isinstance(down, str):
+        parents = {down}
+    elif isinstance(down, (tuple, list)):
+        parents = {str(p) for p in down}
+    else:
+        parents = set()
     return (revision if isinstance(revision, str) else None), parents
 
 
@@ -52,8 +69,11 @@ def heads(sources: dict[str, str]) -> list[str]:
     """Revisions that no other revision builds on, sorted."""
     revisions: set[str] = set()
     parents: set[str] = set()
-    for source in sources.values():
-        revision, revises = revision_ids(source)
+    for name, source in sources.items():
+        try:
+            revision, revises = revision_ids(source)
+        except UnreadableMigration as error:
+            raise UnreadableMigration(f"{name}: {error}") from None
         if revision:
             revisions.add(revision)
             parents |= revises
@@ -84,7 +104,14 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     where.add_argument("--staged", action="store_true", help="check the index")
     where.add_argument("--rev", help="check this commit")
     args = parser.parse_args(argv)
-    found = heads(read_sources(root, staged=args.staged, rev=args.rev))
+    try:
+        found = heads(read_sources(root, staged=args.staged, rev=args.rev))
+    except UnreadableMigration as error:
+        print(
+            f"Alembic check: {error} (it must be a plain string, tuple or None).",
+            file=sys.stderr,
+        )
+        return 1
     if len(found) <= 1:
         return 0
     print(

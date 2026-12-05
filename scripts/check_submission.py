@@ -15,14 +15,14 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from _leaks import find_leaks  # noqa: E402
 
-DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=UTC)  # Wed 9 Dec 09:00 CET
+DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)  # Wed 9 Dec 09:00 CET
 WORKLOG = ROOT / ".worklog" / "README.md"
 CAPABILITIES = ("profile", "gap", "path", "progress", "agent")
 FIELDS = (
@@ -151,7 +151,8 @@ def check_worklog(final: bool) -> list[Result]:
         )
     )
     incomplete: list[str] = []
-    for n, block in zip(ids, re.split(r"(?m)^###\s+D\d+\.", text)[1:], strict=True):
+    # Same pattern on both sides, so same length; no strict= (hooks may run on Python 3.9).
+    for n, block in zip(ids, re.split(r"(?m)^###\s+D\d+\.", text)[1:]):
         missing = [f for f in FIELDS if not re.search(rf"\*\*{re.escape(f)}:\*\*\s*\S", block)]
         opts = re.search(r"\*\*Options considered:\*\*(.*)", block)
         if opts and len(re.split(r";|\bvs\.?\b|\bor\b|,", opts.group(1))) < 2:
@@ -241,7 +242,7 @@ def run(mode: str) -> int:
         check_logs(),
         check_remote(),
     ]
-    left = DEADLINE - datetime.now(UTC)
+    left = DEADLINE - datetime.now(timezone.utc)
     if mode == "brief":
         bad = [r for r in results if not r.ok]
         hours = max(left, timedelta(0)).total_seconds() / 3600
