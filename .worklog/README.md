@@ -185,3 +185,12 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator gave the issue and the constraints (one shared seam, no real waiting in tests); the agent chose the design alone. Both reviews then asked to rebalance the defaults and cap the link read; the agent applied that.
 - **Commits:** `6c9c0e2`, `b09e196`, `9552753`
 - **Looking back:** —
+### D18. CSRF protection: an in-house per-session token, not a library
+- **When:** day 2 · **Area:** architecture, interface
+- **Context:** issue #21: the session cookie is only SameSite=Lax, so every POST, PUT and DELETE needs a token, including the first developer created with no session.
+- **Options considered:** `fastapi-csrf-protect` (double-submit cookie with its own secret, config and second cookie); `starlette-csrf` or similar middleware; a token in the signed session checked by an app-wide dependency (about 40 lines).
+- **Choice:** the third. `app/csrf.py` keeps a random token in the session, issued when a page renders; `verify_csrf` is an app-wide `async` dependency that compares it (constant time) with the `X-CSRF-Token` header or, for a form body, the `csrf_token` field and answers 403 (with `HX-Refresh` for htmx, so the page reloads with a fresh token). The layout sets `hx-headers` on `<body>` once; plain forms carry a hidden field.
+- **Why:** the session is already signed and per-visitor, so a second cookie and secret add nothing; a dependency on `FastAPI(...)` covers routes added later, does no DB work, and declares no body, so a JSON route still works. Trade-off: the token is never rotated within a session; a new plain form needs its hidden field, which a test checks only on the main pages.
+- **Agent's role:** the orchestrator asked for the library-versus-in-house look-up and the choice; the agent chose alone after reading the htmx and library docs. A GET of a roadmap still re-plans (D5): its test says GETs never act on input and add only derived state; the orchestrator raises that wording with the user.
+- **Commits:** `3ca13fa`, `0a7c3e1`
+- **Looking back:** —

@@ -18,6 +18,7 @@ from sqlalchemy import Connection, event, text
 from sqlmodel import Session
 
 from app.api.roadmaps import current_path, latest_version, replanned, roadmap_gap
+from app.csrf import HEADER_NAME
 from app.domain import gap
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.path import StepStatus
@@ -46,7 +47,7 @@ from tests.acceptance.test_cap_profile import (
     profile_row,
     profile_skill_id,
 )
-from tests.conftest import FakeChatModel, use_chat_models
+from tests.conftest import CsrfTestClient, FakeChatModel, use_chat_models
 
 
 def completion_url(page: str, position: int) -> str:
@@ -304,18 +305,21 @@ def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
 
 
 def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
-    client: TestClient,
+    client: CsrfTestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
     app = cast(FastAPI, client.app)
     released = threading.Event()
+    token_header = {HEADER_NAME: client.page_token()}  # this request skips the test client
 
     async def complete_and_meanwhile_open_the_picker() -> tuple[bool, int, httpx2.Response]:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(
             transport=transport, base_url="http://testserver", cookies=dict(client.cookies)
         ) as http:
-            completion = asyncio.create_task(http.post(completion_url(page, 1), headers=HTMX))
+            completion = asyncio.create_task(
+                http.post(completion_url(page, 1), headers=HTMX | token_header)
+            )
             await asyncio.sleep(0.2)  # the completion is now waiting for the lock
             picker = await http.get("/")
             return released.is_set(), picker.status_code, await completion

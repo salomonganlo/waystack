@@ -45,6 +45,7 @@ from tests.acceptance.test_cap_progress import (
     submit_evidence,
 )
 from tests.conftest import (
+    CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
     FakeLinkReader,
@@ -285,7 +286,7 @@ def outage_client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestC
     settings.ai_outage = True
     app = create_app(settings)
     app.dependency_overrides[get_github_client] = lambda: fake_github
-    with TestClient(app) as test_client:
+    with CsrfTestClient(app) as test_client:
         use_chat_models(test_client, FakeChatModel(answer=INTERPRETATION))
         use_link_reader(test_client, None)
         use_resource_search(test_client, FakeSearch(found(GOOD_RESULTS)))

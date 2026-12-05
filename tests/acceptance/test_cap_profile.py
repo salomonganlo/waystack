@@ -761,7 +761,8 @@ def test_the_skill_profile_page_offers_an_import_from_a_public_github_username(
     assert 'name="username"' in page
     assert 'id="detected-skills"' in page
     assert "No skills could be detected" not in page  # nothing imported yet
-    assert "token" not in page.lower()  # public data only, no sign-in
+    own_token = page.lower().replace("csrf-token", "").replace("csrf_token", "")
+    assert "token" not in own_token  # public data only, no sign-in (the CSRF token aside)
 
 
 def test_every_years_input_takes_whole_numbers(client: TestClient, fake_github: FakeGitHub) -> None:

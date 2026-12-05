@@ -13,6 +13,7 @@ from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT
+from app.csrf import csrf_context
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
@@ -20,7 +21,9 @@ from app.llm.factory import ChatModels
 from app.llm.tavily import ReadLink, SearchResources
 from app.models import Developer
 
-templates = Jinja2Templates(directory=PROJECT_ROOT / "app" / "templates")
+templates = Jinja2Templates(
+    directory=PROJECT_ROOT / "app" / "templates", context_processors=[csrf_context]
+)
 
 
 def get_session(request: Request) -> Iterator[Session]:

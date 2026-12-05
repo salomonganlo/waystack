@@ -20,6 +20,7 @@ from sqlmodel import Session
 from app.api.progress import record_completion
 from app.api.roadmaps import latest_version
 from app.config import Settings
+from app.csrf import verify_csrf
 from app.domain.evidence import Evidence, Review, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph, load_skill_graph
@@ -45,6 +46,7 @@ def seed_demo(settings: Settings) -> None:
     _delete_database_files(settings.database_url)
     graph = load_skill_graph(settings.skill_graph_path)
     app = create_app(settings)
+    app.dependency_overrides[verify_csrf] = lambda: None  # no browser here: nothing to forge
     app.dependency_overrides[get_chat_models] = lambda: ChatModels(())
     app.dependency_overrides[get_link_reader] = lambda: None
     app.dependency_overrides[get_resource_search] = lambda: None

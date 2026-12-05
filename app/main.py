@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -23,6 +23,7 @@ from app.api import (
     roadmaps,
 )
 from app.config import PROJECT_ROOT, Settings
+from app.csrf import verify_csrf
 from app.db import create_db_engine
 from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
@@ -75,7 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             app.state.engine.dispose()
 
-    app = FastAPI(title="Waystack", lifespan=lifespan)
+    app = FastAPI(title="Waystack", lifespan=lifespan, dependencies=[Depends(verify_csrf)])
     app.add_middleware(SessionMiddleware, secret_key=_session_key(settings), same_site="lax")
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)

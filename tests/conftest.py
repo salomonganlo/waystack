@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import Engine
 
 from app.config import Settings
+from app.csrf import HEADER_NAME, SAFE_METHODS
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels
@@ -32,6 +34,37 @@ from app.web import (
 )
 
 FAKE_SESSION_KEY = "test-key"
+TOKEN_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
+
+
+class CsrfTestClient(TestClient):
+    """Sends the session's token, read from the page the app renders, with every
+    state-changing request: the check stays on, as in a browser. A request that sets the
+    token header itself is sent as it is; `send_token=False` sends none."""
+
+    def __init__(self, app: FastAPI, *, send_token: bool = True) -> None:
+        super().__init__(app)
+        self.send_token = send_token
+        self._token: tuple[str | None, str] | None = None  # (session cookie, its token)
+
+    def page_token(self) -> str:
+        """The token of the current session, as the layout shows it; refetched only when
+        the session cookie has changed since."""
+        cookie = self.cookies.get("session")
+        if self._token is None or cookie is None or self._token[0] != cookie:
+            match = TOKEN_META.search(self.get("/").text)
+            if match is None:
+                raise LookupError("the page carries no CSRF token")
+            self._token = (self.cookies.get("session"), match.group(1))
+        return self._token[1]
+
+    def request(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, method: str, url: httpx2.URL | str, **kwargs: Any
+    ) -> httpx2.Response:
+        headers: dict[str, str] = dict(kwargs.pop("headers", None) or {})
+        if self.send_token and method.upper() not in SAFE_METHODS and HEADER_NAME not in headers:
+            headers[HEADER_NAME] = self.page_token()
+        return super().request(method, url, headers=headers, **kwargs)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -194,7 +227,7 @@ def fake_github() -> FakeGitHub:
 
 
 @pytest.fixture
-def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
+def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[CsrfTestClient]:
     """The app over a fresh temporary SQLite file; the context runs the lifespan.
 
     GitHub, the chat models and Tavily are always fakes: no test reaches the network or
@@ -202,7 +235,17 @@ def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
     """
     app = create_app(settings)
     app.dependency_overrides[get_github_client] = lambda: fake_github
-    with TestClient(app) as test_client:
+    with CsrfTestClient(app) as test_client:
+        use_chat_models(test_client)
+        use_link_reader(test_client, None)
+        use_resource_search(test_client, None)
+        yield test_client
+
+
+@pytest.fixture
+def bare_client(settings: Settings) -> Iterator[CsrfTestClient]:
+    """The app as `client`, but sending no CSRF token: for tests of the check itself."""
+    with CsrfTestClient(create_app(settings), send_token=False) as test_client:
         use_chat_models(test_client)
         use_link_reader(test_client, None)
         use_resource_search(test_client, None)
