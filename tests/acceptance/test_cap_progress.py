@@ -618,3 +618,39 @@ def test_reviewing_evidence_updates_the_header_in_place(client: TestClient) -> N
 
     assert 'hx-swap-oob="true"' in response.text
     assert header(response.text)["goal"] == "Python backend"
+
+
+# One request at a time (#46): a double click sends one request, not a second that answers 409.
+
+
+def opening_tags(page: str, marker: str) -> list[str]:
+    """Every opening tag of `page` that carries the attribute `marker`."""
+    return re.findall(rf"<[a-z]+\b[^>]*\b{marker}\b[^>]*>", page)
+
+
+def test_every_completion_button_disables_itself_and_drops_a_second_request(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    buttons = opening_tags(page, "data-completes")
+
+    assert len(buttons) > 1
+    for button in buttons:
+        assert 'hx-disabled-elt="this"' in button
+        assert "hx-sync=" in button and ":drop" in button
+
+
+def test_evidence_and_completion_of_a_step_drop_each_other_while_one_runs(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    forms = opening_tags(page, "data-evidence-for")
+    buttons = opening_tags(page, "data-completes")
+
+    assert len(forms) == len(buttons) > 1
+    for form, button in zip(forms, buttons, strict=True):
+        assert 'hx-sync="this:drop"' in form
+        assert 'hx-disabled-elt="find button"' in form
+        assert 'hx-sync="closest form:drop"' in button
