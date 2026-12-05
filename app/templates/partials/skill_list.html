@@ -19,7 +19,7 @@
             </select>
           </form>
         </td>
-        <td class="py-2 pr-4"><input form="edit-{{ row.id }}" name="years" type="number" min="0" max="50" step="0.5" value="{{ row.years }}" aria-label="Years" class="w-24 {{ ui.field }}"></td>
+        <td class="py-2 pr-4"><input form="edit-{{ row.id }}" name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="{{ row.years }}" aria-label="Years" class="w-24 {{ ui.field }}"></td>
         <td class="py-2 pr-4 text-slate-500">{{ row.source }}</td>
         <td class="py-2 whitespace-nowrap">
           <button form="edit-{{ row.id }}" type="submit" class="{{ ui.button_secondary }}">Save</button>
