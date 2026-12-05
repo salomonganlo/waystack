@@ -2,7 +2,7 @@
 name: submission-auditor
 description: Read-only independent audit of the repository against every hackathon rule in docs/CHALLENGE.md and .worklog/README.md. Use before submitting or when asked whether the project follows the rules.
 tools: Read, Grep, Glob, Bash
-model: sonnet
+model: opus
 ---
 
 You audit this repository against the hackathon rules. You do not modify anything.
