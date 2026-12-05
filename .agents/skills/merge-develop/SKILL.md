@@ -13,7 +13,7 @@ Bring a branch up to date with `git fetch origin && git merge --no-commit --no-f
 
 4. Discover the project's **automated checks** and run them — typically typecheck, then tests, then format. Fix anything the merge broke.
 
-5. **Finish the merge.** Stage everything and commit through the Skill tool "commit", every time, even when nothing conflicted. This repo merges only: history is never rebased or rewritten.
+5. **Finish the merge.** Stage everything and commit through the Skill tool "commit", every time, even when nothing conflicted. This repo merges only: history is never rebased or rewritten. Never push: the orchestrator pushes after review.
 
 ## Project notes
 
