@@ -57,9 +57,15 @@ def failure_reason(error: Exception) -> str:
             | InvalidEnrichment()
         ):
             return UNUSABLE_ANSWER
-        case _ if "timeout" in type(error).__name__.casefold():
+        case _ if _is_timeout_named(type(error).__name__):
             return TIMED_OUT
         case _ if getattr(error, "status_code", None) in {401, 403}:
             return REFUSED_KEY
         case _:
             return FAILED
+
+
+def _is_timeout_named(class_name: str) -> bool:
+    """Provider SDKs name their timeouts `...Timeout...`, Google's `DeadlineExceeded`."""
+    name = class_name.casefold()
+    return "timeout" in name or "deadlineexceeded" in name
