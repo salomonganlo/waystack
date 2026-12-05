@@ -93,7 +93,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** days 1–3 build profile, gap, path and progress with no LLM; day 4 adds the agent layer; day 5 is extensions, demo and submission.
 - **Why:** the fallback is the baseline by construction, so an LLM failure can never break a capability. Trade-off: the agent feature gets about one day of polish.
 - **Agent's role:** the agent proposed the order; I accepted it.
-- **Commits:** `7c17063`, `a63c9dc`, `f586727`
+- **Commits:** `7c17063`, `a63c9dc`, `f586727`, `aa90b9c`
 - **Looking back:** —
 ### D8. Adopt a third-party agent skill set, adapted to the challenge rules
 - **When:** day 1 · **Area:** agent setup, tooling
