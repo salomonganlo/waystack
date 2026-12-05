@@ -366,6 +366,34 @@ def test_earlier_versions_stay_viewable_read_only_with_their_steps_and_statuses(
     assert len(stored_versions(client, roadmap)) == 2  # viewing re-plans nothing
 
 
+def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = ""
+    for _ in range(3):  # exclude, undo: versions 2 to 7
+        page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+        (undo,) = re.findall(r'data-undo="([^"]+)"', page)
+        page = client.delete(undo, headers=HTMX).text
+    assert len(stored_versions(client, roadmap)) == 7
+
+    shown = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[0])
+    folded = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[1])
+
+    assert shown == ["7", "6", "5", "4", "3"]
+    assert folded == ["2", "1"]
+    assert "Show all versions" in page
+    assert client.get(f"{roadmap}/versions/1").status_code == 200  # a folded one stays reachable
+
+
+def test_a_short_history_has_no_show_all_control(client: TestClient, today: date) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    assert "data-version-link" in page
+    assert "Show all versions" not in page
+
+
 def test_an_unknown_version_or_another_developers_version_is_not_found(
     client: TestClient, today: date
 ) -> None:
