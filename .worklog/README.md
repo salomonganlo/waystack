@@ -1,6 +1,5 @@
 # Work log
 Record the decisions that shaped your solution, and why you made them. Pick real choices you had to weigh, not every small step. Judges and reviewers read this alongside your code, demo and agent files. Keep it short: a few lines per field is enough. Don't put your name or other personal details in this file.
-
 ## Linking decisions to your git history
 Every decision must be traceable in your commits. Follow these three rules:
 
@@ -19,23 +18,19 @@ Every decision must be traceable in your commits. Follow these three rules:
 Don't squash, rebase or force-push your history, because that removes the link between this log and your code.
 
 Check your links before you submit:
-
 ```
 git log --grep="Decision: D4" --oneline
 git log --oneline -- .worklog/README.md
 ```
-
 The first command should list the commits for that decision. The second should show this file growing over the five days, not appearing in one commit at the end.
-
 ## About your build
 |                                 |                                                                                      |
 | ------------------------------- | ------------------------------------------------------------------------------------ |
 | Stack you built in              | Python: FastAPI, SQLModel, LangChain, LangGraph, LangSmith                           |
-| Interface (API, CLI, UI, other) | Web UI (Jinja2 + HTMX) on top of a JSON API                                          |
+| Interface (API, CLI, UI, other) | Server-rendered web UI: FastAPI + Jinja2 + HTMX (HTML fragments, no JSON API)        |
 | Coding agent(s) and model(s)    | Claude Code with Claude Opus 5.5                                                     |
 | LLM used in the agent feature   | Configurable: Ollama, OpenAI, Anthropic, Google Gemini or OpenRouter, with fallbacks |
 | Extensions built, if any        | None yet                                                                             |
-
 ## Decisions
 ### D1. Python-only stack, and rules enforced by agent hooks rather than only by instructions
 - **When:** day 1 · **Area:** agent setup, architecture
@@ -46,7 +41,6 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** I asked the agent to map every rule to a mechanism. I removed its Next.js option and asked for an independent audit subagent; the audit found gaps (rebase on pull, the commit attribution line after the trailer, personal data in logs, a Stop hook that could loop) that the agent then fixed. Its own secret guard blocked it once on a false positive, which it narrowed. For #48 I asked that the async-DB rule be a path-scoped rule plus a check at commit time; the agent wrote a stdlib AST script (ruff's RUF029 is preview-only, and no ruff rule knows the session), stricter than asked: any use of the session in an `async def` other than handing it to `run_in_threadpool`. The pre-commit hook and the fast tests run it.
 - **Commits:** `66dabe7`, `e660745`, `b071285`, `40e290d`
 - **Looking back:** —
-
 ### D2. Export session logs automatically, redacted, inside the repo
 - **When:** day 1 · **Area:** agent setup, tooling
 - **Context:** session logs are part of the submission but must not contain paths, emails or account IDs, and a leak committed once cannot be removed without rewriting history.
@@ -56,47 +50,42 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the agent wrote the pipeline; the audit subagent listed what plain path replacement misses (encoded project folders, temp paths, IDs in JSON fields), and the agent added those.
 - **Commits:** `66dabe7`
 - **Looking back:** —
-
 ### D3. Onboarding from a public GitHub username, self-rated levels, no sign-in
 - **When:** day 1 · **Area:** interface, data
 - **Context:** the skill profile should not start with a long questionnaire, but four days leave little room for OAuth, sign-in or assessments.
 - **Options considered:** GitHub OAuth; public GitHub (and GitLab) username lookup; manual entry only. For levels: self-rating; an LLM quiz in the core; a 0–5 number. For users: no sign-in with a profile picker; email + password; single user.
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
-- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog.
+- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog. I also caught that "About your build" called the interface a JSON API; every route renders HTML, so the agent corrected the row.
 - **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`, `c9bdbc5`
 - **Looking back:** —
-
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
 - **When:** day 1 · **Area:** data, agent setup
 - **Context:** the skill graph has names and parents only: no roles, no levels, no prerequisites. Something must turn "AI engineer" or "build a RAG chatbot" into target skills.
 - **Options considered:** LLM only; fixed goal templates only; templates plus an LLM for free-text goals. For gap edits: rewrite the target list; store adjustments (added / excluded) per roadmap.
 - **Choice:** about six hand-written goal templates; free-text goals go to the LLM, which may only answer with graph ids (validated); if it fails, the closest template by keyword. Parents are added at Beginner by walking the graph; custom skills can be targets. Gap adjustments are stored and reapplied on every re-plan.
 - **Why:** a deterministic baseline for tests and for LLM failure, and the LLM still handles open goals. Stored adjustments mean an excluded skill never comes back silently, and the path diff can say why it is gone.
-- **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them. For #5 the agent chose the adjustment rules alone (no human in the loop): an exclusion also drops the parents only that skill implied; new skills come after the goal's targets, but a parent never after its child; the later of an add and an exclusion wins; only gap items can be excluded. For #10 it chose alone: a custom name that matches a graph skill becomes that skill, a repeated skill keeps its first answer, and keywords match whole words only ("api" is not in "rapid").
+- **Agent's role:** the agent proposed both designs and the edge-case rules (parent level, custom targets); I accepted them. Chosen alone (no human in the loop): for #5, the adjustment rules: an exclusion also drops the parents only that skill implied; new skills come after the goal's targets, never a parent after its child; the later of an add and an exclusion wins; only gap items can be excluded. For #10: a custom name matching a graph skill becomes that skill, a repeated skill keeps its first answer, keywords match whole words only ("api" is not in "rapid").
 - **Commits:** `bc35835`, `edab7d4`, `1ed4980`, `e0a92e4`, `052df99`, `12ca4d0`, `4a475b2`, `d3bdeab`, `245bacd`, `b4834d9`, `5bad5b5`, `f9242f5`, `7f36bfe`, `5be6410`
 - **Looking back:** —
-
 ### D5. Deterministic path order, kept in versioned roadmaps — one roadmap per goal
 - **When:** day 1 · **Area:** architecture, data
 - **Context:** the path must be ordered, show when a step is done and what comes next, and explain what happens when it changes.
 - **Options considered:** one step per gap item in graph order; LLM-ordered themed modules; weekly modules. For changes: edit the path in place; rebuild it from scratch; a new path version with a diff.
 - **Choice:** one step per gap item, parents first, then template priority; the LLM writes step text but never reorders. A re-plan makes a new path version and shows a diff (kept / added / dropped). Changing the goal opens a separate roadmap; the developer can switch back to any earlier one. Levels live in one shared profile.
 - **Why:** ordering stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. Trade-off: less "creative" paths, more tables.
-- **Agent's role:** the agent recommended versions + diff. I extended it: a goal switch must create its own roadmap so earlier ones stay reachable. For #6 the agent chose alone (no human in the loop): custom skills tie by creation order (the pure core has no names), "why now" names the nearest later step built on the skill, and version 1 is rebuilt in place while no step is done. For #8 it chose alone: a profile change re-plans the active roadmap at once, other roadmaps on their next view; done steps first, then the steps to do; a done step stays while its skill is in the goal; the diff in a `path_change` table; three reasons beyond the issue's ("still needed", "needed for your goal", "no longer in your goal"). For #9 it chose alone: choosing a goal template again reopens its roadmap with the earlier answers (no new questions), while a free-text goal always opens a new one; a unique index per developer and template settles two concurrent choices; the roadmap list and the header read the last planned version and re-plan nothing.
+- **Agent's role:** the agent recommended versions + diff; I extended it: a goal switch opens its own roadmap, so earlier ones stay reachable. Chosen alone (no human in the loop): #6: custom skills tie by creation order (the pure core has no names); "why now" names the nearest later step built on the skill; version 1 is rebuilt in place while no step is done. #8: a profile change re-plans the active roadmap at once, others on their next view; done steps first; a done step stays while its skill is in the goal; diffs in a `path_change` table, with three reasons beyond the issue's ("still needed", "needed for your goal", "no longer in your goal"). #9: a template chosen again reopens its roadmap with the earlier answers, a free-text goal always opens a new one; a unique index per developer and template settles concurrent choices; the roadmap list and header read the last version and re-plan nothing.
 - **Commits:** `1ed4980`, `e0a92e4`, `f9242f5`, `b2b640b`, `370c195`, `6daf0c7`, `d5c54a8`, `bedee59`, `980df86`, `365f167`, `0ab5b57`, `76f14c6`, `1cb56ba`, `70d45be`, `a463301`, `9a3b41a`, `2bbb879`, `3e356c4`, `8242b5a`, `77825e4`, `7eba663`, `69e423d`, `efbd3c0`, `ecf1ad3`
 - **Looking back:** —
-
 ### D6. Agent feature: LLM enriches and reviews, Tavily finds and reads, fixed fallbacks everywhere
 - **When:** day 1 · **Area:** agent setup
 - **Context:** the agent feature is scored on how it changes the experience and on how it behaves when the LLM call fails.
 - **Options considered:** chat-style onboarding agent; at most 3 LLM follow-up questions as form fields. Step done by: self-report; per-step quiz; LLM review of evidence. For links in evidence: store only; fetch on our server; Tavily Extract. Provider: Anthropic, OpenAI, Gemini or local Ollama as primary.
 - **Choice:** LangGraph nodes for goal interpretation, ≤3 follow-up questions, step text, resource search (Tavily) and evidence review (LLM, with a public link read by Tavily Extract). Every node has a fixed fallback and sets an "AI unavailable" notice; without AI a step can be self-reported and is marked so. Anthropic Claude as primary, others via the provider factory; a demo-only outage switch, off by default, makes all LLM and Tavily calls fail.
 - **Why:** each AI touch is visible but bounded, so the app is complete without it. Tavily fetches links instead of our server, avoiding server-side requests to arbitrary URLs; extracted text is treated as untrusted data.
-- **Agent's role:** the agent recommended storing links without reading them; I overruled it and chose Tavily Extract. I picked Anthropic as provider; the agent checked the Tavily Extract API in current docs. For #10 the agent chose alone (no human in the loop): a provider without its key is left out of the chain, so no key at all means every AI call falls back; OpenRouter goes through the OpenAI client; custom skills from an AI goal are stored as roadmap targets, not as gap adjustments; a fallback roadmap keeps the notice and its reason; the reason comes from the error's class and HTTP status, never its message. For #11 it chose alone: a question using a word of the fixed questions (hours, week, date, format…) is left out before the first three are kept; one invalid question among those fails the whole answer; skipped answers are not stored; the questions are a second step of the goal form, for goal templates too, made by a plain async call rather than a one-node graph; answers live in a `roadmap_follow_up` table rather than a JSON column, like the targets. For #13 it chose alone: the `langchain-tavily` Extract tool rather than the bare SDK; without a Tavily key a link is "not read", not an error; evidence attempts are kept by roadmap and skill rather than by step row, so re-plans keep them under the step; a not-yet without a hint (or over 300 characters) counts as an AI failure; the self-report button stays on every pending step, as #7 shipped; the page cannot close its own delimiters; after #8, evidence for a done or replaced step gets 409 before any AI call, and a reviewed attempt is kept even when its completion loses a race.
+- **Agent's role:** the agent recommended storing links unread; I overruled it for Tavily Extract and picked Anthropic; the agent checked the Extract API in current docs. Chosen alone (no human in the loop): #10: a provider without its key leaves the chain (no key: every AI call falls back); OpenRouter via the OpenAI client; custom skills from an AI goal are roadmap targets, not gap adjustments; a fallback roadmap keeps the notice and its reason (error class and HTTP status, never the message). #11: questions reusing a fixed-question word (hours, week, date, format…) are dropped before the first three are kept; one invalid question fails the answer; skipped answers are not stored; the questions are a second goal-form step, templates included, from a plain async call, not a one-node graph; answers in a `roadmap_follow_up` table, not JSON, like targets. #13: `langchain-tavily`'s Extract tool, not the bare SDK; no Tavily key means "not read", not an error; evidence attempts kept by roadmap and skill, not step row, so they survive re-plans; a not-yet without a hint or over 300 characters is an AI failure; self-report stays on every pending step, as #7 shipped; the page cannot close its own delimiters; after #8, evidence for a done or replaced step gets 409 before any AI call, and a reviewed attempt is kept even if its completion loses a race.
 - **Commits:** `c6fa1a1`, `5be6410`, `0509898`, `2943798`, `c4db8e4`, `51dfc60`, `5c22eb4`, `06a5aac`, `3362f76`, `04bac15`, `10a9891`, `d6466e6`, `3c85b0c`, `ef58242`, `2cd5cec`, `4e15c61`, `1a5de2d`, `47a72d9`, `76f14c6`, `5a6ad7e`, `f695549`
 - **Looking back:** —
-
 ### D7. Build the deterministic core first, the AI layer on top
 - **When:** day 1 · **Area:** process
 - **Context:** four days, solo, five capabilities plus an agent feature that must survive failure.
@@ -106,7 +95,6 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the agent proposed the order; I accepted it.
 - **Commits:** `7c17063`, `a63c9dc`, `f586727`
 - **Looking back:** —
-
 ### D8. Adopt a third-party agent skill set, adapted to the challenge rules
 - **When:** day 1 · **Area:** agent setup, tooling
 - **Context:** I installed an open-source set of 24 engineering skills (planning, TDD, review, debugging, domain modelling). Several were written for a different workflow: branches and worktrees, TypeScript examples, a `GLOSSARY.md`, `/tmp` files, direct commits.
@@ -116,17 +104,15 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** I asked for a conflict review. The agent ran three read-only review subagents and proposed what to delete and what to adapt; I approved the whole plan. Along the way it found and fixed a stale unredacted session log, and a false positive in the email leak check.
 - **Commits:** `1cb4c3b`
 - **Looking back:** —
-
 ### D9. Work issues one at a time through an orchestrator, a git flow and an independent review gate
 - **When:** day 1 · **Area:** agent setup, tooling
 - **Context:** the MVP is split into GitHub issues. One long agent session that codes everything on `main` loses context, and an agent reviewing its own code misses what it misunderstood.
 - **Options considered:** one agent commits straight to `main`; parallel worktrees, one per issue (dropped in D8); an orchestrator that runs one issue at a time on feature branches, with a separate reviewer before each PR.
 - **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged. After each issue the orchestrator proposes follow-up tickets (high/medium/low) from the reports; only the ones I approve are created.
 - **Why:** a fresh reviewer that did not write the code catches missed acceptance criteria; PRs give me a review point per capability. Trade-off: strictly serial and slower, and each subagent starts cold.
-- **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files instead of carrying on; I chose to commit them to `main` before creating `develop`. Later I asked for the ticket proposals and set their priority rules (high: capabilities, demo, security, data loss, races, performance); the agent wrote them into the skill, with two lessons from earlier runs (decision-ID clashes, closing issues merged into `develop`). When parallel PRs left two Alembic heads, stale branches and conflict markers, I named the guards I wanted (merge `develop` in before review and after each merge; hooks that reject markers and a second head; a Stop hook that waits out a merge). The agent built them test-first and found no reliable sign of a subagent's red test, so the skill asks for `wip` marks instead. Then I dropped the lowest-number pick order: the orchestrator now picks the ready issue it judges most important (score and demo, then what it unblocks, then the label) and says why. A review then showed that a merge git commits on its own skips pre-commit; the fix it asked for: `git merge --no-commit --no-ff` in both skills, a `pre-merge-commit` hook that stops automatic merges, a `post-merge` warning for `--no-verify`, and hook scripts that also run on the system Python 3.9.
-- **Commits:** `3dcee80`, `ae4edf4`, `6abe231`, `01281ab`, `5c4d7ee`, `4028159`, `433a30d`, `764b888`, `bb2f52b`, `2f42328`, `90956ea`, `de539a2`
+- **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files; I chose to commit them to `main` before creating `develop`. I asked for ticket proposals and set their priorities (high: capabilities, demo, security, data loss, races, performance); the agent wrote them into the skill with two lessons from earlier runs (decision-ID clashes, closing issues merged into `develop`). After parallel PRs left two Alembic heads, stale branches and conflict markers, I named the guards (merge `develop` in before review and after each merge; hooks rejecting markers and a second head; a Stop hook that waits out a merge); the agent built them test-first and, finding no reliable sign of a subagent's red test, asks for `wip` marks. I dropped lowest-number-first: the orchestrator picks the ready issue it judges most important (score and demo, then what it unblocks, then the label) and says why. A review found git's own merge commits skip pre-commit and asked for `git merge --no-commit --no-ff` in both skills, a `pre-merge-commit` hook stopping automatic merges, a `post-merge` warning for `--no-verify`, and hooks that run on the system Python 3.9. I had the delegate note scoped to the main session.
+- **Commits:** `3dcee80`, `ae4edf4`, `6abe231`, `01281ab`, `5c4d7ee`, `4028159`, `433a30d`, `764b888`, `bb2f52b`, `2f42328`, `90956ea`, `de539a2`, `38ba5d2`, `8181d96`, `6546ea3`
 - **Looking back:** —
-
 ### D10. Tailwind CSS through its standalone CLI, and Alembic migrations in batch mode
 - **When:** day 1 · **Area:** interface, data
 - **Context:** the walking skeleton used Pico CSS from a CDN and `create_all` for the schema. More tables and columns are coming every ticket, and SQLite cannot alter most columns in place.
@@ -136,7 +122,6 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** I chose Tailwind and Alembic with batch mode. The agent checked the current docs, pointed out that Tailwind's usual install needs Node, and proposed the standalone CLI; it wrote the follow-up tickets (#16, #17).
 - **Commits:** `826c573`, `8fae482`, `93f25a5`, `8a2c9df`, `14d5ed0`, `07df19f`, `db2b8a4`, `3f1edf2`, `2c4d263`, `052df99`, `bbfbab2`, `3c8822c`, `4a475b2`, `b4834d9`, `5bad5b5`, `370c195`, `6daf0c7`, `5be6410`, `b44274f`
 - **Looking back:** —
-
 ### D11. The app migrates its database to head at startup
 - **When:** day 1 · **Area:** data, tooling
 - **Context:** with Alembic (D10) the schema no longer appears by itself; someone has to run the migrations on each fresh DB, the dev DB and the test DB alike.
@@ -146,7 +131,6 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the issue allowed either; the agent chose startup on its own while implementing #16 (no human in the loop).
 - **Commits:** `8a2c9df`, `07df19f`, `db2b8a4`, `3f1edf2`
 - **Looking back:** —
-
 ### D12. Get the Tailwind binary from a Python dev dependency, and commit the compiled CSS
 - **When:** day 1 · **Area:** tooling, interface
 - **Context:** D10 picked the standalone Tailwind CLI. Someone has to fetch that binary, and a fresh clone must render styled pages.
@@ -156,7 +140,6 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator left this choice to the agent; it checked the Tailwind v4 and `pytailwindcss` docs and chose.
 - **Commits:** `2c4d263`
 - **Looking back:** —
-
 ### D13. GitHub import: detected skills live only in the page; a token is optional
 - **When:** day 1 · **Area:** interface, data, architecture
 - **Context:** issue #3 imports public GitHub evidence. Nothing but confirmed skills may be stored, and unauthenticated GitHub allows 60 API requests an hour.
@@ -166,7 +149,6 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #3.
 - **Commits:** `970f1f7`, `c9bdbc5`
 - **Looking back:** —
-
 ### D14. Unicode-safe custom skill names: a unique key column, insert-or-ignore, duplicates merged
 - **When:** day 1 · **Area:** data
 - **Context:** issue #18: custom skills were deduplicated with SQLite `lower()`, which folds ASCII only, so "Ärlang" and "ärlang" made two rows; graph and GitHub lookups used `casefold`.
@@ -176,7 +158,6 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #18.
 - **Commits:** `bbfbab2`, `3c8822c`
 - **Looking back:** —
-
 ### D15. Progress races: the check goes inside the write, and SQLite waits instead of failing
 - **When:** day 1 · **Area:** data, architecture
 - **Context:** issue #7: a page view rebuilding version 1 could delete a step completed meanwhile (it checked "no step done" on rows read earlier), and two simultaneous writes might surface as a 500 `database is locked`.
@@ -186,12 +167,5 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #7, after a review of PR #32 raised both races. For #8 it replaced the guarded delete (no rebuild of version 1 any more) with a unique version number per roadmap: the first commit wins and a view shows the winner's version. A completion writes only on top of the version it checked (re-read after its first write); otherwise, or for a step not in the latest version, it rolls back and answers 409. For #48 the agent followed the issue's options (`def` routes, `run_in_threadpool`) and did not take up an async driver; I asked for the rule and a check at commit time (see D1).
 - **Commits:** `b76c741`, `15a9535`, `06a5aac`, `bedee59`, `0ab5b57`, `5967e14`, `76f14c6`, `f695549`, `b071285`
 - **Looking back:** —
-
 ## Anything else
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
-
-## Plan Mode
-- Make the plan extremely concise. Sacrifice grammar for the sake of concision.
-- At the end of each plan, give me a list of unresolved questions to answer, if any.
-
-## NB: Always delegate to a subagent when possible! Never handle a mulitask directly to keep the global context clean and manageable.
