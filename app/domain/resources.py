@@ -1,7 +1,8 @@
 """Fallback resources: what a step shows until search finds better ones, and when it fails.
 
-Every skill of the skill graph has a hand-written link: official documentation, or else a
-guide labelled as such; a custom skill, being unknown, gets a web search for its documentation.
+Every skill of the skill graph has a hand-written link, official only when it is on the
+domain of whoever owns the skill, and otherwise a guide labelled as such; a custom skill,
+being unknown, gets a web search for its documentation.
 """
 
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ DOC_LINKS: dict[int, DocLink] = {
     1: DocLink("https://www.php.net/manual/en/"),
     4: DocLink("https://laravel.com/docs"),
     5: DocLink("https://dev.mysql.com/doc/"),
-    7: DocLink("https://developer.mozilla.org/en-US/docs/Web/JavaScript"),
+    7: DocLink("https://developer.mozilla.org/en-US/docs/Web/JavaScript", official=False),
     9: DocLink("https://react.dev/learn"),
     10: DocLink("https://vuejs.org/guide/introduction.html"),
     12: DocLink("https://www.mongodb.com/docs/"),
@@ -40,8 +41,8 @@ DOC_LINKS: dict[int, DocLink] = {
     14: DocLink("https://www.postgresql.org/docs/current/"),
     17: DocLink("https://docs.aws.amazon.com/"),
     19: DocLink("https://redis.io/docs/latest/"),
-    21: DocLink("https://developer.mozilla.org/en-US/docs/Web/HTML"),
-    22: DocLink("https://developer.mozilla.org/en-US/docs/Web/CSS"),
+    21: DocLink("https://developer.mozilla.org/en-US/docs/Web/HTML", official=False),
+    22: DocLink("https://developer.mozilla.org/en-US/docs/Web/CSS", official=False),
     23: DocLink("https://api.jquery.com/"),
     24: DocLink("https://getbootstrap.com/docs/"),
     26: DocLink("https://www.typescriptlang.org/docs/"),

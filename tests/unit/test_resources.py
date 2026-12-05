@@ -1,4 +1,4 @@
-"""Fallback resources: an official-docs link per graph skill, a search link per custom skill."""
+"""Fallback resources: a doc link per graph skill, a search link per custom skill."""
 
 from urllib.parse import parse_qs, urlsplit
 
@@ -12,6 +12,9 @@ GRAPH = load_skill_graph(isolated_settings().skill_graph_path)
 
 # Graph ids whose link is a tutorial, article or community guide, not the tool's own docs.
 NOT_OFFICIAL = {
+    7,  # JavaScript: MDN, which does not own the language
+    21,  # HTML: MDN
+    22,  # CSS: MDN
     60,  # Project Management: Atlassian guide
     71,  # Microservices: microservices.io
     78,  # Design: Material Design

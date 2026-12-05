@@ -72,7 +72,7 @@ class Settings(BaseSettings):
 
     # Tavily Extract reads the public link of a step's evidence, and Tavily Search finds
     # resources for new steps. Without a key, links are not read (the review uses the
-    # evidence text alone) and steps keep their official-docs links.
+    # evidence text alone) and steps keep their fallback doc links.
     tavily_api_key: SecretStr | None = None
     tavily_timeout_seconds: float = Field(default=20.0, gt=0)
 
