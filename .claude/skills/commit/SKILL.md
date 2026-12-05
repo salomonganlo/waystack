@@ -17,5 +17,5 @@ description: Create a git commit that follows the hackathon rules — decision t
 
    Decision: D3
    ```
-4. Commit with a heredoc: `git commit -F - <<'MSG' … MSG`. Never `--amend`, `--no-verify`, rebase or force-push. If a hook rejects the commit, fix the cause and make the commit again.
+4. Commit with a heredoc: `git commit -F - <<'MSG' … MSG`. Never `--amend`, `--no-verify`, rebase or force-push. Subagents never push: only the orchestrator does. If a hook rejects the commit, fix the cause and make the commit again.
 5. Report the short hash. You never edit a "Commits" field by hand: the pre-commit hook runs `scripts/sync_decision_commits.py`, which fills every decision's field from `git log --grep "Decision: Dn"` and stages the worklog, so the next commit records this one. If the hook says the worklog has unstaged edits, run the command it prints, then commit again.
