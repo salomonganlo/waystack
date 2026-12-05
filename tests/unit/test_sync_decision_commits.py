@@ -45,3 +45,37 @@ def test_commits_on_another_branch_are_left_out(
     monkeypatch.setattr(sync, "ROOT", tmp_path)
 
     assert sync.hashes_for(1) == [on_main]
+
+
+def test_a_merge_in_progress_counts_the_commits_being_merged_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    on_main = commit(tmp_path, "Choose the stack\n\nDecision: D1")
+    git(tmp_path, "switch", "-q", "-c", "feature")
+    on_feature = commit(tmp_path, "Merged-in work\n\nDecision: D1")
+    git(tmp_path, "switch", "-q", "main")
+    on_main_again = commit(tmp_path, "More main work\n\nDecision: D1")
+    git(tmp_path, "merge", "--no-commit", "--no-ff", "-q", "feature")
+    sync = load_sync_script()
+    monkeypatch.setattr(sync, "ROOT", tmp_path)
+
+    assert sorted(sync.hashes_for(1)) == sorted([on_main, on_feature, on_main_again])
+
+
+def test_a_merge_in_a_linked_worktree_counts_the_commits_being_merged_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main_repo, linked = tmp_path / "main", tmp_path / "linked"
+    main_repo.mkdir()
+    git(main_repo, "init", "-q", "-b", "main")
+    on_main = commit(main_repo, "Choose the stack\n\nDecision: D1")
+    git(main_repo, "branch", "feature")
+    git(main_repo, "worktree", "add", "-q", str(linked), "feature")
+    on_feature = commit(linked, "Merged-in work\n\nDecision: D1")
+    on_main_again = commit(main_repo, "More main work\n\nDecision: D1")
+    git(linked, "merge", "--no-commit", "--no-ff", "-q", "main")
+    sync = load_sync_script()
+    monkeypatch.setattr(sync, "ROOT", linked)
+
+    assert sorted(sync.hashes_for(1)) == sorted([on_main, on_feature, on_main_again])

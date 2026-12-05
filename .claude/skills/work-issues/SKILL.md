@@ -23,15 +23,37 @@ Git flow: `main` is the production branch, `develop` the integration branch. Eve
 
 ## Pick order
 
-Always pick the **lowest-numbered ready issue**. Issues are taken in ascending number order, but a waiting issue is passed over in favour of the next ready one, never started early.
+Always pick the **ready issue you judge most important now**, not the lowest number. A waiting issue is never started early, however important.
+
+Weigh, in this order:
+1. **What the score and the demo need most:** a gap in one of the five capabilities or the LLM-failure fallback; security, data loss or races; anything that blocks commits or the worklog (e.g. no room for a decision).
+2. **How much it unblocks:** an issue that other open issues are `Blocked by` goes before one nothing waits on.
+3. **The `priority:` label** (high > medium > low > none). The label is an input, not the rule: overrule it when 1 or 2 say so, and say why.
+4. **Cost against the deadline:** with similar value, the smaller issue goes first.
+5. Tie: the lower number.
+
+Before each pick, tell the user which issue you picked and why in one line, plus the next two in line, so they can reorder.
+
+Tickets created from proposals (2e) join the queue and are weighed by the same rule as every other issue.
+
+When no ready issue is left, stop: report every still-waiting issue with its open blockers.
 
 Before each pick, re-check the blockers of waiting issues with `gh issue view <x> --json state`: a blocker closes when the user merges its PR, which can happen while you work. A blocker that only has an open PR still counts as open, because its code is not in `develop` yet.
 
 GitHub auto-closes `Closes #N` only on merges into the default branch (`main`). So for each of this run's PRs that the user has merged into `develop` (`gh pr view <PR> --json state,mergedAt`), close its issue yourself: `gh issue close N --comment "Done in #PR (merged into develop)."`.
 
-Tickets created from proposals (2e) join the queue by this same rule; a `priority:high` one does not jump ahead. At each pick, name any open `priority:high` tickets to the user so they can reorder.
+A merge into `develop` makes every other open PR of the run **stale**. Before the next pick, tell the user which PRs must not be merged yet, then bring each one up to date (below) and push it. Its implementer does the work via SendMessage; if that agent is gone, a fresh `general-purpose` agent does.
 
-When no ready issue is left, stop: report every still-waiting issue with its open blockers.
+## Up to date with develop
+
+Parallel branches merge without a git conflict yet still collide: two migrations on the same parent, a stale generated stylesheet, worklog lines. On the feature branch:
+
+1. `git fetch origin && git merge --no-commit --no-ff origin/develop` (a plain merge that stops before its commit, so the pre-commit guards run). Follow the Skill tool "merge-develop", even with no conflicts.
+2. `uv run python scripts/build_css.py`: the rebuilt `app/static/css/app.css` replaces both sides.
+3. If the branch adds a migration, set its `down_revision` to develop's head, so that `uv run alembic heads` lists exactly one head.
+4. `uv run pytest`, `uv run ruff check`, `uv run pyright` pass; commit through the Skill tool "commit".
+
+Done when `git merge-base --is-ancestor origin/develop HEAD` succeeds, one Alembic head is listed, and the suite is green.
 
 ## 2. Per issue
 
@@ -49,19 +71,21 @@ Dispatch a `general-purpose` agent (foreground) with this prompt, filled in:
 >
 > Work in **red-green-refactor** vertical slices, following the `tdd` skill (call the Skill tool with "tdd"). There is no human to confirm seams with: choose the seams from the issue's acceptance criteria and the five capability seams, and list them in your report. For each slice: write one failing test and watch it go **red**; write the least code that turns it **green**; then **refactor** with the suite green. Acceptance tests for a core capability go in `tests/acceptance/test_cap_<profile|gap|path|progress|agent>.py`. Look up FastAPI / LangChain / LangGraph / Pydantic APIs with the `find-docs` skill before writing code against them.
 >
+> A schema change is one self-contained Alembic migration whose `down_revision` is develop's current head, `<head>`. While a test is intentionally red, mark it `@pytest.mark.wip`, and remove the mark once it is green. Before reporting, run `uv run pytest -m "not wip and not slow"`, and leave no conflict markers and no unmarked red test.
+>
 > Done means: every acceptance criterion of the issue has a test that asserts it, and `uv run pytest`, `uv run ruff check` and `uv run pyright` all pass.
 >
 > Commit through the Skill tool "commit" only (small commits per slice are fine). If the work carries out a real choice between options that is not logged, call the Skill tool "decision" first. Pick its ID above the highest one anywhere: `git fetch origin`, then the highest `Decision: Dn` in `git log --all --format=%B` and the highest `### Dn` heading in `.worklog/README.md` on every remote branch (`git show origin/<branch>:.worklog/README.md`). Stay on this branch: the orchestrator handles push, PR and branch changes. If the issue is ambiguous or blocked, stop and report BLOCKED with the question.
 >
 > Report: seams tested, tests added, commits (short hashes), decisions logged, rules you chose where the issue was silent, review items you did not apply, and anything left open.
 
-Keep the agent's ID: fixes go back to it via SendMessage, so it keeps its context.
+Fill in `<head>` from `uv run alembic heads` on `develop`. Keep the agent's ID: fixes go back to it via SendMessage, so it keeps its context.
 
 If it reports BLOCKED, record the question for the final report, run 2e, and go to the next issue.
 
 ### 2c. Review gate (spec-reviewer)
 
-Dispatch the `spec-reviewer` agent with: issue number `N`, base branch `develop`. It returns `STATUS: PASS` or `FAIL`.
+First ask the implementer to bring the branch **up to date with develop** (procedure above), so the review sees what will be merged. Then dispatch the `spec-reviewer` agent with: issue number `N`, base branch `develop`. It returns `STATUS: PASS` or `FAIL`.
 
 - **PASS** → 2d.
 - **FAIL** → send the BLOCKING FINDINGS verbatim to the implementer via SendMessage, ask it to fix them test-first and commit, then dispatch a **fresh** `spec-reviewer` again. At most **2 fix rounds**. Still FAIL after that: leave the branch unpushed, record the findings for the final report, run 2e, go to the next issue.
@@ -70,7 +94,7 @@ A FAIL never reaches a PR.
 
 ### 2d. Pull request
 
-1. `git push -u origin feature/N-slug`.
+1. `git fetch origin`. If `develop` moved since the update, bring the branch up to date again. Then `git push -u origin feature/N-slug` (the pre-push hook rejects two Alembic heads).
 2. Write the body with the Skill tool "pr". Add `Closes #N` on its own line and a short **Review** section carrying the spec-reviewer's RISKS FOR HUMAN REVIEWER.
 3. `gh pr create --base develop --head feature/N-slug --title "<issue title>" --body-file <tmp file>`.
 
@@ -99,4 +123,4 @@ Keep every proposal and its outcome (created as #x / comment on #x / declined / 
 
 ## 3. Final report
 
-One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `BLOCKED` / `waiting on #x` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on, then a **Proposed tickets** table: every proposal from the run with priority, title, source and outcome (created as #x / comment on #x / declined / pending).
+One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `BLOCKED` / `waiting on #x` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on, the PRs not yet up to date with `develop` (merge none of them until it is), then a **Proposed tickets** table: every proposal from the run with priority, title, source and outcome (created as #x / comment on #x / declined / pending).

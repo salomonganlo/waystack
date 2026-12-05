@@ -1,0 +1,3 @@
+interface:
+  display_name: "Merge Develop"
+  short_description: "Merge develop and resolve conflicts"

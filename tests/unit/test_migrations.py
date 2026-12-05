@@ -48,6 +48,13 @@ def _tables(engine: Engine) -> set[str]:
     return set(inspect(engine).get_table_names())
 
 
+def test_the_migrations_have_a_single_head() -> None:
+    """Two branches that each add a migration on the same parent leave two heads."""
+    script = ScriptDirectory.from_config(Config(PROJECT_ROOT / "alembic.ini"))
+
+    assert len(script.get_heads()) == 1
+
+
 def test_fresh_db_upgrades_to_head_downgrades_to_base_and_back(engine: Engine) -> None:
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")

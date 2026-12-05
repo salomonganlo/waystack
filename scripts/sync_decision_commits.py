@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fill each decision's **Commits:** field in .worklog/README.md from the current branch's history.
+"""Fill each decision's **Commits:** field in .worklog/README.md from the current branch's history
+(plus the commits being merged in while a merge is in progress).
 
 A commit can't contain its own hash, so every commit records the hashes of the
 earlier commits tagged `Decision: Dn`. The pre-commit hook runs this, so the
@@ -23,22 +24,22 @@ ENTRY = re.compile(r"(?ms)^###\s+D(\d+)\..*?(?=^###\s|^##\s|\Z)")
 FIELD = re.compile(r"(?m)^(- \*\*Commits:\*\*)[^\n]*$")
 
 
-def hashes_for(n: int) -> list[str]:
-    out = subprocess.run(
-        [
-            "git",
-            "log",
-            "HEAD",
-            "--reverse",
-            "--format=%h",
-            "--abbrev=7",
-            f"--grep=^Decision: D{n}$",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=False
     ).stdout
+
+
+def merge_heads() -> list[str]:
+    """The commits being merged in, if a merge is in progress (one per line, octopus too)."""
+    path = Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip())
+    path = path if path.is_absolute() else ROOT / path
+    return path.read_text(encoding="utf-8").split() if path.is_file() else []
+
+
+def hashes_for(n: int) -> list[str]:
+    revs = ["HEAD", *merge_heads()]
+    out = git("log", *revs, "--reverse", "--format=%h", "--abbrev=7", f"--grep=^Decision: D{n}$")
     return out.split()
 
 
