@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import Settings
 from tests.conftest import isolated_settings
@@ -81,3 +82,65 @@ def test_tests_ignore_the_developers_own_env_file(
 
     assert settings.ai_outage is False
     assert settings.langsmith_tracing is False
+
+
+def test_the_overall_ai_deadline_defaults_to_fifteen_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LLM_DEADLINE_SECONDS", raising=False)
+    assert isolated_settings().llm_deadline_seconds == 15
+
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "")
+    assert isolated_settings().llm_deadline_seconds == 15  # empty counts as unset
+
+
+def test_a_hanging_primary_model_leaves_a_fallback_a_turn_under_the_default_deadline() -> None:
+    settings = isolated_settings()
+
+    assert settings.llm_timeout_seconds == 4
+    assert settings.tavily_timeout_seconds == 5
+    tries = settings.llm_max_retries + 1  # the provider SDK retries a timeout
+    assert tries * settings.llm_timeout_seconds < settings.llm_deadline_seconds
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "121"])
+def test_the_overall_ai_deadline_is_bounded(monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", bad)
+
+    with pytest.raises(ValidationError):
+        isolated_settings()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"llm_timeout_seconds": 15},  # equal to the default deadline
+        {"llm_timeout_seconds": 20},
+        {"llm_timeout_seconds": 6},  # 2 x 6 s fits, but 3 tries x 6 s = 18 s do not
+        {"llm_timeout_seconds": 5},  # 3 tries x 5 s = 15 s leave nothing for a fallback
+        {"llm_deadline_seconds": 10},  # 3 tries x the default 4 s
+        {"tavily_timeout_seconds": 15},
+        {"tavily_timeout_seconds": 20},
+        {"llm_deadline_seconds": 5, "tavily_timeout_seconds": 5},
+        {"llm_deadline_seconds": 4},  # under the default per-call timeouts
+    ],
+)
+def test_a_per_call_timeout_must_be_shorter_than_the_overall_deadline(
+    values: dict[str, float],
+) -> None:
+    with pytest.raises(ValidationError, match="shorter than LLM_DEADLINE_SECONDS"):
+        isolated_settings(**values)
+
+
+def test_per_call_timeouts_shorter_than_the_deadline_are_accepted() -> None:
+    settings = isolated_settings(
+        llm_deadline_seconds=30, llm_timeout_seconds=9, tavily_timeout_seconds=10
+    )
+    no_retries = isolated_settings(llm_timeout_seconds=14, llm_max_retries=0)
+
+    assert settings.llm_deadline_seconds == 30
+    assert no_retries.llm_timeout_seconds == 14  # one try only
+
+
+def test_the_env_example_names_the_overall_ai_deadline() -> None:
+    assert "LLM_DEADLINE_SECONDS=\n" in ENV_EXAMPLE.read_text()

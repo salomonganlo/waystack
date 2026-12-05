@@ -18,6 +18,7 @@ from app.domain.follow_ups import (
     validated_questions,
 )
 from app.domain.profile import GoalType
+from app.llm.deadline import overall_deadline
 from app.llm.failures import AIOutage, AIResult, failure_reason
 
 logger = logging.getLogger(__name__)
@@ -43,15 +44,16 @@ async def ask_follow_ups(
     goal_text: str, goal_type: GoalType, context: PlannerContext
 ) -> AIResult[tuple[FollowUp, ...]]:
     """The generated follow-up questions for a goal; none when the AI failed."""
-    try:
-        if context.ai_outage:
-            raise AIOutage
-        chain = FOLLOW_UP_PROMPT | context.chat_models.structured(FollowUpQuestions)
-        answer = await chain.ainvoke({"goal_type": goal_type.value, "goal_text": goal_text})
-        questions = validated_questions(answer)
-    except Exception as error:  # every failure has the same fallback: no questions
-        reason = failure_reason(error)
-        # The class name only: a provider's message may quote the request or the key.
-        logger.warning("Follow-up questions skipped (%s): %s", type(error).__name__, reason)
-        return AIResult((), ai_available=False, reason=reason)
+    async with overall_deadline(context.deadline_seconds):
+        try:
+            if context.ai_outage:
+                raise AIOutage
+            chain = FOLLOW_UP_PROMPT | context.chat_models.structured(FollowUpQuestions)
+            answer = await chain.ainvoke({"goal_type": goal_type.value, "goal_text": goal_text})
+            questions = validated_questions(answer)
+        except Exception as error:  # every failure has the same fallback: no questions
+            reason = failure_reason(error)
+            # The class name only: a provider's message may quote the request or the key.
+            logger.warning("Follow-up questions skipped (%s): %s", type(error).__name__, reason)
+            return AIResult((), ai_available=False, reason=reason)
     return AIResult(questions, ai_available=True)

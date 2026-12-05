@@ -17,7 +17,6 @@ carries the reason for the AI unavailable notice.
 # LangGraph ships no type stubs and leaves a cache-policy generic unknown.
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
 
-import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Required, TypedDict
@@ -37,6 +36,7 @@ from app.domain.evidence import (
     validated_review,
 )
 from app.domain.profile import Level
+from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, time_left, within_deadline
 from app.llm.factory import ChatModels
 from app.llm.failures import AIOutage, AIResult, failure_reason
 from app.llm.tavily import ReadLink
@@ -51,7 +51,8 @@ class ReviewerContext:
     chat_models: ChatModels
     read_link: ReadLink | None = None  # None without a Tavily key
     ai_outage: bool = False
-    link_timeout_seconds: float = 20.0
+    link_timeout_seconds: float = 5.0
+    deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,13 @@ REVIEW_PROMPT = ChatPromptTemplate.from_messages(
 NO_PAGE = "(none)"
 
 
+def _link_budget(link_timeout_seconds: float) -> float:
+    """How long the link read may take: its own timeout, and at most half of what is left
+    of the deadline, so the review always keeps a budget."""
+    left = time_left()
+    return link_timeout_seconds if left is None else min(link_timeout_seconds, left / 2)
+
+
 async def read_link(state: ReviewState, runtime: Runtime[ReviewerContext]) -> ReviewUpdate:
     """The Tavily node: the linked page's text, or "not read" on any failure."""
     link = state["link"]
@@ -104,7 +112,7 @@ async def read_link(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Re
     if context.ai_outage or context.read_link is None:  # switched off, or no Tavily key
         return {"page": None, "link_read": False}
     try:
-        async with asyncio.timeout(context.link_timeout_seconds):
+        async with within_deadline(_link_budget(context.link_timeout_seconds)):
             response = await context.read_link(link)
     except Exception as error:  # every failure has the same fallback: the text alone
         # The class name only: Tavily's message may quote the request.
@@ -164,9 +172,10 @@ async def review_evidence(
     checkpoint: Checkpoint, text: str, link: str | None, context: ReviewerContext
 ) -> AIResult[EvidenceReview]:
     """The review of evidence for `checkpoint`, with the linked page if it could be read."""
-    state = await reviewer.ainvoke(
-        {"checkpoint": checkpoint, "text": text, "link": link}, context=context
-    )
+    async with overall_deadline(context.deadline_seconds):
+        state = await reviewer.ainvoke(
+            {"checkpoint": checkpoint, "text": text, "link": link}, context=context
+        )
     reason = state.get("ai_unavailable_reason")
     return AIResult(
         EvidenceReview(state["review"], state["link_read"]),
