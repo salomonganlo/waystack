@@ -15,12 +15,13 @@ from langchain.chat_models import init_chat_model
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
-from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langchain_core.tracers import LangChainTracer
 from langsmith import Client
 from pydantic import BaseModel, SecretStr
 
 from app.config import LLMProvider, ModelChoice, Settings
+from app.llm.deadline import within_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,8 @@ class ChatModels:
         Raises `NoChatModel` when none is configured. Any error from a model's call or
         from parsing its answer into `schema` moves on to the next model, and so does no
         answer at all (a model that skips the tool call answers None); checks the caller
-        makes on a parsed answer run after the chain, so they are not retried.
+        makes on a parsed answer run after the chain, so they are not retried. The
+        runnable is async only (`ainvoke`), and bounded by the request's overall deadline.
         """
         if not self.models:
             raise NoChatModel("no chat model is configured")
@@ -68,8 +70,15 @@ class ChatModels:
             | answered
             for model in self.models
         )
-        runnable = primary.with_fallbacks(fallbacks) if fallbacks else primary
-        return runnable.with_config(callbacks=list(self.callbacks))
+        chain = primary.with_fallbacks(fallbacks) if fallbacks else primary
+
+        async def within_the_deadline(value: LanguageModelInput, config: RunnableConfig) -> S:
+            """The whole chain, retries and fallbacks included, under the request's deadline."""
+            async with within_deadline():
+                return await chain.ainvoke(value, config)
+
+        bounded = RunnableLambda(within_the_deadline, name="within_deadline")
+        return bounded.with_config(callbacks=list(self.callbacks))
 
 
 def _answered[S](answer: S | None) -> S:

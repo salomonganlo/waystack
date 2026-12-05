@@ -57,13 +57,25 @@ def get_ai_outage(request: Request) -> bool:
     return request.app.state.ai_outage
 
 
+def get_llm_deadline_seconds(request: Request) -> float:
+    """The most one AI-backed request waits for all its AI calls together."""
+    return request.app.state.llm_deadline_seconds
+
+
 def get_planner_context(
     chat_models: Annotated[ChatModels, Depends(get_chat_models)],
     ai_outage: Annotated[bool, Depends(get_ai_outage)],
     skill_graph: Annotated[SkillGraph, Depends(get_skill_graph)],
     goal_templates: Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
 ) -> PlannerContext:
-    return PlannerContext(chat_models, skill_graph, goal_templates, ai_outage)
+    return PlannerContext(
+        chat_models=chat_models,
+        skill_graph=skill_graph,
+        goal_templates=goal_templates,
+        ai_outage=ai_outage,
+        deadline_seconds=deadline_seconds,
+    )
 
 
 def get_link_reader(request: Request) -> ReadLink | None:
@@ -76,9 +88,14 @@ def get_reviewer_context(
     chat_models: Annotated[ChatModels, Depends(get_chat_models)],
     read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
     ai_outage: Annotated[bool, Depends(get_ai_outage)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
 ) -> ReviewerContext:
     return ReviewerContext(
-        chat_models, read_link, ai_outage, request.app.state.tavily_timeout_seconds
+        chat_models=chat_models,
+        read_link=read_link,
+        ai_outage=ai_outage,
+        link_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline_seconds,
     )
 
 
@@ -92,12 +109,14 @@ def get_enricher_context(
     chat_models: Annotated[ChatModels, Depends(get_chat_models)],
     search: Annotated[SearchResources | None, Depends(get_resource_search)],
     ai_outage: Annotated[bool, Depends(get_ai_outage)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
 ) -> EnricherContext:
     return EnricherContext(
         chat_models=chat_models,
         search=search,
         ai_outage=ai_outage,
         search_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline_seconds,
     )
 
 

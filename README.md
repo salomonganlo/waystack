@@ -38,7 +38,7 @@ The `tailwindcss` command comes from the `pytailwindcss` dev dependency, which d
 The default is Anthropic Claude (`claude-haiku-5-5`): set `ANTHROPIC_API_KEY` in your own env file (copy `.env.example`). To change it, set `LLM_PROVIDER` (`anthropic`, `openai`, `google_genai`, `ollama` or `openrouter`) and `LLM_MODEL`, plus that provider's key. Only the Anthropic integration is installed; for another provider add its package first (`uv add langchain-openai` for `openai` and `openrouter`, `langchain-google-genai`, `langchain-ollama`). A provider whose package is missing is skipped with a warning; an unknown provider stops the app at startup.
 
 - `LLM_FALLBACKS`: `provider:model` pairs tried in order when the main model fails, e.g. `ollama:llama3.1`. A provider without its key is skipped.
-- `LLM_TIMEOUT_SECONDS` (default 20) and `LLM_MAX_RETRIES` (0–2, default 2) apply to every model.
+- `LLM_TIMEOUT_SECONDS` (default 4) and `LLM_MAX_RETRIES` (0–2, default 2) apply to every model. `LLM_DEADLINE_SECONDS` (default 15) is the most one AI-backed request waits for all its AI calls together, and `TAVILY_TIMEOUT_SECONDS` (default 5) limits one Tavily call. The app refuses to start unless `(LLM_MAX_RETRIES + 1) × LLM_TIMEOUT_SECONDS` and `TAVILY_TIMEOUT_SECONDS` are both shorter than the deadline, so a fallback model still gets a turn.
 - `AI_OUTAGE=true` makes every AI call fail at once, to show the fallbacks in a demo.
 - `LANGSMITH_TRACING=true` with `LANGSMITH_API_KEY` sends traces to LangSmith; off otherwise.
 

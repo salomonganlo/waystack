@@ -47,6 +47,7 @@ from app.domain.enrichment import (
 from app.domain.follow_ups import FollowUpAnswer, answers_context
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.resources import Resource
+from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
 from app.llm.factory import ChatModels, NoStructuredAnswer
 from app.llm.failures import (
     SEARCH_UNAVAILABLE,
@@ -67,7 +68,8 @@ class EnricherContext:
     chat_models: ChatModels
     search: SearchResources | None = None  # None without a Tavily key
     ai_outage: bool = False
-    search_timeout_seconds: float = 20.0
+    search_timeout_seconds: float = 5.0
+    deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,18 +258,22 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
 
     async def resources_for(step: StepBrief) -> tuple[Resource, ...] | None:
         """The step's resources; none when no link was usable, None when it failed."""
-        async with at_once:
-            try:
-                async with asyncio.timeout(context.search_timeout_seconds):
-                    response = await search(search_query(step, path.preferred_format))
-                return found_resources(response)
-            except InvalidEnrichment:  # answered, without a usable link: for good
-                logger.warning("Resource search found no usable link")
-                return ()
-            except Exception as error:  # failed this time: the fallback doc links, for now
-                # The class name only: Tavily's message may quote the request.
-                logger.warning("Resource search fell back (%s)", type(error).__name__)
-                return None
+        try:
+            # The wait for a turn counts against the deadline, the search against its timeout.
+            async with (
+                within_deadline(),
+                at_once,
+                within_deadline(context.search_timeout_seconds),
+            ):
+                response = await search(search_query(step, path.preferred_format))
+            return found_resources(response)
+        except InvalidEnrichment:  # answered, without a usable link: for good
+            logger.warning("Resource search found no usable link")
+            return ()
+        except Exception as error:  # failed this time: the fallback doc links, for now
+            # The class name only: Tavily's message may quote the request.
+            logger.warning("Resource search fell back (%s)", type(error).__name__)
+            return None
 
     found = await asyncio.gather(*map(resources_for, path.to_search))
     by_step = dict(zip((step.step_id for step in path.to_search), found, strict=True))
@@ -312,7 +318,8 @@ enricher = _builder.compile()
 
 async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enrichment]:
     """The AI additions to a path version; the reason names each part that fell back."""
-    state = await enricher.ainvoke({"path": path}, context=context)
+    async with overall_deadline(context.deadline_seconds):
+        state = await enricher.ainvoke({"path": path}, context=context)
     text_failure, summary_failure = state.get("text_failure"), state.get("summary_failure")
     found = (text_failure, state.get("search_failure"), summary_failure)
     failures = tuple(dict.fromkeys(failure for failure in found if failure))

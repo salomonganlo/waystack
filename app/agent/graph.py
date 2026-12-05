@@ -33,6 +33,7 @@ from app.domain.goal_interpretation import (
 from app.domain.goal_templates import GoalTemplate, closest_template
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph
+from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline
 from app.llm.factory import ChatModels
 from app.llm.failures import AIOutage, AIResult, failure_reason
 
@@ -47,6 +48,7 @@ class PlannerContext:
     skill_graph: SkillGraph
     goal_templates: Mapping[str, GoalTemplate]
     ai_outage: bool = False
+    deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,8 +152,13 @@ async def plan_goal(
 ) -> AIResult[GoalPlan | None]:
     """The target skills for a free-text goal, with the developer's follow-up answers as
     context; `value` is None when nothing matched."""
-    state = await planner.ainvoke(
-        {"goal_text": goal_text, "goal_type": goal_type, "follow_up_answers": follow_up_answers},
-        context=context,
-    )
+    async with overall_deadline(context.deadline_seconds):
+        state = await planner.ainvoke(
+            {
+                "goal_text": goal_text,
+                "goal_type": goal_type,
+                "follow_up_answers": follow_up_answers,
+            },
+            context=context,
+        )
     return AIResult(state["plan"], state["ai_available"], reason=state.get("ai_unavailable_reason"))

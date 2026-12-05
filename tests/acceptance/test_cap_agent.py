@@ -11,6 +11,7 @@ AI unavailable notice; no test needs a key.
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, cast
@@ -20,7 +21,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.language_models import LanguageModelInput
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableLambda
+from pydantic import Field
 from sqlalchemy import update
 from sqlmodel import Session, col, select
 
@@ -1528,3 +1530,245 @@ class SummaryTimesOut(FakeChatModel):
         if schema is ChangeSummary:
             return FakeChatModel(error=timeout_error()).with_structured_output(schema)
         return super().with_structured_output(schema, **kwargs)
+
+
+# --- One overall deadline per AI-backed request (#36) -----------------------------------
+# The slow fakes sleep far past the deadline, which a test injects as a fraction of a
+# second: an ignored deadline shows as a request that takes seconds, never as a flaky pass.
+
+DEADLINE = 0.3
+SLOW = 5.0  # how long a slow fake takes: far over DEADLINE, and over what a test waits for
+IN_TIME = 3.0  # a request that really stopped at the deadline is back long before this
+TIMED_OUT = "Reason: the AI service timed out."
+
+
+class SlowChatModel(FakeChatModel):
+    """Answers like a `FakeChatModel`, after `delay` seconds of (cancellable) waiting;
+    `delays` gives the wait of each call in turn (the last one repeats)."""
+
+    delay: float = SLOW
+    delays: list[float] = Field(default_factory=list[float])
+    calls: int = 0
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        answering = super().with_structured_output(schema, **kwargs)
+
+        async def respond(prompt: LanguageModelInput) -> Any:
+            wait = self.delays[min(self.calls, len(self.delays) - 1)] if self.delays else self.delay
+            self.calls += 1
+            await asyncio.sleep(wait)
+            return await answering.ainvoke(prompt)
+
+        return RunnableLambda(respond)
+
+
+@dataclass
+class SlowLinkReader(FakeLinkReader):
+    delay: float = SLOW
+
+    async def __call__(self, url: str) -> object:
+        await asyncio.sleep(self.delay)
+        return await super().__call__(url)
+
+
+@dataclass
+class SlowSearch(FakeSearch):
+    delay: float = SLOW
+
+    async def __call__(self, query: str) -> object:
+        await asyncio.sleep(self.delay)
+        return await super().__call__(query)
+
+
+@pytest.fixture
+def deadline_client(client: TestClient) -> TestClient:
+    """The `client` fixture's app, with the overall AI deadline set to `DEADLINE`."""
+    cast(FastAPI, client.app).state.llm_deadline_seconds = DEADLINE
+    return client
+
+
+def timed[T](call: Callable[[], T]) -> tuple[T, float]:
+    started = time.monotonic()
+    result = call()
+    return result, time.monotonic() - started
+
+
+def test_a_slow_model_cannot_keep_the_follow_up_questions_waiting_past_the_deadline(
+    deadline_client: TestClient,
+) -> None:
+    create_developer(deadline_client)
+    use_chat_models(deadline_client, SlowChatModel(answer=QUESTIONS))
+
+    response, took = timed(lambda: ask_questions(deadline_client))
+
+    assert took < IN_TIME
+    assert response.status_code == 200, response.text
+    assert follow_up_fields(response.text) == []
+    for field in FIXED_FIELDS:
+        assert field in response.text
+    assert TIMED_OUT in notice(response.text)
+
+
+def test_a_slow_model_cannot_keep_the_goal_interpretation_waiting_past_the_deadline(
+    deadline_client: TestClient,
+) -> None:
+    create_developer(deadline_client)
+    use_chat_models(deadline_client, SlowChatModel(answer=INTERPRETATION))
+
+    response, took = timed(lambda: post_goal(deadline_client))
+
+    assert took < IN_TIME
+    assert response.status_code == 200, response.text
+    page = deadline_client.get(response.headers["HX-Redirect"]).text
+    assert "Matched to the goal template Python backend" in page
+    assert set(rows(page, "data-goal-target")) == PYTHON_BACKEND
+    assert NOTICE in notice(page)
+    assert TIMED_OUT in notice(page)
+
+
+def review_with_link(client: TestClient) -> httpx2.Response:
+    page = client.get(open_python_backend(client)).text
+    return submit_evidence(client, page, 1, link="https://example.com/my-repo")
+
+
+def test_a_slow_model_cannot_keep_the_evidence_review_waiting_past_the_deadline(
+    deadline_client: TestClient,
+) -> None:
+    use_chat_models(deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
+
+    response, took = timed(
+        lambda: submit_evidence(
+            deadline_client, deadline_client.get(open_python_backend(deadline_client)).text, 1
+        )
+    )
+
+    assert took < IN_TIME
+    assert NOTICE in notice(response.text)
+    assert TIMED_OUT in notice(response.text)
+    assert attempts(response.text)[0]["verdict"] == "none"
+
+
+def test_the_deadline_covers_the_tavily_read_and_the_review_together(
+    deadline_client: TestClient,
+) -> None:
+    """Each call alone fits the deadline (0.8 s and 1.5 s of 2 s); together they do not."""
+    cast(FastAPI, deadline_client.app).state.llm_deadline_seconds = 2.0
+    use_link_reader(
+        deadline_client, SlowLinkReader(extracted("https://example.com/my-repo", "page"), delay=0.8)
+    )
+    use_chat_models(
+        deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=1.5)
+    )
+
+    response, took = timed(lambda: review_with_link(deadline_client))
+
+    assert took < IN_TIME
+    assert TIMED_OUT in notice(response.text)
+    assert attempts(response.text)[0]["verdict"] == "none"
+    assert attempts(response.text)[0]["link-read"] == "true"  # the page was read in time
+
+
+def test_a_hanging_tavily_read_still_leaves_the_review_a_budget_for_the_text_alone(
+    deadline_client: TestClient,
+) -> None:
+    use_link_reader(deadline_client, SlowLinkReader(delay=SLOW))
+    use_chat_models(
+        deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=0.05)
+    )
+
+    response, took = timed(lambda: review_with_link(deadline_client))
+
+    assert took < IN_TIME
+    assert 'id="ai-notice"' not in response.text
+    assert attempts(response.text)[0] == {
+        "evidence-attempt": "1",
+        "verdict": "done",
+        "ai": "true",
+        "link-read": "false",  # unread: the review used the text alone
+    }
+
+
+def test_a_slow_primary_model_leaves_the_next_model_its_turn_within_the_deadline(
+    deadline_client: TestClient,
+) -> None:
+    """The primary gives up at its own timeout (0.1 s of 0.3 s), as a provider does."""
+    create_developer(deadline_client)
+    use_chat_models(
+        deadline_client,
+        SlowChatModel(error=timeout_error(), delay=0.1),
+        FakeChatModel(answer=QUESTIONS),
+    )
+
+    response, took = timed(lambda: ask_questions(deadline_client))
+
+    assert took < IN_TIME
+    assert follow_up_fields(response.text)
+    assert notice(response.text) == ""
+
+
+def test_a_timed_out_questions_step_does_not_shorten_the_goal_interpretation_that_follows(
+    deadline_client: TestClient,
+) -> None:
+    create_developer(deadline_client)
+    use_chat_models(deadline_client, SlowChatModel(answer=INTERPRETATION))
+
+    questions, first = timed(lambda: ask_questions(deadline_client))
+    goal, second = timed(lambda: post_goal(deadline_client))
+
+    assert TIMED_OUT in notice(questions.text)
+    assert max(first, second) < IN_TIME
+    page = deadline_client.get(goal.headers["HX-Redirect"]).text
+    assert "Matched to the goal template Python backend" in page
+    assert TIMED_OUT in notice(page)
+
+
+def test_the_deadline_of_a_timed_out_request_is_gone_for_the_next_one(
+    deadline_client: TestClient,
+) -> None:
+    """The first call of the model hangs, the second answers at once: the second request
+    starts with a whole deadline of its own and gets its AI answer."""
+    create_developer(deadline_client)
+    use_chat_models(
+        deadline_client, SlowChatModel(answers=[QUESTIONS, INTERPRETATION], delays=[SLOW, 0.0])
+    )
+
+    questions = ask_questions(deadline_client)
+    page = open_free_text_goal(deadline_client)
+
+    assert TIMED_OUT in notice(questions.text)
+    assert "Interpreted by AI" in page
+    assert notice(page) == ""
+
+
+def test_a_slow_model_cannot_keep_the_path_enrichment_waiting_past_the_deadline(
+    deadline_client: TestClient,
+) -> None:
+    page = deadline_client.get(open_python_backend(deadline_client)).text
+    use_chat_models(deadline_client, SlowChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(deadline_client, FakeSearch(found(GOOD_RESULTS)))
+
+    response, took = timed(lambda: enrich(deadline_client, page))
+
+    assert took < IN_TIME
+    assert TIMED_OUT in notice(response.text)
+    assert text_sources(response.text) == {"pending"}  # transient: "Retry AI" is offered
+    assert RETRY in response.text
+    assert resource_sources(response.text) == {"ai"}  # the search was quick enough
+
+
+def test_a_slow_tavily_search_cannot_keep_the_path_enrichment_waiting_past_the_deadline(
+    deadline_client: TestClient,
+) -> None:
+    page = deadline_client.get(open_python_backend(deadline_client)).text
+    use_chat_models(deadline_client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(deadline_client, SlowSearch(found(GOOD_RESULTS)))
+
+    response, took = timed(lambda: enrich(deadline_client, page))
+
+    assert took < IN_TIME
+    assert "Reason: search unavailable." in notice(response.text)
+    assert text_sources(response.text) == {"ai"}
+    assert resource_sources(response.text) == {"pending"}
+    assert RETRY in response.text
