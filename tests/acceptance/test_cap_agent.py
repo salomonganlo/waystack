@@ -9,7 +9,8 @@ AI unavailable notice; no test needs a key.
 """
 
 import logging
-from collections.abc import Callable, Iterator
+import re
+from collections.abc import Callable, Iterable, Iterator
 from typing import cast
 
 import httpx2  # the HTTP client TestClient is built on
@@ -18,13 +19,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import Settings
+from app.domain.enrichment import StepText, StepTexts
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.main import create_app
 from app.web import get_chat_models, get_github_client
 from tests.acceptance.test_cap_gap import rows
-from tests.acceptance.test_cap_path import open_python_backend
+from tests.acceptance.test_cap_path import open_python_backend, path_version
 from tests.acceptance.test_cap_profile import create_developer
 from tests.acceptance.test_cap_progress import (
     ReviewWhileAnotherWriteLands,
@@ -36,13 +38,16 @@ from tests.conftest import (
     FakeChatModel,
     FakeGitHub,
     FakeLinkReader,
+    FakeSearch,
     auth_error,
     extracted,
+    found,
     malformed_output,
     server_error,
     timeout_error,
     use_chat_models,
     use_link_reader,
+    use_resource_search,
     write_at_once,
 )
 
@@ -778,3 +783,75 @@ def test_another_request_can_write_while_the_ai_answers(
     assert outcomes
     assert set(outcomes) == {"written, 0 connection(s) held"}
     assert NOTICE not in response.text
+
+
+# AI-enriched path (#12): the path is stored and shown with template text and the official
+# docs at once; then the path view asks for its enrichment, a separate request in which the
+# chat model writes each step's text, Tavily finds resources and, after a re-plan, the
+# chat model sums up what changed. Each part has its own fallback; none changes the order.
+
+ENRICHMENT_URL = re.compile(r'hx-post="(/roadmaps/\d+/versions/\d+/enrichment)"')
+V1_ORDER = [GIT, 221, REST_API, FASTAPI, POSTGRESQL, DOCKER]  # 221: API
+GOOD_RESULTS = [
+    ("A guide from the docs", "https://docs.example.com/guide"),
+    ("A hands-on tutorial", "https://tutorials.example.com/start"),
+]
+
+
+def step_texts(positions: Iterable[int], tag: str = "AI") -> StepTexts:
+    """A chat model answer writing the text of the steps at `positions`."""
+    return StepTexts(
+        steps=[
+            StepText(
+                step_id=position,
+                objective=f"{tag} objective {position}",
+                checkpoint=f"{tag} checkpoint {position}",
+                why_now=f"{tag} why now {position}",
+            )
+            for position in positions
+        ]
+    )
+
+
+def enrich(client: TestClient, page: str) -> httpx2.Response:
+    """Fire the enrichment request the path view asks for, as HTMX would on load."""
+    match = ENRICHMENT_URL.search(page)
+    assert match, "the path view asks for no enrichment"
+    response = client.post(match[1], headers=HTMX)
+    assert response.status_code == 200, response.text
+    return response
+
+
+def levels(page: str) -> list[tuple[int | str, str, str, str]]:
+    """Each step's skill, position, current and target level, in page order."""
+    return [
+        (skill, step["position"], step["current"], step["target"])
+        for skill, step in rows(page, "data-step").items()
+    ]
+
+
+def test_an_enriched_path_shows_ai_step_text_in_the_same_order_without_a_new_version(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    before = levels(page)
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, page)
+
+    assert levels(response.text) == before
+    assert [skill for skill, *_ in before] == V1_ORDER
+    assert "AI objective 1" in response.text
+    assert "AI checkpoint 6" in response.text
+    assert "AI why now 3" in response.text
+    assert "Build and explain Git features" not in response.text
+    assert 'href="https://docs.example.com/guide"' in response.text
+    assert 'href="https://git-scm.com/doc"' not in response.text  # the fallback link
+    assert 'id="ai-notice"' not in response.text  # nothing to report
+    page = client.get(roadmap).text
+    assert "AI objective 1" in page
+    assert path_version(page) == "1"
+    assert ENRICHMENT_URL.search(page) is None  # enriched once, asked no more
+    assert notice(page) == ""

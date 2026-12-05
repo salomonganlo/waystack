@@ -3,6 +3,7 @@
 {% if change_rows %}
 <section id="what-changed" class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">What changed <span class="{{ ui.muted }}">· version {{ version.number - 1 }} → {{ version.number }}</span></h3>
+  {% if version.summary %}<p id="replan-summary" data-replan-summary class="mb-3 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-900"><span class="mr-1 rounded bg-indigo-600 px-1.5 py-0.5 text-xs font-semibold text-white">AI summary</span>{{ version.summary }}</p>{% endif %}
   {% include "partials/path_diff.html" %}
   <p class="mt-4 text-sm text-slate-700">{% if next_label %}Next step: <strong data-next-step="true" {% if upcoming_step.skill_id is not none %}data-skill-id="{{ upcoming_step.skill_id }}"{% else %}data-custom-skill="{{ next_label }}"{% endif %} class="font-semibold text-slate-900">{{ next_label }}</strong>{% else %}No next step: every step is done.{% endif %}</p>
 </section>
@@ -16,6 +17,11 @@
     {% elif forecast.on_track %}<span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">On track for your target date ({{ roadmap.target_date.day }} {{ roadmap.target_date.strftime("%b %Y") }})</span>
     {% else %}<span class="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Behind your target date ({{ roadmap.target_date.day }} {{ roadmap.target_date.strftime("%b %Y") }})</span>{% endif %}
   </p>
+  {% if not version.enriched %}
+  {# Asks once for the AI's step text, resources and summary; the answer replaces the gap view. #}
+  <p data-enrichment hx-post="/roadmaps/{{ roadmap.id }}/versions/{{ version.number }}/enrichment" hx-trigger="load"
+     class="mb-4 text-sm text-slate-500">Personalising your steps with AI…</p>
+  {% endif %}
   {% if step_rows %}
   <div data-progress data-done="{{ progress.done }}" data-total="{{ progress.total }}" class="mb-6">
     <div class="mb-1 flex items-baseline justify-between text-sm text-slate-700">
@@ -46,11 +52,12 @@
         <span class="{{ ui.muted }}">{{ step.current_level or "none" }} → {{ step.target_level }} · {{ step.estimate_hours }} h · about {{ step.estimate_weeks }} week{{ "s" if step.estimate_weeks != 1 }}</span>
       </div>
       <p class="mb-2 text-xs font-medium text-indigo-700">Why now: {{ step.why_now }}</p>
-      <dl class="space-y-1 text-sm">
+      <dl data-text-by="{{ step.text_source }}" class="space-y-1 text-sm">
+        {% if step.text_source == "ai" %}<div><small class="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-700">Written by AI for you</small></div>{% endif %}
         <div><dt class="inline font-medium text-slate-900">Learning objective:</dt> <dd class="inline">{{ step.objective }}</dd></div>
         <div><dt class="inline font-medium text-slate-900">Checkpoint:</dt> <dd class="inline">{{ step.checkpoint }}</dd></div>
         <div><dt class="inline font-medium text-slate-900">Resources:</dt>
-          <dd class="inline">{% for resource in step.resources %}<a href="{{ resource.url }}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline hover:text-indigo-900">{{ resource.title }}</a>{{ ", " if not loop.last }}{% endfor %}</dd></div>
+          <dd data-resources-by="{{ step.resources_source }}" class="inline">{% for resource in step.resources %}<a href="{{ resource.url }}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline hover:text-indigo-900">{{ resource.title }}</a>{{ ", " if not loop.last }}{% endfor %}</dd></div>
       </dl>
       {% if not step.is_done %}
       {% set mine = feedback if feedback and feedback.step_id == step.id else none %}

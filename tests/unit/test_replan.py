@@ -2,11 +2,13 @@
 its path diff (kept / added / dropped, each with its reason)."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from app.domain.gap import GapAdjustment, SkillKey, TargetSkill, compute_gap
 from app.domain.path import StepStatus, plan_path
 from app.domain.profile import Level
 from app.domain.replan import ChangeKind, ChangeReason, Replan, VersionStep, replan
+from app.domain.resources import Resource
 from app.domain.skill_graph import SkillGraph
 
 JAVASCRIPT, NODE, NEXT, PYTHON, FASTAPI, GIT, DOCKER = 7, 33, 113, 75, 430, 233, 13
@@ -64,6 +66,25 @@ KEPT = (ChangeKind.KEPT, ChangeReason.STILL_NEEDED)
 
 def test_an_identical_plan_makes_no_new_version() -> None:
     assert plan(previous=version_1()) is None
+
+
+def test_steps_whose_text_or_resources_were_enriched_make_no_new_version() -> None:
+    written = Resource("A found tutorial", "https://tutorials.example.com/git")
+    enriched = tuple(
+        replace(
+            step,
+            planned=replace(
+                step.planned,
+                objective="AI objective",
+                checkpoint="AI checkpoint",
+                why_now="AI why now",
+                resources=(written,),
+            ),
+        )
+        for step in version_1()
+    )
+
+    assert plan(previous=enriched) is None
 
 
 def test_an_excluded_pending_step_is_dropped_and_the_others_are_kept() -> None:

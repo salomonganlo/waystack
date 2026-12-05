@@ -3,7 +3,7 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from typing import Self
 
@@ -11,6 +11,7 @@ from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
+from app.domain.enrichment import MAX_SUMMARY, TextSource, WrittenText
 from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.path import PlannedStep, StepStatus
@@ -207,6 +208,12 @@ class PathVersion(SQLModel, table=True):
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
     number: int
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Set once the AI enrichment ran (whatever its outcome): the path view asks for it
+    # until then.
+    enriched: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
+    summary: str | None = Field(default=None, max_length=MAX_SUMMARY)  # the AI's "what changed"
+    # Why a part of the enrichment fell back, in words fit for the developer.
+    ai_unavailable_reason: str | None = None
     steps: list["Step"] = Relationship(
         back_populates="path_version",
         sa_relationship_kwargs={"order_by": "Step.position", "cascade": "all, delete-orphan"},
@@ -248,6 +255,13 @@ class Step(SQLModel, table=True):
     estimate_hours: int
     estimate_weeks: int
     status: StepStatus = StepStatus.PENDING
+    # Where the objective, checkpoint and why-now came from, and where the resources did.
+    text_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
+    resources_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
 
     @classmethod
     def planned(cls, step: PlannedStep, status: StepStatus = StepStatus.PENDING) -> Self:
@@ -271,6 +285,37 @@ class Step(SQLModel, table=True):
             estimate_weeks=step.weeks,
             status=status,
         )
+
+    def carry_enrichment(self, previous: "Step") -> None:
+        """Keep what the enrichment made of the same step (same skill and levels) in the
+        version before: its AI text and found resources, and whether a fallback was used,
+        so a re-plan asks nothing twice. Template text and links stay as planned now."""
+        self.text_source, self.resources_source = previous.text_source, previous.resources_source
+        if previous.text_source is TextSource.AI:
+            self.objective, self.checkpoint = previous.objective, previous.checkpoint
+            self.why_now = previous.why_now
+        if previous.resources_source is TextSource.AI:
+            self.resources = previous.resources
+
+    def store_text(self, text: WrittenText | None) -> None:
+        """The AI's text for this step, or (None) its template text kept as the fallback."""
+        if text is None:
+            self.text_source = TextSource.FALLBACK
+            return
+        self.objective, self.checkpoint, self.why_now = (
+            text.objective,
+            text.checkpoint,
+            text.why_now,
+        )
+        self.text_source = TextSource.AI
+
+    def store_resources(self, resources: Sequence[Resource] | None) -> None:
+        """The resources search found, or (None) the official-docs links kept as the fallback."""
+        if resources is None:
+            self.resources_source = TextSource.FALLBACK
+            return
+        self.resources = [{"title": r.title, "url": r.url} for r in resources]
+        self.resources_source = TextSource.AI
 
     def as_planned(self) -> PlannedStep:
         """The planned step this row stores."""

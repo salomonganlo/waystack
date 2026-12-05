@@ -192,7 +192,7 @@ def goal_panel(
     }
 
 
-def _profile_levels(session: Session, developer: Developer) -> dict[SkillKey, Level]:
+def profile_levels(session: Session, developer: Developer) -> dict[SkillKey, Level]:
     profile_skills = session.exec(
         select(ProfileSkill).where(ProfileSkill.developer_id == developer.id)
     ).all()
@@ -218,7 +218,7 @@ def _custom_names(session: Session, skills: Iterable[SkillKey]) -> dict[CustomSk
     }
 
 
-def _labeller(
+def labeller(
     session: Session, graph: SkillGraph, skills: Iterable[SkillKey]
 ) -> Callable[[SkillKey], str]:
     """Names `skills`: a graph skill with its parent path, a custom skill by its name."""
@@ -234,7 +234,7 @@ def _labeller(
 
 def skill_label(session: Session, graph: SkillGraph, step: Step) -> str:
     """The step's skill name: a graph skill with its parent path, or a custom skill."""
-    return _labeller(session, graph, [step.skill])(step.skill)
+    return labeller(session, graph, [step.skill])(step.skill)
 
 
 def validated_answers(
@@ -394,7 +394,7 @@ def roadmap_gap(
         adjustments = _adjustments(session, roadmap)
     return compute_gap(
         (TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets),
-        _profile_levels(session, developer),
+        profile_levels(session, developer),
         graph,
         [adjustment.as_adjustment() for adjustment in adjustments],
     )
@@ -438,10 +438,17 @@ def replanned(
         result = replan(previous, planned, gap, graph, done=done)
         if result is None:
             return latest
+        before = {
+            (step.skill, step.current_level, step.target_level): step for step in latest.steps
+        }
+        steps = [Step.planned(step.planned, step.status) for step in result.steps]
+        for step in steps:
+            if carried := before.get((step.skill, step.current_level, step.target_level)):
+                step.carry_enrichment(carried)
         version = PathVersion(
             roadmap_id=roadmap.id,
             number=latest.number + 1,
-            steps=[Step.planned(step.planned, step.status) for step in result.steps],
+            steps=steps,
             changes=[
                 PathChange.storing(position, change)
                 for position, change in enumerate(result.changes, start=1)
@@ -482,7 +489,7 @@ def active_header(
         return {"active_header": None}
     latest = latest_version(session, roadmap)
     upcoming = next_step(latest.steps) if latest else None
-    next_label = _labeller(session, graph, [upcoming.skill])(upcoming.skill) if upcoming else None
+    next_label = labeller(session, graph, [upcoming.skill])(upcoming.skill) if upcoming else None
     return {"active_header": ActiveHeader(roadmap, next_label)}
 
 
@@ -559,7 +566,7 @@ def render_gap_view(
     gap = roadmap_gap(session, graph, developer, roadmap, adjustments)
     version = current_path(session, graph, roadmap, gap)
     steps = version.steps
-    label = _labeller(
+    label = labeller(
         session,
         graph,
         [item.skill for item in (*gap.items, *gap.covered)]
@@ -610,6 +617,7 @@ def render_gap_view(
             **active_header(session, graph, developer),
             "header_oob": not page,
             "feedback": feedback,
+            **(_enrichment_notice(roadmap, version) if page else {}),
             **(
                 {
                     "ai_unavailable": True,
@@ -626,6 +634,18 @@ def render_gap_view(
         if feedback and feedback.errors
         else status.HTTP_200_OK,
     )
+
+
+def _enrichment_notice(roadmap: Roadmap, version: PathVersion) -> dict[str, Any]:
+    """The page's notice when a part of the version's enrichment fell back, after the
+    goal's own reason (a free-text goal matched to a template), if any."""
+    if not version.ai_unavailable_reason:
+        return {}
+    goal_reason = (
+        roadmap.ai_unavailable_reason if roadmap.goal_source is GoalSource.FALLBACK else None
+    )
+    reasons = dict.fromkeys(r for r in (goal_reason, version.ai_unavailable_reason) if r)
+    return {"ai_unavailable": True, "ai_unavailable_reason": "; ".join(reasons)}
 
 
 def change_rows(
@@ -725,7 +745,7 @@ def show_path_version(
     version = path_version(session, roadmap, number)
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
-    label = _labeller(
+    label = labeller(
         session,
         graph,
         [step.skill for step in version.steps] + [change.skill for change in version.changes],
