@@ -42,7 +42,7 @@ Before each pick, re-check the blockers of waiting issues with `gh issue view <x
 
 GitHub auto-closes `Closes #N` only on merges into the default branch (`main`). So for each of this run's PRs that the user has merged into `develop` (`gh pr view <PR> --json state,mergedAt`), close its issue yourself: `gh issue close N --comment "Done in #PR (merged into develop)."`.
 
-A merge into `develop` makes every other open PR of the run **stale**. Before the next pick, tell the user which PRs must not be merged yet, then bring each one up to date (below) and push it. Its implementer does the work via SendMessage; if that agent is gone, a fresh `general-purpose` agent (`model: "sonnet"`) does.
+A merge into `develop` makes every other open PR of the run **stale**. Before the next pick, tell the user which PRs must not be merged yet, then bring each one up to date (below). Its implementer merges and commits via SendMessage; if that agent is gone, a fresh `general-purpose` agent (`model: "sonnet"`) does. When the merge changed code, re-run 2c on the PR. Then you push it (2d checks).
 
 ## Up to date with develop
 
@@ -65,7 +65,7 @@ Take the next issue by the pick order. Let `N` be its number and `slug` a 3–5 
 
 ### 2b. Implement (subagent)
 
-Dispatch a `general-purpose` agent (foreground, `model: "sonnet"`) with this prompt, filled in:
+Dispatch a `general-purpose` agent (foreground, `model: "sonnet"`) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push`: only you push.
 
 > Implement GitHub issue #N on the already checked-out branch `feature/N-slug`, in /path/to/repo. Read it with `gh issue view N --comments`, then `CONTEXT.md` and the relevant `.worklog/README.md` decisions.
 >
@@ -75,7 +75,7 @@ Dispatch a `general-purpose` agent (foreground, `model: "sonnet"`) with this pro
 >
 > Done means: every acceptance criterion of the issue has a test that asserts it, and `uv run pytest`, `uv run ruff check` and `uv run pyright` all pass.
 >
-> Commit through the Skill tool "commit" only (small commits per slice are fine). If the work carries out a real choice between options that is not logged, call the Skill tool "decision" first. Pick its ID above the highest one anywhere: `git fetch origin`, then the highest `Decision: Dn` in `git log --all --format=%B` and the highest `### Dn` heading in `.worklog/README.md` on every remote branch (`git show origin/<branch>:.worklog/README.md`). Stay on this branch: the orchestrator handles push, PR and branch changes. If the issue is ambiguous or blocked, stop and report BLOCKED with the question.
+> Commit through the Skill tool "commit" only (small commits per slice are fine). If the work carries out a real choice between options that is not logged, call the Skill tool "decision" first. Pick its ID above the highest one anywhere: `git fetch origin`, then the highest `Decision: Dn` in `git log --all --format=%B` and the highest `### Dn` heading in `.worklog/README.md` on every remote branch (`git show origin/<branch>:.worklog/README.md`). Commit through the commit skill; never push. Stay on this branch: the orchestrator handles push, PR and branch changes. If the issue is ambiguous or blocked, stop and report BLOCKED with the question.
 >
 > Report: seams tested, tests added, commits (short hashes), decisions logged, rules you chose where the issue was silent, review items you did not apply, and anything left open.
 
@@ -96,7 +96,15 @@ A FAIL never reaches a PR.
 
 ### 2d. Pull request
 
-1. `git fetch origin`. If `develop` moved since the update, bring the branch up to date again. Then `git push -u origin feature/N-slug` (the pre-push hook rejects two Alembic heads).
+1. `git fetch origin`. If `develop` moved since the update, have the implementer bring the branch up to date again. Push with `git push -u origin feature/N-slug` only when all hold:
+   - the spec review status is PASS;
+   - `git status` is clean, apart from `agent-logs/` and `.claude/worktrees/`;
+   - `git log origin/develop..HEAD` shows only this issue's commits;
+   - `git merge-base --is-ancestor origin/develop HEAD` succeeds;
+   - `uv run alembic heads` shows one head;
+   - `python3 scripts/sync_decision_commits.py --check` exits 0.
+
+   Any failure goes to the implementer to fix first (the pre-push hook also rejects two Alembic heads).
 2. Write the body with the Skill tool "pr". Add `Closes #N` on its own line and a short **Review** section carrying the spec-reviewer's RISKS FOR HUMAN REVIEWER.
 3. `gh pr create --base develop --head feature/N-slug --title "<issue title>" --body-file <tmp file>`.
 
