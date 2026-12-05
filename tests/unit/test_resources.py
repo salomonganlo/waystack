@@ -15,17 +15,22 @@ NOT_OFFICIAL = {
     60,  # Project Management: Atlassian guide
     71,  # Microservices: microservices.io
     78,  # Design: Material Design
+    90,  # C++: cppreference, a community wiki
     92,  # SQL: sqltutorial.org
     177,  # DevOps: roadmap.sh
     179,  # Data Engineering: Databricks blog
+    221,  # API: MDN Web APIs, one vendor's view of a general concept
     231,  # Agile: the manifesto
     315,  # Data Analytics: a training path
     377,  # REST API: MDN glossary
+    385,  # Machine Learning: scikit-learn's user guide
     386,  # QA: ISTQB certification page
     388,  # Mobile: web.dev PWA course
     414,  # Automation Testing: Fowler's article
     505,  # NoSQL: an explainer
+    559,  # Prompt Engineering: Anthropic's guide
     1203,  # JWT: jwt.io
+    1319,  # RAG: LangChain's tutorial
     1336,  # AI: a crash course
     1574,  # AI Engineering: a blog post
 }
@@ -54,7 +59,7 @@ def test_moved_langchain_and_anthropic_docs_use_their_final_location() -> None:
     assert {skill_id: DOC_LINKS[skill_id].url for skill_id in (559, 612, 1319, 1628)} == {
         559: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/overview",
         612: "https://docs.langchain.com/oss/python/langchain/overview",
-        1319: "https://docs.langchain.com/oss/python/langchain/knowledge-base",
+        1319: "https://docs.langchain.com/oss/python/deepagents/rag",
         1628: "https://code.claude.com/docs/en/overview",
     }
 

@@ -24,7 +24,7 @@ def get_status(client: httpx.Client, url: str) -> int:
 
 def test_every_resource_link_answers_2xx_or_3xx() -> None:
     refused: dict[int, str] = {}
-    with httpx.Client(headers=HEADERS, timeout=30) as client:
+    with httpx.Client(headers=HEADERS, timeout=30, follow_redirects=True) as client:
         for skill_id, link in DOC_LINKS.items():
             try:
                 status = get_status(client, link.url)

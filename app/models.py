@@ -88,7 +88,7 @@ class Roadmap(SQLModel, table=True):
     hours_per_week: int = DEFAULT_HOURS_PER_WEEK
     target_date: date | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
-    # resources (official docs) are the same for every format.
+    # resources (doc links) are the same for every format.
     preferred_format: LearningFormat = LearningFormat.HANDS_ON
     is_active: bool = True
     targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
@@ -322,7 +322,7 @@ class Step(SQLModel, table=True):
         self.text_source = TextSource.AI
 
     def store_resources(self, resources: Sequence[Resource] | None) -> None:
-        """The resources search found, or (None) the official-docs links, kept for good."""
+        """The resources search found, or (None) the fallback doc links, kept for good."""
         if resources is None:
             self.resources_source = TextSource.FALLBACK
             return

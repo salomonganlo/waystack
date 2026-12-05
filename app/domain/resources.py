@@ -64,7 +64,7 @@ DOC_LINKS: dict[int, DocLink] = {
     78: DocLink("https://m3.material.io/foundations", official=False),
     80: DocLink("https://docs.spring.io/spring-boot/"),
     88: DocLink("https://kubernetes.io/docs/home/"),
-    90: DocLink("https://en.cppreference.com/w/"),
+    90: DocLink("https://en.cppreference.com/w/", official=False),
     91: DocLink("https://learn.microsoft.com/en-us/dotnet/csharp/"),
     92: DocLink("https://www.sqltutorial.org/", official=False),
     93: DocLink("https://docs.oracle.com/en/database/"),
@@ -94,7 +94,7 @@ DOC_LINKS: dict[int, DocLink] = {
     181: DocLink("https://angular.dev/overview"),
     186: DocLink("https://dart.dev/guides"),
     204: DocLink("https://www.kernel.org/doc/html/latest/admin-guide/"),
-    221: DocLink("https://developer.mozilla.org/en-US/docs/Web/API"),
+    221: DocLink("https://developer.mozilla.org/en-US/docs/Web/API", official=False),
     225: DocLink("https://support.atlassian.com/jira-software-cloud/"),
     231: DocLink("https://agilemanifesto.org/", official=False),
     232: DocLink("https://scrumguides.org/"),
@@ -107,7 +107,7 @@ DOC_LINKS: dict[int, DocLink] = {
     ),
     377: DocLink("https://developer.mozilla.org/en-US/docs/Glossary/REST", official=False),
     378: DocLink("https://docs.cypress.io/"),
-    385: DocLink("https://scikit-learn.org/stable/user_guide.html"),
+    385: DocLink("https://scikit-learn.org/stable/user_guide.html", official=False),
     386: DocLink(
         "https://www.istqb.org/certifications/certified-tester-foundation-level", official=False
     ),
@@ -124,7 +124,8 @@ DOC_LINKS: dict[int, DocLink] = {
     521: DocLink("https://playwright.dev/docs/intro"),
     558: DocLink("https://platform.openai.com/docs/"),
     559: DocLink(
-        "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/overview"
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/overview",
+        official=False,
     ),
     612: DocLink("https://docs.langchain.com/oss/python/langchain/overview"),
     743: DocLink("https://learn.microsoft.com/en-us/microsoft-365/"),
@@ -134,7 +135,7 @@ DOC_LINKS: dict[int, DocLink] = {
     1203: DocLink("https://jwt.io/introduction", official=False),
     1226: DocLink("https://docs.github.com/en/copilot"),
     1285: DocLink("https://docs.gitlab.com/"),
-    1319: DocLink("https://docs.langchain.com/oss/python/langchain/knowledge-base"),
+    1319: DocLink("https://docs.langchain.com/oss/python/deepagents/rag", official=False),
     1336: DocLink("https://developers.google.com/machine-learning/crash-course", official=False),
     1491: DocLink("https://learn.microsoft.com/en-us/azure/devops/"),
     1574: DocLink("https://huyenchip.com/2025/01/07/agents.html", official=False),

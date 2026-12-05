@@ -40,7 +40,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         return
     offline = pytest.mark.skip(reason="needs the internet: run with `-m network`")
     for item in items:
-        if "network" in item.keywords:
+        if item.get_closest_marker("network"):
             item.add_marker(offline)
 
 

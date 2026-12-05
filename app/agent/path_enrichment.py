@@ -10,7 +10,7 @@ model, with structured output, for the text of every step not yet written, in on
 an answer without exactly one entry per step id is a failure, and all those steps keep
 their template text. `find_resources` runs one Tavily Search per step not yet searched,
 at most `MAX_SEARCHES_AT_ONCE` at a time; a step whose search fails keeps its
-official-docs link. `summarize_changes` asks for a 1 to 3 sentence "what changed and why"
+fallback doc link. `summarize_changes` asks for a 1 to 3 sentence "what changed and why"
 for a re-plan; on failure the plain diff shows alone.
 
 Only an unusable answer, or no Tavily key, is final: asking again would give the same.
@@ -246,7 +246,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     if context.ai_outage:  # switched off for now: no call
         return {"resources": {}, "search_failure": SEARCH_UNAVAILABLE}
     search = context.search
-    if search is None:  # no Tavily key: configuration, so the official docs for good
+    if search is None:  # no Tavily key: configuration, so the fallback doc links for good
         return {
             "resources": {},
             "no_resources": frozenset(step.step_id for step in path.to_search),
@@ -264,7 +264,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
             except InvalidEnrichment:  # answered, without a usable link: for good
                 logger.warning("Resource search found no usable link")
                 return ()
-            except Exception as error:  # failed this time: the official docs, for now
+            except Exception as error:  # failed this time: the fallback doc links, for now
                 # The class name only: Tavily's message may quote the request.
                 logger.warning("Resource search fell back (%s)", type(error).__name__)
                 return None
