@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     llm_fallbacks: Annotated[
         tuple[ModelChoice, ...], NoDecode, BeforeValidator(_parse_fallbacks)
     ] = ()
-    llm_timeout_seconds: float = Field(default=6.0, gt=0)
+    llm_timeout_seconds: float = Field(default=4.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=2)
     # The most one AI-backed request waits for all its AI calls together (model and
     # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
@@ -88,9 +88,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _per_call_timeouts_fit_the_deadline(self) -> Self:
-        """A per-call timeout that is not shorter than the overall deadline never fires:
-        the first slow call would use the whole budget and leave none for a fallback."""
-        for name in ("llm_timeout_seconds", "tavily_timeout_seconds"):
-            if getattr(self, name) >= self.llm_deadline_seconds:
-                raise ValueError(f"{name.upper()} must be shorter than LLM_DEADLINE_SECONDS")
+        """The calls of one model, retries included, and a Tavily call must each end before
+        the overall deadline; otherwise the first slow call uses the whole budget and a
+        fallback model never gets a turn (the provider SDKs retry a timeout)."""
+        tries = self.llm_max_retries + 1
+        if tries * self.llm_timeout_seconds >= self.llm_deadline_seconds:
+            raise ValueError(
+                "(LLM_MAX_RETRIES + 1) x LLM_TIMEOUT_SECONDS must be shorter than"
+                " LLM_DEADLINE_SECONDS"
+            )
+        if self.tavily_timeout_seconds >= self.llm_deadline_seconds:
+            raise ValueError("TAVILY_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS")
         return self
