@@ -139,7 +139,7 @@ The first command should list the commits for that decision. The second should s
 - **Why:** the package downloads the official binary and checks its SHA-256, so we write no download code; `uv sync` is the only setup. Committing the CSS means no network or binary is needed to run the app or its fast tests. Trade-off: a generated file in git, which must be rebuilt after template changes.
 - **Agent's role:** the orchestrator left this choice to the agent; it checked the Tailwind v4 and `pytailwindcss` docs and chose.
 - **Commits:** `2c4d263`
-- **Looking back:** —
+- **Looking back:** commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake (two branches picked the same ID in parallel); they belong to D12. History is not rewritten.
 ### D13. GitHub import: detected skills live only in the page; a token is optional
 - **When:** day 1 · **Area:** interface, data, architecture
 - **Context:** issue #3 imports public GitHub evidence. Nothing but confirmed skills may be stored, and unauthenticated GitHub allows 60 API requests an hour.
@@ -185,5 +185,3 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator gave the issue and the constraints (one shared seam, no real waiting in tests); the agent chose the design alone. Both reviews then asked to rebalance the defaults and cap the link read; the agent applied that.
 - **Commits:** `6c9c0e2`, `b09e196`, `9552753`
 - **Looking back:** —
-## Anything else
-- Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
