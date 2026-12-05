@@ -8,6 +8,7 @@ from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validato
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from app.domain.profile import MAX_DISPLAY_NAME
 from app.models import Developer
 from app.web import SESSION_KEY, DbSession, RowId, get_current_developer_id, templates
 
@@ -15,7 +16,7 @@ router = APIRouter()
 
 
 class NewDeveloper(BaseModel):
-    display_name: Annotated[str, Field(min_length=1, max_length=80)]
+    display_name: Annotated[str, Field(min_length=1, max_length=MAX_DISPLAY_NAME)]
     email: EmailStr
 
     @field_validator("display_name", mode="before")
@@ -30,8 +31,11 @@ class NewDeveloper(BaseModel):
 
 
 ERROR_MESSAGES = {
-    "display_name": "Display name is required.",
-    "email": "Enter a valid email address.",
+    ("display_name", "string_too_short"): "Display name is required.",
+    ("display_name", "string_too_long"): (
+        f"Display name must be {MAX_DISPLAY_NAME} characters or fewer."
+    ),
+    ("email", None): "Enter a valid email address.",
 }
 
 
@@ -86,8 +90,9 @@ def create_developer(
     try:
         new = NewDeveloper.model_validate(form)
     except ValidationError as exc:
-        field = str(exc.errors()[0]["loc"][0])
-        return refuse(ERROR_MESSAGES[field])
+        error = exc.errors()[0]
+        field = str(error["loc"][0])
+        return refuse(ERROR_MESSAGES.get((field, error["type"])) or ERROR_MESSAGES[(field, None)])
 
     taken = f"A profile with the email {new.email} already exists: pick it from the list."
     if session.exec(select(Developer).where(Developer.email == new.email)).first():

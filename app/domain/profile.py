@@ -4,6 +4,8 @@ came from."""
 import math
 from enum import StrEnum
 
+MAX_DISPLAY_NAME = 80  # characters; the Developer column and the form validation share it
+
 
 class Level(StrEnum):
     """How well a developer knows a skill, lowest first."""

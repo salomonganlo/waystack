@@ -15,7 +15,14 @@ from app.domain.enrichment import MAX_SUMMARY, TextSource, WrittenText
 from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.path import PlannedStep, StepStatus
-from app.domain.profile import GoalSource, GoalType, LearningFormat, Level, SkillSource
+from app.domain.profile import (
+    MAX_DISPLAY_NAME,
+    GoalSource,
+    GoalType,
+    LearningFormat,
+    Level,
+    SkillSource,
+)
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
 
@@ -24,7 +31,7 @@ DEFAULT_HOURS_PER_WEEK = 5
 
 class Developer(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
-    display_name: str
+    display_name: str = Field(max_length=MAX_DISPLAY_NAME)
     email: str = Field(unique=True, index=True)
 
 
