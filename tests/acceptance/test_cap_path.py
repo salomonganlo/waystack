@@ -13,6 +13,7 @@ from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
 from app.api.free_text_goals import GOAL_TEXT_ERROR
+from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step
@@ -25,6 +26,7 @@ from tests.acceptance.test_cap_profile import (
     create_developer,
     profile_skill_id,
 )
+from tests.conftest import FakeChatModel, timeout_error, use_chat_models
 
 HTMX = {"HX-Request": "true"}
 
@@ -126,6 +128,95 @@ def test_a_refused_free_text_goal_shows_the_error_and_form_as_the_request_can_sh
     assert message in response.text
     assert 'name="goal_text"' in response.text
     assert ("<html" in response.text) is (not headers)  # a full page only without HTMX
+
+
+NO_JS_GOAL = {"goal_text": "Build APIs with FastAPI", "goal_type": "project"}
+NO_JS_QUESTION = "Which kind of service?"
+NO_JS_QUESTIONS = FollowUpQuestions(
+    questions=[
+        SuggestedQuestion(
+            text=NO_JS_QUESTION,
+            kind=QuestionKind.SINGLE_CHOICE,
+            options=["Public REST API", "Internal worker"],
+        )
+    ]
+)
+AI_DOWN = "AI is unavailable right now"
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+@pytest.mark.parametrize(
+    "goal", [NO_JS_GOAL, {"template_id": "python-backend"}], ids=["free-text", "template"]
+)
+def test_the_questions_step_is_a_full_page_without_htmx_and_a_fragment_with_it(
+    client: TestClient, headers: dict[str, str], goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(answers=[NO_JS_QUESTIONS]))
+
+    response = client.post(
+        "/roadmaps/questions", data={**goal, "hours_per_week": "9"}, headers=headers
+    )
+
+    assert response.status_code == 200
+    page = response.text
+    assert NO_JS_QUESTION in page
+    assert 'value="9"' in page  # the answers so far are kept
+    assert (goal.get("goal_text") or "Python backend") in page
+    assert ("<html" in page) is (not headers)
+    if goal.get("goal_text"):
+        assert 'name="goal_text" value="Build APIs with FastAPI"' in page
+    if not headers:
+        assert '<meta name="csrf-token"' in page
+        assert "<header" in page
+        assert 'name="csrf_token"' in page  # the form's own token, for a post without JS
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_the_questions_step_without_the_ai_shows_the_notice_as_the_request_can_show_it(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))
+
+    response = client.post("/roadmaps/questions", data=NO_JS_GOAL, headers=headers)
+
+    assert response.status_code == 200
+    assert AI_DOWN in response.text
+    assert NO_JS_QUESTION not in response.text
+    assert ("<html" in response.text) is (not headers)
+    assert ('hx-swap-oob="true"' in response.text) is bool(headers)
+
+
+@pytest.mark.parametrize(
+    "goal", [NO_JS_GOAL, {"template_id": "python-backend"}], ids=["free-text", "template"]
+)
+def test_without_js_the_full_page_follow_up_form_completes_the_goal_and_lands_on_the_roadmap(
+    client: TestClient, goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(answers=[NO_JS_QUESTIONS]))
+    page = client.post("/roadmaps/questions", data=goal).text
+    assert "<html" in page
+
+    # The browser submits the form's own fields and follows the redirect.
+    form = re.search(r"<form[^>]*>(.*?)</form>", page, re.S)
+    assert form is not None
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form[1]))
+    action = re.search(r'<form method="post" action="([^"]+)"', page)
+    assert action is not None
+    response = client.post(
+        action[1],
+        data={**fields, "hours_per_week": "6", "preferred_format": "video", "target_date": ""},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303, response.text
+    landed = client.get(response.headers["location"])
+    assert re.fullmatch(r"/roadmaps/\d+", response.headers["location"])
+    assert landed.status_code == 200
+    assert "<html" in landed.text
+    assert (goal.get("goal_text") or "Python backend") in landed.text
 
 
 @pytest.fixture

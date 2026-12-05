@@ -7,7 +7,7 @@ unavailable notice; the roadmap can be made either way.
 """
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -18,6 +18,7 @@ from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
+    active_header,
     open_roadmap,
     render_goal_panel,
     template_roadmap,
@@ -32,6 +33,7 @@ from app.web import (
     GoalTemplates,
     Planner,
     Today,
+    get_skill_graph,
     release_connection,
     templates,
 )
@@ -71,19 +73,36 @@ async def ask_questions(
         return goal
     text, kind = goal
     result = await ask_follow_ups(text, kind, planner)
+    context = {
+        "template_id": template_id,
+        "goal_text": text,
+        "goal_type": kind,
+        "answers": form,
+        "formats": list(LearningFormat),
+        "questions": result.value,
+        "ai_unavailable": not result.ai_available,
+        "ai_unavailable_reason": result.reason,
+    }
+    return await run_in_threadpool(_follow_up_page, request, session, developer, context)
+
+
+def _follow_up_page(
+    request: Request, session: Session, developer: Developer, context: dict[str, Any]
+) -> Response:
+    """The follow-up form alone for HTMX, with the AI unavailable notice swapped out of
+    band; a plain form post (no JS) gets the whole page, with the notice in its own slot."""
+    if request.headers.get("HX-Request"):
+        return templates.TemplateResponse(
+            request, "partials/follow_up_form.html", {**context, "ai_notice_oob": True}
+        )
     return templates.TemplateResponse(
         request,
-        "partials/follow_up_form.html",
+        "follow_up.html",
         {
-            "template_id": template_id,
-            "goal_text": text,
-            "goal_type": kind,
-            "answers": form,
-            "formats": list(LearningFormat),
-            "questions": result.value,
-            "ai_unavailable": not result.ai_available,
-            "ai_unavailable_reason": result.reason,
-            "ai_notice_oob": True,
+            **context,
+            "ai_notice_oob": False,
+            "developer": developer,
+            **active_header(session, get_skill_graph(request), developer),
         },
     )
 
