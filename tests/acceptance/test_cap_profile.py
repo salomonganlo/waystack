@@ -74,6 +74,23 @@ def test_creating_a_profile_requires_a_name_and_a_valid_email(
     assert "New profile" in response.text
 
 
+def test_a_display_name_over_80_characters_is_refused_with_its_own_message(
+    client: TestClient,
+) -> None:
+    response = create_developer(client, "A" * 81)
+
+    assert response.status_code == 422
+    assert "Display name must be 80 characters or fewer." in response.text
+    assert "Display name is required." not in response.text
+
+
+def test_a_display_name_of_exactly_80_characters_is_accepted(client: TestClient) -> None:
+    response = create_developer(client, "A" * 80)
+
+    assert response.status_code == 200
+    assert response.url.path == "/profile"
+
+
 def test_creating_a_profile_with_a_taken_email_is_refused(client: TestClient) -> None:
     create_developer(client, "Ada Example", "ada@example.com")
     client.cookies.clear()
