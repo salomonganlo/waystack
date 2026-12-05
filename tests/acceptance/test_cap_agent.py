@@ -287,6 +287,28 @@ def test_a_failed_goal_without_any_keyword_match_asks_to_pick_a_template(
     assert 'name="template_id"' in client.get("/profile").text  # no roadmap was made
 
 
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_a_failed_goal_with_no_plan_shows_the_notice_once_with_or_without_htmx(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))
+
+    response = client.post(
+        "/roadmaps/free-text",
+        data={"goal_text": "Learn to knit a scarf", "goal_type": "project"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    assert "pick one of the goal templates" in response.text
+    assert response.text.count(NOTICE) == 1
+    assert response.text.count('id="ai-notice"') == 1
+    assert "Reason:" in notice(response.text)
+    assert ("<html" in response.text) is (not headers)  # full page only without HTMX
+    assert ('hx-swap-oob="true"' in response.text) is bool(headers)
+
+
 def test_an_empty_free_text_goal_is_refused_before_any_ai_call(client: TestClient) -> None:
     create_developer(client)
     model = FakeChatModel(answer=INTERPRETATION)
