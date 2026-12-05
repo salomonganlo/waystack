@@ -14,6 +14,8 @@ import re
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx2  # the HTTP client TestClient is built on
@@ -27,15 +29,27 @@ from pydantic import Field, SecretStr
 from sqlalchemy import update
 from sqlmodel import Session, col, select
 
+from app.agent.graph import PlannerContext
 from app.config import ModelChoice, Settings
 from app.domain.enrichment import ChangeSummary, StepText, StepTexts
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
-from app.llm.factory import build_chat_models
+from app.domain.goal_templates import load_goal_templates
+from app.domain.skill_graph import load_skill_graph
+from app.llm.factory import ChatModels, build_chat_models
 from app.main import create_app
 from app.models import Developer, PathVersion, Roadmap
 from app.web import get_chat_models, get_github_client
+from evals.goal_interpretation import (
+    Dataset,
+    Example,
+    ExpectedOutputs,
+    GoalInputs,
+    evaluate_offline,
+    load_dataset,
+    main,
+)
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import open_python_backend, path_version
 from tests.acceptance.test_cap_profile import create_developer
@@ -1932,3 +1946,158 @@ def test_a_switched_on_tracer_sends_the_runs_of_the_ai_call(
     open_free_text_goal(client)
 
     assert "interpret_goal" in sent_runs
+
+
+# --- Evaluator groundwork: a versioned goal dataset and a script that scores it (#41) ---
+
+EVAL_DATASET = Path("evals/goal_interpretation.v1.json")
+
+
+def test_the_eval_dataset_names_only_skills_and_templates_that_exist() -> None:
+    dataset = load_dataset(EVAL_DATASET)
+    graph = load_skill_graph(Path("skills.json"))
+    templates = load_goal_templates(Path("app/data/goal_templates.json"), graph)
+
+    assert dataset.version == 1
+    assert len(dataset.examples) >= 6
+    for example in dataset.examples:
+        assert example.outputs.template in templates
+        assert example.outputs.skill_ids
+        assert all(skill_id in graph for skill_id in example.outputs.skill_ids)
+
+
+def eval_context(*models: FakeChatModel) -> PlannerContext:
+    graph = load_skill_graph(Path("skills.json"))
+    return PlannerContext(
+        chat_models=ChatModels(models),
+        skill_graph=graph,
+        goal_templates=load_goal_templates(Path("app/data/goal_templates.json"), graph),
+    )
+
+
+def two_goals() -> Dataset:
+    def example(goal_text: str, template: str, skill_ids: tuple[int, ...]) -> Example:
+        return Example(
+            inputs=GoalInputs(goal_text=goal_text, goal_type="project"),
+            outputs=ExpectedOutputs(template=template, skill_ids=skill_ids),
+        )
+
+    return Dataset(
+        name="two-goals",
+        version=1,
+        description="invented",
+        examples=(
+            example("APIs with FastAPI", "python-backend", (PYTHON, FASTAPI)),
+            example("a React web app", "react-frontend", (9, 26)),
+        ),
+    )
+
+
+def test_the_eval_scores_the_ai_interpretation_against_the_expected_template_and_skills() -> None:
+    answer = GoalInterpretation(
+        targets=[
+            SuggestedTarget(skill_id=PYTHON, level="Intermediate", priority=1),
+            SuggestedTarget(skill_id=FASTAPI, level="Intermediate", priority=2),
+        ]
+    )
+
+    report = asyncio.run(evaluate_offline(two_goals(), eval_context(FakeChatModel(answer=answer))))
+
+    # The one fixed answer is right for the first goal and wrong for the second.
+    assert report.template_accuracy == 0.5
+    assert report.skill_recall == 0.5
+    assert report.score == 0.5
+    assert report.ai_answers == 2
+
+
+def test_the_eval_runs_on_the_template_fallback_when_no_model_is_configured() -> None:
+    report = asyncio.run(evaluate_offline(two_goals(), eval_context()))
+
+    assert report.ai_answers == 0
+    assert report.template_accuracy == 1.0  # "FastAPI" and "React" are template keywords...
+    assert 0 < report.skill_recall <= 1.0
+
+
+class StubLangSmith:
+    """Stands in for `langsmith.Client`: keeps what it was asked and runs the target and the
+    evaluators itself, as an experiment would. Nothing leaves the process."""
+
+    def __init__(self, *, api_key: str = "", **kwargs: object) -> None:
+        self.api_key = api_key
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.model = FakeChatModel(
+            answer=GoalInterpretation(
+                targets=[SuggestedTarget(skill_id=PYTHON, level="Intermediate", priority=1)]
+            )
+        )
+
+    def has_dataset(self, **kwargs: Any) -> bool:
+        self.calls.append(("has_dataset", kwargs))
+        return False
+
+    def create_dataset(self, **kwargs: Any) -> Any:
+        self.calls.append(("create_dataset", kwargs))
+        return SimpleNamespace(id="dataset-1")
+
+    def create_examples(self, **kwargs: Any) -> None:
+        self.calls.append(("create_examples", kwargs))
+
+    def evaluate(self, target: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        self.calls.append(("evaluate", kwargs))
+        examples = self.calls_of("create_examples")["examples"]
+        rows: list[dict[str, Any]] = []
+        for example in examples:
+            outputs = target(example["inputs"])
+            results = [
+                SimpleNamespace(**evaluator(outputs=outputs, reference_outputs=example["outputs"]))
+                for evaluator in kwargs["evaluators"]
+            ]
+            rows.append({"evaluation_results": {"results": results}})
+        return rows
+
+    def calls_of(self, name: str) -> dict[str, Any]:
+        [kwargs] = [kwargs for call, kwargs in self.calls if call == name]
+        return kwargs
+
+
+@pytest.fixture
+def langsmith_stub(monkeypatch: pytest.MonkeyPatch) -> list[StubLangSmith]:
+    clients: list[StubLangSmith] = []
+
+    def make(**kwargs: Any) -> StubLangSmith:
+        clients.append(StubLangSmith(**kwargs))
+        return clients[-1]
+
+    monkeypatch.setattr("evals.goal_interpretation.Client", make)
+    return clients
+
+
+def test_the_eval_command_scores_offline_and_never_calls_langsmith_when_tracing_is_off(
+    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(isolated_settings(langsmith_tracing=False))
+
+    assert langsmith_stub == []
+    assert "score:" in capsys.readouterr().out
+
+
+def test_with_langsmith_configured_the_eval_uploads_the_dataset_and_runs_an_experiment(
+    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str]
+) -> None:
+    dataset = load_dataset()
+
+    main(isolated_settings(langsmith_tracing=True, langsmith_api_key=SecretStr("test-key")))
+
+    [client] = langsmith_stub
+    assert client.api_key == "test-key"
+    assert client.calls_of("create_dataset")["dataset_name"] == dataset.name
+    uploaded = client.calls_of("create_examples")
+    assert uploaded["dataset_id"] == "dataset-1"
+    assert len(uploaded["examples"]) == len(dataset.examples)
+    experiment = client.calls_of("evaluate")
+    assert experiment["data"] == dataset.name
+    assert [evaluator.__name__ for evaluator in experiment["evaluators"]] == [
+        "template_match",
+        "skill_recall",
+    ]
+    assert "score:" in capsys.readouterr().out

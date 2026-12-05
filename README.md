@@ -60,9 +60,21 @@ The default is Anthropic Claude (`claude-haiku-5-5`): set `ANTHROPIC_API_KEY` in
 - `LLM_FALLBACKS`: `provider:model` pairs tried in order when the main model fails, e.g. `ollama:llama3.1`. A provider without its key is skipped.
 - `LLM_TIMEOUT_SECONDS` (default 4) and `LLM_MAX_RETRIES` (0–2, default 2) apply to every model. `LLM_DEADLINE_SECONDS` (default 15) is the most one AI-backed request waits for all its AI calls together, and `TAVILY_TIMEOUT_SECONDS` (default 5) limits one Tavily call. The app refuses to start unless `(LLM_MAX_RETRIES + 1) × LLM_TIMEOUT_SECONDS` and `TAVILY_TIMEOUT_SECONDS` are both shorter than the deadline, so a fallback model still gets a turn.
 - `AI_OUTAGE=true` makes every AI call fail at once, to show the fallbacks in a demo.
-- `LANGSMITH_TRACING=true` with `LANGSMITH_API_KEY` sends traces to LangSmith; off otherwise.
+- `LANGSMITH_TRACING=true` with `LANGSMITH_API_KEY` sends traces to LangSmith; off otherwise. See [LangSmith tracing](#langsmith-tracing).
 
 With no working provider the app still works: a free-text goal is matched to the closest goal template by keyword, and the page shows "AI is unavailable right now — showing a standard result" with a short reason.
+
+## LangSmith tracing
+
+Tracing is optional and **off by default**. The app setting is the one switch (D19).
+
+- **Turn on:** set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in your own env file (copy `.env.example`); `LANGSMITH_PROJECT` names the project (default `waystack`). Both the setting and the key are needed.
+- **What is sent:** one run per AI call and its graph, with the prompts and answers, so **the goal text, follow-up answers, step and evidence text you type are sent to LangSmith**. Runs are tagged with the node, provider and model, and an outcome run says `ai` or `fallback` with the failure reason. API keys are never sent.
+- **Turn off:** unset `LANGSMITH_TRACING` or set it to `false`. With it off, nothing is traced even when `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` is exported in your shell: every AI call runs with LangChain's own tracing disabled.
+
+### Evaluating goal interpretation
+
+`uv run python -m evals.goal_interpretation` runs the goal-interpretation graph over the versioned dataset `evals/goal_interpretation.v1.json` (invented goals with the expected goal template and skill ids) and prints a score: the mean of template accuracy and skill recall. With no model configured it scores the template fallback; with a model it scores the AI. With tracing on and a key set, it also uploads the dataset to LangSmith (once per version) and runs an experiment there. Tests run it with a fake model and a stubbed client.
 
 ## Agent setup (Claude Code)
 

@@ -58,7 +58,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC", "FAST", "S608"]
 allowed-confusables = ["›"]
 
 [tool.pyright]
-include = ["app", "tests"]
+include = ["app", "tests", "evals"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 venvPath = "."
