@@ -56,8 +56,8 @@ The first command should list the commits for that decision. The second should s
 - **Options considered:** GitHub OAuth; public GitHub (and GitLab) username lookup; manual entry only. For levels: self-rating; an LLM quiz in the core; a 0–5 number. For users: no sign-in with a profile picker; email + password; single user.
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
-- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog. I also caught that "About your build" called the interface a JSON API; every route renders HTML, so the agent corrected the row.
-- **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`, `c9bdbc5`
+- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog. Later I asked for whole years of experience and chose the rule myself (0 stays 0, under 1 becomes 1, then partial years are dropped); the agent built it. I also caught that "About your build" called the interface a JSON API; every route renders HTML, so the agent corrected the row.
+- **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`, `c9bdbc5`, `c50e43b`
 - **Looking back:** —
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
 - **When:** day 1 · **Area:** data, agent setup

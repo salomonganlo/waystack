@@ -24,12 +24,12 @@ router = APIRouter(prefix="/profile")
 
 class SkillRating(BaseModel):
     level: Level
-    years: Annotated[float, Field(ge=0, le=MAX_YEARS, allow_inf_nan=False)]
+    years: Annotated[int, Field(strict=True, ge=0, le=MAX_YEARS)]
 
 
 RATING_ERRORS = {
     "level": "Choose a level: Beginner, Intermediate, Advanced or Expert.",
-    "years": f"Years of experience must be a number from 0 to {MAX_YEARS}.",
+    "years": f"Years of experience must be a whole number from 0 to {MAX_YEARS}.",
 }
 
 
@@ -42,7 +42,7 @@ class ProfileRow:
     id: int
     label: str
     level: Level
-    years: float
+    years: int
     source: SkillSource
     skill_id: int | None
     is_custom: bool
@@ -87,8 +87,11 @@ def profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> l
 
 
 def parse_rating(level: str, years: str) -> SkillRating:
+    # A strict int refuses text, so plain digits are converted here and nothing else
+    # ("1.5", "1e1", "+3", " 3" and non-ASCII digits stay text and are refused).
+    whole = int(years) if len(years) <= 3 and years.isascii() and years.isdecimal() else years
     try:
-        return SkillRating.model_validate({"level": level, "years": years})
+        return SkillRating.model_validate({"level": level, "years": whole})
     except ValidationError as exc:
         raise ProfileError(RATING_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
 

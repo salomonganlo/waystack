@@ -1,6 +1,7 @@
 """Skill profile vocabulary: levels, goal types, learning formats and where a profile skill
 came from."""
 
+import math
 from enum import StrEnum
 
 
@@ -53,3 +54,8 @@ class SkillSource(StrEnum):
 
 MAX_YEARS = 50
 MAX_CUSTOM_NAME = 60  # characters in a custom skill's name
+
+
+def whole_years(value: float) -> int:
+    """0 stays 0, anything between 0 and 1 becomes 1, from 1 on partial years are dropped."""
+    return math.ceil(value) if 0 < value < 1 else math.floor(value)

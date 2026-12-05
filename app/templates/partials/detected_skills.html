@@ -29,7 +29,7 @@
               {% for level in levels %}<option{% if level == skill.level %} selected{% endif %}>{{ level }}</option>{% endfor %}
             </select>
           </label>
-          <label class="{{ ui.label }}">Years <input name="years" type="number" min="0" max="50" step="0.5" value="{{ skill.years }}" class="w-24 {{ ui.field }}"></label>
+          <label class="{{ ui.label }}">Years <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="{{ skill.years }}" class="w-24 {{ ui.field }}"></label>
           <button type="submit" class="{{ ui.button }}">Confirm{% if owned %} and update{% endif %}</button>
           <button type="button" class="{{ ui.button_danger }}" hx-on:click="this.closest('li').remove()">Reject</button>
         </form>
