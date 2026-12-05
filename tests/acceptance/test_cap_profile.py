@@ -117,7 +117,7 @@ def profile_row(page: str, marker: str) -> str:
 
 
 def add_graph_skill(
-    client: TestClient, skill_id: int | str, level: str = "Intermediate", years: str = "1.5"
+    client: TestClient, skill_id: int | str, level: str = "Intermediate", years: str = "2"
 ):
     return client.post(
         "/profile/skills",
@@ -150,20 +150,20 @@ def test_the_skill_select_can_be_searched(client: TestClient) -> None:
 def test_adding_a_graph_skill_stores_level_years_and_manual_source(client: TestClient) -> None:
     create_developer(client)
 
-    response = add_graph_skill(client, NEXT_JS, "Intermediate", "1.5")
+    response = add_graph_skill(client, NEXT_JS, "Intermediate", "3")
 
     assert response.status_code == 200
     assert "<html" not in response.text  # an HTMX partial, not a full page
     assert "JavaScript › Node.js › Next.js" in response.text
     page = client.get("/profile").text
     row = profile_row(page, f'data-skill-id="{NEXT_JS}"')
-    for shown in ('data-level="Intermediate"', 'data-years="1.5"', 'data-source="manual"'):
+    for shown in ('data-level="Intermediate"', 'data-years="3"', 'data-source="manual"'):
         assert shown in row
 
 
 def test_adding_the_same_graph_skill_twice_updates_it(client: TestClient) -> None:
     create_developer(client)
-    add_graph_skill(client, NEXT_JS, "Beginner", "0.5")
+    add_graph_skill(client, NEXT_JS, "Beginner", "1")
 
     add_graph_skill(client, NEXT_JS, "Advanced", "3")
 
@@ -171,7 +171,7 @@ def test_adding_the_same_graph_skill_twice_updates_it(client: TestClient) -> Non
     assert page.count(f'data-skill-id="{NEXT_JS}"') == 1
     row = profile_row(page, f'data-skill-id="{NEXT_JS}"')
     assert 'data-level="Advanced"' in row
-    assert 'data-years="3.0"' in row
+    assert 'data-years="3"' in row
 
 
 def test_adding_an_unknown_graph_skill_is_refused(client: TestClient) -> None:
@@ -210,7 +210,7 @@ def test_a_malformed_graph_skill_id_is_refused_like_an_unknown_one(
     assert 'data-skill-id="' not in client.get("/profile").text
 
 
-def add_custom_skill(client: TestClient, name: str, level: str = "Beginner", years: str = "0.5"):
+def add_custom_skill(client: TestClient, name: str, level: str = "Beginner", years: str = "1"):
     return client.post(
         "/profile/custom-skills",
         data={"name": name, "level": level, "years": years},
@@ -221,12 +221,12 @@ def add_custom_skill(client: TestClient, name: str, level: str = "Beginner", yea
 def test_adding_a_custom_skill_stores_it_with_level_and_years(client: TestClient) -> None:
     create_developer(client)
 
-    response = add_custom_skill(client, "Rust", "Beginner", "0.5")
+    response = add_custom_skill(client, "Rust", "Beginner", "1")
 
     assert response.status_code == 200
     assert "Rust" in response.text
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
-    for shown in ('data-level="Beginner"', 'data-years="0.5"', 'data-source="manual"'):
+    for shown in ('data-level="Beginner"', 'data-years="1"', 'data-source="manual"'):
         assert shown in row
 
 
@@ -301,14 +301,10 @@ def test_a_custom_skill_needs_a_name(client: TestClient) -> None:
     [
         ("Guru", "2", "Choose a level"),
         ("", "2", "Choose a level"),
-        ("Expert", "-1", "from 0 to 50"),
-        ("Expert", "50.5", "from 0 to 50"),
-        ("Expert", "many", "from 0 to 50"),
-        ("Expert", "", "from 0 to 50"),
     ],
-    ids=["unknown-level", "no-level", "negative-years", "too-many-years", "text-years", "no-years"],
+    ids=["unknown-level", "no-level"],
 )
-def test_an_invalid_level_or_years_is_refused_with_a_message(
+def test_an_invalid_level_is_refused_with_a_message(
     client: TestClient, level: str, years: str, message: str
 ) -> None:
     create_developer(client)
@@ -322,11 +318,44 @@ def test_an_invalid_level_or_years_is_refused_with_a_message(
     assert "No skills yet" in client.get("/profile").text
 
 
-@pytest.mark.parametrize("years", ["0", "1.5", "50"])
-def test_years_from_0_to_50_with_decimals_are_accepted(client: TestClient, years: str) -> None:
+WHOLE_NUMBER_MESSAGE = "Years of experience must be a whole number from 0 to 50."
+NOT_WHOLE_YEARS = ["1.5", "1e1", "-1", "51", "abc", "", "1.0", " 3", "\u0663"]
+
+
+@pytest.mark.parametrize("years", NOT_WHOLE_YEARS)
+def test_years_that_are_not_a_whole_number_from_0_to_50_are_refused_and_nothing_is_stored(
+    client: TestClient, years: str
+) -> None:
+    create_developer(client)
+    row_id = profile_skill_id(add_graph_skill(client, NEXT_JS, "Beginner", "1").text, "data-level")
+
+    responses = [
+        add_graph_skill(client, 75, "Expert", years),
+        add_custom_skill(client, "Rust", "Expert", years),
+        client.put(
+            f"/profile/skills/{row_id}", data={"level": "Expert", "years": years}, headers=HTMX
+        ),
+        confirm_detected(client, "Expert", years, skill_id="430"),
+        confirm_detected(client, "Expert", years, custom_name="Elixir"),
+    ]
+
+    for response in responses:
+        assert response.status_code == 422
+        assert WHOLE_NUMBER_MESSAGE in response.text
+    page = client.get("/profile").text
+    assert page.count("<tr ") == 1  # only the first skill; no add or confirm stored
+    row = profile_row(page, f'data-skill-id="{NEXT_JS}"')
+    assert 'data-level="Beginner"' in row and 'data-years="1"' in row
+
+
+@pytest.mark.parametrize("years", ["0", "3", "50"])
+def test_whole_years_from_0_to_50_are_stored_as_given(client: TestClient, years: str) -> None:
     create_developer(client)
 
     assert add_graph_skill(client, NEXT_JS, "Expert", years).status_code == 200
+
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{NEXT_JS}"')
+    assert f'data-years="{years}"' in row
 
 
 def profile_skill_id(page: str, marker: str) -> int:
@@ -341,14 +370,14 @@ def test_editing_a_skill_updates_it_in_place_and_persists(client: TestClient) ->
     row_id = profile_skill_id(page, f'data-skill-id="{NEXT_JS}"')
 
     response = client.put(
-        f"/profile/skills/{row_id}", data={"level": "Expert", "years": "4.5"}, headers=HTMX
+        f"/profile/skills/{row_id}", data={"level": "Expert", "years": "4"}, headers=HTMX
     )
 
     assert response.status_code == 200
     assert "<html" not in response.text
     row = profile_row(client.get("/profile").text, f'data-skill-id="{NEXT_JS}"')
     assert 'data-level="Expert"' in row
-    assert 'data-years="4.5"' in row
+    assert 'data-years="4"' in row
 
 
 def test_editing_a_custom_skill_with_invalid_years_is_refused(client: TestClient) -> None:
@@ -361,8 +390,8 @@ def test_editing_a_custom_skill_with_invalid_years_is_refused(client: TestClient
     )
 
     assert response.status_code == 422
-    assert "from 0 to 50" in response.text
-    assert 'data-years="1.0"' in profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert WHOLE_NUMBER_MESSAGE in response.text
+    assert 'data-years="1"' in profile_row(client.get("/profile").text, 'data-custom="true"')
 
 
 def test_removing_a_skill_takes_it_out_of_the_list_and_persists(client: TestClient) -> None:
@@ -500,12 +529,12 @@ def test_importing_a_username_lists_detected_skills_with_evidence_level_and_year
     assert "shop-api: language, Python, 90% of bytes" in python
     assert "data-notebooks: language, Python, 100% of bytes" in python
     assert 'data-level="Intermediate"' in python  # 2 repos
-    assert 'data-years="1.5"' in python  # Dec 2023 → Jun 2025
+    assert 'data-years="1"' in python  # Dec 2023 → Jun 2025: 1.5 years, dropped to 1
     fastapi = detected_item(response.text, "FastAPI")
     assert "shop-api: dependency, pyproject.toml depends on fastapi" in fastapi
     assert "shop-api: topic, fastapi" in fastapi
     assert 'data-level="Beginner"' in fastapi
-    assert 'data-years="0.0"' in fastapi
+    assert 'data-years="0"' in fastapi
     assert 'data-custom-name="Rust"' in response.text
 
 
@@ -563,7 +592,7 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
     assert response.status_code == 200
     assert "Added to your profile" in response.text
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    for shown in ('data-level="Advanced"', 'data-years="3.0"', 'data-source="github"'):
+    for shown in ('data-level="Advanced"', 'data-years="3"', 'data-source="github"'):
         assert shown in row
 
 
@@ -586,7 +615,7 @@ def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
         ({"skill_id": "999999"}, "1", "not in the skill graph"),
         ({"skill_id": "²"}, "1", "not in the skill graph"),
         ({"custom_name": "Python"}, "1", "is in the skill graph"),
-        ({"skill_id": str(PYTHON)}, "51", "from 0 to 50"),
+        ({"skill_id": str(PYTHON)}, "51", "whole number from 0 to 50"),
     ],
     ids=["unknown-skill", "malformed-skill-id", "custom-named-like-graph", "too-many-years"],
 )
@@ -618,10 +647,10 @@ def test_a_detected_skill_already_in_the_profile_is_labelled_and_kept_until_conf
     assert 'data-level="Expert"' in row
     assert 'data-source="manual"' in row
 
-    confirm_detected(client, "Intermediate", "1.5", skill_id=str(PYTHON))
+    confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
 
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    for shown in ('data-level="Intermediate"', 'data-years="1.5"', 'data-source="github"'):
+    for shown in ('data-level="Intermediate"', 'data-years="2"', 'data-source="github"'):
         assert shown in row
 
 
@@ -651,7 +680,7 @@ def test_each_detected_skill_offers_confirm_with_editable_level_and_years_and_re
     assert 'hx-post="/profile/github-import/confirm"' in fastapi
     assert 'name="skill_id" value="430"' in fastapi
     assert "<option selected>Beginner</option>" in fastapi
-    assert 'name="years"' in fastapi and 'value="0.0"' in fastapi
+    assert 'name="years"' in fastapi and 'value="0"' in fastapi
     assert "Confirm" in fastapi
     assert "Reject" in fastapi  # discards the entry in the page; nothing is sent or stored
 
@@ -733,3 +762,23 @@ def test_the_skill_profile_page_offers_an_import_from_a_public_github_username(
     assert 'id="detected-skills"' in page
     assert "No skills could be detected" not in page  # nothing imported yet
     assert "token" not in page.lower()  # public data only, no sign-in
+
+
+def test_every_years_input_takes_whole_numbers(client: TestClient, fake_github: FakeGitHub) -> None:
+    create_developer(client)
+    add_graph_skill(client, NEXT_JS, "Beginner", "1")
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    page = client.get("/profile").text
+    detected = import_github(client).text
+
+    inputs = [
+        tag.split(">", 1)[0]
+        for html in (page, detected)
+        for tag in html.split("<input ")[1:]
+        if 'name="years"' in tag.split(">", 1)[0]
+    ]
+    assert len(inputs) >= 3  # add form, table row, detected skills
+    for tag in inputs:
+        assert 'step="1"' in tag and 'inputmode="numeric"' in tag

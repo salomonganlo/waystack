@@ -13,7 +13,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
-from app.domain.profile import MAX_YEARS, Level
+from app.domain.profile import MAX_YEARS, Level, whole_years
 from app.domain.skill_graph import SkillGraph, skill_name_key
 
 DAYS_PER_YEAR = 365.25
@@ -61,7 +61,7 @@ class DetectedSkill:
     skill_id: int | None  # None for a custom skill
     evidence: tuple[Evidence, ...]
     level: Level
-    years: float
+    years: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,11 +301,12 @@ def suggested_level(repo_count: int) -> Level:
     return Level.INTERMEDIATE if repo_count >= 2 else Level.BEGINNER
 
 
-def suggested_years(pushes: Collection[datetime]) -> float:
-    """The span from the earliest to the latest push, rounded to the nearest half year."""
+def suggested_years(pushes: Collection[datetime]) -> int:
+    """The span from the earliest to the latest push, rounded to the nearest half year, then
+    to whole years (`whole_years`) and capped."""
     span = (max(pushes) - min(pushes)).days / DAYS_PER_YEAR
     # Half up (2.25 → 2.5); round() would round half to even.
-    return min(math.floor(span * 2 + 0.5) / 2, MAX_YEARS)
+    return min(whole_years(math.floor(span * 2 + 0.5) / 2), MAX_YEARS)
 
 
 @dataclass(slots=True)

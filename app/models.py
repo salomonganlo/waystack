@@ -52,7 +52,7 @@ class ProfileSkill(SQLModel, table=True):
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
     custom_skill: CustomSkill | None = Relationship()
     level: Level
-    years: float
+    years: int
     source: SkillSource = SkillSource.MANUAL
 
 

@@ -320,3 +320,36 @@ def test_a_developer_has_at_most_one_roadmap_per_goal_template(engine: Engine) -
 
     with pytest.raises(IntegrityError), engine.begin() as connection:
         insert(4, developer_id=1, source="TEMPLATE")
+
+
+def test_upgrading_to_whole_years_converts_stored_years_and_downgrading_restores_floats(
+    engine: Engine,
+) -> None:
+    """0 stays 0, 0.5 becomes 1, 1.5 becomes 1 and 2.5 becomes 2."""
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "8ad4c7575f82")
+        connection.execute(
+            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
+        )
+        connection.execute(
+            text(
+                "INSERT INTO profileskill VALUES"
+                " (1, 1, 75, NULL, 'BEGINNER', 0.0, 'MANUAL'),"
+                " (2, 1, 76, NULL, 'BEGINNER', 0.5, 'MANUAL'),"
+                " (3, 1, 77, NULL, 'BEGINNER', 1.5, 'MANUAL'),"
+                " (4, 1, 78, NULL, 'BEGINNER', 2.5, 'MANUAL')"
+            )
+        )
+        command.upgrade(_config(connection), "head")
+        upgraded = connection.execute(text("SELECT years FROM profileskill ORDER BY id")).all()
+        years_type = next(
+            column["type"]
+            for column in inspect(connection).get_columns("profileskill")
+            if column["name"] == "years"
+        )
+        command.downgrade(_config(connection), "8ad4c7575f82")
+        downgraded = connection.execute(text("SELECT years FROM profileskill ORDER BY id")).all()
+
+    assert [row[0] for row in upgraded] == [0, 1, 1, 2]
+    assert years_type.python_type is int
+    assert [row[0] for row in downgraded] == [0.0, 1.0, 1.0, 2.0]

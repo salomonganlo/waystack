@@ -56,8 +56,8 @@ The first command should list the commits for that decision. The second should s
 - **Options considered:** GitHub OAuth; public GitHub (and GitLab) username lookup; manual entry only. For levels: self-rating; an LLM quiz in the core; a 0–5 number. For users: no sign-in with a profile picker; email + password; single user.
 - **Choice:** public GitHub username → *detected skills* with evidence (languages, topics, manifest files) that the developer confirms; manual entry always works. Self-rated Beginner–Expert plus years. No sign-in: a picker over invented demo profiles, multi-user data model.
 - **Why:** no OAuth app or secret to manage, and the demo stays fast. Detected skills are suggestions, never facts. Trade-off: private work is invisible and levels are self-reported; a Skill IQ-style quiz is first in the backlog.
-- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog. I also caught that "About your build" called the interface a JSON API; every route renders HTML, so the agent corrected the row.
-- **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`, `c9bdbc5`
+- **Agent's role:** in a grilling session the agent put each choice to me with a recommendation. I took its recommendations here and later dropped GitLab from the backlog. Later I asked for whole years of experience and chose the rule myself (0 stays 0, under 1 becomes 1, then partial years are dropped); the agent built it. I also caught that "About your build" called the interface a JSON API; every route renders HTML, so the agent corrected the row.
+- **Commits:** `a63c9dc`, `f586727`, `8e828ab`, `970f1f7`, `c9bdbc5`, `c50e43b`
 - **Looking back:** —
 ### D4. Goal templates plus a constrained LLM turn a goal into target skills; gap edits are stored
 - **When:** day 1 · **Area:** data, agent setup
@@ -93,7 +93,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** days 1–3 build profile, gap, path and progress with no LLM; day 4 adds the agent layer; day 5 is extensions, demo and submission.
 - **Why:** the fallback is the baseline by construction, so an LLM failure can never break a capability. Trade-off: the agent feature gets about one day of polish.
 - **Agent's role:** the agent proposed the order; I accepted it.
-- **Commits:** `7c17063`, `a63c9dc`, `f586727`
+- **Commits:** `7c17063`, `a63c9dc`, `f586727`, `aa90b9c`, `9fb6ea0`
 - **Looking back:** —
 ### D8. Adopt a third-party agent skill set, adapted to the challenge rules
 - **When:** day 1 · **Area:** agent setup, tooling
@@ -111,7 +111,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** `/work-issues` orchestrates. `main` is production, `develop` integration; each issue gets `feature/N-slug` from `develop`. A subagent implements it test-first; a read-only `spec-reviewer` subagent checks the diff against the issue and runs tests, lint and types. Only a PASS (at most 2 fix rounds) opens a PR into `develop`. I merge; the agent never does. Blocked issues wait for their blockers to be merged. After each issue the orchestrator proposes follow-up tickets (high/medium/low) from the reports; only the ones I approve are created.
 - **Why:** a fresh reviewer that did not write the code catches missed acceptance criteria; PRs give me a review point per capability. Trade-off: strictly serial and slower, and each subagent starts cold.
 - **Agent's role:** at preflight the agent stopped on the untracked orchestrator and reviewer files; I chose to commit them to `main` before creating `develop`. I asked for ticket proposals and set their priorities (high: capabilities, demo, security, data loss, races, performance); the agent wrote them into the skill with two lessons from earlier runs (decision-ID clashes, closing issues merged into `develop`). After parallel PRs left two Alembic heads, stale branches and conflict markers, I named the guards (merge `develop` in before review and after each merge; hooks rejecting markers and a second head; a Stop hook that waits out a merge); the agent built them test-first and, finding no reliable sign of a subagent's red test, asks for `wip` marks. I dropped lowest-number-first: the orchestrator picks the ready issue it judges most important (score and demo, then what it unblocks, then the label) and says why. A review found git's own merge commits skip pre-commit and asked for `git merge --no-commit --no-ff` in both skills, a `pre-merge-commit` hook stopping automatic merges, a `post-merge` warning for `--no-verify`, and hooks that run on the system Python 3.9. I had the delegate note scoped to the main session. I set the model split: main agent and reviews on Opus 5.5, implementers on Sonnet 5.5; the user set that subagents commit and only the orchestrator pushes, after a PASS.
-- **Commits:** `3dcee80`, `ae4edf4`, `6abe231`, `01281ab`, `5c4d7ee`, `4028159`, `433a30d`, `764b888`, `bb2f52b`, `2f42328`, `90956ea`, `de539a2`, `38ba5d2`, `8181d96`, `6546ea3`, `500a01a`, `35fc395`, `21a16d9`, `4feb763`
+- **Commits:** `3dcee80`, `ae4edf4`, `6abe231`, `01281ab`, `5c4d7ee`, `4028159`, `433a30d`, `764b888`, `bb2f52b`, `2f42328`, `90956ea`, `de539a2`, `38ba5d2`, `8181d96`, `6546ea3`, `500a01a`, `35fc395`, `21a16d9`, `4feb763`, `13a533e`
 - **Looking back:** —
 ### D10. Tailwind CSS through its standalone CLI, and Alembic migrations in batch mode
 - **When:** day 1 · **Area:** interface, data
@@ -139,7 +139,7 @@ The first command should list the commits for that decision. The second should s
 - **Why:** the package downloads the official binary and checks its SHA-256, so we write no download code; `uv sync` is the only setup. Committing the CSS means no network or binary is needed to run the app or its fast tests. Trade-off: a generated file in git, which must be rebuilt after template changes.
 - **Agent's role:** the orchestrator left this choice to the agent; it checked the Tailwind v4 and `pytailwindcss` docs and chose.
 - **Commits:** `2c4d263`
-- **Looking back:** —
+- **Looking back:** commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake (two branches picked the same ID in parallel); they belong to D12. History is not rewritten.
 ### D13. GitHub import: detected skills live only in the page; a token is optional
 - **When:** day 1 · **Area:** interface, data, architecture
 - **Context:** issue #3 imports public GitHub evidence. Nothing but confirmed skills may be stored, and unauthenticated GitHub allows 60 API requests an hour.
@@ -165,7 +165,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the rebuild deletes the old steps in one `DELETE … WHERE NOT EXISTS (a done step)` and drops the rebuild when nothing was deleted; the completion is an `UPDATE … WHERE status = <the status read>`, so a repeat or racing completion counts once. The engine gets an explicit busy timeout setting. The sync session stays off the event loop: a route with no `await` is a plain `def`; the four that await an LLM, Tavily or GitHub call do their DB work in sync helpers run with `run_in_threadpool`, and **never hold a write open across an `await`**. Buttons send one request per click (`hx-sync`, `hx-disabled-elt`).
 - **Why:** each check and write is one statement, atomic in SQLite, with no lock to forget or hold across a request; whichever commits first wins and the other backs off. Every write transaction starts with its write, so the busy handler can always wait it out. Trade-off: a completion posted from a page whose steps were just replaced does nothing. A busy wait, or a write held during an AI call, on the event loop would stall every request; threads keep it to one, with no new driver.
 - **Agent's role:** the orchestrator left these choices to the agent (no human in the loop); it chose them while implementing #7, after a review of PR #32 raised both races. For #8 it replaced the guarded delete (version 1 is no longer rebuilt) with a unique version number per roadmap: the first commit wins, and a view shows the winner's version. A completion writes only on top of the version it checked (re-read after its first write); otherwise, or for a step not in the latest version, it rolls back and answers 409. For #48 the agent took the issue's options (`def` routes, `run_in_threadpool`), not an async driver; I asked for the rule and a commit-time check (see D1).
-- **Commits:** `b76c741`, `15a9535`, `06a5aac`, `bedee59`, `0ab5b57`, `5967e14`, `76f14c6`, `f695549`, `b071285`, `cc8bc5a`
+- **Commits:** `b76c741`, `15a9535`, `06a5aac`, `bedee59`, `0ab5b57`, `5967e14`, `76f14c6`, `f695549`, `b071285`, `cc8bc5a`, `28565ce`
 - **Looking back:** —
 ### D16. AI step text, resources and re-plan summary come in a separate request, after the plain version is stored
 - **When:** day 2 · **Area:** architecture, agent setup
@@ -185,5 +185,3 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator gave the issue and the constraints (one shared seam, no real waiting in tests); the agent chose the design alone. Both reviews then asked to rebalance the defaults and cap the link read; the agent applied that.
 - **Commits:** `6c9c0e2`, `b09e196`, `9552753`
 - **Looking back:** —
-## Anything else
-- Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.

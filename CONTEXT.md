@@ -27,7 +27,7 @@ How well a developer knows a skill: Beginner, Intermediate, Advanced or Expert. 
 _Avoid_: Score, rating, proficiency
 
 **Skill profile**:
-The developer's confirmed skills, each with a level and years of experience, shared by all their roadmaps.
+The developer's confirmed skills, each with a level and whole years of experience (0 to 50), shared by all their roadmaps.
 _Avoid_: Profile skills, CV, resume
 
 **Detected skill**:

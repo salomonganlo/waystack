@@ -8,7 +8,27 @@ The original challenge brief is in [`docs/CHALLENGE.md`](docs/CHALLENGE.md); the
 
 ## Run locally
 
-TODO — filled in as the app is built (uv sync, env setup, start command, no-key mode with Ollama or the deterministic fallback).
+The stack is Python only: FastAPI, SQLModel on SQLite with Alembic, LangChain + LangGraph, LangSmith (optional), Jinja2 + HTMX, Tailwind CSS (compiled by the standalone CLI, no Node). You need [uv](https://docs.astral.sh/uv/); it installs Python 3.12+ and the dependencies.
+
+1. **Install:** `uv sync`
+2. **Git hooks** (once per clone, the same lines as in [Agent setup](#agent-setup-claude-code)):
+   ```sh
+   git config core.hooksPath .githooks
+   git config pull.rebase false && git config pull.ff only
+   ```
+3. **Environment:** the app runs with no keys at all (every AI call has a fixed fallback). To turn the AI on, copy `.env.example` to `.env` (gitignored; never commit it) and set only what you use: `ANTHROPIC_API_KEY` for the default provider, `TAVILY_API_KEY` to read evidence links and find resources, `SESSION_SECRET` (any long random string) to keep sessions across restarts. `GITHUB_TOKEN` is optional (it only raises GitHub's rate limit). Leave the other names empty.
+4. **Seed the demo data:** `uv run python scripts/seed_demo.py --yes` resets the local `waystack.db` and creates three invented developers (`@example.com`): a Python developer two steps into a Python backend roadmap, a frontend developer with a fresh AI engineer roadmap and an older React frontend one, and an empty profile for the onboarding demo. It refuses without `--yes` and for any other `DATABASE_URL`, and it never calls an LLM, Tavily or GitHub. Re-running gives the same state.
+5. **Start the app:** `uv run fastapi dev app/main.py`, then open <http://127.0.0.1:8000> and pick a developer. The app migrates the database to the latest revision at startup.
+6. **Check the code:**
+   ```sh
+   uv run pytest     # tests, with fakes: no network and no keys needed
+   uv run ruff check # lint
+   uv run pyright    # types
+   ```
+
+**Outage switch.** Set `AI_OUTAGE=true` (in the env file, or `AI_OUTAGE=true uv run fastapi dev app/main.py`) and every LLM and Tavily call fails at once: each AI-backed screen shows the "AI is unavailable" notice and the fixed fallback. Unset it to turn the AI back on.
+
+**LLM providers:** `anthropic` (default, installed), `openai`, `google_genai`, `ollama` and `openrouter`, chosen with `LLM_PROVIDER` and `LLM_MODEL`; [LLM providers](#llm-providers) below lists the keys, extra packages and fallbacks. Timeouts: LLM 4 s per call, Tavily 5 s per call, and 15 s for all the AI calls of one request.
 
 ### Database migrations
 

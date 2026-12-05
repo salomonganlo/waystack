@@ -65,20 +65,20 @@ def python_repos(pushed: list[str]) -> list[Repo]:
 @pytest.mark.parametrize(
     ("pushed", "level", "years"),
     [
-        (["2025-06-01"], Level.BEGINNER, 0.0),
-        (["2024-06-01", "2025-06-01"], Level.INTERMEDIATE, 1.0),
-        (["2023-01-01", "2024-01-01", "2025-01-01", "2025-05-01"], Level.INTERMEDIATE, 2.5),
+        (["2025-06-01"], Level.BEGINNER, 0),
+        (["2024-06-01", "2025-06-01"], Level.INTERMEDIATE, 1),
+        (["2023-01-01", "2024-01-01", "2025-01-01", "2025-05-01"], Level.INTERMEDIATE, 2),
         (
             ["2021-01-01", "2022-01-01", "2023-01-01", "2024-01-01", "2025-01-01"],
             Level.ADVANCED,
-            4.0,
+            4,
         ),
-        ([f"20{y}-01-01" for y in range(10, 26)], Level.ADVANCED, 15.0),  # never Expert
+        ([f"20{y}-01-01" for y in range(10, 26)], Level.ADVANCED, 15),  # never Expert
     ],
     ids=["1-repo", "2-repos", "4-repos", "5-repos", "16-repos"],
 )
 def test_level_follows_the_repo_count_and_years_the_push_span(
-    graph: SkillGraph, pushed: list[str], level: Level, years: float
+    graph: SkillGraph, pushed: list[str], level: Level, years: int
 ) -> None:
     python = by_name(detect_skills(python_repos(pushed), graph))["Python"]
 
@@ -90,16 +90,21 @@ def test_level_follows_the_repo_count_and_years_the_push_span(
 @pytest.mark.parametrize(
     ("first", "last", "years"),
     [
-        ("2024-01-01", "2024-03-01", 0.0),
-        ("2024-01-01", "2024-05-01", 0.5),
-        ("2024-01-01", "2025-08-01", 1.5),
+        ("2024-01-01", "2024-02-01", 0),
+        ("2024-01-01", "2024-07-01", 1),
+        ("2024-01-01", "2025-07-01", 1),
+        ("2024-01-01", "2026-06-01", 2),
+        ("1900-01-01", "2025-01-01", 50),
     ],
-    ids=["2-months", "4-months", "19-months"],
+    ids=["1-month", "6-months", "1.5-years", "2.4-years", "above-the-cap"],
 )
-def test_years_are_rounded_to_the_nearest_half(
-    graph: SkillGraph, first: str, last: str, years: float
+def test_years_are_whole_numbers_from_the_push_span(
+    graph: SkillGraph, first: str, last: str, years: int
 ) -> None:
-    assert by_name(detect_skills(python_repos([first, last]), graph))["Python"].years == years
+    detected = by_name(detect_skills(python_repos([first, last]), graph))["Python"]
+
+    assert detected.years == years
+    assert isinstance(detected.years, int)
 
 
 PYPROJECT = """

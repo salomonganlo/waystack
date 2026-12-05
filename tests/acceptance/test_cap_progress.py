@@ -78,7 +78,7 @@ def test_completing_the_next_step_marks_it_raises_the_profile_and_moves_next(
     assert progress == {"done": "1", "total": "6"}
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Intermediate"' in git
-    assert 'data-years="1.0"' in git  # years are not changed
+    assert 'data-years="1"' in git  # years are not changed
 
 
 def test_a_skill_missing_from_the_profile_is_added_at_the_target_level(
@@ -89,7 +89,7 @@ def test_a_skill_missing_from_the_profile_is_added_at_the_target_level(
     complete(client, page, 2)  # API: missing → Beginner (implied by REST API)
 
     api = profile_row(client.get("/profile").text, f'data-skill-id="{API}"')
-    for shown in ('data-level="Beginner"', 'data-years="0.0"', 'data-source="progress"'):
+    for shown in ('data-level="Beginner"', 'data-years="0"', 'data-source="progress"'):
         assert shown in api
 
 
@@ -100,7 +100,7 @@ def test_a_higher_level_already_in_the_profile_is_kept(client: TestClient) -> No
     complete(client, page, 2)  # API: target Beginner
 
     api = profile_row(client.get("/profile").text, f'data-skill-id="{API}"')
-    for shown in ('data-level="Expert"', 'data-years="6.0"', 'data-source="manual"'):
+    for shown in ('data-level="Expert"', 'data-years="6"', 'data-source="manual"'):
         assert shown in api
 
 
@@ -669,7 +669,7 @@ class FormButtons(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         found = dict(attrs)
         if tag == "form" and "data-evidence-for" in found:
-            self.form = found["data-evidence-for"]
+            self.form = found["data-evidence-for"] or ""
             self.inside[self.form] = []
         elif "data-completes" in found:
             self.all_completes.append(found["data-completes"] or "")
