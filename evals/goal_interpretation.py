@@ -10,13 +10,14 @@ an experiment. The data is invented.
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from statistics import fmean
+from typing import Annotated, Any
 
 from langsmith import Client
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.graph import PlannerContext, plan_goal
 from app.config import Settings
@@ -33,7 +34,7 @@ class GoalInputs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     goal_text: str = Field(min_length=1)
-    goal_type: str
+    goal_type: GoalType
 
 
 class ExpectedOutputs(BaseModel):
@@ -42,7 +43,7 @@ class ExpectedOutputs(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     template: str
-    skill_ids: tuple[int, ...]
+    skill_ids: Annotated[tuple[int, ...], Field(min_length=1)]
 
 
 class Example(BaseModel):
@@ -62,7 +63,17 @@ class Dataset(BaseModel):
 
 
 def load_dataset(path: Path = DATASET_PATH) -> Dataset:
-    return TypeAdapter(Dataset).validate_json(path.read_bytes())
+    return Dataset.model_validate_json(path.read_bytes())
+
+
+class Interpretation(BaseModel):
+    """What the planner reached for one goal, and whether the AI (not the fallback) did."""
+
+    model_config = ConfigDict(frozen=True)
+
+    template: str | None
+    skill_ids: tuple[int, ...]
+    ai_available: bool
 
 
 def closest_template_id(skill_ids: set[int], templates: Mapping[str, GoalTemplate]) -> str | None:
@@ -76,16 +87,19 @@ def closest_template_id(skill_ids: set[int], templates: Mapping[str, GoalTemplat
     return best
 
 
-async def interpret(inputs: Mapping[str, Any], context: PlannerContext) -> dict[str, Any]:
-    """Runs the planner graph on one goal: the reached template, skill ids and who answered."""
-    result = await plan_goal(str(inputs["goal_text"]), GoalType(inputs["goal_type"]), context)
+async def interpret(inputs: GoalInputs, context: PlannerContext) -> Interpretation:
+    """Runs the planner graph on one goal."""
+    result = await plan_goal(inputs.goal_text, inputs.goal_type, context)
     targets = result.value.targets if result.value else ()
     skill_ids = sorted({target.skill for target in targets if isinstance(target.skill, int)})
-    return {
-        "template": closest_template_id(set(skill_ids), context.goal_templates),
-        "skill_ids": skill_ids,
-        "ai_available": result.ai_available,
-    }
+    return Interpretation(
+        template=closest_template_id(set(skill_ids), context.goal_templates),
+        skill_ids=tuple(skill_ids),
+        ai_available=result.ai_available,
+    )
+
+
+# The evaluators take and return plain dicts: that is the form LangSmith calls them in.
 
 
 def template_match(
@@ -117,25 +131,25 @@ class Report:
 
     @property
     def score(self) -> float:
-        return (self.template_accuracy + self.skill_recall) / 2
+        return fmean((self.template_accuracy, self.skill_recall))
 
 
 async def evaluate_offline(dataset: Dataset, context: PlannerContext) -> Report:
     """Scores the planner over `dataset` in this process: no LangSmith needed."""
-    matches: list[float] = []
-    recalls: list[float] = []
-    ai_answers = 0
-    for example in dataset.examples:
-        outputs = await interpret(example.inputs.model_dump(), context)
-        expected = example.outputs.model_dump()
-        matches.append(float(template_match(outputs, expected)["score"]))
-        recalls.append(skill_recall(outputs, expected)["score"])
-        ai_answers += outputs["ai_available"]
-    count = len(dataset.examples)
-    return Report(sum(matches) / count, sum(recalls) / count, ai_answers, count)
+    interpretations = [await interpret(example.inputs, context) for example in dataset.examples]
+    pairs = [
+        (found.model_dump(), example.outputs.model_dump())
+        for found, example in zip(interpretations, dataset.examples, strict=True)
+    ]
+    return Report(
+        template_accuracy=fmean(float(template_match(*pair)["score"]) for pair in pairs),
+        skill_recall=fmean(skill_recall(*pair)["score"] for pair in pairs),
+        ai_answers=sum(found.ai_available for found in interpretations),
+        examples=len(dataset.examples),
+    )
 
 
-def run_experiment(client: Client, dataset: Dataset, context: PlannerContext) -> float:
+async def run_experiment(client: Client, dataset: Dataset, context: PlannerContext) -> float:
     """Uploads `dataset` once (named by its version), runs the planner over it as a
     LangSmith experiment and returns the mean of its evaluator scores."""
     if not client.has_dataset(dataset_name=dataset.name):
@@ -148,13 +162,13 @@ def run_experiment(client: Client, dataset: Dataset, context: PlannerContext) ->
             dataset_id=created.id,
             examples=[example.model_dump(mode="json") for example in dataset.examples],
         )
-    # The experiment traces its own runs: the model's tracer would add loose duplicates.
-    untraced = replace(context, chat_models=replace(context.chat_models, callbacks=()))
 
-    def target(inputs: dict[str, Any]) -> dict[str, Any]:
-        return asyncio.run(interpret(inputs, untraced))
+    async def target(inputs: dict[str, Any]) -> dict[str, Any]:
+        # Inside the experiment's run the tracing scope leaves tracing to the experiment,
+        # so the graph's inner runs nest under it.
+        return (await interpret(GoalInputs.model_validate(inputs), context)).model_dump()
 
-    results = client.evaluate(
+    results = await client.aevaluate(
         target,
         data=dataset.name,
         evaluators=[template_match, skill_recall],
@@ -162,17 +176,12 @@ def run_experiment(client: Client, dataset: Dataset, context: PlannerContext) ->
         metadata={"dataset_version": dataset.version},
         max_concurrency=1,
     )
-    return _mean_score(results)
-
-
-def _mean_score(results: Iterable[Any]) -> float:
-    """The mean evaluator score of an experiment's rows (rows without scores count 0)."""
     scores = [
         float(evaluation.score or 0)
-        for row in results
-        for evaluation in row["evaluation_results"]["results"]
+        async for row in results
+        for evaluation in row["evaluation_results"].get("results", [])
     ]
-    return sum(scores) / len(scores) if scores else 0.0
+    return fmean(scores) if scores else 0.0
 
 
 def planner_context(settings: Settings) -> PlannerContext:
@@ -186,22 +195,23 @@ def planner_context(settings: Settings) -> PlannerContext:
     )
 
 
-def main(settings: Settings | None = None) -> None:
-    """Scores the planner over the dataset; a LangSmith experiment when tracing is on."""
-    logging.basicConfig(level=logging.WARNING)
-    settings = settings or Settings()
+async def _score(settings: Settings) -> None:
     context, dataset = planner_context(settings), load_dataset()
-    key = settings.langsmith_api_key
-    if settings.langsmith_tracing and key is not None:
-        client = Client(api_key=key.get_secret_value())
+    if (tracing := context.chat_models.tracing) is not None:
         print(f"{dataset.name}: LangSmith experiment")
-        print(f"score: {run_experiment(client, dataset, context):.2f}")
+        print(f"score: {await run_experiment(tracing.client, dataset, context):.2f}")
         return
-    report = asyncio.run(evaluate_offline(dataset, context))
+    report = await evaluate_offline(dataset, context)
     print(f"{dataset.name}: {report.examples} goals, {report.ai_answers} answered by the AI")
     print(f"template accuracy: {report.template_accuracy:.2f}")
     print(f"skill recall: {report.skill_recall:.2f}")
     print(f"score: {report.score:.2f}")
+
+
+def main(settings: Settings | None = None) -> None:
+    """Scores the planner over the dataset; a LangSmith experiment when tracing is on."""
+    logging.basicConfig(level=logging.WARNING)
+    asyncio.run(_score(settings or Settings()))
 
 
 if __name__ == "__main__":

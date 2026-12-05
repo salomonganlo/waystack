@@ -20,8 +20,8 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
-from langchain_core.tracers import LangChainTracer
 from langsmith import Client, tracing_context  # pyright: ignore[reportUnknownVariableType]
+from langsmith.run_helpers import get_current_run_tree
 from pydantic import BaseModel, SecretStr
 
 from app.config import LLMProvider, ModelChoice, Settings
@@ -43,29 +43,44 @@ class NoStructuredAnswer(OutputParserException):
 
 
 @dataclass(frozen=True, slots=True)
+class LangSmithTracing:
+    """Where traces go when tracing is on: a LangSmith client and its project."""
+
+    client: Client
+    project: str
+
+
+@dataclass(frozen=True, slots=True)
 class ChatModels:
-    """The configured chat models, primary first, and the tracing callbacks (if any)."""
+    """The configured chat models, primary first; the LangSmith tracing, if switched on;
+    and extra callbacks (tests record runs with them)."""
 
     models: tuple[BaseChatModel, ...]
     callbacks: tuple[BaseCallbackHandler, ...] = ()
     choices: tuple[ModelChoice, ...] = ()  # the provider and model of each of `models`
+    tracing: LangSmithTracing | None = None
 
     @asynccontextmanager
     async def tracing_scope(self) -> AsyncGenerator[None]:
         """The scope of one AI request's tracing: the app setting is the one switch.
 
         Off, LangChain's own env-driven tracing is disabled, so a shell-exported
-        `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` sends nothing. On (a LangSmith tracer
-        among `callbacks`), the graph's runs go to the tracer's client and project too.
+        `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` sends nothing. On, LangChain traces
+        the request's runs to the configured client and project, and only through this
+        scope, so no run is sent twice. Inside a run that is already being traced (an
+        experiment's target) the scope changes nothing. It never awaits: it is async
+        only to join the `async with` of the AI entry functions.
         """
-        tracers = [tracer for tracer in self.callbacks if isinstance(tracer, LangChainTracer)]
-        if not tracers:
+        if get_current_run_tree() is not None:
+            yield
+        elif self.tracing is None:
             with tracing_context(enabled=False):
                 yield
-            return
-        [tracer] = tracers
-        with tracing_context(enabled=True, client=tracer.client, project_name=tracer.project_name):
-            yield
+        else:
+            with tracing_context(
+                enabled=True, client=self.tracing.client, project_name=self.tracing.project
+            ):
+                yield
 
     def _trace_metadata(self, node: str) -> dict[str, str]:
         """What a run says about itself: its node and the primary model. Never a key."""
@@ -160,7 +175,7 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
             continue
         models.append(model)
         built.append(choice)
-    return ChatModels(tuple(models), _tracing(settings), tuple(built))
+    return ChatModels(tuple(models), choices=tuple(built), tracing=_tracing(settings))
 
 
 def _limits(settings: Settings, provider: LLMProvider) -> dict[str, Any]:
@@ -200,10 +215,9 @@ def _connection(settings: Settings, provider: LLMProvider) -> dict[str, Any] | N
             return {"model_provider": "ollama", "base_url": settings.ollama_base_url}
 
 
-def _tracing(settings: Settings) -> tuple[BaseCallbackHandler, ...]:
-    """A LangSmith tracer when tracing is switched on and has a key; otherwise none."""
+def _tracing(settings: Settings) -> LangSmithTracing | None:
+    """LangSmith tracing when it is switched on and has a key; otherwise none."""
     key = settings.langsmith_api_key
     if not settings.langsmith_tracing or key is None:
-        return ()
-    client = Client(api_key=key.get_secret_value())
-    return (LangChainTracer(project_name=settings.langsmith_project, client=client),)
+        return None
+    return LangSmithTracing(Client(api_key=key.get_secret_value()), settings.langsmith_project)

@@ -9,10 +9,11 @@ AI unavailable notice; no test needs a key.
 """
 
 import asyncio
+import dataclasses
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,7 @@ from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.goal_templates import load_goal_templates
+from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
 from app.main import create_app
@@ -1810,39 +1812,74 @@ def test_the_retry_ai_button_disables_itself_and_drops_a_second_request(
 # --- LangSmith: the app setting is the one tracing switch (#41, D19) -------------------
 
 
+@dataclass
+class SentRuns:
+    """The runs any LangSmith client was asked to send: their names and ids."""
+
+    names: list[str] = dataclasses.field(default_factory=list[str])
+    ids: list[str] = dataclasses.field(default_factory=list[str])
+
+
 @pytest.fixture
-def sent_runs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Names of the runs any LangSmith client would send; nothing leaves the process."""
-    names: list[str] = []
+def sent_runs(monkeypatch: pytest.MonkeyPatch) -> SentRuns:
+    """Catches the runs any LangSmith client would send; nothing leaves the process."""
+    sent = SentRuns()
 
     def record(self: object, name: str, *args: object, **kwargs: object) -> None:
-        names.append(name)
+        sent.names.append(name)
+        sent.ids.append(str(kwargs.get("id")))
 
     def ignore(self: object, *args: object, **kwargs: object) -> None:
         pass
 
     monkeypatch.setattr("langsmith.Client.create_run", record)
     monkeypatch.setattr("langsmith.Client.update_run", ignore)
-    monkeypatch.setenv("LANGSMITH_ENDPOINT", "http://localhost:1")  # never the real service
-    return names
+    return sent
 
 
+def goal_flow(client: TestClient) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(answer=INTERPRETATION))
+    open_free_text_goal(client)
+
+
+def follow_up_flow(client: TestClient) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(answers=[QUESTIONS]))
+    assert ask_questions(client).status_code == 200
+
+
+def review_flow(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
+    submit_evidence(client, page, 1)
+
+
+def enrichment_flow(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    enrich(client, page)
+
+
+AI_ENTRY_POINTS = [goal_flow, follow_up_flow, review_flow, enrichment_flow]
+
+
+@pytest.mark.parametrize("flow", AI_ENTRY_POINTS, ids=lambda flow: flow.__name__)
 @pytest.mark.parametrize("variable", ["LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"])
 def test_a_shell_exported_tracing_variable_cannot_switch_tracing_on(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    sent_runs: list[str],
+    sent_runs: SentRuns,
     variable: str,
+    flow: Callable[[TestClient], None],
 ) -> None:
     monkeypatch.setenv(variable, "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
-    create_developer(client)
-    use_chat_models(client, FakeChatModel(answer=INTERPRETATION))  # the setting is off
 
-    page = open_free_text_goal(client)
+    flow(client)  # the app setting is off
 
-    assert "Interpreted by AI" in page
-    assert sent_runs == []
+    assert sent_runs.names == []
 
 
 class RecordingCallback(BaseCallbackHandler):
@@ -1929,7 +1966,7 @@ def test_no_trace_input_output_tag_or_metadata_holds_an_api_key(client: TestClie
 
 
 def test_a_switched_on_tracer_sends_the_runs_of_the_ai_call(
-    client: TestClient, sent_runs: list[str]
+    client: TestClient, sent_runs: SentRuns
 ) -> None:
     settings = isolated_settings(
         anthropic_api_key=SecretStr("test-key"),
@@ -1940,12 +1977,13 @@ def test_a_switched_on_tracer_sends_the_runs_of_the_ai_call(
     built = build_chat_models(
         settings, init=lambda *args, **kwargs: FakeChatModel(answer=INTERPRETATION)
     )
-    use_chat_models(client, *built.models, callbacks=built.callbacks, choices=built.choices)
+    use_chat_models(client, *built.models, tracing=built.tracing, choices=built.choices)
     create_developer(client)
 
     open_free_text_goal(client)
 
-    assert "interpret_goal" in sent_runs
+    assert "interpret_goal" in sent_runs.names
+    assert len(sent_runs.ids) == len(set(sent_runs.ids))  # each run is sent once
 
 
 # --- Evaluator groundwork: a versioned goal dataset and a script that scores it (#41) ---
@@ -1978,7 +2016,7 @@ def eval_context(*models: FakeChatModel) -> PlannerContext:
 def two_goals() -> Dataset:
     def example(goal_text: str, template: str, skill_ids: tuple[int, ...]) -> Example:
         return Example(
-            inputs=GoalInputs(goal_text=goal_text, goal_type="project"),
+            inputs=GoalInputs(goal_text=goal_text, goal_type=GoalType.PROJECT),
             outputs=ExpectedOutputs(template=template, skill_ids=skill_ids),
         )
 
@@ -2042,18 +2080,22 @@ class StubLangSmith:
     def create_examples(self, **kwargs: Any) -> None:
         self.calls.append(("create_examples", kwargs))
 
-    def evaluate(self, target: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        self.calls.append(("evaluate", kwargs))
+    async def aevaluate(self, target: Any, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        self.calls.append(("aevaluate", kwargs))
         examples = self.calls_of("create_examples")["examples"]
-        rows: list[dict[str, Any]] = []
-        for example in examples:
-            outputs = target(example["inputs"])
-            results = [
-                SimpleNamespace(**evaluator(outputs=outputs, reference_outputs=example["outputs"]))
-                for evaluator in kwargs["evaluators"]
-            ]
-            rows.append({"evaluation_results": {"results": results}})
-        return rows
+
+        async def rows() -> AsyncIterator[dict[str, Any]]:
+            for example in examples:
+                outputs = await target(example["inputs"])
+                results = [
+                    SimpleNamespace(
+                        **evaluator(outputs=outputs, reference_outputs=example["outputs"])
+                    )
+                    for evaluator in kwargs["evaluators"]
+                ]
+                yield {"evaluation_results": {"results": results}}
+
+        return rows()
 
     def calls_of(self, name: str) -> dict[str, Any]:
         [kwargs] = [kwargs for call, kwargs in self.calls if call == name]
@@ -2068,7 +2110,7 @@ def langsmith_stub(monkeypatch: pytest.MonkeyPatch) -> list[StubLangSmith]:
         clients.append(StubLangSmith(**kwargs))
         return clients[-1]
 
-    monkeypatch.setattr("evals.goal_interpretation.Client", make)
+    monkeypatch.setattr("app.llm.factory.Client", make)
     return clients
 
 
@@ -2094,7 +2136,7 @@ def test_with_langsmith_configured_the_eval_uploads_the_dataset_and_runs_an_expe
     uploaded = client.calls_of("create_examples")
     assert uploaded["dataset_id"] == "dataset-1"
     assert len(uploaded["examples"]) == len(dataset.examples)
-    experiment = client.calls_of("evaluate")
+    experiment = client.calls_of("aevaluate")
     assert experiment["data"] == dataset.name
     assert [evaluator.__name__ for evaluator in experiment["evaluators"]] == [
         "template_match",

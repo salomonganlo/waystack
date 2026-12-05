@@ -1,4 +1,5 @@
 import re
+import socket
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
@@ -18,6 +19,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import Runnable, RunnableLambda
+from langsmith.schemas import LangSmithInfo
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import Engine
 
@@ -25,7 +27,7 @@ from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME, SAFE_METHODS
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubScan
-from app.llm.factory import ChatModels
+from app.llm.factory import ChatModels, LangSmithTracing
 from app.main import create_app
 from app.web import (
     get_chat_models,
@@ -198,11 +200,14 @@ def use_chat_models(
     *models: BaseChatModel,
     callbacks: tuple[BaseCallbackHandler, ...] = (),
     choices: tuple[ModelChoice, ...] = (),
+    tracing: LangSmithTracing | None = None,
 ) -> None:
     """Serve `models` as the configured chat models, primary first; none = no key set.
-    `callbacks` stand in for the tracer, `choices` name each model's provider and model."""
+    `callbacks` record runs, `tracing` is LangSmith's, `choices` name each model."""
     app = cast(FastAPI, client.app)
-    app.dependency_overrides[get_chat_models] = lambda: ChatModels(models, callbacks, choices)
+    app.dependency_overrides[get_chat_models] = lambda: ChatModels(
+        models, callbacks, choices, tracing
+    )
 
 
 def write_at_once(engine: Engine) -> None:
@@ -212,6 +217,28 @@ def write_at_once(engine: Engine) -> None:
     with closing(sqlite3.connect(engine.url.database, timeout=0)) as other:
         other.execute("UPDATE developer SET display_name = display_name")
         other.commit()
+
+
+@pytest.fixture(autouse=True)
+def no_langsmith_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test reaches a LangSmith host: a client built anywhere in a test (they start a
+    background thread that asks the API for its info) points at a name that never
+    resolves, and a lookup of a real LangSmith host fails the test that made it."""
+    for variable in ("LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT"):
+        monkeypatch.setenv(variable, "http://langsmith.invalid")
+    looked_up: list[str] = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def getaddrinfo(host: str | bytes | None, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(host, str) and host.endswith("smith.langchain.com"):
+            looked_up.append(host)
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    # What a client asks the API for on its first run: none, rather than a failed lookup.
+    monkeypatch.setattr("langsmith.Client.info", LangSmithInfo())
+    yield
+    assert looked_up == [], f"a test looked up the real LangSmith host: {looked_up}"
 
 
 def isolated_settings(**values: Any) -> Settings:

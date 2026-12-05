@@ -62,5 +62,5 @@ async def ask_follow_ups(
             logger.warning("Follow-up questions skipped (%s): %s", type(error).__name__, reason)
             await context.chat_models.record_outcome("ask_follow_ups", reason)
             return AIResult((), ai_available=False, reason=reason)
-    await context.chat_models.record_outcome("ask_follow_ups", None)
-    return AIResult(questions, ai_available=True)
+        await context.chat_models.record_outcome("ask_follow_ups", None)
+        return AIResult(questions, ai_available=True)
