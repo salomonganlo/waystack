@@ -5,6 +5,7 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from html.parser import HTMLParser
 from typing import Any, cast
 
 import httpx2  # the HTTP client TestClient is built on
@@ -654,3 +655,37 @@ def test_evidence_and_completion_of_a_step_drop_each_other_while_one_runs(
         assert 'hx-sync="this:drop"' in form
         assert 'hx-disabled-elt="find button"' in form
         assert 'hx-sync="closest form:drop"' in button
+
+
+class FormButtons(HTMLParser):
+    """The `data-completes` buttons met inside each step's evidence form, by position."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.form: str | None = None
+        self.inside: dict[str, list[str]] = {}
+        self.all_completes: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        found = dict(attrs)
+        if tag == "form" and "data-evidence-for" in found:
+            self.form = found["data-evidence-for"]
+            self.inside[self.form] = []
+        elif "data-completes" in found:
+            self.all_completes.append(found["data-completes"] or "")
+            if self.form is not None:
+                self.inside[self.form].append(found["data-completes"] or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self.form = None
+
+
+def test_each_completion_button_sits_inside_its_own_steps_evidence_form(
+    client: TestClient,
+) -> None:
+    parser = FormButtons()
+    parser.feed(client.get(open_python_backend(client)).text)
+
+    assert len(parser.all_completes) > 1
+    assert parser.inside == {position: [position] for position in parser.all_completes}
