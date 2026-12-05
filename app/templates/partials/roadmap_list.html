@@ -13,6 +13,7 @@
       </div>
       {% if not listed.is_active %}
       <form method="post" action="/roadmaps/{{ listed.id }}/activation">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="{{ ui.button_secondary }}">Switch to this roadmap</button>
       </form>
       {% endif %}

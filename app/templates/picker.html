@@ -8,6 +8,7 @@
     {% for developer in developers %}
     <li>
       <form method="post" action="/developers/{{ developer.id }}/select" class="flex items-center justify-between gap-4 py-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="{{ ui.button_secondary }}">{{ developer.display_name }}</button>
         <small class="{{ ui.muted }}">{{ developer.email }}</small>
       </form>
@@ -22,6 +23,7 @@
   <h2 class="{{ ui.heading }}">New profile</h2>
   {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
   <form method="post" action="/developers" class="grid gap-4 sm:grid-cols-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="{{ ui.label }}">Display name <input name="display_name" required value="{{ form.display_name if form else '' }}" class="{{ ui.field }}"></label>
     <label class="{{ ui.label }}">Email <input name="email" type="email" required value="{{ form.email if form else '' }}" class="{{ ui.field }}"></label>
     <div class="sm:col-span-2"><button type="submit" class="{{ ui.button }}">Create profile</button></div>

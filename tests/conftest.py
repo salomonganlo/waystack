@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import Engine
 
 from app.config import Settings
+from app.csrf_client import CsrfTestClient
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels
@@ -194,7 +195,7 @@ def fake_github() -> FakeGitHub:
 
 
 @pytest.fixture
-def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
+def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[CsrfTestClient]:
     """The app over a fresh temporary SQLite file; the context runs the lifespan.
 
     GitHub, the chat models and Tavily are always fakes: no test reaches the network or
@@ -202,7 +203,7 @@ def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
     """
     app = create_app(settings)
     app.dependency_overrides[get_github_client] = lambda: fake_github
-    with TestClient(app) as test_client:
+    with CsrfTestClient(app) as test_client:
         use_chat_models(test_client)
         use_link_reader(test_client, None)
         use_resource_search(test_client, None)

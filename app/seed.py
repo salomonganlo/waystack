@@ -12,7 +12,6 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 from sqlalchemy.engine import make_url
 from sqlmodel import Session
@@ -20,6 +19,7 @@ from sqlmodel import Session
 from app.api.progress import record_completion
 from app.api.roadmaps import latest_version
 from app.config import Settings
+from app.csrf_client import CsrfTestClient
 from app.domain.evidence import Evidence, Review, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph, load_skill_graph
@@ -48,7 +48,7 @@ def seed_demo(settings: Settings) -> None:
     app.dependency_overrides[get_chat_models] = lambda: ChatModels(())
     app.dependency_overrides[get_link_reader] = lambda: None
     app.dependency_overrides[get_resource_search] = lambda: None
-    with TestClient(app) as client:
+    with CsrfTestClient(app) as client:  # sends the CSRF token the app's pages carry
         engine: Engine = app.state.engine
         _python_developer(client, engine, graph)
         _frontend_developer(client, graph)
@@ -63,20 +63,22 @@ def _delete_database_files(database_url: str) -> None:
         Path(f"{database}{suffix}").unlink(missing_ok=True)
 
 
-def _create_developer(client: TestClient, name: str, email: str) -> None:
+def _create_developer(client: CsrfTestClient, name: str, email: str) -> None:
     """Make the developer and sign in as them."""
     response = client.post("/developers", data={"display_name": name, "email": email})
     response.raise_for_status()
 
 
-def _add_skill(client: TestClient, graph: SkillGraph, name: str, level: str, years: int) -> None:
+def _add_skill(
+    client: CsrfTestClient, graph: SkillGraph, name: str, level: str, years: int
+) -> None:
     skill = graph.find_by_name(name)
     assert skill is not None, f"{name} is not in the skill graph"
     data = {"skill_id": str(skill.id), "level": level, "years": str(years)}
     client.post("/profile/skills", data=data).raise_for_status()
 
 
-def _choose_goal(client: TestClient, template_id: str, **answers: str) -> str:
+def _choose_goal(client: CsrfTestClient, template_id: str, **answers: str) -> str:
     """The goal template's roadmap, made and opened; returns its page path."""
     data = {"template_id": template_id, "hours_per_week": "8", "preferred_format": "hands-on"}
     response = client.post("/roadmaps", data=data | answers)
@@ -84,7 +86,7 @@ def _choose_goal(client: TestClient, template_id: str, **answers: str) -> str:
     return response.url.path
 
 
-def _python_developer(client: TestClient, engine: Engine, graph: SkillGraph) -> None:
+def _python_developer(client: CsrfTestClient, engine: Engine, graph: SkillGraph) -> None:
     """Python backend, two steps in: the first reviewed done, the second self-reported."""
     _create_developer(client, *PYTHON_DEV)
     _add_skill(client, graph, "Python", "Intermediate", 3)
@@ -125,7 +127,7 @@ def _record_reviewed_step(session: Session, graph: SkillGraph, roadmap_id: int) 
     assert error is None, error
 
 
-def _frontend_developer(client: TestClient, graph: SkillGraph) -> None:
+def _frontend_developer(client: CsrfTestClient, graph: SkillGraph) -> None:
     """An older React frontend roadmap with gap adjustments, then a fresh AI engineer one."""
     _create_developer(client, *FRONTEND_DEV)
     for name, level, years in [
