@@ -7,7 +7,7 @@ and every AI call takes its fallback. An unknown provider fails settings validat
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -15,12 +15,13 @@ from langchain.chat_models import init_chat_model
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
-from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langchain_core.tracers import LangChainTracer
 from langsmith import Client
 from pydantic import BaseModel, SecretStr
 
 from app.config import LLMProvider, ModelChoice, Settings
+from app.llm.deadline import within_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,21 @@ class ChatModels:
             for model in self.models
         )
         runnable = primary.with_fallbacks(fallbacks) if fallbacks else primary
-        return runnable.with_config(callbacks=list(self.callbacks))
+        bounded = RunnableLambda(_within_deadline(runnable), name="within_deadline")
+        return bounded.with_config(callbacks=list(self.callbacks))
+
+
+def _within_deadline[I, S](
+    runnable: Runnable[I, S],
+) -> Callable[[I, RunnableConfig], Awaitable[S]]:
+    """The whole chain (retries and fallback models included) under the request's
+    overall deadline, so the chain stops when the request must be done."""
+
+    async def call(value: I, config: RunnableConfig) -> S:
+        async with within_deadline():
+            return await runnable.ainvoke(value, config)
+
+    return call
 
 
 def _answered[S](answer: S | None) -> S:

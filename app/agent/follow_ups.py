@@ -18,6 +18,7 @@ from app.domain.follow_ups import (
     validated_questions,
 )
 from app.domain.profile import GoalType
+from app.llm.deadline import overall_deadline
 from app.llm.failures import AIOutage, AIResult, failure_reason
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,8 @@ async def ask_follow_ups(
         if context.ai_outage:
             raise AIOutage
         chain = FOLLOW_UP_PROMPT | context.chat_models.structured(FollowUpQuestions)
-        answer = await chain.ainvoke({"goal_type": goal_type.value, "goal_text": goal_text})
+        async with overall_deadline(context.deadline_seconds):
+            answer = await chain.ainvoke({"goal_type": goal_type.value, "goal_text": goal_text})
         questions = validated_questions(answer)
     except Exception as error:  # every failure has the same fallback: no questions
         reason = failure_reason(error)

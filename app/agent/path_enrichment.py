@@ -47,6 +47,7 @@ from app.domain.enrichment import (
 from app.domain.follow_ups import FollowUpAnswer, answers_context
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.resources import Resource
+from app.llm.deadline import overall_deadline, within_deadline
 from app.llm.factory import ChatModels, NoStructuredAnswer
 from app.llm.failures import (
     SEARCH_UNAVAILABLE,
@@ -68,6 +69,7 @@ class EnricherContext:
     search: SearchResources | None = None  # None without a Tavily key
     ai_outage: bool = False
     search_timeout_seconds: float = 20.0
+    deadline_seconds: float = 15.0  # the most one request waits for its AI calls
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +260,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
         """The step's resources; none when no link was usable, None when it failed."""
         async with at_once:
             try:
-                async with asyncio.timeout(context.search_timeout_seconds):
+                async with within_deadline(context.search_timeout_seconds):
                     response = await search(search_query(step, path.preferred_format))
                 return found_resources(response)
             except InvalidEnrichment:  # answered, without a usable link: for good
@@ -312,7 +314,8 @@ enricher = _builder.compile()
 
 async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enrichment]:
     """The AI additions to a path version; the reason names each part that fell back."""
-    state = await enricher.ainvoke({"path": path}, context=context)
+    async with overall_deadline(context.deadline_seconds):
+        state = await enricher.ainvoke({"path": path}, context=context)
     text_failure, summary_failure = state.get("text_failure"), state.get("summary_failure")
     found = (text_failure, state.get("search_failure"), summary_failure)
     failures = tuple(dict.fromkeys(failure for failure in found if failure))

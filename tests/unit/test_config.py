@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import Settings
 from tests.conftest import isolated_settings
@@ -81,3 +82,22 @@ def test_tests_ignore_the_developers_own_env_file(
 
     assert settings.ai_outage is False
     assert settings.langsmith_tracing is False
+
+
+def test_the_overall_ai_deadline_defaults_to_fifteen_seconds_and_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LLM_DEADLINE_SECONDS", raising=False)
+    assert isolated_settings().llm_deadline_seconds == 15
+
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "")
+    assert isolated_settings().llm_deadline_seconds == 15  # empty counts as unset
+
+    for bad in ("0", "-1", "121"):
+        monkeypatch.setenv("LLM_DEADLINE_SECONDS", bad)
+        with pytest.raises(ValidationError):
+            isolated_settings()
+
+
+def test_the_env_example_names_the_overall_ai_deadline() -> None:
+    assert "LLM_DEADLINE_SECONDS=\n" in ENV_EXAMPLE.read_text()

@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     ] = ()
     llm_timeout_seconds: float = Field(default=20.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=2)
+    # The most one AI-backed request waits for all its AI calls together (model and
+    # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
+    llm_deadline_seconds: float = Field(default=15.0, gt=0, le=120)
     # Demo and test switch: every LLM and Tavily call fails at once, so the fallbacks show.
     ai_outage: bool = False
 

@@ -176,5 +176,14 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator set the constraint and both options and asked the agent to pick; the agent chose alone (no human in the loop), plus: a carried-over step is one with the same skill and levels; template text of a step not written by AI is refreshed on re-plan; a search with no http(s) result is final. Both reviews then asked that only unusable answers be final, with a retry and no loop; after review, the user agreed that a skipped tool call stays retryable; an overlong text is cut at a word instead of failing the answer.
 - **Commits:** `958fde4`, `570078d`, `1f95418`, `7b2e9b1`, `cf70f7f`, `385cf82`, `ad01f0b`
 - **Looking back:** —
+### D17. One overall AI deadline per request, in a context variable, next to the per-call timeouts
+- **When:** day 2 · **Area:** architecture, agent setup
+- **Context:** issue #36: each model has its own timeout and retries, and Tavily has its own, so a request with several AI calls (questions; evidence read then review; step text, search, summary) could wait through them one after another.
+- **Options considered:** lower every per-call timeout; wrap each caller's calls in its own `asyncio.timeout`; one deadline instant per request, opened by the entry function and honoured by the shared call seams (the model chain in the factory, the Tavily calls).
+- **Choice:** the third: `app/llm/deadline.py` holds the instant in a `ContextVar`; the four entry functions open `overall_deadline(LLM_DEADLINE_SECONDS)` (default 15, bounded 0-120 s); the structured chain (retries and fallback models inside) and each Tavily call stop at the earlier of the deadline and their own timeout. Expiry is a `TimeoutError`, so it is "timed out" and stays transient. Each request starts afresh, and no DB connection is held meanwhile.
+- **Why:** one seam instead of a copy in every caller, and it spans nodes and parallel tasks without threading a parameter through the graphs. Per-call timeouts stay as the limit when the deadline is later. Trade-off: the deadline starts at the AI work, not at the request's first byte.
+- **Agent's role:** the orchestrator gave the issue and the constraints (one shared seam, no real waiting in tests); the agent chose the design alone.
+- **Commits:** filled in the next commit
+- **Looking back:** —
 ## Anything else
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
