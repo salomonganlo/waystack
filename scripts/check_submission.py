@@ -132,8 +132,12 @@ def worklog_text() -> str:
     return WORKLOG.read_text(encoding="utf-8") if WORKLOG.exists() else ""
 
 
+# A heading may name several IDs ("### D10 + D12. Title"): one entry that carries them all.
+HEADING = re.compile(r"(?m)^###\s+(D\d+(?:\s*\+\s*D\d+)*)\.")
+
+
 def decision_ids(text: str) -> list[int]:
-    return [int(n) for n in re.findall(r"(?m)^###\s+D(\d+)\.", text)]
+    return [int(n) for h in HEADING.findall(text) for n in re.findall(r"\d+", h)]
 
 
 def untraced_decisions(ids: list[int]) -> list[str]:
@@ -160,19 +164,20 @@ def check_worklog(final: bool) -> list[Result]:
     res.append(
         Result(
             "Decision IDs D1..Dn with no gaps or duplicates",
-            ids == list(range(1, len(ids) + 1)),
+            sorted(ids) == list(range(1, len(ids) + 1)),  # a merged entry may break the order
             f"found {ids}",
         )
     )
     incomplete: list[str] = []
     # Same pattern on both sides, so same length; no strict= (hooks may run on Python 3.9).
-    for n, block in zip(ids, re.split(r"(?m)^###\s+D\d+\.", text)[1:]):
+    headings = [re.sub(r"\s+", " ", h) for h in HEADING.findall(text)]
+    for name, block in zip(headings, HEADING.split(text)[2::2]):
         missing = [f for f in FIELDS if not re.search(rf"\*\*{re.escape(f)}:\*\*\s*\S", block)]
         opts = re.search(r"\*\*Options considered:\*\*(.*)", block)
         if opts and len(re.split(r";|\bvs\.?\b|\bor\b|,", opts.group(1))) < 2:
             missing.append("≥2 options")
         if missing:
-            incomplete.append(f"D{n}: {', '.join(missing)}")
+            incomplete.append(f"{name}: {', '.join(missing)}")
     res.append(
         Result("Every decision has all template fields", not incomplete, "; ".join(incomplete))
     )

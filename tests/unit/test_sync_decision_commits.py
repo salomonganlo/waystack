@@ -79,3 +79,22 @@ def test_a_merge_in_a_linked_worktree_counts_the_commits_being_merged_in(
     monkeypatch.setattr(sync, "ROOT", linked)
 
     assert sorted(sync.hashes_for(1)) == sorted([on_main, on_feature, on_main_again])
+
+
+def test_a_merged_heading_collects_the_commits_of_every_id_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    first = commit(tmp_path, "Pick Tailwind\n\nDecision: D10")
+    second = commit(tmp_path, "Pick the binary source\n\nDecision: D12")
+    commit(tmp_path, "Unrelated\n\nDecision: D11")
+    sync = load_sync_script()
+    monkeypatch.setattr(sync, "ROOT", tmp_path)
+    text = (
+        "## Decisions\n### D10 + D12. Merged\n- **Commits:** old\n"
+        "### D11. Other\n- **Commits:** x\n"
+    )
+
+    new = sync.synced(text)
+
+    assert f"- **Commits:** `{first}`, `{second}`\n### D11." in new
