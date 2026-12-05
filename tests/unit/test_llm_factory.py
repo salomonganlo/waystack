@@ -27,13 +27,13 @@ def settings(**values: Any) -> Settings:
     return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
 
 
-def test_the_default_is_a_haiku_class_claude_model_with_a_20s_timeout_and_2_retries() -> None:
+def test_the_default_is_a_haiku_class_claude_model_with_a_6s_timeout_and_2_retries() -> None:
     chat_models = build_chat_models(settings(anthropic_api_key=SecretStr("test-key")))
 
     [model] = chat_models.models
     assert isinstance(model, ChatAnthropic)
     assert model.model == "claude-haiku-5-5"  # the current Haiku-class model
-    assert model.default_request_timeout == 20
+    assert model.default_request_timeout == 6
     assert model.max_retries == 2
 
 
@@ -77,7 +77,7 @@ def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
         ("openai", "some/model"),  # OpenRouter speaks the OpenAI API at its own base URL
     ]
     assert len(chat_models.models) == 3
-    assert all(c["timeout"] == 20 and c["max_retries"] == 2 for c in init.calls)
+    assert all(c["timeout"] == 6 and c["max_retries"] == 2 for c in init.calls)
     assert init.calls[1]["base_url"] == "http://localhost:11434"
     assert init.calls[2]["base_url"] == "https://openrouter.ai/api/v1"
 

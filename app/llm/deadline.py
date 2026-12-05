@@ -15,26 +15,39 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
+DEFAULT_DEADLINE_SECONDS = 15.0
+
 _expires_at: ContextVar[float | None] = ContextVar("llm_deadline_expires_at", default=None)
+
+
+def _earliest(*instants: float | None) -> float | None:
+    """The earliest of the instants that are set; None when none is."""
+    return min((instant for instant in instants if instant is not None), default=None)
+
+
+def _now() -> float:
+    return asyncio.get_running_loop().time()
 
 
 @asynccontextmanager
 async def overall_deadline(seconds: float) -> AsyncGenerator[None]:
-    """Everything awaited inside must finish within `seconds` from now (event-loop time).
-    Inside another deadline, the earlier of the two holds."""
-    expires_at = asyncio.get_running_loop().time() + seconds
-    outer = _expires_at.get()
-    token = _expires_at.set(expires_at if outer is None else min(outer, expires_at))
+    """Sets the request's deadline instant (the earlier one inside another); only the
+    `within_deadline` scopes enforce it."""
+    token = _expires_at.set(_earliest(_expires_at.get(), _now() + seconds))
     try:
         yield
     finally:
         _expires_at.reset(token)
 
 
+def time_left() -> float | None:
+    """Seconds until the current deadline (negative once passed); None without one."""
+    expires_at = _expires_at.get()
+    return None if expires_at is None else expires_at - _now()
+
+
 def within_deadline(call_timeout: float | None = None) -> asyncio.Timeout:
     """A scope that raises `TimeoutError` when the current deadline passes (none: never),
     or when `call_timeout` seconds have passed, whichever comes first."""
-    limits = [_expires_at.get()]
-    if call_timeout is not None:
-        limits.append(asyncio.get_running_loop().time() + call_timeout)
-    return asyncio.timeout_at(min((limit for limit in limits if limit is not None), default=None))
+    own = None if call_timeout is None else _now() + call_timeout
+    return asyncio.timeout_at(_earliest(_expires_at.get(), own))

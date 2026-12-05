@@ -1583,15 +1583,10 @@ class SlowSearch(FakeSearch):
 
 
 @pytest.fixture
-def deadline_client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
+def deadline_client(client: TestClient) -> TestClient:
     """The `client` fixture's app, with the overall AI deadline set to `DEADLINE`."""
-    app = create_app(settings.model_copy(update={"llm_deadline_seconds": DEADLINE}))
-    app.dependency_overrides[get_github_client] = lambda: fake_github
-    with TestClient(app) as test_client:
-        use_chat_models(test_client)
-        use_link_reader(test_client, None)
-        use_resource_search(test_client, None)
-        yield test_client
+    cast(FastAPI, client.app).state.llm_deadline_seconds = DEADLINE
+    return client
 
 
 def timed[T](call: Callable[[], T]) -> tuple[T, float]:
@@ -1658,13 +1653,13 @@ def test_a_slow_model_cannot_keep_the_evidence_review_waiting_past_the_deadline(
 def test_the_deadline_covers_the_tavily_read_and_the_review_together(
     deadline_client: TestClient,
 ) -> None:
-    """Each call alone is quicker than the deadline (0.2 s of 0.3 s); together they are not."""
+    """Each call alone fits the deadline (0.8 s and 1.5 s of 2 s); together they do not."""
+    cast(FastAPI, deadline_client.app).state.llm_deadline_seconds = 2.0
     use_link_reader(
-        deadline_client, SlowLinkReader(extracted("https://example.com/my-repo", "page"), delay=0.2)
+        deadline_client, SlowLinkReader(extracted("https://example.com/my-repo", "page"), delay=0.8)
     )
     use_chat_models(
-        deadline_client,
-        SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=0.2),
+        deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=1.5)
     )
 
     response, took = timed(lambda: review_with_link(deadline_client))
@@ -1675,17 +1670,42 @@ def test_the_deadline_covers_the_tavily_read_and_the_review_together(
     assert attempts(response.text)[0]["link-read"] == "true"  # the page was read in time
 
 
-def test_a_slow_tavily_read_leaves_the_review_the_time_that_is_left(
+def test_a_hanging_tavily_read_still_leaves_the_review_a_budget_for_the_text_alone(
     deadline_client: TestClient,
 ) -> None:
     use_link_reader(deadline_client, SlowLinkReader(delay=SLOW))
-    use_chat_models(deadline_client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
+    use_chat_models(
+        deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=0.05)
+    )
 
     response, took = timed(lambda: review_with_link(deadline_client))
 
     assert took < IN_TIME
-    assert response.status_code == 200
-    assert attempts(response.text)[0]["link-read"] == "false"  # unread: the text alone
+    assert 'id="ai-notice"' not in response.text
+    assert attempts(response.text)[0] == {
+        "evidence-attempt": "1",
+        "verdict": "done",
+        "ai": "true",
+        "link-read": "false",  # unread: the review used the text alone
+    }
+
+
+def test_a_slow_primary_model_leaves_the_next_model_its_turn_within_the_deadline(
+    deadline_client: TestClient,
+) -> None:
+    """The primary gives up at its own timeout (0.1 s of 0.3 s), as a provider does."""
+    create_developer(deadline_client)
+    use_chat_models(
+        deadline_client,
+        SlowChatModel(error=timeout_error(), delay=0.1),
+        FakeChatModel(answer=QUESTIONS),
+    )
+
+    response, took = timed(lambda: ask_questions(deadline_client))
+
+    assert took < IN_TIME
+    assert follow_up_fields(response.text)
+    assert notice(response.text) == ""
 
 
 def test_a_timed_out_questions_step_does_not_shorten_the_goal_interpretation_that_follows(

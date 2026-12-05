@@ -7,7 +7,7 @@ and every AI call takes its fallback. An unknown provider fails settings validat
 """
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -59,7 +59,8 @@ class ChatModels:
         Raises `NoChatModel` when none is configured. Any error from a model's call or
         from parsing its answer into `schema` moves on to the next model, and so does no
         answer at all (a model that skips the tool call answers None); checks the caller
-        makes on a parsed answer run after the chain, so they are not retried.
+        makes on a parsed answer run after the chain, so they are not retried. The
+        runnable is async only (`ainvoke`), and bounded by the request's overall deadline.
         """
         if not self.models:
             raise NoChatModel("no chat model is configured")
@@ -69,22 +70,15 @@ class ChatModels:
             | answered
             for model in self.models
         )
-        runnable = primary.with_fallbacks(fallbacks) if fallbacks else primary
-        bounded = RunnableLambda(_within_deadline(runnable), name="within_deadline")
+        chain = primary.with_fallbacks(fallbacks) if fallbacks else primary
+
+        async def within_the_deadline(value: LanguageModelInput, config: RunnableConfig) -> S:
+            """The whole chain, retries and fallbacks included, under the request's deadline."""
+            async with within_deadline():
+                return await chain.ainvoke(value, config)
+
+        bounded = RunnableLambda(within_the_deadline, name="within_deadline")
         return bounded.with_config(callbacks=list(self.callbacks))
-
-
-def _within_deadline[I, S](
-    runnable: Runnable[I, S],
-) -> Callable[[I, RunnableConfig], Awaitable[S]]:
-    """The whole chain (retries and fallback models included) under the request's
-    overall deadline, so the chain stops when the request must be done."""
-
-    async def call(value: I, config: RunnableConfig) -> S:
-        async with within_deadline():
-            return await runnable.ainvoke(value, config)
-
-    return call
 
 
 def _answered[S](answer: S | None) -> S:

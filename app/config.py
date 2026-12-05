@@ -1,10 +1,12 @@
 """Typed settings read from the environment (and the gitignored env file)."""
 
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from app.llm.deadline import DEFAULT_DEADLINE_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -59,11 +61,11 @@ class Settings(BaseSettings):
     llm_fallbacks: Annotated[
         tuple[ModelChoice, ...], NoDecode, BeforeValidator(_parse_fallbacks)
     ] = ()
-    llm_timeout_seconds: float = Field(default=20.0, gt=0)
+    llm_timeout_seconds: float = Field(default=6.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=2)
     # The most one AI-backed request waits for all its AI calls together (model and
     # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
-    llm_deadline_seconds: float = Field(default=15.0, gt=0, le=120)
+    llm_deadline_seconds: float = Field(default=DEFAULT_DEADLINE_SECONDS, gt=0, le=120)
     # Demo and test switch: every LLM and Tavily call fails at once, so the fallbacks show.
     ai_outage: bool = False
 
@@ -77,9 +79,18 @@ class Settings(BaseSettings):
     # resources for new steps. Without a key, links are not read (the review uses the
     # evidence text alone) and steps keep their official-docs links.
     tavily_api_key: SecretStr | None = None
-    tavily_timeout_seconds: float = Field(default=20.0, gt=0)
+    tavily_timeout_seconds: float = Field(default=5.0, gt=0)
 
     # Optional LangSmith tracing: on only with both the switch and a key.
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr | None = None
     langsmith_project: str = "waystack"
+
+    @model_validator(mode="after")
+    def _per_call_timeouts_fit_the_deadline(self) -> Self:
+        """A per-call timeout that is not shorter than the overall deadline never fires:
+        the first slow call would use the whole budget and leave none for a fallback."""
+        for name in ("llm_timeout_seconds", "tavily_timeout_seconds"):
+            if getattr(self, name) >= self.llm_deadline_seconds:
+                raise ValueError(f"{name.upper()} must be shorter than LLM_DEADLINE_SECONDS")
+        return self

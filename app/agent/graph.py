@@ -33,7 +33,7 @@ from app.domain.goal_interpretation import (
 from app.domain.goal_templates import GoalTemplate, closest_template
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph
-from app.llm.deadline import overall_deadline
+from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline
 from app.llm.factory import ChatModels
 from app.llm.failures import AIOutage, AIResult, failure_reason
 
@@ -48,7 +48,7 @@ class PlannerContext:
     skill_graph: SkillGraph
     goal_templates: Mapping[str, GoalTemplate]
     ai_outage: bool = False
-    deadline_seconds: float = 15.0  # the most one request waits for its AI calls
+    deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
 
 @dataclass(frozen=True, slots=True)

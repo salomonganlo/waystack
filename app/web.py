@@ -69,7 +69,13 @@ def get_planner_context(
     goal_templates: Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)],
     deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
 ) -> PlannerContext:
-    return PlannerContext(chat_models, skill_graph, goal_templates, ai_outage, deadline_seconds)
+    return PlannerContext(
+        chat_models=chat_models,
+        skill_graph=skill_graph,
+        goal_templates=goal_templates,
+        ai_outage=ai_outage,
+        deadline_seconds=deadline_seconds,
+    )
 
 
 def get_link_reader(request: Request) -> ReadLink | None:
@@ -85,11 +91,11 @@ def get_reviewer_context(
     deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
 ) -> ReviewerContext:
     return ReviewerContext(
-        chat_models,
-        read_link,
-        ai_outage,
-        request.app.state.tavily_timeout_seconds,
-        deadline_seconds,
+        chat_models=chat_models,
+        read_link=read_link,
+        ai_outage=ai_outage,
+        link_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline_seconds,
     )
 
 
