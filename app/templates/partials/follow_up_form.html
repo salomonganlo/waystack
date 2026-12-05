@@ -7,7 +7,7 @@
   <p class="mb-4 text-lg font-semibold text-slate-900">{{ goal_text }}</p>
   {% set action = "/roadmaps" if template_id else "/roadmaps/free-text" %}
   <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     {% if template_id %}
     <input type="hidden" name="template_id" value="{{ template_id }}">
     {% else %}

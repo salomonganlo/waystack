@@ -11,7 +11,7 @@
   <meta name="htmx-config" content='{"responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "409", "swap": true}, {"code": "422", "swap": true}, {"code": "[45]..", "swap": false, "error": true}]}'>
 </head>
 {# htmx sends the token as a header on every request it makes (hx-headers is inherited). #}
-<body class="min-h-screen bg-slate-50 text-slate-800 antialiased" hx-headers='{{ {"X-CSRF-Token": csrf_token}|tojson }}'>
+<body class="min-h-screen bg-slate-50 text-slate-800 antialiased" hx-headers='{{ {csrf_header: csrf_token}|tojson }}'>
   <header class="border-b border-slate-200 bg-white">
     <div class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-4">
       <h1 class="text-xl font-bold tracking-tight"><a href="/" class="text-indigo-700 hover:text-indigo-900">Waystack</a></h1>

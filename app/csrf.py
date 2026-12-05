@@ -8,12 +8,13 @@ layout). The token is a secret of the session: it is never logged or stored in t
 import secrets
 from typing import Annotated
 
-from fastapi import Form, Header, HTTPException, Request, status
+from fastapi import Header, HTTPException, Request, status
 
 SESSION_TOKEN_KEY = "csrf_token"
 HEADER_NAME = "X-CSRF-Token"
 FIELD_NAME = "csrf_token"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
 def csrf_token(request: Request) -> str:
@@ -26,25 +27,41 @@ def csrf_token(request: Request) -> str:
 
 
 def csrf_context(request: Request) -> dict[str, str]:
-    """Template context processor: `csrf_token` is available in every template."""
-    return {"csrf_token": csrf_token(request)}
+    """Template context processor: the token and the names it travels under, in every template."""
+    return {
+        "csrf_token": csrf_token(request),
+        "csrf_header": HEADER_NAME,
+        "csrf_field": FIELD_NAME,
+    }
 
 
-def verify_csrf(
+async def _form_token(request: Request) -> str | None:
+    """The token field of a form body, if the request is one. Starlette caches the parsed
+    form, so the route still reads its own fields. An uploaded file is not a token."""
+    content_type = request.headers.get("content-type", "")
+    if not content_type.startswith(FORM_CONTENT_TYPES):
+        return None
+    value = (await request.form()).get(FIELD_NAME)
+    return value if isinstance(value, str) else None
+
+
+async def verify_csrf(
     request: Request,
-    header_token: Annotated[str | None, Header(alias=HEADER_NAME)] = None,
-    form_token: Annotated[str | None, Form(alias=FIELD_NAME)] = None,
+    header_token: Annotated[str | None, Header(alias=HEADER_NAME, include_in_schema=False)] = None,
 ) -> None:
     """App-wide dependency: a state-changing request must send the session's token, in the
-    header (htmx) or the form field (plain forms). A plain `def`, so FastAPI runs it in the
-    threadpool and it never holds the event loop (D15)."""
+    header (htmx, any body) or the form field (plain forms). It declares no body, so a
+    route may take JSON. A refused htmx request asks the page to reload, which brings a
+    fresh token (the session cookie may be gone, e.g. after a restart without a secret)."""
     if request.method in SAFE_METHODS:
         return
     expected = request.session.get(SESSION_TOKEN_KEY)
-    sent = header_token or form_token
+    sent = header_token or await _form_token(request)
     if (
-        not isinstance(expected, str)
-        or not sent
-        or not secrets.compare_digest(sent.encode(), expected.encode())
+        isinstance(expected, str)
+        and sent
+        and secrets.compare_digest(sent.encode(), expected.encode())
     ):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Missing or invalid CSRF token.")
+        return
+    headers = {"HX-Refresh": "true"} if request.headers.get("HX-Request") else None
+    raise HTTPException(status.HTTP_403_FORBIDDEN, "Missing or invalid CSRF token.", headers)

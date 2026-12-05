@@ -27,7 +27,6 @@ from sqlalchemy import update
 from sqlmodel import Session, col, select
 
 from app.config import Settings
-from app.csrf_client import CsrfTestClient
 from app.domain.enrichment import ChangeSummary, StepText, StepTexts
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
@@ -46,6 +45,7 @@ from tests.acceptance.test_cap_progress import (
     submit_evidence,
 )
 from tests.conftest import (
+    CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
     FakeLinkReader,
