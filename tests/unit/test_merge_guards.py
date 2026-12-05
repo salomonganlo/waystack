@@ -92,6 +92,18 @@ def test_a_migration_with_a_computed_down_revision_is_named_not_a_traceback(
     assert "b.py: cannot read down_revision" in capsys.readouterr().err
 
 
+def test_a_migration_with_a_syntax_error_is_named_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    versions = tmp_path / "migrations" / "versions"
+    versions.mkdir(parents=True)
+    (versions / "a.py").write_text(migration("a", None))
+    (versions / "b.py").write_text('revision = "b"\ndown_revision = ("a"\n')
+
+    assert heads_script.main([], root=tmp_path) == 1
+    assert "b.py: cannot parse" in capsys.readouterr().err
+
+
 def test_the_commit_check_reads_the_pushed_commit_not_the_working_tree(tmp_path: Path) -> None:
     repo = init_repo(tmp_path / "repo")
     versions = repo / "migrations" / "versions"
@@ -245,19 +257,47 @@ def sync_check(repo: Path) -> int:
     return subprocess.run(["python3", script, "--check"], cwd=repo, check=False).returncode
 
 
-def test_an_automatic_merge_warns_that_the_worklog_needs_a_follow_up_commit(
-    hooked_repo: Path,
-) -> None:
-    result = subprocess.run(
-        [*GIT_AS_TEST_USER, "merge", "--no-ff", "--no-edit", "side"],
-        cwd=hooked_repo,
+def merge(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [*GIT_AS_TEST_USER, "merge", *args],
+        cwd=repo,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
 
+
+def merge_in_progress(repo: Path) -> bool:
+    return (repo / git(repo, "rev-parse", "--git-path", "MERGE_HEAD")).is_file()
+
+
+def test_an_automatic_merge_stops_before_its_commit_so_pre_commit_runs(
+    hooked_repo: Path,
+) -> None:
+    result = merge(hooked_repo, "--no-ff", "--no-edit", "side")
+
+    assert result.returncode != 0
+    assert "git commit" in result.stderr
+    assert merge_in_progress(hooked_repo)
+    git(hooked_repo, "commit", "-q", "--no-edit")
+    assert sync_check(hooked_repo) == 0
+
+
+def test_a_merge_that_skips_the_hooks_warns_that_a_follow_up_commit_is_needed(
+    hooked_repo: Path,
+) -> None:
+    result = merge(hooked_repo, "--no-ff", "--no-edit", "--no-verify", "side")
+
+    assert result.returncode == 0
     assert "follow-up commit" in result.stderr
     assert "sync_decision_commits.py" in result.stderr
+
+
+def test_a_fast_forward_gives_no_warning(hooked_repo: Path) -> None:
+    result = merge(hooked_repo, "--ff-only", "side")
+
+    assert result.returncode == 0
+    assert "post-merge" not in result.stderr
 
 
 def test_a_merge_finished_by_a_commit_leaves_the_worklog_in_sync(hooked_repo: Path) -> None:

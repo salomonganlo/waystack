@@ -47,7 +47,11 @@ def assignment(node: ast.stmt) -> tuple[str, ast.expr] | None:
 def revision_ids(source: str) -> tuple[str | None, set[str]]:
     """The file's revision id and the ids it revises (several for a merge revision)."""
     values: dict[str, object] = {}
-    for node in ast.parse(source).body:
+    try:
+        body = ast.parse(source).body
+    except SyntaxError as error:
+        raise UnreadableMigration(f"cannot parse it (line {error.lineno})") from None
+    for node in body:
         found = assignment(node)
         if found and found[0] in {"revision", "down_revision"}:
             name, value = found
@@ -108,7 +112,8 @@ def main(argv: list[str], root: Path = ROOT) -> int:
         found = heads(read_sources(root, staged=args.staged, rev=args.rev))
     except UnreadableMigration as error:
         print(
-            f"Alembic check: {error} (it must be a plain string, tuple or None).",
+            f"Alembic check: {error}. Fix the migration; revision and down_revision "
+            "must be a plain string, tuple or None.",
             file=sys.stderr,
         )
         return 1
