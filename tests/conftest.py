@@ -34,6 +34,16 @@ from app.web import (
 FAKE_SESSION_KEY = "test-key"
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep the suite offline: `network` tests run only when `-m` selects them by name."""
+    if "network" in (config.getoption("-m") or ""):
+        return
+    offline = pytest.mark.skip(reason="needs the internet: run with `-m network`")
+    for item in items:
+        if "network" in item.keywords:
+            item.add_marker(offline)
+
+
 @dataclass
 class FakeGitHub:
     """Stands in for the public GitHub API: serves `repos`, or raises `error`, after
