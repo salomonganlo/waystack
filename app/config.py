@@ -70,8 +70,9 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     ollama_base_url: str = "http://localhost:11434"
 
-    # Tavily Extract reads the public link of a step's evidence. Without a key, links
-    # are not read and the review uses the evidence text alone.
+    # Tavily Extract reads the public link of a step's evidence, and Tavily Search finds
+    # resources for new steps. Without a key, links are not read (the review uses the
+    # evidence text alone) and steps keep their official-docs links.
     tavily_api_key: SecretStr | None = None
     tavily_timeout_seconds: float = Field(default=20.0, gt=0)
 

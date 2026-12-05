@@ -174,7 +174,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the second. Each step records whether its text and its resources are pending, from the AI or the fallback; a version records that it was enriched, its summary and the notice reason. The request reads and writes in threadpool helpers with the LLM and Tavily calls in between, and writes only what is still pending. Step text, search and summary are three parallel LangGraph nodes, each with its own fallback.
 - **Why:** every re-plan route stays as it is and fast; the path never waits for the AI, and the fallback is already on screen. Trade-off: the page shows template text first, then swaps; a carried-over step keeps its AI text and links with no new call, so they can lag behind a reorder.
 - **Agent's role:** the orchestrator set the constraint and both options and asked the agent to pick; the agent chose alone (no human in the loop), plus: a carried-over step is one with the same skill and levels; template text of a step not written by AI is refreshed on re-plan; a search with no http(s) result counts as failed.
-- **Commits:** `958fde4`
+- **Commits:** `958fde4`, `570078d`
 - **Looking back:** —
 ## Anything else
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.

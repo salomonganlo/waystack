@@ -1,4 +1,4 @@
-"""Fallback resources: used when no search finds better ones (and, for now, always).
+"""Fallback resources: what a step shows until search finds better ones, and when it fails.
 
 Every skill of the skill graph has a hand-written link to its official documentation;
 a custom skill, being unknown, gets a web search for its documentation.
