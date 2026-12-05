@@ -538,6 +538,20 @@ def test_importing_a_username_lists_detected_skills_with_evidence_level_and_year
     assert 'data-custom-name="Rust"' in response.text
 
 
+def test_the_detected_list_offers_to_confirm_the_selected_skills_at_once(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    assert f'<input type="hidden" name="key" value="id:{PYTHON}">' in page
+    assert '<input type="hidden" name="key" value="custom:Rust">' in page
+    assert f'name="selected" value="id:{PYTHON}"' in page
+    assert 'hx-post="/profile/github-import/confirm-selected"' in page
+
+
 def test_another_request_can_write_while_github_is_scanned(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:

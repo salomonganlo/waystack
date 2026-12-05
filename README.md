@@ -28,7 +28,7 @@ The stack is Python only: FastAPI, SQLModel on SQLite with Alembic, LangChain + 
 
 **Outage switch.** Set `AI_OUTAGE=true` (in the env file, or `AI_OUTAGE=true uv run fastapi dev app/main.py`) and every LLM and Tavily call fails at once: each AI-backed screen shows the "AI is unavailable" notice and the fixed fallback. Unset it to turn the AI back on.
 
-**LLM providers:** `anthropic` (default, installed), `openai`, `google_genai`, `ollama` and `openrouter`, chosen with `LLM_PROVIDER` and `LLM_MODEL`; [LLM providers](#llm-providers) below lists the keys, extra packages and fallbacks. Timeouts: LLM 4 s per call, Tavily 5 s per call, and 15 s for all the AI calls of one request.
+**LLM providers:** `anthropic` (default), `openai`, `google_genai`, `ollama` and `openrouter`, chosen with `LLM_PROVIDER` and `LLM_MODEL`; [LLM providers](#llm-providers) below lists the keys and fallbacks. Timeouts: LLM 4 s per call, Tavily 5 s per call, and 15 s for all the AI calls of one request.
 
 ### Database migrations
 
@@ -55,7 +55,7 @@ The `tailwindcss` command comes from the `pytailwindcss` dev dependency, which d
 
 ## LLM providers
 
-The default is Anthropic Claude (`claude-haiku-5-5`): set `ANTHROPIC_API_KEY` in your own env file (copy `.env.example`). To change it, set `LLM_PROVIDER` (`anthropic`, `openai`, `google_genai`, `ollama` or `openrouter`) and `LLM_MODEL`, plus that provider's key. Only the Anthropic integration is installed; for another provider add its package first (`uv add langchain-openai` for `openai` and `openrouter`, `langchain-google-genai`, `langchain-ollama`). A provider whose package is missing is skipped with a warning; an unknown provider stops the app at startup.
+The default is Anthropic Claude (`claude-haiku-5-5`): set `ANTHROPIC_API_KEY` in your own env file (copy `.env.example`). To change it, set `LLM_PROVIDER` (`anthropic`, `openai`, `google_genai`, `ollama` or `openrouter`) and `LLM_MODEL`, plus that provider's key. All five integrations are installed with the project (`uv sync`), so no provider needs an extra package. A provider without its key is skipped; an unknown provider stops the app at startup.
 
 - `LLM_FALLBACKS`: `provider:model` pairs tried in order when the main model fails, e.g. `ollama:llama3.1`. A provider without its key is skipped.
 - `LLM_TIMEOUT_SECONDS` (default 4) and `LLM_MAX_RETRIES` (0–2, default 2) apply to every model. `LLM_DEADLINE_SECONDS` (default 15) is the most one AI-backed request waits for all its AI calls together, and `TAVILY_TIMEOUT_SECONDS` (default 5) limits one Tavily call. The app refuses to start unless `(LLM_MAX_RETRIES + 1) × LLM_TIMEOUT_SECONDS` and `TAVILY_TIMEOUT_SECONDS` are both shorter than the deadline, so a fallback model still gets a turn.

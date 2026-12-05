@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.models import Developer
-from app.web import SESSION_KEY, DbSession, get_current_developer_id, templates
+from app.web import SESSION_KEY, DbSession, RowId, get_current_developer_id, templates
 
 router = APIRouter()
 
@@ -104,7 +104,7 @@ def create_developer(
 
 
 @router.post("/developers/{developer_id}/select")
-def select_developer(request: Request, session: DbSession, developer_id: int) -> Response:
+def select_developer(request: Request, session: DbSession, developer_id: RowId) -> Response:
     developer = session.get(Developer, developer_id)
     if developer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such developer.")

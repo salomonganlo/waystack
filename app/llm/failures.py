@@ -57,8 +57,10 @@ def failure_reason(error: Exception) -> str:
             | InvalidEnrichment()
         ):
             return UNUSABLE_ANSWER
-        case _ if _is_timeout_named(type(error).__name__):
+        case _ if _is_timeout_named(type(error).__name__) or _is_deadline_status(error):
             return TIMED_OUT
+        case _ if isinstance(error.__cause__, Exception) and type(error).__name__ == "RetryError":
+            return failure_reason(error.__cause__)  # a retry wrapper: what it gave up on
         case _ if getattr(error, "status_code", None) in {401, 403}:
             return REFUSED_KEY
         case _:
@@ -69,3 +71,10 @@ def _is_timeout_named(class_name: str) -> bool:
     """Provider SDKs name their timeouts `...Timeout...`, Google's `DeadlineExceeded`."""
     name = class_name.casefold()
     return "timeout" in name or "deadlineexceeded" in name
+
+
+def _is_deadline_status(error: Exception) -> bool:
+    """Google's SDK reports a timeout as an `APIError` whose status is DEADLINE_EXCEEDED."""
+    return getattr(error, "status", None) == "DEADLINE_EXCEEDED" or (
+        getattr(error, "code", None) == 504 and type(error).__module__.startswith("google.")
+    )

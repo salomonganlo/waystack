@@ -16,6 +16,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _worklog import HEADING, heading_ids  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 TRAILER = re.compile(r"^Decision:\s*D(\d+)\s*$")
 
@@ -46,7 +49,7 @@ def main(msg_file: str) -> int:
     if decision_idx != list(range(first, len(lines))):
         errors.append("Decision: lines must be the last lines of the message "
                       "(nothing after them, not even Co-Authored-By)")
-    logged = {int(n) for n in re.findall(r"(?m)^###\s+D(\d+)\.", staged_worklog())}
+    logged = {n for h in HEADING.findall(staged_worklog()) for n in heading_ids(h)}
     for i in decision_idx:
         m = TRAILER.match(lines[i])
         if m and int(m.group(1)) not in logged:

@@ -27,7 +27,7 @@ from app.domain.profile import SkillSource
 from app.domain.progress import completed, raised_level
 from app.domain.skill_graph import SkillGraph
 from app.models import Developer, PathVersion, ProfileSkill, Roadmap, Step
-from app.web import CurrentDeveloper, DbSession, Graph, Today
+from app.web import CurrentDeveloper, DbSession, Graph, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/steps/{step_id}")
 
@@ -148,8 +148,8 @@ def complete_step(
     graph: Graph,
     developer: CurrentDeveloper,
     today: Today,
-    roadmap_id: int,
-    step_id: int,
+    roadmap_id: RowId,
+    step_id: RowId,
 ) -> HTMLResponse:
     """Self-report a step of the latest path version as done, raise its skill's level and
     re-plan into a new version; a done step stays as it is.

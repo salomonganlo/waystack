@@ -52,6 +52,7 @@ from app.web import (
     DbSession,
     GoalTemplates,
     Graph,
+    RowId,
     Today,
     get_goal_templates,
     get_skill_graph,
@@ -741,7 +742,7 @@ def show_roadmap(
     graph: Graph,
     developer: CurrentDeveloper,
     today: Today,
-    roadmap_id: int,
+    roadmap_id: RowId,
 ) -> HTMLResponse:
     roadmap = owned_roadmap(session, developer, roadmap_id)
     return render_gap_view(request, session, graph, developer, roadmap, today, page=True)
@@ -749,7 +750,7 @@ def show_roadmap(
 
 @router.post("/{roadmap_id}/activation")
 def switch_roadmap(
-    request: Request, session: DbSession, developer: CurrentDeveloper, roadmap_id: int
+    request: Request, session: DbSession, developer: CurrentDeveloper, roadmap_id: RowId
 ) -> Response:
     """Make one of the developer's roadmaps the active one and go to it; its page
     re-plans it against the profile as it is now."""
@@ -762,8 +763,8 @@ def show_path_version(
     session: DbSession,
     graph: Graph,
     developer: CurrentDeveloper,
-    roadmap_id: int,
-    number: int,
+    roadmap_id: RowId,
+    number: RowId,
 ) -> HTMLResponse:
     """One path version of the roadmap, read-only: its steps with their statuses then,
     and its path diff."""

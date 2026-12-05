@@ -17,7 +17,7 @@ from app.api.roadmaps import active_header, goal_panel, replan_active_roadmap
 from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
-from app.web import CurrentDeveloper, DbSession, Graph, templates
+from app.web import CurrentDeveloper, DbSession, Graph, RowId, templates
 
 router = APIRouter(prefix="/profile")
 
@@ -136,11 +136,9 @@ def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
     return skill_id
 
 
-def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
-    """The custom skill with this name's `skill_name_key`, created if new.
-
-    Graph skill names are refused.
-    """
+def checked_custom_name(graph: SkillGraph, name: str) -> str:
+    """The custom skill name with its whitespace collapsed; a blank, too long or graph name
+    is refused."""
     name = " ".join(name.split())
     if not name:
         raise ProfileError("Enter the name of the custom skill.")
@@ -151,6 +149,15 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
             f"{graph_skill.name} is in the skill graph as {graph.path_label(graph_skill.id)}:"
             " add it from the skill graph instead."
         )
+    return name
+
+
+def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
+    """The custom skill with this name's `skill_name_key`, created if new.
+
+    Graph skill names are refused.
+    """
+    name = checked_custom_name(graph, name)
     key = skill_name_key(name)
     # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused.
     session.exec(
@@ -270,7 +277,7 @@ def edit_skill(
     session: DbSession,
     graph: Graph,
     developer: CurrentDeveloper,
-    row_id: int,
+    row_id: RowId,
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
@@ -288,7 +295,7 @@ def edit_skill(
 
 @router.delete("/skills/{row_id}", response_class=HTMLResponse)
 def remove_skill(
-    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper, row_id: int
+    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper, row_id: RowId
 ) -> HTMLResponse:
     session.delete(_owned_profile_skill(session, developer, row_id))
     session.commit()

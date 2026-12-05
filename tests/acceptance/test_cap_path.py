@@ -372,6 +372,101 @@ def test_each_profile_change_re_plans_the_active_roadmap_into_one_new_version(
     assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
 
 
+def test_confirming_several_detected_skills_at_once_makes_one_version_with_every_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    response = client.post(
+        "/profile/github-import/confirm-selected",
+        data={
+            "key": [f"id:{DOCKER}", f"id:{GIT}", "custom:Elixir", "custom:Rust"],
+            "level": ["Beginner", "Intermediate", "Advanced", "Beginner"],
+            "years": ["1", "2", "3", "0"],
+            "selected": [f"id:{DOCKER}", f"id:{GIT}", "custom:Elixir"],  # Rust left out
+        },
+        headers=HTMX,
+    )
+
+    assert response.status_code == 200
+    assert stored_versions(client, roadmap) == [V1, [API, REST_API, FASTAPI, POSTGRESQL]]
+    page = client.get(roadmap).text
+    assert path_version(page) == "2"
+    changes = diff(page)
+    assert changes[DOCKER] == ("dropped", "already at target level in your profile")
+    assert changes[GIT] == ("dropped", "already at target level in your profile")
+    assert changes[FASTAPI] == STILL_NEEDED
+
+
+def confirm_selected(client: TestClient, **fields: list[str]):
+    return client.post("/profile/github-import/confirm-selected", data=fields, headers=HTMX)
+
+
+def profile_skill_names(client: TestClient) -> list[str]:
+    page = client.get("/profile").text
+    return re.findall(r'<td class="py-2 pr-4 font-medium text-slate-900">([^<]+?)\s*(?:<|$)', page)
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (  # the second selected row has an empty Years field
+            {
+                "key": [f"id:{DOCKER}", f"id:{GIT}"],
+                "level": ["Beginner", "Intermediate"],
+                "years": ["1", ""],
+                "selected": [f"id:{DOCKER}", f"id:{GIT}"],
+            },
+            "Git",
+        ),
+        (  # a custom name that is a graph skill
+            {
+                "key": [f"id:{DOCKER}", "custom:Python"],
+                "level": ["Beginner", "Beginner"],
+                "years": ["1", "1"],
+                "selected": [f"id:{DOCKER}", "custom:Python"],
+            },
+            "Python",
+        ),
+        (  # an unknown graph id
+            {
+                "key": [f"id:{DOCKER}", "id:999999"],
+                "level": ["Beginner", "Beginner"],
+                "years": ["1", "1"],
+                "selected": [f"id:{DOCKER}", "id:999999"],
+            },
+            "999999",
+        ),
+        (  # nothing selected
+            {"key": [f"id:{DOCKER}"], "level": ["Beginner"], "years": ["1"]},
+            "Select at least one skill.",
+        ),
+        (  # the parallel lists differ in length
+            {
+                "key": [f"id:{DOCKER}", f"id:{GIT}"],
+                "level": ["Beginner"],
+                "years": ["1", "2"],
+                "selected": [f"id:{DOCKER}"],
+            },
+            "",
+        ),
+    ],
+)
+def test_a_refused_bulk_confirm_writes_nothing_and_makes_no_version(
+    client: TestClient, today: date, fields: dict[str, list[str]], message: str
+) -> None:
+    roadmap = open_python_backend(client)
+    before = profile_skill_names(client)
+
+    response = confirm_selected(client, **fields)
+
+    assert response.status_code == 422
+    assert message in response.text
+    assert response.headers["HX-Reswap"] == "none"
+    assert profile_skill_names(client) == before
+    assert stored_versions(client, roadmap) == [V1]
+
+
 def test_a_skill_at_target_level_in_the_profile_is_dropped_with_that_reason(
     client: TestClient, today: date
 ) -> None:
@@ -416,6 +511,34 @@ def test_earlier_versions_stay_viewable_read_only_with_their_steps_and_statuses(
     assert "data-completes" not in response.text  # read-only
     assert "Read-only" in response.text
     assert len(stored_versions(client, roadmap)) == 2  # viewing re-plans nothing
+
+
+def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = ""
+    for _ in range(3):  # exclude, undo: versions 2 to 7
+        page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+        (undo,) = re.findall(r'data-undo="([^"]+)"', page)
+        page = client.delete(undo, headers=HTMX).text
+    assert len(stored_versions(client, roadmap)) == 7
+
+    shown = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[0])
+    folded = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[1])
+
+    assert shown == ["7", "6", "5", "4", "3"]
+    assert folded == ["2", "1"]
+    assert "Show all versions" in page
+    assert client.get(f"{roadmap}/versions/1").status_code == 200  # a folded one stays reachable
+
+
+def test_a_short_history_has_no_show_all_control(client: TestClient, today: date) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    assert "data-version-link" in page
+    assert "Show all versions" not in page
 
 
 def test_an_unknown_version_or_another_developers_version_is_not_found(
