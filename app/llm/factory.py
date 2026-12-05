@@ -1,10 +1,12 @@
 """The LLM provider factory: the one place chat models are built from settings.
 
-Every model gets the configured timeout and bounded retries. The primary model comes
-first, then `LLM_FALLBACKS` in order. A provider whose key is unset, whose integration
-package is not installed, or whose model cannot be built is left out: a fresh clone
-without keys simply has no model, and every AI call takes
-its fallback. An unknown provider fails settings validation.
+Every model gets the configured timeout, in the form its client honours; all but Ollama,
+which never retries, also get the bounded retries. The primary model comes first, then
+`LLM_FALLBACKS` in order. All five providers' integration packages are runtime
+dependencies, so none needs an extra install. A provider whose key is unset, whose
+model cannot be built (or, defensively, whose package is missing) is left out: a fresh
+clone without keys simply has no model, and every AI call takes its fallback.
+An unknown provider fails settings validation.
 """
 
 import logging
@@ -27,14 +29,6 @@ from app.llm.deadline import within_deadline
 logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-INTEGRATION_PACKAGES: dict[LLMProvider, str] = {
-    "anthropic": "langchain-anthropic",
-    "openai": "langchain-openai",
-    "google_genai": "langchain-google-genai",
-    "ollama": "langchain-ollama",
-    "openrouter": "langchain-openai",
-}
-
 type InitChatModel = Callable[..., BaseChatModel]
 
 
@@ -102,9 +96,8 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
             model = init(choice.model, **_limits(settings, choice.provider), **connection)
         except ImportError:
             logger.warning(
-                "LLM provider %s is not installed: left out (uv add %s)",
+                "LLM provider %s: its integration package is missing: left out (run uv sync)",
                 choice.provider,
-                INTEGRATION_PACKAGES[choice.provider],
             )
             continue
         except Exception as error:  # any construction error: the message may quote a key
@@ -123,10 +116,14 @@ def _limits(settings: Settings, provider: LLMProvider) -> dict[str, Any]:
 
     `ChatOllama` has no `timeout` or `max_retries` fields (it never retries): its
     timeout goes to the underlying HTTP client instead, and a failed call is left to
-    the next model of the chain.
+    the next model of the chain. `ChatGoogleGenerativeAI` counts attempts, not retries
+    (and reads 0 as the SDK's default of several), so it gets one more than the retries.
     """
     if provider == "ollama":
         return {"client_kwargs": {"timeout": settings.llm_timeout_seconds}}
+    if provider == "google_genai":
+        attempts = settings.llm_max_retries + 1
+        return {"timeout": settings.llm_timeout_seconds, "max_retries": attempts}
     return {"timeout": settings.llm_timeout_seconds, "max_retries": settings.llm_max_retries}
 
 
