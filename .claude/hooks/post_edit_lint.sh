@@ -9,8 +9,8 @@ file=$(jq -r '.tool_input.file_path // empty' <<<"$input")
 cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}" || exit 0
 
 if [[ -x .venv/bin/ruff ]]; then ruff=(.venv/bin/ruff); else ruff=(uvx --quiet ruff); fi
-"${ruff[@]}" format --quiet "$file" >/dev/null 2>&1
-lint=$("${ruff[@]}" check --fix --quiet "$file" 2>&1)
+"${ruff[@]}" format --quiet --force-exclude "$file" >/dev/null 2>&1
+lint=$("${ruff[@]}" check --fix --quiet --force-exclude "$file" 2>&1)
 status=$?
 
 types=""

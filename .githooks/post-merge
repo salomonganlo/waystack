@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Safety net for a merge commit made without the hooks (`git merge --no-verify`):
+# pre-merge-commit stops every other automatic merge so that pre-commit runs on
+# its commit. post-merge cannot undo the merge; it warns, and a follow-up commit
+# fixes it. Fast-forwards and squash merges ($1 = 1) make no merge commit: skipped.
+set -uo pipefail
+[[ "${1:-0}" == 1 ]] && exit 0
+git rev-parse -q --verify HEAD^2 >/dev/null || exit 0
+root=$(git rev-parse --show-toplevel)
+if ! python3 "$root/scripts/sync_decision_commits.py" --check 2>/dev/null; then
+  echo "post-merge: this merge commit's worklog Commits fields miss the merged-in commits." >&2
+  echo "Run: python3 scripts/sync_decision_commits.py && git add .worklog/README.md" >&2
+  echo "then make a follow-up commit (never amend)." >&2
+fi
+if ! python3 "$root/scripts/check_alembic_heads.py"; then
+  echo "post-merge: fix the Alembic heads, then make a follow-up commit." >&2
+fi
+exit 0
