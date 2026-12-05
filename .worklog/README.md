@@ -192,5 +192,5 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the third. `app/csrf.py` keeps a random token in the session, issued when a page renders; `verify_csrf` is an app-wide plain `def` dependency that compares it (constant time) with the `X-CSRF-Token` header or the `csrf_token` form field and answers 403. The layout sets `hx-headers` on `<body>` once; plain forms carry a hidden field.
 - **Why:** the session is already signed and per-visitor, so a second cookie and secret add nothing; a dependency on `FastAPI(...)` covers routes added later and runs in the threadpool (D15), unlike body-reading middleware. Trade-off: the token is never rotated within a session, and a new route needs no work but a new plain form needs its hidden field (a test checks the forms).
 - **Agent's role:** the orchestrator asked for the library-versus-in-house look-up and the choice; the agent chose alone after reading the htmx and library docs. A GET of a roadmap still re-plans (D5): its test says GETs never act on input and add only derived state; the orchestrator raises that wording with the user.
-- **Commits:** filled in the next commit
+- **Commits:** `3ca13fa`
 - **Looking back:** —
