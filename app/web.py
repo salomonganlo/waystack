@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from datetime import date
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Path, Request, status
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session
@@ -128,6 +128,9 @@ def get_today() -> date:
     return date.today()
 
 
+# A row id in a URL: a number SQLite can hold, so a huge one is refused (422), not a 500.
+MAX_ROW_ID = 2**63 - 1
+RowId = Annotated[int, Path(ge=1, le=MAX_ROW_ID)]
 DbSession = Annotated[Session, Depends(get_session)]
 Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
 GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]

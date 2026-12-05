@@ -6,16 +6,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-INTERPOLATED_SQL = '''
+INTERPOLATED_SQL = """
 def find(name: str) -> str:
     return f"SELECT * FROM developer WHERE display_name = '{name}'"
-'''
+"""
 
-BOUND_SQL = '''
+BOUND_SQL = """
 from sqlalchemy import text
 
 FIND = text("SELECT * FROM developer WHERE display_name = :name")
-'''
+"""
 
 
 def lint(source: str, filename: str) -> subprocess.CompletedProcess[str]:

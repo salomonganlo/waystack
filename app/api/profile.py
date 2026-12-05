@@ -17,7 +17,7 @@ from app.api.roadmaps import active_header, goal_panel, replan_active_roadmap
 from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
-from app.web import CurrentDeveloper, DbSession, Graph, templates
+from app.web import CurrentDeveloper, DbSession, Graph, RowId, templates
 
 router = APIRouter(prefix="/profile")
 
@@ -270,7 +270,7 @@ def edit_skill(
     session: DbSession,
     graph: Graph,
     developer: CurrentDeveloper,
-    row_id: int,
+    row_id: RowId,
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
@@ -288,7 +288,7 @@ def edit_skill(
 
 @router.delete("/skills/{row_id}", response_class=HTMLResponse)
 def remove_skill(
-    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper, row_id: int
+    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper, row_id: RowId
 ) -> HTMLResponse:
     session.delete(_owned_profile_skill(session, developer, row_id))
     session.commit()

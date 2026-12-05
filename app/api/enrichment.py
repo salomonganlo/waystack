@@ -32,7 +32,7 @@ from app.domain.follow_ups import FollowUpAnswer
 from app.domain.skill_graph import SkillGraph
 from app.llm.failures import SEARCH_UNAVAILABLE, UNUSABLE_ANSWER
 from app.models import Developer, PathVersion, Roadmap, Step
-from app.web import CurrentDeveloper, DbSession, Enricher, Graph, Today, release_connection
+from app.web import CurrentDeveloper, DbSession, Enricher, Graph, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/versions/{number}")
 
@@ -56,8 +56,8 @@ async def enrich_path_version(
     developer: CurrentDeveloper,
     today: Today,
     enricher: Enricher,
-    roadmap_id: int,
-    number: int,
+    roadmap_id: RowId,
+    number: RowId,
 ) -> HTMLResponse:
     """Enrich what is still to do of the path version and answer with the gap view: AI
     text for its steps not yet written, resources for those not yet searched, and the
