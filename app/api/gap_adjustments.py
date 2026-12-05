@@ -16,7 +16,7 @@ from app.domain import gap
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.models import GapAdjustment
-from app.web import CurrentDeveloper, DbSession, Graph, Today
+from app.web import CurrentDeveloper, DbSession, Graph, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
 
@@ -61,7 +61,7 @@ def exclude_skill(
     graph: Graph,
     developer: CurrentDeveloper,
     today: Today,
-    roadmap_id: int,
+    roadmap_id: RowId,
     skill_id: Annotated[str, Form()] = "",
     custom_skill_id: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
@@ -85,7 +85,7 @@ def add_skill(
     graph: Graph,
     developer: CurrentDeveloper,
     today: Today,
-    roadmap_id: int,
+    roadmap_id: RowId,
     name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
@@ -108,8 +108,8 @@ def undo_adjustment(
     graph: Graph,
     developer: CurrentDeveloper,
     today: Today,
-    roadmap_id: int,
-    adjustment_id: int,
+    roadmap_id: RowId,
+    adjustment_id: RowId,
 ) -> HTMLResponse:
     roadmap = owned_roadmap(session, developer, roadmap_id)
     adjustment = session.get(GapAdjustment, adjustment_id)

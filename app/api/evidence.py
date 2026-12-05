@@ -27,7 +27,7 @@ from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph
 from app.llm.failures import AIResult
 from app.models import Developer, EvidenceSubmission, Roadmap, Step
-from app.web import CurrentDeveloper, DbSession, Graph, Reviewer, Today, release_connection
+from app.web import CurrentDeveloper, DbSession, Graph, Reviewer, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/steps/{step_id}")
 
@@ -50,8 +50,8 @@ async def submit_evidence(
     developer: CurrentDeveloper,
     today: Today,
     reviewer: Reviewer,
-    roadmap_id: int,
-    step_id: int,
+    roadmap_id: RowId,
+    step_id: RowId,
     text: Annotated[str, Form()] = "",
     link: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
