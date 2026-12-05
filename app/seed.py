@@ -91,7 +91,7 @@ def _python_developer(client: TestClient, engine: Engine, graph: SkillGraph) -> 
     _add_skill(client, graph, "Git", "Beginner", 2)
     _add_skill(client, graph, "SQL", "Beginner", 1)
     page = _choose_goal(client, "python-backend")
-    client.get(page).raise_for_status()  # makes path version 1
+    client.get(page).raise_for_status()  # the redirect already made version 1; shows the page works
     roadmap_id = int(page.rsplit("/", 1)[1])
     with Session(engine) as session:
         _record_reviewed_step(session, graph, roadmap_id)
@@ -140,10 +140,12 @@ def _frontend_developer(client: TestClient, graph: SkillGraph) -> None:
     docker = graph.find_by_name("Docker")
     assert docker is not None
     # Docker joins the gap first: only a skill in the gap can be excluded.
-    client.post(f"{react}/additions", data={"name": "Docker", "level": "Beginner"})
+    added = {"name": "Docker", "level": "Beginner"}
+    client.post(f"{react}/additions", data=added).raise_for_status()
     client.post(f"{react}/exclusions", data={"skill_id": str(docker.id)}).raise_for_status()
-    client.post(f"{react}/additions", data={"name": "Rust", "level": "Beginner"})
-    client.get(react).raise_for_status()  # makes path version 1
+    added = {"name": "Rust", "level": "Beginner"}
+    client.post(f"{react}/additions", data=added).raise_for_status()
+    client.get(react).raise_for_status()  # the page replans after the adjustments
     _choose_goal(client, "ai-engineer", hours_per_week="5")  # active; version 1 only
 
 

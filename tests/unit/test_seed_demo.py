@@ -2,6 +2,8 @@
 
 import socket
 import sqlite3
+import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -35,13 +37,24 @@ RUST_NAME = "Rust"
 
 
 @pytest.fixture
-def seeded_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    """A temporary database that stands in for the local default, with the network shut."""
+def connect_attempts(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Every socket connection tried, which fail. The AI paths swallow the error into their
+    fallback, so a test must look at this list: a raise alone would go unseen."""
+    attempts: list[object] = []
 
-    def no_network(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("seeding must not use the network")
+    def no_network(self: socket.socket, address: object) -> None:
+        attempts.append(address)
+        raise OSError("seeding must not use the network")
 
     monkeypatch.setattr(socket.socket, "connect", no_network)
+    return attempts
+
+
+@pytest.fixture
+def seeded_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connect_attempts: list[object]
+) -> str:
+    """A temporary database that stands in for the local default."""
     url = f"sqlite:///{tmp_path / 'demo.db'}"
     monkeypatch.setattr(seed, "LOCAL_DATABASE_URL", url)
     return url
@@ -80,6 +93,25 @@ def test_seeding_twice_gives_the_same_state(seeded_url: str, engine: Engine) -> 
     seed.seed_demo(isolated_settings(database_url=seeded_url))
 
     assert dump(seeded_url) == first
+
+
+def test_seeding_makes_no_network_connection(
+    engine: Engine, connect_attempts: list[object]
+) -> None:
+    assert connect_attempts == []
+
+
+def test_the_documented_command_runs_and_refuses_without_confirmation() -> None:
+    """README step 4, as typed from the project folder: no import error, exit code 2."""
+    root = Path(seed.__file__).resolve().parent.parent
+
+    result = subprocess.run(
+        [sys.executable, "scripts/seed_demo.py"], cwd=root, capture_output=True, text=True
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert "--yes" in result.stderr
+    assert "ModuleNotFoundError" not in result.stderr
 
 
 def test_every_email_is_an_example_address_and_there_are_three_developers(engine: Engine) -> None:
