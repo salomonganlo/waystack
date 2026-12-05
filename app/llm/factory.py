@@ -40,6 +40,11 @@ class NoChatModel(LookupError):
     """No chat model is configured: no provider has its key and its package."""
 
 
+class NoStructuredAnswer(OutputParserException):
+    """A model gave no structured answer (it skipped the tool call): unlike a malformed
+    answer, a later attempt may well succeed. Its reason is the same: an unusable answer."""
+
+
 @dataclass(frozen=True, slots=True)
 class ChatModels:
     """The configured chat models, primary first, and the tracing callbacks (if any)."""
@@ -68,9 +73,9 @@ class ChatModels:
 
 
 def _answered[S](answer: S | None) -> S:
-    """The structured answer; an `OutputParserException` (unusable output) when None."""
+    """The structured answer; `NoStructuredAnswer` when None."""
     if answer is None:
-        raise OutputParserException("the model gave no structured answer")
+        raise NoStructuredAnswer("the model gave no structured answer")
     return answer
 
 
