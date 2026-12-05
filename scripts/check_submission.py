@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from _leaks import find_leaks  # noqa: E402
+from _worklog import HEADING, heading_ids  # noqa: E402
 
 DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)  # Wed 9 Dec 09:00 CET
 WORKLOG = ROOT / ".worklog" / "README.md"
@@ -133,7 +134,7 @@ def worklog_text() -> str:
 
 
 def decision_ids(text: str) -> list[int]:
-    return [int(n) for n in re.findall(r"(?m)^###\s+D(\d+)\.", text)]
+    return [n for h in HEADING.findall(text) for n in heading_ids(h)]
 
 
 def untraced_decisions(ids: list[int]) -> list[str]:
@@ -160,19 +161,20 @@ def check_worklog(final: bool) -> list[Result]:
     res.append(
         Result(
             "Decision IDs D1..Dn with no gaps or duplicates",
-            ids == list(range(1, len(ids) + 1)),
+            sorted(ids) == list(range(1, len(ids) + 1)),  # a merged entry may break the order
             f"found {ids}",
         )
     )
     incomplete: list[str] = []
     # Same pattern on both sides, so same length; no strict= (hooks may run on Python 3.9).
-    for n, block in zip(ids, re.split(r"(?m)^###\s+D\d+\.", text)[1:]):
+    headings = [re.sub(r"\s+", " ", h) for h in HEADING.findall(text)]
+    for name, block in zip(headings, HEADING.split(text)[2::2]):
         missing = [f for f in FIELDS if not re.search(rf"\*\*{re.escape(f)}:\*\*\s*\S", block)]
         opts = re.search(r"\*\*Options considered:\*\*(.*)", block)
         if opts and len(re.split(r";|\bvs\.?\b|\bor\b|,", opts.group(1))) < 2:
             missing.append("≥2 options")
         if missing:
-            incomplete.append(f"D{n}: {', '.join(missing)}")
+            incomplete.append(f"{name}: {', '.join(missing)}")
     res.append(
         Result("Every decision has all template fields", not incomplete, "; ".join(incomplete))
     )
