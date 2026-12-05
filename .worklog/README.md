@@ -192,5 +192,5 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the second: each AI entry runs in `ChatModels.tracing_scope()`; the scope switches LangChain tracing on, to the configured client and project, only when the setting and a key are set, and off otherwise (no second tracer, so no run is sent twice), and leaves an already-traced parent run alone (eval experiments). Runs carry node, provider, model, outcome and failure reason, never keys. An eval script (`evals/`) runs the goal graph over a versioned dataset, offline with a fake model.
 - **Why:** a warning still sends the goal text; one scope needs no startup check. Trade-offs: the setting is read from the env file and the shell, and the shell wins, so `LANGSMITH_TRACING=true` plus a key exported there turns it on; only `LANGCHAIN_TRACING_V2`, a `LANGCHAIN_API_KEY` alone, or the switch without a key are neutralised.
 - **Agent's role:** the orchestrator gave the issue; the agent chose both alone, with no human in the loop.
-- **Commits:** `a7db6ad`, `ae41cd1`, `cdca777`
+- **Commits:** `a7db6ad`, `ae41cd1`, `cdca777`, `e1c3b58`
 - **Looking back:** —
