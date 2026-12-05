@@ -54,6 +54,7 @@ from app.web import (
     Graph,
     Today,
     get_goal_templates,
+    get_skill_graph,
     templates,
 )
 
@@ -161,6 +162,8 @@ ANSWER_ERRORS = {
     "preferred_format": "Choose a preferred format: video, reading or hands-on.",
 }
 
+ROADMAPS_CHANGED = "Your roadmaps changed meanwhile. Choose your goal again."
+
 DEFAULT_ANSWERS = {
     "hours_per_week": str(DEFAULT_HOURS_PER_WEEK),
     "target_date": "",
@@ -264,17 +267,28 @@ def render_goal_panel(
     ai_unavailable_reason: str | None = None,
     **context: Any,
 ) -> HTMLResponse:
-    """The goal panel alone, for HTMX; with an `ai_unavailable_reason`, the AI unavailable
-    notice too, swapped out of band into the page's notice slot."""
+    """The goal panel alone for HTMX, with an `ai_unavailable_reason` the AI unavailable
+    notice too, swapped out of band into the page's notice slot; a plain form post gets the
+    whole new-goal page, which shows the notice in its own slot."""
+    htmx = bool(request.headers.get("HX-Request"))
+    context = {
+        **goal_panel(request, session, developer, **context),
+        "ai_unavailable": ai_unavailable_reason is not None,
+        "ai_unavailable_reason": ai_unavailable_reason,
+        "ai_notice_oob": htmx,
+        "choosing": True,
+    }
+    if htmx:
+        return templates.TemplateResponse(
+            request, "partials/goal_panel.html", context, status_code=status_code
+        )
     return templates.TemplateResponse(
         request,
-        "partials/goal_panel.html",
+        "new_goal.html",
         {
-            **goal_panel(request, session, developer, **context),
-            "ai_unavailable": ai_unavailable_reason is not None,
-            "ai_unavailable_reason": ai_unavailable_reason,
-            "ai_notice_oob": True,
-            "choosing": True,
+            **context,
+            "developer": developer,
+            **active_header(session, get_skill_graph(request), developer),
         },
         status_code=status_code,
     )
@@ -325,7 +339,7 @@ def choose_goal_template(
 ) -> Response:
     """Open a roadmap for a goal template, with the answered follow-up questions, or reopen
     the earlier roadmap of that template; answer HTMX with a redirect, or the goal panel
-    with an error (422) when an answer is refused."""
+    with an error (422) when an answer is refused or (409) when the roadmaps changed meanwhile."""
     template = goal_templates.get(template_id)
     if template is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
@@ -353,13 +367,18 @@ def choose_goal_template(
     )
     try:
         return open_roadmap(request, session, roadmap)
-    except IntegrityError as exc:  # a concurrent request made this template's roadmap first
+    except IntegrityError:  # a concurrent request made this template's roadmap first
         session.rollback()
         earlier = template_roadmap(session, developer, template_id)
         if earlier is None:  # some other clash: nothing was stored
-            raise HTTPException(
-                status.HTTP_409_CONFLICT, "Your roadmaps changed meanwhile."
-            ) from exc
+            return render_goal_panel(
+                request,
+                session,
+                developer,
+                answers=form,
+                error=ROADMAPS_CHANGED,
+                status_code=status.HTTP_409_CONFLICT,
+            )
         return open_roadmap(request, session, earlier)
 
 
