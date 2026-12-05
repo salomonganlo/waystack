@@ -76,6 +76,15 @@ Tracing is optional and **off by default**. The app's `LANGSMITH_TRACING` settin
 
 `uv run python -m evals.goal_interpretation` runs the goal-interpretation graph over the versioned dataset `evals/goal_interpretation.v1.json` (invented goals with the expected goal template and skill ids) and prints a score: the mean of template accuracy and skill recall. With no model configured it scores the template fallback; with a model it scores the AI. With tracing on and a key set, it also uploads the dataset to LangSmith (once per version) and runs an experiment there. Tests run it with a fake model and a stubbed client.
 
+## Before recording the demo
+
+1. **Set `SESSION_SECRET`** in your own env file (any long random string; see `.env.example`). Without it the app uses a random key per server start, so after each restart the old session and its CSRF token are invalid and htmx actions reload the page.
+2. **Seed the demo data:** `uv run python scripts/seed_demo.py --yes`. It resets the local `waystack.db` to three invented developers (`@example.com`), so the screens start from a known state.
+3. **Do one run with real keys:** an LLM provider key, plus `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (optionally `LANGSMITH_PROJECT`) in your env file. In LangSmith, check that the trace shows the project, the node, provider and model tags and the `ai` or `fallback` outcome, and that no run appears twice. Then turn tracing off as [LangSmith tracing](#langsmith-tracing) says, in your shell too, so the recording does not send your input.
+4. **Show the AI failure path:** start the app with `AI_OUTAGE=true uv run fastapi dev app/main.py` (or set it in your env file). Every AI-backed screen then shows the "AI is unavailable" notice and the fixed fallback. Unset it afterwards to show the AI again.
+5. **Try the GitHub import in a browser:** import, then click "Confirm selected" once, also after rejecting one row. No test drives the real htmx form path, so only a browser run proves it.
+6. **Check the resource links:** `uv run pytest -m network`. The hand-written resource links are checked over the internet; the normal `uv run pytest` skips these tests.
+
 ## Agent setup (Claude Code)
 
 The agent configuration lives in this repo: `CLAUDE.md`, `.claude/` (settings, hooks, rules, skills, subagents), `.githooks/` and `scripts/`. Redacted session logs are in `agent-logs/`.
