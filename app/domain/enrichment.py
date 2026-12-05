@@ -1,5 +1,5 @@
 """AI enrichment of a path version: what the chat model and the search may change, and
-how their answers are checked before they replace the template text, the official-docs
+how their answers are checked before they replace the template text, the fallback doc
 links or the plain diff. Pure: no I/O.
 
 Nothing here can change a step's order, membership or levels: answers are keyed by the

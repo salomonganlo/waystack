@@ -1,7 +1,7 @@
 """Enrichment: the path view asks for the AI's step text, found resources and re-plan
 summary of a path version, while a part of it is still to do (D16).
 
-Every re-plan stores its version at once with template text and official-docs links;
+Every re-plan stores its version at once with template text and fallback doc links;
 this request, fired by HTMX when the path view loads, adds what the AI makes of it and
 answers with the recomputed gap view. A part that failed for now stays to do: the answer
 offers a "Retry AI" button and does not ask again by itself, so a failure never loops.

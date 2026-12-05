@@ -38,6 +38,7 @@ pythonpath = ["."]
 markers = [
     "wip: intentionally red test during a TDD step",
     "slow: slow test, skipped by the Stop hook",
+    "network: needs the internet; skipped unless selected with `-m network`",
 ]
 
 [tool.ruff]
