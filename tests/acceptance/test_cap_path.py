@@ -294,6 +294,32 @@ def test_each_profile_change_re_plans_the_active_roadmap_into_one_new_version(
     assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
 
 
+def test_confirming_several_detected_skills_at_once_makes_one_version_with_every_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    response = client.post(
+        "/profile/github-import/confirm-selected",
+        data={
+            "key": [f"id:{DOCKER}", f"id:{GIT}", "custom:Elixir", "custom:Rust"],
+            "level": ["Beginner", "Intermediate", "Advanced", "Beginner"],
+            "years": ["1", "2", "3", "0"],
+            "selected": [f"id:{DOCKER}", f"id:{GIT}", "custom:Elixir"],  # Rust left out
+        },
+        headers=HTMX,
+    )
+
+    assert response.status_code == 200
+    assert stored_versions(client, roadmap) == [V1, [API, REST_API, FASTAPI, POSTGRESQL]]
+    page = client.get(roadmap).text
+    assert path_version(page) == "2"
+    changes = diff(page)
+    assert changes[DOCKER] == ("dropped", "already at target level in your profile")
+    assert changes[GIT] == ("dropped", "already at target level in your profile")
+    assert changes[FASTAPI] == STILL_NEEDED
+
+
 def test_a_skill_at_target_level_in_the_profile_is_dropped_with_that_reason(
     client: TestClient, today: date
 ) -> None:

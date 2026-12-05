@@ -1,0 +1,2 @@
+<p class="detected-skills-confirmed text-sm text-emerald-700" role="status">{{ count }} skill{{ "" if count == 1 else "s" }} added to your profile.</p>
+{% with out_of_band = true %}{% include "partials/skill_list.html" %}{% endwith %}

@@ -102,6 +102,63 @@ def _render_scan(
     )
 
 
+def _store_detected(
+    session: Session, graph: SkillGraph, developer: Developer, key: str, level: str, years: str
+) -> None:
+    """Add (or update) one detected skill, named by its `key` ("id:<n>" or "custom:<name>")."""
+    rating = parse_rating(level, years)
+    kind, _, value = key.partition(":")
+    if kind == "id":
+        upsert_profile_skill(
+            session,
+            developer,
+            rating,
+            skill_id=graph_skill_id(graph, value),
+            source=SkillSource.GITHUB,
+        )
+    else:
+        upsert_profile_skill(
+            session,
+            developer,
+            rating,
+            custom_skill_id=custom_skill_named(session, graph, value).id,
+            source=SkillSource.GITHUB,
+        )
+
+
+def _confirm_keys(
+    request: Request,
+    session: Session,
+    graph: SkillGraph,
+    developer: Developer,
+    ratings: Sequence[tuple[str, str, str]],
+    template: str,
+) -> HTMLResponse:
+    """Store each (key, level, years), re-plan the active roadmap once, and render `template`.
+
+    A refusal stops the batch and shows the message in the skill list; the entries stay.
+    """
+    try:
+        for key, level, years in ratings:
+            _store_detected(session, graph, developer, key, level, years)
+    except ProfileError as exc:
+        refused = render_skill_list(request, session, graph, developer, str(exc), out_of_band=True)
+        refused.headers["HX-Reswap"] = "none"
+        return refused
+    replan_active_roadmap(session, graph, developer)
+    return templates.TemplateResponse(
+        request,
+        template,
+        {
+            "rows": profile_rows(session, graph, developer),
+            "levels": list(Level),
+            "count": len(ratings),
+            **active_header(session, graph, developer),
+            "header_oob": True,
+        },
+    )
+
+
 @router.post("/confirm", response_class=HTMLResponse)
 def confirm_detected_skill(
     request: Request,
@@ -118,36 +175,40 @@ def confirm_detected_skill(
     The detected entry becomes an "added" note and the skill list is swapped out of band.
     A refusal leaves the entry in place and shows the message in the skill list.
     """
-    try:
-        rating = parse_rating(level, years)
-        if skill_id:
-            upsert_profile_skill(
-                session,
-                developer,
-                rating,
-                skill_id=graph_skill_id(graph, skill_id),
-                source=SkillSource.GITHUB,
-            )
-        else:
-            upsert_profile_skill(
-                session,
-                developer,
-                rating,
-                custom_skill_id=custom_skill_named(session, graph, custom_name).id,
-                source=SkillSource.GITHUB,
-            )
-    except ProfileError as exc:
-        refused = render_skill_list(request, session, graph, developer, str(exc), out_of_band=True)
-        refused.headers["HX-Reswap"] = "none"
-        return refused
-    replan_active_roadmap(session, graph, developer)
-    return templates.TemplateResponse(
+    key = f"id:{skill_id}" if skill_id else f"custom:{custom_name}"
+    return _confirm_keys(
         request,
+        session,
+        graph,
+        developer,
+        [(key, level, years)],
         "partials/detected_confirmed.html",
-        {
-            "rows": profile_rows(session, graph, developer),
-            "levels": list(Level),
-            **active_header(session, graph, developer),
-            "header_oob": True,
-        },
+    )
+
+
+@router.post("/confirm-selected", response_class=HTMLResponse)
+def confirm_selected_skills(
+    request: Request,
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    key: Annotated[list[str] | None, Form()] = None,
+    level: Annotated[list[str] | None, Form()] = None,
+    years: Annotated[list[str] | None, Form()] = None,
+    selected: Annotated[list[str] | None, Form()] = None,
+) -> HTMLResponse:
+    """Confirm the `selected` detected skills at once: one re-plan, so one path version.
+
+    `key`, `level` and `years` list every detected entry in the same order.
+    """
+    chosen = set(selected or ())
+    ratings = [
+        (entry, entry_level, entry_years)
+        for entry, entry_level, entry_years in zip(
+            key or (), level or (), years or (), strict=False
+        )
+        if entry in chosen
+    ]
+    return _confirm_keys(
+        request, session, graph, developer, ratings, "partials/detected_bulk_confirmed.html"
     )
