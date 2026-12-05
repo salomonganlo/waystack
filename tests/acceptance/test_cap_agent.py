@@ -1772,3 +1772,18 @@ def test_a_slow_tavily_search_cannot_keep_the_path_enrichment_waiting_past_the_d
     assert text_sources(response.text) == {"ai"}
     assert resource_sources(response.text) == {"pending"}
     assert RETRY in response.text
+
+
+def test_the_retry_ai_button_disables_itself_and_drops_a_second_request(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    use_chat_models(client, FakeChatModel(error=TimeoutError("slow")))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, page).text
+
+    (button,) = re.findall(rf"<button[^>]*{RETRY}[^>]*>", response)
+    assert 'hx-disabled-elt="this"' in button
+    assert 'hx-sync="this:drop"' in button

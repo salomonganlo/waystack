@@ -26,7 +26,7 @@
      class="mb-4 text-sm text-slate-500">Personalising your steps with AI…</p>
   {% else %}
   <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some AI additions could not be made.
-    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" class="{{ ui.button_secondary }}">Retry AI</button></p>
+    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" hx-sync="this:drop" hx-disabled-elt="this" class="{{ ui.button_secondary }}">Retry AI</button></p>
   {% endif %}
   {% endif %}
   {% if step_rows %}
@@ -68,7 +68,7 @@
       </dl>
       {% if not step.is_done %}
       {% set mine = feedback if feedback and feedback.step_id == step.id else none %}
-      <form hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/evidence" data-evidence-for="{{ step.position }}" class="mt-3 space-y-2">
+      <form hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/evidence" data-evidence-for="{{ step.position }}" hx-sync="this:drop" hx-disabled-elt="find button" class="mt-3 space-y-2">
         {% if mine and mine.errors %}<div data-evidence-error="{{ step.position }}" class="{{ ui.error }}" role="alert">{% for message in mine.errors %}<p>{{ message }}</p>{% endfor %}</div>{% endif %}
         <label class="{{ ui.label }}">Your evidence for the checkpoint
           <textarea name="text" rows="3" required minlength="20" maxlength="10000" class="{{ ui.field }}"
@@ -79,7 +79,7 @@
         </label>
         <div class="flex flex-wrap gap-2">
           <button type="submit" class="{{ ui.button if row.is_next else ui.button_secondary }}">Submit for review</button>
-          <button type="button" hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/completion" data-completes="{{ step.position }}"
+          <button type="button" hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/completion" data-completes="{{ step.position }}" hx-sync="closest form:drop" hx-disabled-elt="this"
                   class="{{ ui.button_secondary }}" title="Mark this step done yourself, without a review">Mark as done (self-reported)</button>
         </div>
       </form>
