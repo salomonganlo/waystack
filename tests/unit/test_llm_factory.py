@@ -77,7 +77,11 @@ def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
         ("openai", "some/model"),  # OpenRouter speaks the OpenAI API at its own base URL
     ]
     assert len(chat_models.models) == 3
-    assert all(c["timeout"] == 4 and c["max_retries"] == 2 for c in init.calls)
+    assert all(
+        c["timeout"] == 4 and c["max_retries"] == 2
+        for c in init.calls
+        if c["model_provider"] != "ollama"
+    )
     assert init.calls[1]["base_url"] == "http://localhost:11434"
     assert init.calls[2]["base_url"] == "https://openrouter.ai/api/v1"
 
@@ -169,3 +173,37 @@ def test_a_provider_whose_integration_is_not_installed_is_left_out_with_a_warnin
     assert len(chat_models.models) == 1
     assert "ollama" in caplog.text
     assert "uv add" in caplog.text
+
+
+def test_any_error_building_a_provider_leaves_it_out_with_a_warning_naming_only_its_class(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class SecretProblem(Exception):
+        pass
+
+    def init(model: str, **kwargs: Any) -> BaseChatModel:
+        if kwargs["model_provider"] == "ollama":
+            raise SecretProblem("api key sk-leaked-value is bad")
+        return FakeListChatModel(responses=[model])
+
+    chat_models = build_chat_models(
+        settings(anthropic_api_key=SecretStr("test-key"), llm_fallbacks="ollama:llama3.1"),
+        init=init,
+    )
+
+    assert len(chat_models.models) == 1
+    assert "ollama" in caplog.text
+    assert "SecretProblem" in caplog.text
+    assert "sk-leaked-value" not in caplog.text
+    assert "test-key" not in caplog.text
+
+
+def test_ollama_gets_its_timeout_through_the_http_client_and_no_unsupported_retries() -> None:
+    init = RecordingInit()
+
+    build_chat_models(settings(llm_provider="ollama", llm_model="llama3.1"), init=init)
+
+    [call] = init.calls
+    assert call["client_kwargs"] == {"timeout": 4}
+    assert "timeout" not in call  # ChatOllama has no such field
+    assert "max_retries" not in call  # ChatOllama does not retry

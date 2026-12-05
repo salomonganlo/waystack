@@ -1,9 +1,10 @@
 """The LLM provider factory: the one place chat models are built from settings.
 
 Every model gets the configured timeout and bounded retries. The primary model comes
-first, then `LLM_FALLBACKS` in order. A provider whose key is unset, or whose integration
-package is not installed, is left out: a fresh clone without keys simply has no model,
-and every AI call takes its fallback. An unknown provider fails settings validation.
+first, then `LLM_FALLBACKS` in order. A provider whose key is unset, whose integration
+package is not installed, or whose model cannot be built is left out: a fresh clone
+without keys simply has no model, and every AI call takes
+its fallback. An unknown provider fails settings validation.
 """
 
 import logging
@@ -98,12 +99,7 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
             logger.info("LLM provider %s has no key set: left out", choice.provider)
             continue
         try:
-            model = init(
-                choice.model,
-                timeout=settings.llm_timeout_seconds,
-                max_retries=settings.llm_max_retries,
-                **connection,
-            )
+            model = init(choice.model, **_limits(settings, choice.provider), **connection)
         except ImportError:
             logger.warning(
                 "LLM provider %s is not installed: left out (uv add %s)",
@@ -111,8 +107,27 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
                 INTEGRATION_PACKAGES[choice.provider],
             )
             continue
+        except Exception as error:  # any construction error: the message may quote a key
+            logger.warning(
+                "LLM provider %s could not be set up (%s): left out",
+                choice.provider,
+                type(error).__name__,
+            )
+            continue
         models.append(model)
     return ChatModels(tuple(models), _tracing(settings))
+
+
+def _limits(settings: Settings, provider: LLMProvider) -> dict[str, Any]:
+    """Timeout and retry bound in the form the provider's chat model honours.
+
+    `ChatOllama` has no `timeout` or `max_retries` fields (it never retries): its
+    timeout goes to the underlying HTTP client instead, and a failed call is left to
+    the next model of the chain.
+    """
+    if provider == "ollama":
+        return {"client_kwargs": {"timeout": settings.llm_timeout_seconds}}
+    return {"timeout": settings.llm_timeout_seconds, "max_retries": settings.llm_max_retries}
 
 
 def _connection(settings: Settings, provider: LLMProvider) -> dict[str, Any] | None:
