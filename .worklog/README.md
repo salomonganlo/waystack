@@ -192,5 +192,5 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the second: each AI entry runs in `ChatModels.tracing_scope()`; the scope switches LangChain tracing on, to the configured client and project, only when the setting and a key are set, and off otherwise (no second tracer, so no run is sent twice). Runs carry node, provider, model, outcome and failure reason, never keys. An eval script (`evals/`) runs the goal graph over a versioned dataset, offline with a fake model.
 - **Why:** a warning still sends the goal text; one scope needs no startup check. Trade-off: tracing on needs both the setting and a key.
 - **Agent's role:** the orchestrator gave the issue; the agent chose both alone, with no human in the loop.
-- **Commits:** `a7db6ad`, `ae41cd1`
+- **Commits:** `a7db6ad`, `ae41cd1`, `cdca777`
 - **Looking back:** —
