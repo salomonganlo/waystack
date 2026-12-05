@@ -320,6 +320,75 @@ def test_confirming_several_detected_skills_at_once_makes_one_version_with_every
     assert changes[FASTAPI] == STILL_NEEDED
 
 
+def confirm_selected(client: TestClient, **fields: list[str]):
+    return client.post("/profile/github-import/confirm-selected", data=fields, headers=HTMX)
+
+
+def profile_skill_names(client: TestClient) -> list[str]:
+    page = client.get("/profile").text
+    return re.findall(r'<td class="py-2 pr-4 font-medium text-slate-900">([^<]+?)\s*(?:<|$)', page)
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (  # the second selected row has an empty Years field
+            {
+                "key": [f"id:{DOCKER}", f"id:{GIT}"],
+                "level": ["Beginner", "Intermediate"],
+                "years": ["1", ""],
+                "selected": [f"id:{DOCKER}", f"id:{GIT}"],
+            },
+            "Git",
+        ),
+        (  # a custom name that is a graph skill
+            {
+                "key": [f"id:{DOCKER}", "custom:Python"],
+                "level": ["Beginner", "Beginner"],
+                "years": ["1", "1"],
+                "selected": [f"id:{DOCKER}", "custom:Python"],
+            },
+            "Python",
+        ),
+        (  # an unknown graph id
+            {
+                "key": [f"id:{DOCKER}", "id:999999"],
+                "level": ["Beginner", "Beginner"],
+                "years": ["1", "1"],
+                "selected": [f"id:{DOCKER}", "id:999999"],
+            },
+            "999999",
+        ),
+        (  # nothing selected
+            {"key": [f"id:{DOCKER}"], "level": ["Beginner"], "years": ["1"]},
+            "Select at least one skill.",
+        ),
+        (  # the parallel lists differ in length
+            {
+                "key": [f"id:{DOCKER}", f"id:{GIT}"],
+                "level": ["Beginner"],
+                "years": ["1", "2"],
+                "selected": [f"id:{DOCKER}"],
+            },
+            "",
+        ),
+    ],
+)
+def test_a_refused_bulk_confirm_writes_nothing_and_makes_no_version(
+    client: TestClient, today: date, fields: dict[str, list[str]], message: str
+) -> None:
+    roadmap = open_python_backend(client)
+    before = profile_skill_names(client)
+
+    response = confirm_selected(client, **fields)
+
+    assert response.status_code == 422
+    assert message in response.text
+    assert response.headers["HX-Reswap"] == "none"
+    assert profile_skill_names(client) == before
+    assert stored_versions(client, roadmap) == [V1]
+
+
 def test_a_skill_at_target_level_in_the_profile_is_dropped_with_that_reason(
     client: TestClient, today: date
 ) -> None:
