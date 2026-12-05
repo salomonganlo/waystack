@@ -23,7 +23,20 @@ Git flow: `main` is the production branch, `develop` the integration branch. Eve
 
 ## Pick order
 
-Always pick the **lowest-numbered ready issue**. Issues are taken in ascending number order, but a waiting issue is passed over in favour of the next ready one, never started early.
+Always pick the **ready issue you judge most important now**, not the lowest number. A waiting issue is never started early, however important.
+
+Weigh, in this order:
+1. **What the score and the demo need most:** a gap in one of the five capabilities or the LLM-failure fallback; security, data loss or races; anything that blocks commits or the worklog (e.g. no room for a decision).
+2. **How much it unblocks:** an issue that other open issues are `Blocked by` goes before one nothing waits on.
+3. **The `priority:` label** (high > medium > low > none). The label is an input, not the rule: overrule it when 1 or 2 say so, and say why.
+4. **Cost against the deadline:** with similar value, the smaller issue goes first.
+5. Tie: the lower number.
+
+Before each pick, tell the user which issue you picked and why in one line, plus the next two in line, so they can reorder.
+
+Tickets created from proposals (2e) join the queue and are weighed by the same rule as every other issue.
+
+When no ready issue is left, stop: report every still-waiting issue with its open blockers.
 
 Before each pick, re-check the blockers of waiting issues with `gh issue view <x> --json state`: a blocker closes when the user merges its PR, which can happen while you work. A blocker that only has an open PR still counts as open, because its code is not in `develop` yet.
 
@@ -41,10 +54,6 @@ Parallel branches merge without a git conflict yet still collide: two migrations
 4. `uv run pytest`, `uv run ruff check`, `uv run pyright` pass; commit through the Skill tool "commit".
 
 Done when `git merge-base --is-ancestor origin/develop HEAD` succeeds, one Alembic head is listed, and the suite is green.
-
-Tickets created from proposals (2e) join the queue by this same rule; a `priority:high` one does not jump ahead. At each pick, name any open `priority:high` tickets to the user so they can reorder.
-
-When no ready issue is left, stop: report every still-waiting issue with its open blockers.
 
 ## 2. Per issue
 
