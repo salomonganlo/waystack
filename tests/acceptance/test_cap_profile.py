@@ -16,7 +16,7 @@ from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
 from app.models import CustomSkill, Developer
-from tests.conftest import FAKE_SESSION_KEY, FakeGitHub
+from tests.conftest import FAKE_SESSION_KEY, FakeGitHub, write_at_once
 
 
 def test_without_a_session_the_root_page_shows_the_profile_picker(client: TestClient) -> None:
@@ -507,6 +507,26 @@ def test_importing_a_username_lists_detected_skills_with_evidence_level_and_year
     assert 'data-level="Beginner"' in fastapi
     assert 'data-years="0.0"' in fastapi
     assert 'data-custom-name="Rust"' in response.text
+
+
+def test_another_request_can_write_while_github_is_scanned(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    engine = cast(FastAPI, client.app).state.engine
+    held: list[int] = []
+
+    def write_meanwhile() -> None:
+        write_at_once(engine)  # fails with "database is locked" if a write is open
+        held.append(engine.pool.checkedout())
+
+    fake_github.meanwhile = write_meanwhile
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert held == [0]  # no pooled connection kept during the scan either
 
 
 def confirm_detected(client: TestClient, level: str, years: str, **skill: str):

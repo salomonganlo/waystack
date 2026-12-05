@@ -196,7 +196,7 @@ def _owned_profile_skill(session: Session, developer: Developer, row_id: int) ->
 
 
 @router.get("", response_class=HTMLResponse)
-async def skill_profile(
+def skill_profile(
     request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper
 ) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -214,7 +214,7 @@ async def skill_profile(
 
 
 @router.get("/skill-options", response_class=HTMLResponse)
-async def skill_options(
+def skill_options(
     request: Request, graph: Graph, _developer: CurrentDeveloper, q: str = ""
 ) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -223,7 +223,7 @@ async def skill_options(
 
 
 @router.post("/skills", response_class=HTMLResponse)
-async def add_graph_skill(
+def add_graph_skill(
     request: Request,
     session: DbSession,
     graph: Graph,
@@ -242,7 +242,7 @@ async def add_graph_skill(
 
 
 @router.post("/custom-skills", response_class=HTMLResponse)
-async def add_custom_skill(
+def add_custom_skill(
     request: Request,
     session: DbSession,
     graph: Graph,
@@ -262,7 +262,7 @@ async def add_custom_skill(
 
 
 @router.put("/skills/{row_id}", response_class=HTMLResponse)
-async def edit_skill(
+def edit_skill(
     request: Request,
     session: DbSession,
     graph: Graph,
@@ -284,7 +284,7 @@ async def edit_skill(
 
 
 @router.delete("/skills/{row_id}", response_class=HTMLResponse)
-async def remove_skill(
+def remove_skill(
     request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper, row_id: int
 ) -> HTMLResponse:
     session.delete(_owned_profile_skill(session, developer, row_id))

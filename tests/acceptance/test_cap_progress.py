@@ -1,5 +1,6 @@
 """Capability 4 — progress check, through the HTTP seam (TestClient + temporary SQLite)."""
 
+import asyncio
 import re
 import threading
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.runnables import Runnable, RunnableLambda
-from sqlalchemy import event, text
+from sqlalchemy import Connection, event, text
 from sqlmodel import Session
 
 from app.api.roadmaps import current_path, latest_version, replanned, roadmap_gap
@@ -299,6 +300,44 @@ def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
 
     assert response.status_code == 200
     assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
+
+
+def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    app = cast(FastAPI, client.app)
+    released = threading.Event()
+
+    async def complete_and_meanwhile_open_the_picker() -> tuple[bool, int, httpx2.Response]:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="http://testserver", cookies=dict(client.cookies)
+        ) as http:
+            completion = asyncio.create_task(http.post(completion_url(page, 1), headers=HTMX))
+            await asyncio.sleep(0.2)  # the completion is now waiting for the lock
+            picker = await http.get("/")
+            return released.is_set(), picker.status_code, await completion
+
+    def release(other: Connection) -> None:
+        other.commit()
+        released.set()
+
+    with app.state.engine.connect() as other:  # another request is writing, and holds the lock
+        other.execute(text("UPDATE roadmap SET hours_per_week = hours_per_week"))
+        finish = threading.Timer(1.0, release, args=(other,))
+        finish.start()
+        try:
+            released_first, picker_status, completion = asyncio.run(
+                complete_and_meanwhile_open_the_picker()
+            )
+        finally:
+            finish.join()
+
+    assert picker_status == 303  # served (to the profile) …
+    assert not released_first  # … while the completion still waited for the lock
+    assert completion.status_code == 200
+    assert rows(completion.text, "data-step")[GIT]["status"] == "done_self_reported"
 
 
 def test_when_the_path_changes_each_change_is_a_new_version_with_its_reason(

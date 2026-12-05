@@ -8,7 +8,9 @@ from collections.abc import Sequence, Set
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
+from sqlmodel import Session
 
 from app.api.profile import (
     ProfileError,
@@ -22,9 +24,10 @@ from app.api.profile import (
 from app.api.roadmaps import active_header, replan_active_roadmap
 from app.domain.github_import import DetectedSkill, detect_skills, is_github_username
 from app.domain.profile import Level, SkillSource
-from app.domain.skill_graph import skill_name_key
-from app.github import GitHubError
-from app.web import CurrentDeveloper, DbSession, GitHub, Graph, templates
+from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.github import GitHubError, GitHubScan
+from app.models import Developer
+from app.web import CurrentDeveloper, DbSession, GitHub, Graph, release_connection, templates
 
 router = APIRouter(prefix="/profile/github-import")
 
@@ -73,10 +76,18 @@ async def import_from_github(
         return _render_detected(
             request, error=INVALID_USERNAME, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
         )
+    await run_in_threadpool(release_connection, session)  # read by the dependencies
     try:
         scan = await github.scan(username)
     except GitHubError as exc:
         return _render_detected(request, error=str(exc))  # 200: manual entry goes on
+    return await run_in_threadpool(_render_scan, request, session, graph, developer, scan)
+
+
+def _render_scan(
+    request: Request, session: Session, graph: SkillGraph, developer: Developer, scan: GitHubScan
+) -> HTMLResponse:
+    """The detected skills of `scan`, marking those already in the profile."""
     rows = profile_rows(session, graph, developer)
     owned_custom_keys = {skill_name_key(row.label) for row in rows if row.is_custom}
     detected = detect_skills(scan.repos, graph)
@@ -92,7 +103,7 @@ async def import_from_github(
 
 
 @router.post("/confirm", response_class=HTMLResponse)
-async def confirm_detected_skill(
+def confirm_detected_skill(
     request: Request,
     session: DbSession,
     graph: Graph,

@@ -6,10 +6,13 @@ The goal is a goal template (`template_id`) or a free-text goal (`goal_text` and
 unavailable notice; the roadmap can be made either way.
 """
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
+from sqlmodel import Session
 
 from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
@@ -20,8 +23,18 @@ from app.api.roadmaps import (
     template_roadmap,
     validated_answers,
 )
+from app.domain.goal_templates import GoalTemplate
 from app.domain.profile import GoalType, LearningFormat
-from app.web import CurrentDeveloper, DbSession, GoalTemplates, Planner, Today, templates
+from app.models import Developer
+from app.web import (
+    CurrentDeveloper,
+    DbSession,
+    GoalTemplates,
+    Planner,
+    Today,
+    release_connection,
+    templates,
+)
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -51,29 +64,12 @@ async def ask_questions(
         "target_date": target_date,
         "preferred_format": preferred_format,
     }
-    if template_id:
-        template = goal_templates.get(template_id)
-        if template is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
-        if earlier := template_roadmap(session, developer, template_id):
-            return open_roadmap(request, session, earlier)
-        text, kind = template.name, template.goal_type
-    else:
-        text = " ".join(goal_text.split())
-        if error := goal_error(text, goal_type):
-            return render_goal_panel(
-                request,
-                session,
-                developer,
-                answers=form,
-                error=error,
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            )
-        kind = GoalType(goal_type)  # checked by goal_error
-    answers = validated_answers(request, session, developer, form, today)
-    if isinstance(answers, HTMLResponse):
-        return answers
-
+    goal = await run_in_threadpool(
+        _goal_to_ask_about, request, session, goal_templates, developer, today, template_id, form
+    )
+    if isinstance(goal, Response):
+        return goal
+    text, kind = goal
     result = await ask_follow_ups(text, kind, planner)
     return templates.TemplateResponse(
         request,
@@ -90,3 +86,40 @@ async def ask_questions(
             "ai_notice_oob": True,
         },
     )
+
+
+def _goal_to_ask_about(
+    request: Request,
+    session: Session,
+    goal_templates: dict[str, GoalTemplate],
+    developer: Developer,
+    today: date,
+    template_id: str,
+    form: dict[str, str],
+) -> tuple[str, GoalType] | Response:
+    """The goal's text and type, or the page that answers without questions: the earlier
+    roadmap of a goal template, or the goal panel with the error."""
+    if template_id:
+        template = goal_templates.get(template_id)
+        if template is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
+        if earlier := template_roadmap(session, developer, template_id):
+            return open_roadmap(request, session, earlier)
+        text, kind = template.name, template.goal_type
+    else:
+        text = " ".join(form["goal_text"].split())
+        if error := goal_error(text, form["goal_type"]):
+            return render_goal_panel(
+                request,
+                session,
+                developer,
+                answers=form,
+                error=error,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        kind = GoalType(form["goal_type"])  # checked by goal_error
+    answers = validated_answers(request, session, developer, form, today)
+    if isinstance(answers, HTMLResponse):
+        return answers
+    release_connection(session)
+    return text, kind

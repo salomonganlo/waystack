@@ -1,4 +1,6 @@
-from collections.abc import Iterator, Sequence
+import sqlite3
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -15,6 +17,7 @@ from langchain_core.outputs import ChatResult
 from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from sqlalchemy import Engine
 
 from app.config import Settings
 from app.domain.github_import import Repo
@@ -28,15 +31,18 @@ FAKE_SESSION_KEY = "test-key"
 
 @dataclass
 class FakeGitHub:
-    """Stands in for the public GitHub API: serves `repos`, or raises `error`."""
+    """Stands in for the public GitHub API: serves `repos`, or raises `error`, after
+    `meanwhile` ran (a concurrent request finishing while the scan is under way)."""
 
     repos: list[Repo] = field(default_factory=list[Repo])
     complete: bool = True
     error: GitHubError | None = None
     usernames: list[str] = field(default_factory=list[str])
+    meanwhile: Callable[[], object] = lambda: None
 
     async def scan(self, username: str) -> GitHubScan:
         self.usernames.append(username)
+        self.meanwhile()
         if self.error:
             raise self.error
         return GitHubScan(repos=self.repos, complete=self.complete)
@@ -138,6 +144,15 @@ def use_chat_models(client: TestClient, *models: BaseChatModel) -> None:
     """Serve `models` as the configured chat models, primary first; none = no key set."""
     app = cast(FastAPI, client.app)
     app.dependency_overrides[get_chat_models] = lambda: ChatModels(models)
+
+
+def write_at_once(engine: Engine) -> None:
+    """Commit a write from another connection that never waits for a lock: it fails with
+    "database is locked" while any request holds a write transaction open."""
+    assert engine.url.database
+    with closing(sqlite3.connect(engine.url.database, timeout=0)) as other:
+        other.execute("UPDATE developer SET display_name = display_name")
+        other.commit()
 
 
 def isolated_settings(**values: Any) -> Settings:

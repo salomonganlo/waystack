@@ -58,7 +58,7 @@ def _open_profile(request: Request, developer: Developer) -> RedirectResponse:
 
 
 @router.get("/", response_class=HTMLResponse)
-async def profile_picker(request: Request, session: DbSession) -> Response:
+def profile_picker(request: Request, session: DbSession) -> Response:
     developer_id = get_current_developer_id(request)
     if developer_id is not None and session.get(Developer, developer_id) is not None:
         return RedirectResponse("/profile", status_code=status.HTTP_303_SEE_OTHER)
@@ -66,7 +66,7 @@ async def profile_picker(request: Request, session: DbSession) -> Response:
 
 
 @router.post("/developers")
-async def create_developer(
+def create_developer(
     request: Request,
     session: DbSession,
     display_name: Annotated[str, Form()] = "",
@@ -104,7 +104,7 @@ async def create_developer(
 
 
 @router.post("/developers/{developer_id}/select")
-async def select_developer(request: Request, session: DbSession, developer_id: int) -> Response:
+def select_developer(request: Request, session: DbSession, developer_id: int) -> Response:
     developer = session.get(Developer, developer_id)
     if developer is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such developer.")

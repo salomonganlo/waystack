@@ -28,6 +28,12 @@ def get_session(request: Request) -> Iterator[Session]:
         yield session
 
 
+def release_connection(session: Session) -> None:
+    """End `session`'s transaction before a slow await, giving its connection back to the
+    pool (D15). Loaded rows stay attached and reload on their next use, in a thread."""
+    session.commit()
+
+
 def get_skill_graph(request: Request) -> SkillGraph:
     return request.app.state.skill_graph
 
