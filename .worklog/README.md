@@ -183,7 +183,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the third: `app/llm/deadline.py` holds the instant in a `ContextVar`; the four entry functions open `overall_deadline(LLM_DEADLINE_SECONDS)` (default 15, bounded 0-120 s); the structured chain (retries and fallback models inside) and each Tavily call stop at the earlier of the deadline and their own timeout. Expiry is a `TimeoutError`, so it is "timed out" and stays transient. Each request starts afresh, and no DB connection is held meanwhile.
 - **Why:** one seam instead of a copy in every caller, and it spans nodes and parallel tasks without threading a parameter through the graphs. Per-call timeouts stay as the limit when the deadline is later. Trade-off: the deadline starts at the AI work, not at the request's first byte.
 - **Agent's role:** the orchestrator gave the issue and the constraints (one shared seam, no real waiting in tests); the agent chose the design alone.
-- **Commits:** filled in the next commit
+- **Commits:** `6c9c0e2`
 - **Looking back:** —
 ## Anything else
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
