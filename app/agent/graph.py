@@ -98,7 +98,9 @@ async def interpret_goal(state: GoalState, runtime: Runtime[PlannerContext]) -> 
     try:
         if context.ai_outage:
             raise AIOutage
-        chain = GOAL_PROMPT | context.chat_models.structured(GoalInterpretation)
+        chain = GOAL_PROMPT | context.chat_models.structured(
+            GoalInterpretation, node="interpret_goal"
+        )
         answer = await chain.ainvoke(
             {
                 "skills": "\n".join(f"{skill.id}: {skill.name}" for skill in context.skill_graph),
@@ -112,7 +114,9 @@ async def interpret_goal(state: GoalState, runtime: Runtime[PlannerContext]) -> 
         reason = failure_reason(error)
         # The class name only: a provider's message may quote the request or the key.
         logger.warning("Goal interpretation fell back (%s): %s", type(error).__name__, reason)
+        await context.chat_models.record_outcome("interpret_goal", reason)
         return {"ai_available": False, "ai_unavailable_reason": reason}
+    await context.chat_models.record_outcome("interpret_goal", None)
     return {"plan": GoalPlan(targets), "ai_available": True, "ai_unavailable_reason": None}
 
 
@@ -152,7 +156,10 @@ async def plan_goal(
 ) -> AIResult[GoalPlan | None]:
     """The target skills for a free-text goal, with the developer's follow-up answers as
     context; `value` is None when nothing matched."""
-    async with overall_deadline(context.deadline_seconds):
+    async with (
+        overall_deadline(context.deadline_seconds),
+        context.chat_models.tracing_scope(),
+    ):
         state = await planner.ainvoke(
             {
                 "goal_text": goal_text,

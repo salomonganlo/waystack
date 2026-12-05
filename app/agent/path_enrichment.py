@@ -228,14 +228,16 @@ async def write_step_text(state: EnrichState, runtime: Runtime[EnricherContext])
     try:
         if context.ai_outage:
             raise AIOutage
-        chain = STEP_TEXT_PROMPT | context.chat_models.structured(StepTexts)
+        chain = STEP_TEXT_PROMPT | context.chat_models.structured(StepTexts, node="write_step_text")
         answer = await chain.ainvoke(step_text_input(path))
         texts = validated_step_texts(answer, [step.step_id for step in path.to_write])
     except Exception as error:  # every failure has the same fallback: template text
         reason = failure_reason(error)
         # The class name only: a provider's message may quote the request or the key.
         logger.warning("Step text fell back (%s): %s", type(error).__name__, reason)
+        await context.chat_models.record_outcome("write_step_text", reason)
         return {"texts": {}, "text_failure": reason, "text_final": is_final(error)}
+    await context.chat_models.record_outcome("write_step_text", None)
     return {"texts": texts, "text_failure": None}
 
 
@@ -294,7 +296,9 @@ async def summarize_changes(state: EnrichState, runtime: Runtime[EnricherContext
     try:
         if context.ai_outage:
             raise AIOutage
-        chain = SUMMARY_PROMPT | context.chat_models.structured(ChangeSummary)
+        chain = SUMMARY_PROMPT | context.chat_models.structured(
+            ChangeSummary, node="summarize_changes"
+        )
         answer = await chain.ainvoke(
             {"goal_text": path.goal_text, "changes": "\n".join(path.changes)}
         )
@@ -302,7 +306,9 @@ async def summarize_changes(state: EnrichState, runtime: Runtime[EnricherContext
     except Exception as error:  # every failure has the same fallback: the plain diff
         reason = failure_reason(error)
         logger.warning("Re-plan summary skipped (%s): %s", type(error).__name__, reason)
+        await context.chat_models.record_outcome("summarize_changes", reason)
         return {"summary": None, "summary_failure": reason, "summary_final": is_final(error)}
+    await context.chat_models.record_outcome("summarize_changes", None)
     return {"summary": summary, "summary_failure": None}
 
 
@@ -318,7 +324,10 @@ enricher = _builder.compile()
 
 async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enrichment]:
     """The AI additions to a path version; the reason names each part that fell back."""
-    async with overall_deadline(context.deadline_seconds):
+    async with (
+        overall_deadline(context.deadline_seconds),
+        context.chat_models.tracing_scope(),
+    ):
         state = await enricher.ainvoke({"path": path}, context=context)
     text_failure, summary_failure = state.get("text_failure"), state.get("summary_failure")
     found = (text_failure, state.get("search_failure"), summary_failure)

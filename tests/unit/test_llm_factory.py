@@ -1,5 +1,6 @@
 """LLM provider factory: chat models built from settings, without any network call."""
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -9,10 +10,13 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
+from langsmith import traceable, tracing_context  # pyright: ignore[reportUnknownVariableType]
+from langsmith.utils import tracing_is_enabled
 from pydantic import SecretStr, ValidationError
 
 from app.config import Settings
-from app.llm.factory import build_chat_models
+from app.llm.factory import ChatModels, build_chat_models
+from evals.goal_interpretation import ExpectedOutputs
 
 
 class RecordingInit:
@@ -138,7 +142,7 @@ def test_provider_keys_are_secret_settings_never_shown(monkeypatch: pytest.Monke
 
 
 def test_langsmith_tracing_is_off_unless_configured() -> None:
-    assert build_chat_models(settings(anthropic_api_key=SecretStr("test-key"))).callbacks == ()
+    assert build_chat_models(settings(anthropic_api_key=SecretStr("test-key"))).tracing is None
 
     traced = build_chat_models(
         settings(
@@ -148,8 +152,23 @@ def test_langsmith_tracing_is_off_unless_configured() -> None:
         )
     )
 
-    [tracer] = traced.callbacks
-    assert type(tracer).__name__ == "LangChainTracer"
+    assert traced.tracing is not None
+    assert traced.callbacks == ()  # the one mechanism is the tracing scope
+
+
+def test_the_trace_project_comes_from_langsmith_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGSMITH_PROJECT", "demo-project")
+    configured = Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        anthropic_api_key=SecretStr("test-key"),
+        langsmith_tracing=True,
+        langsmith_api_key=SecretStr("test-key"),
+    )
+
+    tracing = build_chat_models(configured).tracing
+
+    assert tracing is not None
+    assert tracing.project == "demo-project"
 
 
 def test_langsmith_tracing_without_a_key_stays_off() -> None:
@@ -157,7 +176,7 @@ def test_langsmith_tracing_without_a_key_stays_off() -> None:
         settings(anthropic_api_key=SecretStr("test-key"), langsmith_tracing=True)
     )
 
-    assert chat_models.callbacks == ()
+    assert chat_models.tracing is None
 
 
 def test_a_provider_whose_integration_is_not_installed_is_left_out_with_a_warning(
@@ -275,3 +294,64 @@ def test_gemini_with_no_retries_makes_one_attempt_not_the_sdk_default() -> None:
     [gemini] = chat_models.models
     assert isinstance(gemini, ChatGoogleGenerativeAI)
     assert gemini.max_retries == 1  # 0 would mean the SDK's own default of several retries
+
+
+def test_the_tracing_scope_disables_env_driven_tracing_outside_a_traced_run() -> None:
+    async def inside() -> bool | str:
+        async with ChatModels(()).tracing_scope():
+            return tracing_is_enabled()
+
+    with tracing_context(enabled="local"):  # what an exported LANGSMITH_TRACING amounts to
+        assert asyncio.run(inside()) is False
+
+
+def test_the_tracing_scope_leaves_tracing_to_a_run_already_being_traced() -> None:
+    """An experiment's target runs inside a traced run: the graph's runs nest under it."""
+
+    @traceable
+    async def experiment_target() -> bool | str:
+        async with ChatModels(()).tracing_scope():
+            return tracing_is_enabled()
+
+    with tracing_context(enabled="local"):
+        assert asyncio.run(experiment_target()) == "local"
+
+
+def test_an_expected_goal_without_skills_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        ExpectedOutputs(template="python-backend", skill_ids=())
+
+
+def test_a_shell_exported_switch_and_key_turn_the_app_setting_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The setting is read from the process environment as well as the env file, and the
+    process environment wins: unsetting it in the env file does not turn tracing off."""
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+
+    assert chat_models.tracing is not None
+
+
+@pytest.mark.parametrize(
+    "exported",
+    [
+        {"LANGCHAIN_TRACING_V2": "true"},
+        {"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "test-key"},
+        {"LANGSMITH_TRACING": "true"},  # the switch without a key
+        {"LANGSMITH_API_KEY": "test-key"},  # a key without the switch
+    ],
+)
+def test_other_shell_variables_leave_the_app_setting_off(
+    monkeypatch: pytest.MonkeyPatch, exported: dict[str, str]
+) -> None:
+    for variable, value in exported.items():
+        monkeypatch.setenv(variable, value)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+
+    assert chat_models.tracing is None

@@ -185,3 +185,12 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator asked for the library-versus-in-house look-up and the choice; the agent chose alone after reading the htmx and library docs. A GET of a roadmap still re-plans (D5): its test says GETs never act on input and add only derived state; the orchestrator raises that wording with the user.
 - **Commits:** `3ca13fa`, `0a7c3e1`
 - **Looking back:** —
+### D19. LangSmith: the app setting is the one tracing switch; shell variables are neutralised
+- **When:** day 2 · **Area:** tooling, agent setup
+- **Context:** issue #41: `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` exported in the shell trace every run, whatever the app setting says; traces carry the goal text.
+- **Options considered:** detect the variables at startup and log a warning; neutralise them with `langsmith.tracing_context(enabled=False)` around every AI entry.
+- **Choice:** the second: each AI entry runs in `ChatModels.tracing_scope()`; the scope switches LangChain tracing on, to the configured client and project, only when the setting and a key are set, and off otherwise (no second tracer, so no run is sent twice), and leaves an already-traced parent run alone (eval experiments). Runs carry node, provider, model, outcome and failure reason, never keys. An eval script (`evals/`) runs the goal graph over a versioned dataset, offline with a fake model.
+- **Why:** a warning still sends the goal text; one scope needs no startup check. Trade-offs: the setting is read from the env file and the shell, and the shell wins, so `LANGSMITH_TRACING=true` plus a key exported there turns it on; only `LANGCHAIN_TRACING_V2`, a `LANGCHAIN_API_KEY` alone, or the switch without a key are neutralised.
+- **Agent's role:** the orchestrator gave the issue; the agent chose both alone, with no human in the loop.
+- **Commits:** `a7db6ad`, `ae41cd1`, `cdca777`, `e1c3b58`
+- **Looking back:** —
