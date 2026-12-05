@@ -131,7 +131,7 @@ async def review(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Revie
     try:
         if context.ai_outage:
             raise AIOutage
-        chain = REVIEW_PROMPT | context.chat_models.structured(ReviewAnswer)
+        chain = REVIEW_PROMPT | context.chat_models.structured(ReviewAnswer, node="review")
         answer = await chain.ainvoke(
             {
                 "skill": checkpoint.skill,
@@ -146,7 +146,9 @@ async def review(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Revie
         reason = failure_reason(error)
         # The class name only: a provider's message may quote the request or the key.
         logger.warning("Evidence review skipped (%s): %s", type(error).__name__, reason)
+        await context.chat_models.record_outcome("review", reason)
         return {"review": None, "ai_unavailable_reason": reason}
+    await context.chat_models.record_outcome("review", None)
     return {"review": checked, "ai_unavailable_reason": None}
 
 
@@ -172,7 +174,10 @@ async def review_evidence(
     checkpoint: Checkpoint, text: str, link: str | None, context: ReviewerContext
 ) -> AIResult[EvidenceReview]:
     """The review of evidence for `checkpoint`, with the linked page if it could be read."""
-    async with overall_deadline(context.deadline_seconds):
+    async with (
+        overall_deadline(context.deadline_seconds),
+        context.chat_models.tracing_scope(),
+    ):
         state = await reviewer.ainvoke(
             {"checkpoint": checkpoint, "text": text, "link": link}, context=context
         )

@@ -10,7 +10,8 @@ An unknown provider fails settings validation.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -20,7 +21,7 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langchain_core.tracers import LangChainTracer
-from langsmith import Client
+from langsmith import Client, tracing_context  # pyright: ignore[reportUnknownVariableType]
 from pydantic import BaseModel, SecretStr
 
 from app.config import LLMProvider, ModelChoice, Settings
@@ -47,9 +48,52 @@ class ChatModels:
 
     models: tuple[BaseChatModel, ...]
     callbacks: tuple[BaseCallbackHandler, ...] = ()
+    choices: tuple[ModelChoice, ...] = ()  # the provider and model of each of `models`
 
-    def structured[S: BaseModel](self, schema: type[S]) -> Runnable[LanguageModelInput, S]:
+    @asynccontextmanager
+    async def tracing_scope(self) -> AsyncGenerator[None]:
+        """The scope of one AI request's tracing: the app setting is the one switch.
+
+        Off, LangChain's own env-driven tracing is disabled, so a shell-exported
+        `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` sends nothing. On (a LangSmith tracer
+        among `callbacks`), the graph's runs go to the tracer's client and project too.
+        """
+        tracers = [tracer for tracer in self.callbacks if isinstance(tracer, LangChainTracer)]
+        if not tracers:
+            with tracing_context(enabled=False):
+                yield
+            return
+        [tracer] = tracers
+        with tracing_context(enabled=True, client=tracer.client, project_name=tracer.project_name):
+            yield
+
+    def _trace_metadata(self, node: str) -> dict[str, str]:
+        """What a run says about itself: its node and the primary model. Never a key."""
+        if not self.choices:
+            return {"node": node}
+        primary = self.choices[0]
+        return {"node": node, "provider": primary.provider, "model": primary.model}
+
+    async def record_outcome(self, node: str, reason: str | None) -> None:
+        """Marks `node`'s trace with how it ended: `ai`, or `fallback` and why (`reason` is
+        the developer-facing failure reason, as shown in the notice)."""
+        outcome = "ai" if reason is None else "fallback"
+        metadata = {**self._trace_metadata(node), "outcome": outcome}
+        if reason is not None:
+            metadata["failure_reason"] = reason
+        marker: Runnable[None, None] = RunnableLambda(lambda _: None, name=f"{node}.outcome")
+        await marker.ainvoke(
+            None,
+            RunnableConfig(
+                callbacks=list(self.callbacks), tags=[node, f"outcome:{outcome}"], metadata=metadata
+            ),
+        )
+
+    def structured[S: BaseModel](
+        self, schema: type[S], *, node: str
+    ) -> Runnable[LanguageModelInput, S]:
         """A runnable answering with `schema`, falling through the models in order.
+        Its run is named `node` and tagged with it, the provider and the model.
 
         Raises `NoChatModel` when none is configured. Any error from a model's call or
         from parsing its answer into `schema` moves on to the next model, and so does no
@@ -72,8 +116,14 @@ class ChatModels:
             async with within_deadline():
                 return await chain.ainvoke(value, config)
 
+        metadata = self._trace_metadata(node)
         bounded = RunnableLambda(within_the_deadline, name="within_deadline")
-        return bounded.with_config(callbacks=list(self.callbacks))
+        return bounded.with_config(
+            callbacks=list(self.callbacks),
+            run_name=node,
+            tags=[node, *(f"{key}:{value}" for key, value in metadata.items() if key != "node")],
+            metadata=metadata,
+        )
 
 
 def _answered[S](answer: S | None) -> S:
@@ -87,6 +137,7 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
     """The chat models of `settings`; `init` builds one model (a seam for tests)."""
     primary = ModelChoice(provider=settings.llm_provider, model=settings.llm_model)
     models: list[BaseChatModel] = []
+    built: list[ModelChoice] = []
     for choice in (primary, *settings.llm_fallbacks):
         connection = _connection(settings, choice.provider)
         if connection is None:
@@ -108,7 +159,8 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
             )
             continue
         models.append(model)
-    return ChatModels(tuple(models), _tracing(settings))
+        built.append(choice)
+    return ChatModels(tuple(models), _tracing(settings), tuple(built))
 
 
 def _limits(settings: Settings, provider: LLMProvider) -> dict[str, Any]:

@@ -11,6 +11,7 @@ import httpx2  # the HTTP client the Anthropic SDK is built on
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.messages import BaseMessage
@@ -20,7 +21,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import Engine
 
-from app.config import Settings
+from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME, SAFE_METHODS
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubScan
@@ -192,10 +193,16 @@ def malformed_output() -> Exception:
     return OutputParserException("raw provider text: not the requested JSON")
 
 
-def use_chat_models(client: TestClient, *models: BaseChatModel) -> None:
-    """Serve `models` as the configured chat models, primary first; none = no key set."""
+def use_chat_models(
+    client: TestClient,
+    *models: BaseChatModel,
+    callbacks: tuple[BaseCallbackHandler, ...] = (),
+    choices: tuple[ModelChoice, ...] = (),
+) -> None:
+    """Serve `models` as the configured chat models, primary first; none = no key set.
+    `callbacks` stand in for the tracer, `choices` name each model's provider and model."""
     app = cast(FastAPI, client.app)
-    app.dependency_overrides[get_chat_models] = lambda: ChatModels(models)
+    app.dependency_overrides[get_chat_models] = lambda: ChatModels(models, callbacks, choices)
 
 
 def write_at_once(engine: Engine) -> None:

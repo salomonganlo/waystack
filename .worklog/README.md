@@ -185,3 +185,12 @@ The first command should list the commits for that decision. The second should s
 - **Agent's role:** the orchestrator asked for the library-versus-in-house look-up and the choice; the agent chose alone after reading the htmx and library docs. A GET of a roadmap still re-plans (D5): its test says GETs never act on input and add only derived state; the orchestrator raises that wording with the user.
 - **Commits:** `3ca13fa`, `0a7c3e1`
 - **Looking back:** —
+### D19. LangSmith: the app setting is the one tracing switch; shell variables are neutralised
+- **When:** day 2 · **Area:** tooling, agent setup
+- **Context:** issue #41: `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` exported in the shell trace every run, whatever the app setting says; traces carry the goal text.
+- **Options considered:** detect the variables at startup and log a warning; neutralise them with `langsmith.tracing_context(enabled=False)` around every AI entry.
+- **Choice:** the second: each AI entry runs in `ChatModels.tracing_scope()`; runs reach LangSmith only through the explicit tracer, added when the setting and a key are set. Runs carry node, provider, model, outcome and failure reason, never keys. An eval script (`evals/`) runs the goal graph over a versioned dataset, offline with a fake model.
+- **Why:** a warning still sends the goal text; one scope needs no startup check. Trade-off: tracing on needs both the setting and a key.
+- **Agent's role:** the orchestrator gave the issue; the agent chose both alone, with no human in the loop.
+- **Commits:** filled in the next commit
+- **Looking back:** —

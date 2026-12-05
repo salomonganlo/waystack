@@ -44,16 +44,23 @@ async def ask_follow_ups(
     goal_text: str, goal_type: GoalType, context: PlannerContext
 ) -> AIResult[tuple[FollowUp, ...]]:
     """The generated follow-up questions for a goal; none when the AI failed."""
-    async with overall_deadline(context.deadline_seconds):
+    async with (
+        overall_deadline(context.deadline_seconds),
+        context.chat_models.tracing_scope(),
+    ):
         try:
             if context.ai_outage:
                 raise AIOutage
-            chain = FOLLOW_UP_PROMPT | context.chat_models.structured(FollowUpQuestions)
+            chain = FOLLOW_UP_PROMPT | context.chat_models.structured(
+                FollowUpQuestions, node="ask_follow_ups"
+            )
             answer = await chain.ainvoke({"goal_type": goal_type.value, "goal_text": goal_text})
             questions = validated_questions(answer)
         except Exception as error:  # every failure has the same fallback: no questions
             reason = failure_reason(error)
             # The class name only: a provider's message may quote the request or the key.
             logger.warning("Follow-up questions skipped (%s): %s", type(error).__name__, reason)
+            await context.chat_models.record_outcome("ask_follow_ups", reason)
             return AIResult((), ai_available=False, reason=reason)
+    await context.chat_models.record_outcome("ask_follow_ups", None)
     return AIResult(questions, ai_available=True)

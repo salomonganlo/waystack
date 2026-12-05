@@ -6,6 +6,7 @@ import pytest
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.tracers import LangChainTracer
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
@@ -150,6 +151,21 @@ def test_langsmith_tracing_is_off_unless_configured() -> None:
 
     [tracer] = traced.callbacks
     assert type(tracer).__name__ == "LangChainTracer"
+
+
+def test_the_trace_project_comes_from_langsmith_project(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGSMITH_PROJECT", "demo-project")
+    configured = Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        anthropic_api_key=SecretStr("test-key"),
+        langsmith_tracing=True,
+        langsmith_api_key=SecretStr("test-key"),
+    )
+
+    [tracer] = build_chat_models(configured).callbacks
+
+    assert isinstance(tracer, LangChainTracer)
+    assert tracer.project_name == "demo-project"
 
 
 def test_langsmith_tracing_without_a_key_stays_off() -> None:
