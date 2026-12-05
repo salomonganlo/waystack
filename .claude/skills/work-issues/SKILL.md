@@ -71,7 +71,7 @@ Dispatch a `general-purpose` agent (foreground) with this prompt, filled in:
 >
 > Work in **red-green-refactor** vertical slices, following the `tdd` skill (call the Skill tool with "tdd"). There is no human to confirm seams with: choose the seams from the issue's acceptance criteria and the five capability seams, and list them in your report. For each slice: write one failing test and watch it go **red**; write the least code that turns it **green**; then **refactor** with the suite green. Acceptance tests for a core capability go in `tests/acceptance/test_cap_<profile|gap|path|progress|agent>.py`. Look up FastAPI / LangChain / LangGraph / Pydantic APIs with the `find-docs` skill before writing code against them.
 >
-> A schema change is one self-contained Alembic migration whose `down_revision` is develop's current head, `<head>`. While a test is intentionally red, mark it `@pytest.mark.wip`, and remove the mark once it is green. End every turn with a clean tree: no conflict markers, no unmarked red test (the Stop hook runs the fast suite on your tree).
+> A schema change is one self-contained Alembic migration whose `down_revision` is develop's current head, `<head>`. While a test is intentionally red, mark it `@pytest.mark.wip`, and remove the mark once it is green. Before reporting, run `uv run pytest -m "not wip and not slow"`, and leave no conflict markers and no unmarked red test.
 >
 > Done means: every acceptance criterion of the issue has a test that asserts it, and `uv run pytest`, `uv run ruff check` and `uv run pyright` all pass.
 >
