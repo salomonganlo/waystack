@@ -136,6 +136,24 @@ def test_a_failing_model_falls_through_to_the_next_one_in_the_chain(
     assert next_model.received  # the next model was asked
 
 
+def test_a_model_that_gives_no_answer_falls_through_to_the_next_one(client: TestClient) -> None:
+    """A model that skips the structured-output tool call answers None: that is an
+    unusable answer, so the next model in the chain is asked."""
+    create_developer(client)
+    next_model = FakeChatModel(answer=INTERPRETATION)
+    use_chat_models(client, FakeChatModel(no_answer=True), next_model)
+
+    page = open_free_text_goal(client)
+
+    assert "Interpreted by AI" in page
+    assert rows(page, "data-goal-target") == {
+        FASTAPI: {"goal-target": "", "level": "Intermediate"},
+        "Rust": {"goal-target": "", "level": "Beginner"},
+    }
+    assert notice(page) == ""
+    assert next_model.received  # the next model was asked
+
+
 def test_an_answer_without_valid_skills_is_not_retried_on_the_next_model(
     client: TestClient,
 ) -> None:
@@ -157,6 +175,7 @@ FAILURES = {
     "http 500": (FakeChatModel(error=server_error()), "the AI service failed"),
     "bad key": (FakeChatModel(error=auth_error()), "the AI service refused its key"),
     "malformed output": (FakeChatModel(error=malformed_output()), "the AI gave an unusable answer"),
+    "no answer": (FakeChatModel(no_answer=True), "the AI gave an unusable answer"),
     "no valid skill": (
         FakeChatModel(
             answer=GoalInterpretation(targets=[SuggestedTarget(skill_id=99999, level="Expert")])
