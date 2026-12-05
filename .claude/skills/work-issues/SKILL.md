@@ -42,7 +42,7 @@ Before each pick, re-check the blockers of waiting issues with `gh issue view <x
 
 GitHub auto-closes `Closes #N` only on merges into the default branch (`main`). So for each of this run's PRs that the user has merged into `develop` (`gh pr view <PR> --json state,mergedAt`), close its issue yourself: `gh issue close N --comment "Done in #PR (merged into develop)."`.
 
-A merge into `develop` makes every other open PR of the run **stale**. Before the next pick, tell the user which PRs must not be merged yet, then bring each one up to date (below) and push it. Its implementer does the work via SendMessage; if that agent is gone, a fresh `general-purpose` agent does.
+A merge into `develop` makes every other open PR of the run **stale**. Before the next pick, tell the user which PRs must not be merged yet, then bring each one up to date (below) and push it. Its implementer does the work via SendMessage; if that agent is gone, a fresh `general-purpose` agent (`model: "sonnet"`) does.
 
 ## Up to date with develop
 
@@ -65,7 +65,7 @@ Take the next issue by the pick order. Let `N` be its number and `slug` a 3–5 
 
 ### 2b. Implement (subagent)
 
-Dispatch a `general-purpose` agent (foreground) with this prompt, filled in:
+Dispatch a `general-purpose` agent (foreground, `model: "sonnet"`) with this prompt, filled in:
 
 > Implement GitHub issue #N on the already checked-out branch `feature/N-slug`, in /path/to/repo. Read it with `gh issue view N --comments`, then `CONTEXT.md` and the relevant `.worklog/README.md` decisions.
 >
@@ -84,6 +84,8 @@ Fill in `<head>` from `uv run alembic heads` on `develop`. Keep the agent's ID: 
 If it reports BLOCKED, record the question for the final report, run 2e, and go to the next issue.
 
 ### 2c. Review gate (spec-reviewer)
+
+Reviews run on Opus, set in the reviewer agents' frontmatter: never pass a `model` when dispatching one.
 
 First ask the implementer to bring the branch **up to date with develop** (procedure above), so the review sees what will be merged. Then dispatch the `spec-reviewer` agent with: issue number `N`, base branch `develop`. It returns `STATUS: PASS` or `FAIL`.
 
