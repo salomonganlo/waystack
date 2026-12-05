@@ -6,6 +6,9 @@ import pytest
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 from pydantic import SecretStr, ValidationError
 
 from app.config import Settings
@@ -172,7 +175,7 @@ def test_a_provider_whose_integration_is_not_installed_is_left_out_with_a_warnin
 
     assert len(chat_models.models) == 1
     assert "ollama" in caplog.text
-    assert "uv add" in caplog.text
+    assert "uv add" not in caplog.text
 
 
 def test_any_error_building_a_provider_leaves_it_out_with_a_warning_naming_only_its_class(
@@ -207,3 +210,68 @@ def test_ollama_gets_its_timeout_through_the_http_client_and_no_unsupported_retr
     assert call["client_kwargs"] == {"timeout": 4}
     assert "timeout" not in call  # ChatOllama has no such field
     assert "max_retries" not in call  # ChatOllama does not retry
+
+
+def real_chain() -> dict[str, BaseChatModel]:
+    """The five providers' real chat classes, built by the factory with fake keys."""
+    key = SecretStr("test-key")
+    chat_models = build_chat_models(
+        settings(
+            llm_provider="ollama",
+            llm_model="llama3.1",
+            llm_timeout_seconds=3,
+            llm_max_retries=1,
+            llm_fallbacks="openai:gpt-test,openrouter:vendor/model,google_genai:gemini-test",
+            openai_api_key=key,
+            openrouter_api_key=key,
+            google_api_key=key,
+            anthropic_api_key=key,
+        )
+    )
+    return {type(model).__name__ + str(i): model for i, model in enumerate(chat_models.models)}
+
+
+def test_every_provider_builds_its_real_chat_class_without_extra_installs() -> None:
+    names = [type(model).__name__ for model in real_chain().values()]
+
+    assert names == ["ChatOllama", "ChatOpenAI", "ChatOpenAI", "ChatGoogleGenerativeAI"]
+
+
+def test_the_real_ollama_client_receives_the_timeout() -> None:
+    [real] = [m for m in real_chain().values() if isinstance(m, ChatOllama)]
+
+    assert real.client_kwargs == {"timeout": 3.0}
+    assert real._client._client.timeout.read == 3.0  # pyright: ignore[reportPrivateUsage]
+    assert real._async_client._client.timeout.read == 3.0  # pyright: ignore[reportPrivateUsage]
+
+
+def test_the_real_openai_and_openrouter_models_get_timeout_retries_and_base_url() -> None:
+    openai_model, openrouter = [m for m in real_chain().values() if isinstance(m, ChatOpenAI)]
+
+    for model in (openai_model, openrouter):
+        assert model.request_timeout == 3
+        assert model.max_retries == 1
+    assert str(openrouter.openai_api_base) == "https://openrouter.ai/api/v1"
+    assert openai_model.openai_api_base is None
+
+
+def test_the_real_gemini_model_gets_its_timeout_and_total_attempts() -> None:
+    [gemini] = [m for m in real_chain().values() if isinstance(m, ChatGoogleGenerativeAI)]
+
+    assert gemini.timeout == 3
+    assert gemini.max_retries == 2  # attempts in all: the first call and one retry
+
+
+def test_gemini_with_no_retries_makes_one_attempt_not_the_sdk_default() -> None:
+    chat_models = build_chat_models(
+        settings(
+            llm_provider="google_genai",
+            llm_model="gemini-test",
+            llm_max_retries=0,
+            google_api_key=SecretStr("test-key"),
+        )
+    )
+
+    [gemini] = chat_models.models
+    assert isinstance(gemini, ChatGoogleGenerativeAI)
+    assert gemini.max_retries == 1  # 0 would mean the SDK's own default of several retries
