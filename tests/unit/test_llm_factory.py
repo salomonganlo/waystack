@@ -320,3 +320,38 @@ def test_the_tracing_scope_leaves_tracing_to_a_run_already_being_traced() -> Non
 def test_an_expected_goal_without_skills_is_refused() -> None:
     with pytest.raises(ValidationError):
         ExpectedOutputs(template="python-backend", skill_ids=())
+
+
+def test_a_shell_exported_switch_and_key_turn_the_app_setting_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The setting is read from the process environment as well as the env file, and the
+    process environment wins: unsetting it in the env file does not turn tracing off."""
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+
+    assert chat_models.tracing is not None
+
+
+@pytest.mark.parametrize(
+    "exported",
+    [
+        {"LANGCHAIN_TRACING_V2": "true"},
+        {"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "test-key"},
+        {"LANGSMITH_TRACING": "true"},  # the switch without a key
+        {"LANGSMITH_API_KEY": "test-key"},  # a key without the switch
+    ],
+)
+def test_other_shell_variables_leave_the_app_setting_off(
+    monkeypatch: pytest.MonkeyPatch, exported: dict[str, str]
+) -> None:
+    for variable, value in exported.items():
+        monkeypatch.setenv(variable, value)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+
+    assert chat_models.tracing is None

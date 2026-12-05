@@ -1866,18 +1866,26 @@ AI_ENTRY_POINTS = [goal_flow, follow_up_flow, review_flow, enrichment_flow]
 
 
 @pytest.mark.parametrize("flow", AI_ENTRY_POINTS, ids=lambda flow: flow.__name__)
-@pytest.mark.parametrize("variable", ["LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"])
+@pytest.mark.parametrize(
+    "exported",
+    [
+        {"LANGCHAIN_TRACING_V2": "true", "LANGCHAIN_API_KEY": "test-key"},
+        {"LANGCHAIN_TRACING_V2": "true", "LANGSMITH_API_KEY": "test-key"},
+        {"LANGSMITH_TRACING": "true"},  # no key the app can see
+    ],
+    ids=["langchain-v2-with-its-key", "langchain-v2-with-the-langsmith-key", "no-key"],
+)
 def test_a_shell_exported_tracing_variable_cannot_switch_tracing_on(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
     sent_runs: SentRuns,
-    variable: str,
+    exported: dict[str, str],
     flow: Callable[[TestClient], None],
 ) -> None:
-    monkeypatch.setenv(variable, "true")
-    monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
+    for variable, value in exported.items():
+        monkeypatch.setenv(variable, value)
 
-    flow(client)  # the app setting is off
+    flow(client)  # the app setting is off (no key, or LANGSMITH_TRACING itself unset)
 
     assert sent_runs.names == []
 

@@ -1,3 +1,4 @@
+import os
 import re
 import socket
 import sqlite3
@@ -20,6 +21,7 @@ from langchain_core.outputs import ChatResult
 from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import Runnable, RunnableLambda
 from langsmith.schemas import LangSmithInfo
+from langsmith.utils import get_env_var
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import Engine
 
@@ -220,24 +222,32 @@ def write_at_once(engine: Engine) -> None:
 
 
 @pytest.fixture(autouse=True)
-def no_langsmith_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """No test reaches a LangSmith host: a client built anywhere in a test (they start a
-    background thread that asks the API for its info) points at a name that never
-    resolves, and a lookup of a real LangSmith host fails the test that made it."""
+def langsmith_isolation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every test starts with no LangSmith or LangChain variable of the developer's shell
+    (a test sets the ones it needs) and with `get_env_var`'s cache empty, so a result never
+    depends on test order. No test reaches a LangSmith host: a client built anywhere in a
+    test (they start a background thread that asks the API for its info) points at a name
+    that never resolves, and a lookup of a real LangSmith host fails, and fails the test."""
+    for variable in os.environ:
+        if variable.startswith(("LANGSMITH_", "LANGCHAIN_")):
+            monkeypatch.delenv(variable)
     for variable in ("LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT"):
         monkeypatch.setenv(variable, "http://langsmith.invalid")
+    get_env_var.cache_clear()  # pyright: ignore[reportFunctionMemberAccess]
     looked_up: list[str] = []
     real_getaddrinfo = socket.getaddrinfo
 
     def getaddrinfo(host: str | bytes | None, *args: Any, **kwargs: Any) -> Any:
         if isinstance(host, str) and host.endswith("smith.langchain.com"):
             looked_up.append(host)
+            raise socket.gaierror(socket.EAI_NONAME, "blocked: tests never reach LangSmith")
         return real_getaddrinfo(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     # What a client asks the API for on its first run: none, rather than a failed lookup.
     monkeypatch.setattr("langsmith.Client.info", LangSmithInfo())
     yield
+    get_env_var.cache_clear()  # pyright: ignore[reportFunctionMemberAccess]
     assert looked_up == [], f"a test looked up the real LangSmith host: {looked_up}"
 
 

@@ -66,11 +66,11 @@ With no working provider the app still works: a free-text goal is matched to the
 
 ## LangSmith tracing
 
-Tracing is optional and **off by default**. The app setting is the one switch (D19).
+Tracing is optional and **off by default**. The app's `LANGSMITH_TRACING` setting is the one switch (D19). The app reads it from your env file and from the process environment, and the process environment (your shell) wins.
 
-- **Turn on:** set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in your own env file (copy `.env.example`); `LANGSMITH_PROJECT` names the project (default `waystack`). Both the setting and the key are needed.
+- **Turn on:** set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in your own env file (copy `.env.example`); `LANGSMITH_PROJECT` names the project (default `waystack`). Both the setting and the key are needed. Exporting `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in your shell does the same, and a value in the env file does not override it.
 - **What is sent:** one run per AI call and its graph, with the prompts and answers, so **the goal text, follow-up answers, step and evidence text you type are sent to LangSmith**. Runs are tagged with the node, provider and model, and an outcome run says `ai` or `fallback` with the failure reason. API keys are never sent.
-- **Turn off:** unset `LANGSMITH_TRACING` or set it to `false`. With it off, nothing is traced even when `LANGSMITH_TRACING` or `LANGCHAIN_TRACING_V2` is exported in your shell: every AI call runs with LangChain's own tracing disabled.
+- **Turn off:** unset `LANGSMITH_TRACING` (or set it to `false`) **in your shell as well as in the env file**: an exported `LANGSMITH_TRACING=true` with a key keeps it on. What cannot turn tracing on: `LANGCHAIN_TRACING_V2`, a `LANGCHAIN_API_KEY`-only setup, and `LANGSMITH_TRACING=true` without a key the app can see. With the setting off, every AI call runs with LangChain's own tracing disabled, so none of these sends a run.
 
 ### Evaluating goal interpretation
 
