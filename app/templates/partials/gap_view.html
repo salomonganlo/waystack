@@ -11,6 +11,7 @@
 {%- endmacro %}
 <div id="gap-view" class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML">
 {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+{% if ai_notice_oob %}{% include "partials/ai_notice.html" %}{% endif %}
 {% include "partials/path_view.html" %}
 <section id="gap" class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Gap <span class="{{ ui.muted }}">· {{ gap_rows | length }} skill{{ "s" if gap_rows | length != 1 }} to learn</span></h3>
@@ -105,3 +106,4 @@
   <p class="mt-2 {{ ui.muted }}">A name from the skill graph adds that skill with its parents; any other name adds a custom skill.</p>
 </section>
 </div>
+{% if header_oob and active_header %}{% include "partials/active_header.html" %}{% endif %}

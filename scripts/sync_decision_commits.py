@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fill each decision's **Commits:** field in .worklog/README.md from git history.
+"""Fill each decision's **Commits:** field in .worklog/README.md from the current branch's history.
 
 A commit can't contain its own hash, so every commit records the hashes of the
 earlier commits tagged `Decision: Dn`. The pre-commit hook runs this, so the
@@ -28,7 +28,7 @@ def hashes_for(n: int) -> list[str]:
         [
             "git",
             "log",
-            "--all",
+            "HEAD",
             "--reverse",
             "--format=%h",
             "--abbrev=7",

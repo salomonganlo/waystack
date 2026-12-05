@@ -19,7 +19,7 @@ from app.api.profile import (
     render_skill_list,
     upsert_profile_skill,
 )
-from app.api.roadmaps import replan_active_roadmap
+from app.api.roadmaps import active_header, replan_active_roadmap
 from app.domain.github_import import DetectedSkill, detect_skills, is_github_username
 from app.domain.profile import Level, SkillSource
 from app.domain.skill_graph import skill_name_key
@@ -133,5 +133,10 @@ async def confirm_detected_skill(
     return templates.TemplateResponse(
         request,
         "partials/detected_confirmed.html",
-        {"rows": profile_rows(session, graph, developer), "levels": list(Level)},
+        {
+            "rows": profile_rows(session, graph, developer),
+            "levels": list(Level),
+            **active_header(session, graph, developer),
+            "header_oob": True,
+        },
     )

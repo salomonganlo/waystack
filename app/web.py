@@ -9,12 +9,14 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session
 
+from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.config import PROJECT_ROOT
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.llm.factory import ChatModels
+from app.llm.tavily import ReadLink
 from app.models import Developer
 
 templates = Jinja2Templates(directory=PROJECT_ROOT / "app" / "templates")
@@ -57,6 +59,22 @@ def get_planner_context(
     return PlannerContext(chat_models, skill_graph, goal_templates, ai_outage)
 
 
+def get_link_reader(request: Request) -> ReadLink | None:
+    """Tavily Extract for evidence links (None without a key): tests replace it."""
+    return request.app.state.link_reader
+
+
+def get_reviewer_context(
+    request: Request,
+    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
+    read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
+    ai_outage: Annotated[bool, Depends(get_ai_outage)],
+) -> ReviewerContext:
+    return ReviewerContext(
+        chat_models, read_link, ai_outage, request.app.state.link_timeout_seconds
+    )
+
+
 def get_today() -> date:
     """Today's date: a dependency, so tests can fix it."""
     return date.today()
@@ -68,6 +86,7 @@ GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]
 GitHub = Annotated[GitHubClient, Depends(get_github_client)]
 Today = Annotated[date, Depends(get_today)]
 Planner = Annotated[PlannerContext, Depends(get_planner_context)]
+Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
 
 
 SESSION_KEY = "developer_id"

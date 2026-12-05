@@ -15,7 +15,6 @@ from app.agent.graph import GoalPlan, plan_goal
 from app.api.profile import custom_skill_named
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
-    ensure_no_active_roadmap,
     open_roadmap,
     render_goal_panel,
     validated_answers,
@@ -72,8 +71,6 @@ async def choose_free_text_goal(
     answers = validated_answers(request, session, developer, form, today)
     if isinstance(answers, HTMLResponse):
         return answers
-    ensure_no_active_roadmap(session, developer)  # before spending an AI call
-
     kind = GoalType(goal_type)  # checked by goal_error
     follow_ups = answered(follow_up_question or [], follow_up_answer or [])
     result = await plan_goal(text, kind, planner, follow_ups)

@@ -25,9 +25,10 @@ def next_step[S: HasStatus](steps: Iterable[S]) -> S | None:
     return next((step for step in steps if step.status is StepStatus.PENDING), None)
 
 
-def self_reported(status: StepStatus) -> StepStatus:
-    """A step's status once the developer self-reports it: a done step stays as it is."""
-    return StepStatus.DONE_SELF_REPORTED if status is StepStatus.PENDING else status
+def completed(status: StepStatus, how: StepStatus) -> StepStatus:
+    """A step's status once it is completed `how` (a "done" review, or self-reported):
+    a done step stays as it is."""
+    return how if status is StepStatus.PENDING else status
 
 
 @dataclass(frozen=True, slots=True)

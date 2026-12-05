@@ -21,7 +21,7 @@ from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels
 from app.main import create_app
-from app.web import get_chat_models, get_github_client
+from app.web import get_chat_models, get_github_client, get_link_reader
 
 FAKE_SESSION_KEY = "test-key"
 
@@ -40,6 +40,33 @@ class FakeGitHub:
         if self.error:
             raise self.error
         return GitHubScan(repos=self.repos, complete=self.complete)
+
+
+@dataclass
+class FakeLinkReader:
+    """Stands in for Tavily Extract: answers with `response` (a raw Extract response, or
+    the `{"error": ...}` the LangChain tool returns), or raises `error`."""
+
+    response: object = None
+    error: Exception | None = None
+    urls: list[str] = field(default_factory=list[str])
+
+    async def __call__(self, url: str) -> object:
+        self.urls.append(url)
+        if self.error:
+            raise self.error
+        return self.response
+
+
+def extracted(url: str, page: str) -> dict[str, object]:
+    """A successful Tavily Extract response for `url`."""
+    return {"results": [{"url": url, "raw_content": page, "images": []}], "failed_results": []}
+
+
+def use_link_reader(client: TestClient, reader: FakeLinkReader | None) -> None:
+    """Serve `reader` in place of Tavily Extract; None = no Tavily key set."""
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_link_reader] = lambda: reader
 
 
 class FakeChatModel(BaseChatModel):
@@ -136,11 +163,12 @@ def fake_github() -> FakeGitHub:
 def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
     """The app over a fresh temporary SQLite file; the context runs the lifespan.
 
-    GitHub and the chat models are always fakes: no test reaches the network or needs a
-    key. Unless a test serves its own, no chat model is configured.
+    GitHub, the chat models and Tavily are always fakes: no test reaches the network or
+    needs a key. Unless a test serves its own, no chat model or Tavily key is configured.
     """
     app = create_app(settings)
     app.dependency_overrides[get_github_client] = lambda: fake_github
     with TestClient(app) as test_client:
         use_chat_models(test_client)
+        use_link_reader(test_client, None)
         yield test_client
