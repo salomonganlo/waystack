@@ -183,7 +183,7 @@ The first command should list the commits for that decision. The second should s
 - **Choice:** the third. `app/llm/deadline.py` keeps the instant in a `ContextVar`; the four entry functions open `overall_deadline(LLM_DEADLINE_SECONDS)` (default 15, 0-120 s). The model chain (retries and fallbacks inside) and each Tavily call stop at the earlier of it and their own timeout. Expiry is a transient `TimeoutError` ("timed out"). Per-call defaults: LLM 4 s, Tavily 5 s; settings reject `(LLM_MAX_RETRIES + 1) x LLM_TIMEOUT_SECONDS` or a Tavily timeout not shorter than the deadline (SDKs retry a timeout), so a fallback gets a turn. A link read gets at most half of what is left. Each request starts afresh; no DB connection is held meanwhile.
 - **Why:** one seam, no copy per caller, no parameter through the graphs. Without the rebalance a per-call timeout longer than the deadline never fires: the first slow model would eat the budget and no fallback would run. Trade-off: the deadline starts at the AI work, not the request's first byte.
 - **Agent's role:** the orchestrator gave the issue and the constraints (one shared seam, no real waiting in tests); the agent chose the design alone. Both reviews then asked to rebalance the defaults and cap the link read; the agent applied that.
-- **Commits:** `6c9c0e2`, `b09e196`
+- **Commits:** `6c9c0e2`, `b09e196`, `9552753`
 - **Looking back:** —
 ## Anything else
 - Commits 07df19f, db2b8a4 and 3f1edf2 carry `Decision: D11` by mistake: two branches picked the same ID in parallel. They belong to D12; history is not rewritten.
