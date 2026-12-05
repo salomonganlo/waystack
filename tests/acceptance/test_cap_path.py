@@ -92,6 +92,21 @@ def test_a_refused_template_goal_without_htmx_renders_a_full_page_with_the_error
     assert 'name="template_id" value="python-backend"' in response.text
 
 
+def test_a_refused_answer_to_the_questions_step_without_htmx_renders_a_full_page(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend", "hours_per_week": "0"}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert HOURS_ERROR in response.text
+    assert 'name="template_id" value="python-backend"' in response.text
+
+
 @pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
 @pytest.mark.parametrize(
     ("form", "message"),
