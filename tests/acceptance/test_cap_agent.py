@@ -149,6 +149,38 @@ def test_a_failing_model_falls_through_to_the_next_one_in_the_chain(
     assert next_model.received  # the next model was asked
 
 
+def test_a_model_that_gives_no_answer_falls_through_to_the_next_one(client: TestClient) -> None:
+    """A model that skips the structured-output tool call answers None: that is an
+    unusable answer, so the next model in the chain is asked."""
+    create_developer(client)
+    next_model = FakeChatModel(answer=INTERPRETATION)
+    use_chat_models(client, FakeChatModel(no_answer=True), next_model)
+
+    page = open_free_text_goal(client)
+
+    assert "Interpreted by AI" in page
+    assert rows(page, "data-goal-target") == {
+        FASTAPI: {"goal-target": "", "level": "Intermediate"},
+        "Rust": {"goal-target": "", "level": "Beginner"},
+    }
+    assert notice(page) == ""
+    assert next_model.received  # the next model was asked
+
+
+def test_when_every_model_gives_no_answer_the_goal_uses_the_template_and_says_unusable(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(no_answer=True), FakeChatModel(no_answer=True))
+
+    page = open_free_text_goal(client)
+
+    assert "Interpreted by AI" not in page
+    assert "Matched to the goal template Python backend" in page
+    assert set(rows(page, "data-goal-target")) == PYTHON_BACKEND
+    assert "Reason: the AI gave an unusable answer." in notice(page)
+
+
 def test_an_answer_without_valid_skills_is_not_retried_on_the_next_model(
     client: TestClient,
 ) -> None:
@@ -170,6 +202,7 @@ FAILURES = {
     "http 500": (FakeChatModel(error=server_error()), "the AI service failed"),
     "bad key": (FakeChatModel(error=auth_error()), "the AI service refused its key"),
     "malformed output": (FakeChatModel(error=malformed_output()), "the AI gave an unusable answer"),
+    "no answer": (FakeChatModel(no_answer=True), "the AI gave an unusable answer"),
     "no valid skill": (
         FakeChatModel(
             answer=GoalInterpretation(targets=[SuggestedTarget(skill_id=99999, level="Expert")])
@@ -918,6 +951,49 @@ def test_after_a_timeout_the_next_attempt_writes_the_ai_text(client: TestClient)
     assert notice(response) == ""  # the notice is cleared in place
     assert RETRY not in response
     assert path_version(response) == "1"
+
+
+def test_a_skipped_tool_call_is_retryable_unlike_a_malformed_answer(client: TestClient) -> None:
+    """Every model answers None (the tool call was skipped): the text stays pending with
+    Retry AI, the reason is the usual one, and a later working model writes the text."""
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(no_answer=True), FakeChatModel(no_answer=True))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    failed = enrich(client, client.get(roadmap).text).text
+
+    assert TEMPLATE_TEXT in failed
+    assert text_sources(failed) == {"pending"}
+    assert UNUSABLE in notice(failed)
+    assert AUTO_ENRICHMENT.search(failed) is None
+    assert RETRY in failed and "Retry AI" in failed
+    assert AUTO_ENRICHMENT.search(client.get(roadmap).text)  # a later view tries again
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+
+    response = enrich(client, failed).text
+
+    assert "AI objective 1" in response
+    assert text_sources(response) == {"ai"}
+    assert notice(response) == ""
+    assert RETRY not in response
+
+
+def test_a_skipped_tool_call_for_the_re_plan_summary_is_retryable(client: TestClient) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
+    ).text
+    use_chat_models(client, FakeChatModel(no_answer=True))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    failed = enrich(client, page).text
+    assert "data-replan-summary" not in failed
+    assert RETRY in failed
+    use_chat_models(client, FakeChatModel(answers=[step_texts(range(1, 8)), SUMMARY]))
+
+    response = enrich(client, failed).text
+
+    assert "You added Elixir, so it joins the end of your path." in response
+    assert RETRY not in response
 
 
 def test_after_the_outage_switch_is_turned_off_the_existing_steps_get_ai_text(

@@ -83,14 +83,16 @@ def use_link_reader(client: TestClient, reader: FakeLinkReader | None) -> None:
 class FakeChatModel(BaseChatModel):
     """Stands in for a provider's chat model: answers a structured call with the one of
     `answer` and `answers` that has the requested schema, or raises `error`. Without an
-    answer of that schema it fails as malformed output. `received` keeps the text of each
-    message it was sent."""
+    answer of that schema it fails as malformed output; with `no_answer` it answers None,
+    as a provider does when the model skips the tool call. `received` keeps the text of
+    each message it was sent."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     answer: BaseModel | None = None
     answers: list[BaseModel] = Field(default_factory=list[BaseModel])
     error: Exception | None = None
+    no_answer: bool = False
     received: list[str] = Field(default_factory=list[str])
 
     @property
@@ -110,6 +112,8 @@ class FakeChatModel(BaseChatModel):
             )
             if self.error is not None:
                 raise self.error
+            if self.no_answer:
+                return None
             for answer in (self.answer, *self.answers):
                 if isinstance(answer, schema):
                     return answer

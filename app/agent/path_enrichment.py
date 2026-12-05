@@ -47,7 +47,7 @@ from app.domain.enrichment import (
 from app.domain.follow_ups import FollowUpAnswer, answers_context
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.resources import Resource
-from app.llm.factory import ChatModels
+from app.llm.factory import ChatModels, NoStructuredAnswer
 from app.llm.failures import (
     SEARCH_UNAVAILABLE,
     UNUSABLE_ANSWER,
@@ -102,9 +102,9 @@ class Enrichment:
     """What the AI added: text and resources by step id (only for the steps it wrote or
     found), and the summary (None without a re-plan or on failure).
 
-    `text_final` and `summary_final` say the part fell back for good (an unusable
-    answer); `no_resources` are the steps whose search found no usable link. `failures`
-    name each part that fell back, for the AI unavailable notice.
+    `text_final` and `summary_final` say the part fell back for good (a malformed
+    answer, not a skipped tool call); `no_resources` are the steps whose search found no
+    usable link. `failures` name each part that fell back, for the AI unavailable notice.
     """
 
     texts: Mapping[int, WrittenText] = field(default_factory=dict[int, WrittenText])
@@ -123,11 +123,13 @@ class EnrichUpdate(TypedDict, total=False):
 
     texts: dict[int, WrittenText]
     text_failure: str | None
+    text_final: bool
     resources: dict[int, tuple[Resource, ...]]
     no_resources: frozenset[int]
     search_failure: str | None
     summary: str | None
     summary_failure: str | None
+    summary_final: bool
 
 
 class EnrichState(EnrichUpdate):
@@ -210,6 +212,12 @@ def search_query(step: StepBrief, preferred_format: LearningFormat) -> str:
     )
 
 
+def is_final(error: Exception) -> bool:
+    """Whether the fallback is kept for good: a malformed answer will not improve, but a
+    skipped tool call (no answer at all) is as transient as a timeout."""
+    return failure_reason(error) == UNUSABLE_ANSWER and not isinstance(error, NoStructuredAnswer)
+
+
 async def write_step_text(state: EnrichState, runtime: Runtime[EnricherContext]) -> EnrichUpdate:
     """The LLM node: the text of every step to write, in one call, or the failure."""
     path, context = state["path"], runtime.context
@@ -225,7 +233,7 @@ async def write_step_text(state: EnrichState, runtime: Runtime[EnricherContext])
         reason = failure_reason(error)
         # The class name only: a provider's message may quote the request or the key.
         logger.warning("Step text fell back (%s): %s", type(error).__name__, reason)
-        return {"texts": {}, "text_failure": reason}
+        return {"texts": {}, "text_failure": reason, "text_final": is_final(error)}
     return {"texts": texts, "text_failure": None}
 
 
@@ -288,7 +296,7 @@ async def summarize_changes(state: EnrichState, runtime: Runtime[EnricherContext
     except Exception as error:  # every failure has the same fallback: the plain diff
         reason = failure_reason(error)
         logger.warning("Re-plan summary skipped (%s): %s", type(error).__name__, reason)
-        return {"summary": None, "summary_failure": reason}
+        return {"summary": None, "summary_failure": reason, "summary_final": is_final(error)}
     return {"summary": summary, "summary_failure": None}
 
 
@@ -310,11 +318,11 @@ async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enr
     failures = tuple(dict.fromkeys(failure for failure in found if failure))
     enrichment = Enrichment(
         texts=state.get("texts", {}),
-        text_final=text_failure == UNUSABLE_ANSWER,
+        text_final=state.get("text_final", False),
         resources=state.get("resources", {}),
         no_resources=state.get("no_resources", frozenset()),
         summary=state.get("summary"),
-        summary_final=summary_failure == UNUSABLE_ANSWER,
+        summary_final=state.get("summary_final", False),
         failures=failures,
     )
     return AIResult(enrichment, ai_available=not failures, reason="; ".join(failures) or None)

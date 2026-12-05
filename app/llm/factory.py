@@ -13,8 +13,9 @@ from typing import Any, cast
 
 from langchain.chat_models import init_chat_model
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tracers import LangChainTracer
 from langsmith import Client
 from pydantic import BaseModel, SecretStr
@@ -39,6 +40,11 @@ class NoChatModel(LookupError):
     """No chat model is configured: no provider has its key and its package."""
 
 
+class NoStructuredAnswer(OutputParserException):
+    """A model gave no structured answer (it skipped the tool call): unlike a malformed
+    answer, a later attempt may well succeed. Its reason is the same: an unusable answer."""
+
+
 @dataclass(frozen=True, slots=True)
 class ChatModels:
     """The configured chat models, primary first, and the tracing callbacks (if any)."""
@@ -50,17 +56,27 @@ class ChatModels:
         """A runnable answering with `schema`, falling through the models in order.
 
         Raises `NoChatModel` when none is configured. Any error from a model's call or
-        from parsing its answer into `schema` moves on to the next model; checks the
-        caller makes on a parsed answer run after the chain, so they are not retried.
+        from parsing its answer into `schema` moves on to the next model, and so does no
+        answer at all (a model that skips the tool call answers None); checks the caller
+        makes on a parsed answer run after the chain, so they are not retried.
         """
         if not self.models:
             raise NoChatModel("no chat model is configured")
+        answered: Runnable[S | None, S] = RunnableLambda(_answered, name="answered")
         primary, *fallbacks = (
-            cast(Runnable[LanguageModelInput, S], model.with_structured_output(schema))
+            cast(Runnable[LanguageModelInput, S | None], model.with_structured_output(schema))
+            | answered
             for model in self.models
         )
         runnable = primary.with_fallbacks(fallbacks) if fallbacks else primary
         return runnable.with_config(callbacks=list(self.callbacks))
+
+
+def _answered[S](answer: S | None) -> S:
+    """The structured answer; `NoStructuredAnswer` when None."""
+    if answer is None:
+        raise NoStructuredAnswer("the model gave no structured answer")
+    return answer
 
 
 def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model) -> ChatModels:
