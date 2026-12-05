@@ -17,10 +17,17 @@
     {% elif forecast.on_track %}<span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">On track for your target date ({{ roadmap.target_date.day }} {{ roadmap.target_date.strftime("%b %Y") }})</span>
     {% else %}<span class="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Behind your target date ({{ roadmap.target_date.day }} {{ roadmap.target_date.strftime("%b %Y") }})</span>{% endif %}
   </p>
-  {% if not version.enriched %}
-  {# Asks once for the AI's step text, resources and summary; the answer replaces the gap view. #}
-  <p data-enrichment hx-post="/roadmaps/{{ roadmap.id }}/versions/{{ version.number }}/enrichment" hx-trigger="load"
+  {% if version.needs_enrichment %}{% set enrichment_url = "/roadmaps/" ~ roadmap.id ~ "/versions/" ~ version.number ~ "/enrichment" %}
+  {# The AI's step text, resources and summary: asked for by itself on a full page or before
+     the first attempt, then only on request, so a failure never loops. The answer replaces
+     the gap view. #}
+  {% if auto_enrich %}
+  <p data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load"
      class="mb-4 text-sm text-slate-500">Personalising your steps with AI…</p>
+  {% else %}
+  <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some steps still show the standard text.
+    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" class="{{ ui.button_secondary }}">Retry AI</button></p>
+  {% endif %}
   {% endif %}
   {% if step_rows %}
   <div data-progress data-done="{{ progress.done }}" data-total="{{ progress.total }}" class="mb-6">

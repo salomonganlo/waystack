@@ -91,7 +91,9 @@ def replan(
         replace(step, planned=replace(step.planned, position=position))
         for position, step in enumerate([*kept_done, *map(VersionStep, to_do)], start=1)
     )
-    if list(map(_shape, steps)) == list(map(_shape, previous)):
+    if [(s.planned.shape, s.status) for s in steps] == [
+        (s.planned.shape, s.status) for s in previous
+    ]:
         return None
 
     pending_before = {step.planned.skill for step in marked if not step.is_done}
@@ -105,20 +107,6 @@ def replan(
         if not _carried(step, kept_positions, to_do_skills)
     ]
     return Replan(steps, tuple(changes))
-
-
-def _shape(step: VersionStep) -> tuple[object, ...]:
-    """What a re-plan may change about a step: not its text or resources, which the AI
-    may have rewritten since they were planned."""
-    planned = step.planned
-    return (
-        planned.skill,
-        planned.position,
-        planned.current_level,
-        planned.target_level,
-        planned.hours,
-        step.status,
-    )
 
 
 def _kept_or_added(

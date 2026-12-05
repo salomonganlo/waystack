@@ -1,10 +1,12 @@
-"""Enrichment: the path view asks, once per path version, for the AI's step text, found
-resources and re-plan summary (D16).
+"""Enrichment: the path view asks for the AI's step text, found resources and re-plan
+summary of a path version, while a part of it is still to do (D16).
 
 Every re-plan stores its version at once with template text and official-docs links;
 this request, fired by HTMX when the path view loads, adds what the AI makes of it and
-answers with the recomputed gap view. The DB work runs in the threadpool before and after
-the AI calls, so no connection is held while they are awaited (D15).
+answers with the recomputed gap view. A part that failed for now stays to do: the answer
+offers a "Retry AI" button and does not ask again by itself, so a failure never loops.
+The DB work runs in the threadpool before and after the AI calls, so no connection is
+held while they are awaited (D15).
 """
 
 from dataclasses import dataclass
@@ -28,7 +30,7 @@ from app.api.roadmaps import (
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.skill_graph import SkillGraph
-from app.llm.failures import AIResult
+from app.llm.failures import SEARCH_UNAVAILABLE, UNUSABLE_ANSWER
 from app.models import Developer, PathVersion, Roadmap, Step
 from app.web import CurrentDeveloper, DbSession, Enricher, Graph, Today, release_connection
 
@@ -37,11 +39,13 @@ router = APIRouter(prefix="/roadmaps/{roadmap_id}/versions/{number}")
 
 @dataclass(frozen=True, slots=True)
 class _PendingEnrichment:
-    """A path version not enriched yet, and what the AI is told about it."""
+    """A path version, the attempts it had when read, and what the AI is told about it
+    (None when nothing is left to do)."""
 
     roadmap: Roadmap
     version_id: int
-    path: PathBrief
+    attempts: int
+    path: PathBrief | None
 
 
 @router.post("/enrichment", response_class=HTMLResponse)
@@ -55,34 +59,29 @@ async def enrich_path_version(
     roadmap_id: int,
     number: int,
 ) -> HTMLResponse:
-    """Enrich the path version, unless done already, and answer with the gap view: AI
+    """Enrich what is still to do of the path version and answer with the gap view: AI
     text for its steps not yet written, resources for those not yet searched, and the
     re-plan summary; each part that fell back shows in the AI unavailable notice."""
     pending = await run_in_threadpool(
         _pending_enrichment, session, graph, developer, roadmap_id, number
     )
-    if isinstance(pending, Roadmap):  # enriched already: nothing to ask
-        return await run_in_threadpool(
-            render_gap_view, request, session, graph, developer, pending, today
-        )
-    result = await enrich_path(pending.path, enricher)
+    enrichment = (await enrich_path(pending.path, enricher)).value if pending.path else None
     return await run_in_threadpool(
-        _store_enrichment, request, session, graph, developer, today, pending, result
+        _store_enrichment, request, session, graph, developer, today, pending, enrichment
     )
 
 
 def _pending_enrichment(
     session: Session, graph: SkillGraph, developer: Developer, roadmap_id: int, number: int
-) -> _PendingEnrichment | Roadmap:
-    """The version's brief for the AI, or its roadmap alone when already enriched."""
+) -> _PendingEnrichment:
+    """The version's brief for the AI, if a part of it is still to do."""
     roadmap = owned_roadmap(session, developer, roadmap_id)
     version = path_version(session, roadmap, number)
-    if version is None:
+    if version is None or version.id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
-    if version.enriched:
-        return roadmap
-    version_id = version.id  # read now: it expires with the transaction
-    assert version_id is not None  # a stored version
+    version_id, attempts = version.id, version.enrichment_attempts  # expire on release
+    if not version.needs_enrichment:
+        return _PendingEnrichment(roadmap, version_id, attempts, None)
     levels = profile_levels(session, developer)
     steps, changes = version.steps, version.changes
     label = labeller(
@@ -105,10 +104,11 @@ def _pending_enrichment(
         changes=tuple(
             f"{row.change.kind}: {row.label} ({row.change.target_level}), {row.reason}"
             for row in change_rows(version, graph, label)
+            if version.summary_source is TextSource.PENDING
         ),
     )
     release_connection(session)
-    return _PendingEnrichment(roadmap, version_id, path)
+    return _PendingEnrichment(roadmap, version_id, attempts, path)
 
 
 def _store_enrichment(
@@ -118,34 +118,59 @@ def _store_enrichment(
     developer: Developer,
     today: date,
     pending: _PendingEnrichment,
-    result: AIResult[Enrichment],
+    enrichment: Enrichment | None,
 ) -> HTMLResponse:
     """Store the enrichment, unless a concurrent request stored one first, and render the
-    gap view with the notice when a part fell back.
+    gap view with the notice brought up to date.
 
-    Claiming the version is the first write, so of two requests only one stores; each
-    step takes the AI's text or resources, or keeps its fallback, where still pending.
+    Claiming the version's next attempt is the first write, so of two requests only one
+    stores. A step takes the AI's text or resources, keeps its fallback for good after an
+    unusable answer, or stays to do after any other failure.
     """
-    enrichment = result.value
-    claimed = session.exec(
-        update(PathVersion)
-        .where(col(PathVersion.id) == pending.version_id, ~col(PathVersion.enriched))
-        .values(enriched=True, summary=enrichment.summary, ai_unavailable_reason=result.reason)
-    )
-    if claimed.rowcount:
-        version = session.get_one(PathVersion, pending.version_id)
-        for step in version.steps:
-            if step.text_source is TextSource.PENDING:
-                step.store_text(enrichment.texts.get(step.position))
-            if step.resources_source is TextSource.PENDING:
-                step.store_resources(enrichment.resources.get(step.position))
-    session.commit()
+    if enrichment is not None:
+        # `exec`, not `execute`: SQLModel deprecates the latter.
+        claimed = session.exec(
+            update(PathVersion)
+            .where(
+                col(PathVersion.id) == pending.version_id,
+                col(PathVersion.enrichment_attempts) == pending.attempts,
+            )
+            .values(enrichment_attempts=pending.attempts + 1)
+        )
+        if claimed.rowcount == 1:
+            _store(session.get_one(PathVersion, pending.version_id), enrichment)
+        session.commit()
     return render_gap_view(
-        request,
-        session,
-        graph,
-        developer,
-        pending.roadmap,
-        today,
-        ai_unavailable_reason=result.reason,
+        request, session, graph, developer, pending.roadmap, today, enrichment_notice=True
     )
+
+
+def _store(version: PathVersion, enrichment: Enrichment) -> None:
+    for step in version.steps:
+        if step.text_source is TextSource.PENDING:
+            if text := enrichment.texts.get(step.position):
+                step.store_text(text)
+            elif enrichment.text_final:
+                step.store_text(None)
+        if step.resources_source is TextSource.PENDING:
+            if links := enrichment.resources.get(step.position):
+                step.store_resources(links)
+            elif step.position in enrichment.no_resources:
+                step.store_resources(None)
+    if version.summary_source is TextSource.PENDING:
+        if enrichment.summary:
+            version.summary, version.summary_source = enrichment.summary, TextSource.AI
+        elif enrichment.summary_final:
+            version.summary_source = TextSource.FALLBACK
+    reasons = (*enrichment.failures, *_kept_fallbacks(version))
+    version.ai_unavailable_reason = "; ".join(dict.fromkeys(reasons)) or None
+
+
+def _kept_fallbacks(version: PathVersion) -> list[str]:
+    """Why the version still shows a fallback kept for good from an earlier attempt."""
+    steps = version.steps
+    unusable = version.summary_source is TextSource.FALLBACK or any(
+        step.text_source is TextSource.FALLBACK for step in steps
+    )
+    no_links = any(step.resources_source is TextSource.FALLBACK for step in steps)
+    return [UNUSABLE_ANSWER] * unusable + [SEARCH_UNAVAILABLE] * no_links

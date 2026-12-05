@@ -4,9 +4,11 @@ import pytest
 
 from app.domain.enrichment import (
     MAX_RESOURCES,
+    MAX_STEP_TEXT,
     MAX_TITLE,
     ChangeSummary,
     InvalidEnrichment,
+    SearchFailed,
     StepText,
     StepTexts,
     WrittenText,
@@ -84,13 +86,38 @@ def test_a_long_title_is_cut() -> None:
     [
         None,
         "Error: ToolException('No results')",
-        {"error": "failed"},
         {"results": "not a list"},
         {"results": []},
         results(("Script", "javascript:alert(1)")),
     ],
-    ids=["none", "error-text", "error-object", "not-a-list", "no-results", "no-http-link"],
+    ids=["none", "error-text", "not-a-list", "no-results", "no-http-link"],
 )
 def test_a_search_without_one_usable_link_is_invalid(response: object) -> None:
     with pytest.raises(InvalidEnrichment):
         found_resources(response)
+
+
+def test_a_search_that_answers_with_an_error_object_failed_and_may_be_tried_again() -> None:
+    with pytest.raises(SearchFailed):
+        found_resources({"error": "failed"})
+
+
+def test_an_overlong_step_text_is_cut_at_a_word_and_the_other_texts_are_kept() -> None:
+    long = "Build " + "a small service " * 40
+    answer = StepTexts(steps=[text(1, long), text(2)])
+
+    texts = validated_step_texts(answer, [1, 2])
+
+    objective = texts[1].objective
+    assert len(objective) <= MAX_STEP_TEXT
+    assert objective.endswith("…")
+    kept = objective.removesuffix("…")
+    assert long.startswith(kept)
+    assert long[len(kept)] == " "  # cut between two words
+    assert texts[2] == WrittenText("Objective", "Task", "Now")
+
+
+def test_a_single_overlong_word_is_cut_hard() -> None:
+    texts = validated_step_texts(StepTexts(steps=[text(1, "x" * 1000)]), [1])
+
+    assert texts[1].objective == "x" * (MAX_STEP_TEXT - 1) + "…"

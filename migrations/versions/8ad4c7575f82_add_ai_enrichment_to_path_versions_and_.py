@@ -1,6 +1,6 @@
 """Add the AI enrichment of path versions: step text and resource sources, the summary
 
-Steps stored before are "pending": the path view asks for their enrichment once.
+Steps stored before are "pending": the path view asks for their enrichment.
 
 Revision ID: 8ad4c7575f82
 Revises: 873c7fa21bed
@@ -25,9 +25,14 @@ TEXT_SOURCE = sa.Enum("PENDING", "AI", "FALLBACK", name="textsource")
 
 def upgrade() -> None:
     with op.batch_alter_table("path_version", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("enriched", sa.Boolean(), server_default="0", nullable=False))
+        batch_op.add_column(
+            sa.Column("enrichment_attempts", sa.Integer(), server_default="0", nullable=False)
+        )
         batch_op.add_column(
             sa.Column("summary", sqlmodel.sql.sqltypes.AutoString(length=600), nullable=True)
+        )
+        batch_op.add_column(
+            sa.Column("summary_source", TEXT_SOURCE, server_default="PENDING", nullable=False)
         )
         batch_op.add_column(
             sa.Column("ai_unavailable_reason", sqlmodel.sql.sqltypes.AutoString(), nullable=True)
@@ -49,5 +54,6 @@ def downgrade() -> None:
 
     with op.batch_alter_table("path_version", schema=None) as batch_op:
         batch_op.drop_column("ai_unavailable_reason")
+        batch_op.drop_column("summary_source")
         batch_op.drop_column("summary")
-        batch_op.drop_column("enriched")
+        batch_op.drop_column("enrichment_attempts")

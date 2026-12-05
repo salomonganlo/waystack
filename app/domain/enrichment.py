@@ -62,19 +62,24 @@ class WrittenText:
 
 
 class InvalidEnrichment(ValueError):
-    """An answer breaks a rule: missing or extra step ids, empty or too long text, an
-    empty summary, or a search without one usable link. The whole answer is a failure."""
+    """An answer breaks a rule: missing or extra step ids, an empty text, an empty or too
+    long summary, or a search without one usable link. The whole answer is a failure, and
+    a final one: asking again would give the same."""
+
+
+class SearchFailed(RuntimeError):
+    """The search answered with an error object: it failed this time, not for good."""
 
 
 def validated_step_texts(answer: StepTexts, step_ids: Collection[int]) -> dict[int, WrittenText]:
-    """The text of each step in `step_ids`, tidied; raise `InvalidEnrichment` unless the
-    answer has exactly one entry per id and every text is fit to show."""
+    """The text of each step in `step_ids`, tidied, and cut at a word when too long; raise
+    `InvalidEnrichment` unless the answer has exactly one entry per id and no empty text."""
     ids = [text.step_id for text in answer.steps]
     if sorted(ids) != sorted(step_ids):
         raise InvalidEnrichment("the answer must have exactly one entry per step id")
     return {
         text.step_id: WrittenText(
-            _tidy(text.objective), _tidy(text.checkpoint), _tidy(text.why_now)
+            _shortened(text.objective), _shortened(text.checkpoint), _shortened(text.why_now)
         )
         for text in answer.steps
     }
@@ -82,23 +87,42 @@ def validated_step_texts(answer: StepTexts, step_ids: Collection[int]) -> dict[i
 
 def validated_summary(answer: ChangeSummary) -> str:
     """The summary, tidied; raise `InvalidEnrichment` when empty or too long."""
-    return _tidy(answer.summary, MAX_SUMMARY)
+    summary = _tidy(answer.summary)
+    if len(summary) > MAX_SUMMARY:
+        raise InvalidEnrichment(f"a summary must have at most {MAX_SUMMARY} characters")
+    return summary
 
 
-def _tidy(text: str, limit: int = MAX_STEP_TEXT) -> str:
+def _tidy(text: str) -> str:
+    """`text` with its spaces collapsed; raise `InvalidEnrichment` if empty."""
     tidy = " ".join(text.split())
-    if not tidy or len(tidy) > limit:
-        raise InvalidEnrichment(f"a text must have 1 to {limit} characters")
+    if not tidy:
+        raise InvalidEnrichment("a text must not be empty")
     return tidy
+
+
+def _shortened(text: str, limit: int = MAX_STEP_TEXT) -> str:
+    """`text` tidied, and when longer than `limit`, cut after its last whole word that
+    fits, with an ellipsis (a single overlong word is cut where it must)."""
+    tidy = _tidy(text)
+    if len(tidy) <= limit:
+        return tidy
+    room = tidy[: limit - 1]
+    if tidy[limit - 1] != " " and " " in room:  # the cut falls inside a word: drop it
+        room = room.rsplit(" ", 1)[0]
+    return f"{room}…"
 
 
 def found_resources(response: object) -> tuple[Resource, ...]:
     """The first `MAX_RESOURCES` usable results of a raw Tavily Search response.
 
     The response is untrusted: only results with a title and an http(s) URL are kept,
-    each URL once. Raise `InvalidEnrichment` when none is left, or when the response is
-    the error object or text the search tool returns on a failure.
+    each URL once. Raise `SearchFailed` for the error object the search tool returns on
+    a failure, and `InvalidEnrichment` when no usable link is left (the tool answers "no
+    results" as text).
     """
+    if isinstance(response, Mapping) and "error" in response:
+        raise SearchFailed("the search answered with an error")
     results = (
         cast(Mapping[str, object], response).get("results")
         if isinstance(response, Mapping)

@@ -553,6 +553,7 @@ def render_gap_view(
     error: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
+    enrichment_notice: bool = False,
     error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
@@ -560,7 +561,11 @@ def render_gap_view(
 
     With an `error`, the view shows it and answers `error_status`; a step's evidence
     `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
-    unavailable notice is swapped out of band into the page's notice slot.
+    unavailable notice is swapped out of band into the page's notice slot; with
+    `enrichment_notice`, the notice of the goal and the path version is, even if empty.
+
+    A version with enrichment still to do asks for it by itself on a full page, or
+    before its first attempt; otherwise it offers a retry, so a failure never loops.
     """
     adjustments = _adjustments(session, roadmap)
     gap = roadmap_gap(session, graph, developer, roadmap, adjustments)
@@ -616,8 +621,10 @@ def render_gap_view(
             **({"roadmap_rows": roadmap_rows(session, developer)} if page else {}),
             **active_header(session, graph, developer),
             "header_oob": not page,
+            "ai_notice_oob": enrichment_notice,
             "feedback": feedback,
-            **(_enrichment_notice(roadmap, version) if page else {}),
+            **(_page_notice(roadmap, version) if page or enrichment_notice else {}),
+            "auto_enrich": page or version.enrichment_attempts == 0,
             **(
                 {
                     "ai_unavailable": True,
@@ -636,16 +643,16 @@ def render_gap_view(
     )
 
 
-def _enrichment_notice(roadmap: Roadmap, version: PathVersion) -> dict[str, Any]:
-    """The page's notice when a part of the version's enrichment fell back, after the
-    goal's own reason (a free-text goal matched to a template), if any."""
-    if not version.ai_unavailable_reason:
-        return {}
-    goal_reason = (
-        roadmap.ai_unavailable_reason if roadmap.goal_source is GoalSource.FALLBACK else None
-    )
+def _page_notice(roadmap: Roadmap, version: PathVersion) -> dict[str, Any]:
+    """The notice for the goal (a free-text goal matched to a template) and the parts of
+    the version's enrichment that fell back; empty when none did."""
+    goal_fell_back = roadmap.goal_source is GoalSource.FALLBACK
+    goal_reason = roadmap.ai_unavailable_reason if goal_fell_back else None
     reasons = dict.fromkeys(r for r in (goal_reason, version.ai_unavailable_reason) if r)
-    return {"ai_unavailable": True, "ai_unavailable_reason": "; ".join(reasons)}
+    return {
+        "ai_unavailable": goal_fell_back or bool(reasons),
+        "ai_unavailable_reason": "; ".join(reasons) or None,
+    }
 
 
 def change_rows(

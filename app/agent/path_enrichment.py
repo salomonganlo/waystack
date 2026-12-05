@@ -8,9 +8,14 @@ resources and a re-plan summary.
 The three nodes run in parallel and fail independently. `write_step_text` asks the chat
 model, with structured output, for the text of every step not yet written, in one call;
 an answer without exactly one entry per step id is a failure, and all those steps keep
-their template text. `find_resources` runs one Tavily Search per step not yet searched;
-a step whose search fails keeps its official-docs link. `summarize_changes` asks for
-a 1 to 3 sentence "what changed and why" for a re-plan; on failure the plain diff shows alone.
+their template text. `find_resources` runs one Tavily Search per step not yet searched,
+at most `MAX_SEARCHES_AT_ONCE` at a time; a step whose search fails keeps its
+official-docs link. `summarize_changes` asks for a 1 to 3 sentence "what changed and why"
+for a re-plan; on failure the plain diff shows alone.
+
+Only an unusable answer is final: the same question would get the same answer. Any other
+failure (outage switch, no model or Tavily key, timeout, provider error, bad key) leaves
+the part to a later attempt.
 
 Order, membership and levels are not the enricher's to change: it only ever answers with
 text and links keyed by the step ids it was given.
@@ -32,6 +37,7 @@ from langgraph.runtime import Runtime
 from app.domain.enrichment import (
     MAX_STEP_TEXT,
     ChangeSummary,
+    InvalidEnrichment,
     StepTexts,
     WrittenText,
     found_resources,
@@ -42,7 +48,13 @@ from app.domain.follow_ups import FollowUpAnswer, answers_context
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.resources import Resource
 from app.llm.factory import ChatModels
-from app.llm.failures import SEARCH_UNAVAILABLE, AIOutage, AIResult, failure_reason
+from app.llm.failures import (
+    SEARCH_UNAVAILABLE,
+    UNUSABLE_ANSWER,
+    AIOutage,
+    AIResult,
+    failure_reason,
+)
 from app.llm.tavily import SearchResources
 
 logger = logging.getLogger(__name__)
@@ -88,13 +100,22 @@ class PathBrief:
 @dataclass(frozen=True, slots=True)
 class Enrichment:
     """What the AI added: text and resources by step id (only for the steps it wrote or
-    found), and the summary (None without a re-plan or on failure)."""
+    found), and the summary (None without a re-plan or on failure).
+
+    `text_final` and `summary_final` say the part fell back for good (an unusable
+    answer); `no_resources` are the steps whose search found no usable link. `failures`
+    name each part that fell back, for the AI unavailable notice.
+    """
 
     texts: Mapping[int, WrittenText] = field(default_factory=dict[int, WrittenText])
+    text_final: bool = False
     resources: Mapping[int, tuple[Resource, ...]] = field(
         default_factory=dict[int, tuple[Resource, ...]]
     )
+    no_resources: frozenset[int] = frozenset()
     summary: str | None = None
+    summary_final: bool = False
+    failures: tuple[str, ...] = ()
 
 
 class EnrichUpdate(TypedDict, total=False):
@@ -103,6 +124,7 @@ class EnrichUpdate(TypedDict, total=False):
     texts: dict[int, WrittenText]
     text_failure: str | None
     resources: dict[int, tuple[Resource, ...]]
+    no_resources: frozenset[int]
     search_failure: str | None
     summary: str | None
     summary_failure: str | None
@@ -144,6 +166,8 @@ SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
         ("human", "Goal: {goal_text}\nPath diff:\n{changes}"),
     ]
 )
+
+MAX_SEARCHES_AT_ONCE = 4
 
 FORMAT_QUERY = {
     LearningFormat.VIDEO: "video course",
@@ -214,25 +238,32 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     search = context.search
     if context.ai_outage or search is None:  # switched off, or no Tavily key: no call
         return {"resources": {}, "search_failure": SEARCH_UNAVAILABLE}
+    at_once = asyncio.Semaphore(MAX_SEARCHES_AT_ONCE)
 
     async def resources_for(step: StepBrief) -> tuple[Resource, ...] | None:
-        try:
-            async with asyncio.timeout(context.search_timeout_seconds):
-                response = await search(search_query(step, path.preferred_format))
-            return found_resources(response)
-        except Exception as error:  # every failure has the same fallback: official docs
-            # The class name only: Tavily's message may quote the request.
-            logger.warning("Resource search fell back (%s)", type(error).__name__)
-            return None
+        """The step's resources; none when no link was usable, None when it failed."""
+        async with at_once:
+            try:
+                async with asyncio.timeout(context.search_timeout_seconds):
+                    response = await search(search_query(step, path.preferred_format))
+                return found_resources(response)
+            except InvalidEnrichment:  # answered, without a usable link: for good
+                logger.warning("Resource search found no usable link")
+                return ()
+            except Exception as error:  # failed this time: the official docs, for now
+                # The class name only: Tavily's message may quote the request.
+                logger.warning("Resource search fell back (%s)", type(error).__name__)
+                return None
 
     found = await asyncio.gather(*map(resources_for, path.to_search))
-    resources = {
-        step.step_id: step_resources
-        for step, step_resources in zip(path.to_search, found, strict=True)
-        if step_resources is not None
-    }
+    by_step = dict(zip((step.step_id for step in path.to_search), found, strict=True))
+    resources = {step_id: links for step_id, links in by_step.items() if links}
     failed = len(resources) < len(path.to_search)
-    return {"resources": resources, "search_failure": SEARCH_UNAVAILABLE if failed else None}
+    return {
+        "resources": resources,
+        "no_resources": frozenset(step_id for step_id, links in by_step.items() if links == ()),
+        "search_failure": SEARCH_UNAVAILABLE if failed else None,
+    }
 
 
 async def summarize_changes(state: EnrichState, runtime: Runtime[EnricherContext]) -> EnrichUpdate:
@@ -268,10 +299,16 @@ enricher = _builder.compile()
 async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enrichment]:
     """The AI additions to a path version; the reason names each part that fell back."""
     state = await enricher.ainvoke({"path": path}, context=context)
-    failures = (state["text_failure"], state["search_failure"], state["summary_failure"])
-    reason = "; ".join(dict.fromkeys(failure for failure in failures if failure)) or None
-    return AIResult(
-        Enrichment(state["texts"], state["resources"], state["summary"]),
-        ai_available=reason is None,
-        reason=reason,
+    text_failure, summary_failure = state.get("text_failure"), state.get("summary_failure")
+    found = (text_failure, state.get("search_failure"), summary_failure)
+    failures = tuple(dict.fromkeys(failure for failure in found if failure))
+    enrichment = Enrichment(
+        texts=state.get("texts", {}),
+        text_final=text_failure == UNUSABLE_ANSWER,
+        resources=state.get("resources", {}),
+        no_resources=state.get("no_resources", frozenset()),
+        summary=state.get("summary"),
+        summary_final=summary_failure == UNUSABLE_ANSWER,
+        failures=failures,
     )
+    return AIResult(enrichment, ai_available=not failures, reason="; ".join(failures) or None)

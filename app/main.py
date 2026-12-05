@@ -66,7 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.ai_outage = settings.ai_outage
         app.state.link_reader = build_link_reader(settings)
         app.state.resource_search = build_resource_search(settings)
-        app.state.link_timeout_seconds = settings.tavily_timeout_seconds
+        app.state.tavily_timeout_seconds = settings.tavily_timeout_seconds
         try:
             async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
                 app.state.github_client = _github_client(settings, http)

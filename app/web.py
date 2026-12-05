@@ -78,7 +78,7 @@ def get_reviewer_context(
     ai_outage: Annotated[bool, Depends(get_ai_outage)],
 ) -> ReviewerContext:
     return ReviewerContext(
-        chat_models, read_link, ai_outage, request.app.state.link_timeout_seconds
+        chat_models, read_link, ai_outage, request.app.state.tavily_timeout_seconds
     )
 
 
@@ -93,7 +93,12 @@ def get_enricher_context(
     search: Annotated[SearchResources | None, Depends(get_resource_search)],
     ai_outage: Annotated[bool, Depends(get_ai_outage)],
 ) -> EnricherContext:
-    return EnricherContext(chat_models, search, ai_outage, request.app.state.link_timeout_seconds)
+    return EnricherContext(
+        chat_models=chat_models,
+        search=search,
+        ai_outage=ai_outage,
+        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
+    )
 
 
 def get_today() -> date:
