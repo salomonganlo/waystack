@@ -25,7 +25,7 @@
   <p data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load"
      class="mb-4 text-sm text-slate-500">Personalising your steps with AI…</p>
   {% else %}
-  <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some steps still show the standard text.
+  <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some AI additions could not be made.
     <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" class="{{ ui.button_secondary }}">Retry AI</button></p>
   {% endif %}
   {% endif %}

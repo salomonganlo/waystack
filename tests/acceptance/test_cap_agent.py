@@ -13,12 +13,14 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import httpx2  # the HTTP client TestClient is built on
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.runnables import Runnable
 from sqlalchemy import update
 from sqlmodel import Session, col, select
 
@@ -945,7 +947,7 @@ def test_after_the_outage_switch_is_turned_off_the_existing_steps_get_ai_text(
         (FakeSearch({"error": RuntimeError("raw Tavily text")}), False),
         (FakeSearch("Error: ToolException('No results')"), True),  # no results
         (FakeSearch(found([("Only a script", "javascript:alert(1)")])), True),  # no http link
-        (None, False),  # no Tavily key
+        (None, True),  # no Tavily key: configuration, not a blip
     ],
     ids=["raises", "error-object", "no-results", "no-http-link", "no-key"],
 )
@@ -1328,6 +1330,8 @@ def test_an_enrichment_that_loses_its_claim_to_another_writes_nothing(
 
     assert "AI objective" not in response
     assert text_sources(response) == resource_sources(response) == {"pending"}
+    assert RETRY in response  # offered, not asked again by itself
+    assert AUTO_ENRICHMENT.search(response) is None
     with other_session(client) as other:
         (version,) = other.exec(select(PathVersion)).all()
         assert version.enrichment_attempts == 1  # the other request's claim only
@@ -1381,5 +1385,70 @@ def test_a_re_plan_after_a_transient_failure_asks_again_for_the_carried_steps(
     (prompt,) = step_prompts(model)
     assert "1: Git" in prompt and "5: SQL › PostgreSQL" in prompt
     assert text_sources(response) == {"ai"}
-    assert resource_sources(response) == {"pending"}  # still no key
+    assert resource_sources(response) == {"fallback"}  # no key: official docs, for good
     assert "Reason: search unavailable." in notice(response)
+
+
+def test_without_a_tavily_key_the_official_docs_are_kept_and_nothing_is_asked_again(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))  # no search
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert resource_sources(response) == {"fallback"}
+    assert 'href="https://git-scm.com/doc"' in response
+    assert "Reason: search unavailable." in notice(response)
+    assert RETRY not in response
+    page = client.get(roadmap).text
+    assert ENRICHMENT_URL.search(page) is None  # no background request on every view
+    assert "Reason: search unavailable." in notice(page)
+
+
+RETRY_WORDING = "Some AI additions could not be made."
+
+
+def test_a_retry_after_a_failed_search_alone_does_not_blame_the_step_text(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(client, FakeSearch(error=RuntimeError("raw Tavily text")))
+
+    response = enrich(client, page).text
+
+    assert text_sources(response) == {"ai"}
+    assert resource_sources(response) == {"pending"}
+    assert RETRY in response
+    assert RETRY_WORDING in response
+    assert "standard text" not in response
+
+
+def test_a_retry_after_a_failed_summary_alone_does_not_blame_the_step_text(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    use_chat_models(client, SummaryTimesOut(answer=step_texts(range(1, 6))))
+
+    response = enrich(client, page).text
+
+    assert text_sources(response) == {"ai"}
+    assert resource_sources(response) == {"ai"}
+    assert "data-replan-summary" not in response
+    assert RETRY in response
+    assert RETRY_WORDING in response
+    assert "standard text" not in response
+
+
+class SummaryTimesOut(FakeChatModel):
+    """Writes step text, and times out when asked for a re-plan summary."""
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        if schema is ChangeSummary:
+            return FakeChatModel(error=timeout_error()).with_structured_output(schema)
+        return super().with_structured_output(schema, **kwargs)

@@ -13,9 +13,9 @@ at most `MAX_SEARCHES_AT_ONCE` at a time; a step whose search fails keeps its
 official-docs link. `summarize_changes` asks for a 1 to 3 sentence "what changed and why"
 for a re-plan; on failure the plain diff shows alone.
 
-Only an unusable answer is final: the same question would get the same answer. Any other
-failure (outage switch, no model or Tavily key, timeout, provider error, bad key) leaves
-the part to a later attempt.
+Only an unusable answer, or no Tavily key, is final: asking again would give the same.
+Any other failure (outage switch, no model, timeout, provider error, bad key) leaves the
+part to a later attempt.
 
 Order, membership and levels are not the enricher's to change: it only ever answers with
 text and links keyed by the step ids it was given.
@@ -235,9 +235,15 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     path, context = state["path"], runtime.context
     if not path.to_search:
         return {"resources": {}, "search_failure": None}
-    search = context.search
-    if context.ai_outage or search is None:  # switched off, or no Tavily key: no call
+    if context.ai_outage:  # switched off for now: no call
         return {"resources": {}, "search_failure": SEARCH_UNAVAILABLE}
+    search = context.search
+    if search is None:  # no Tavily key: configuration, so the official docs for good
+        return {
+            "resources": {},
+            "no_resources": frozenset(step.step_id for step in path.to_search),
+            "search_failure": SEARCH_UNAVAILABLE,
+        }
     at_once = asyncio.Semaphore(MAX_SEARCHES_AT_ONCE)
 
     async def resources_for(step: StepBrief) -> tuple[Resource, ...] | None:
