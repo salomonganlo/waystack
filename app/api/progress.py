@@ -142,7 +142,7 @@ def record_completion(
 
 
 @router.post("/completion", response_class=HTMLResponse)
-async def complete_step(
+def complete_step(
     request: Request,
     session: DbSession,
     graph: Graph,

@@ -310,7 +310,7 @@ def template_roadmap(session: Session, developer: Developer, template_id: str) -
 
 
 @router.post("")
-async def choose_goal_template(
+def choose_goal_template(
     request: Request,
     session: DbSession,
     goal_templates: GoalTemplates,
@@ -672,7 +672,7 @@ def _goal_source_context(
 
 
 @router.get("/new", response_class=HTMLResponse)
-async def new_goal(
+def new_goal(
     request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper
 ) -> HTMLResponse:
     """The goal form, to open another roadmap next to the active one."""
@@ -689,7 +689,7 @@ async def new_goal(
 
 
 @router.get("/{roadmap_id}", response_class=HTMLResponse)
-async def show_roadmap(
+def show_roadmap(
     request: Request,
     session: DbSession,
     graph: Graph,
@@ -702,7 +702,7 @@ async def show_roadmap(
 
 
 @router.post("/{roadmap_id}/activation")
-async def switch_roadmap(
+def switch_roadmap(
     request: Request, session: DbSession, developer: CurrentDeveloper, roadmap_id: int
 ) -> Response:
     """Make one of the developer's roadmaps the active one and go to it; its page
@@ -711,7 +711,7 @@ async def switch_roadmap(
 
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)
-async def show_path_version(
+def show_path_version(
     request: Request,
     session: DbSession,
     graph: Graph,

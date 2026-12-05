@@ -9,9 +9,10 @@ AI unavailable notice; no test needs a key.
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import cast
 
+import httpx2  # the HTTP client TestClient is built on
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -25,7 +26,12 @@ from app.web import get_chat_models, get_github_client
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import open_python_backend
 from tests.acceptance.test_cap_profile import create_developer
-from tests.acceptance.test_cap_progress import attempts, complete, submit_evidence
+from tests.acceptance.test_cap_progress import (
+    ReviewWhileAnotherWriteLands,
+    attempts,
+    complete,
+    submit_evidence,
+)
 from tests.conftest import (
     FakeChatModel,
     FakeGitHub,
@@ -37,6 +43,7 @@ from tests.conftest import (
     timeout_error,
     use_chat_models,
     use_link_reader,
+    write_at_once,
 )
 
 HTMX = {"HX-Request": "true"}
@@ -719,3 +726,55 @@ def test_instructions_inside_a_linked_page_are_delimited_truncated_and_change_no
     assert human.count("LINKED_PAGE>>>") == 1  # the page cannot close the block early
     assert attempts(response.text)[0]["verdict"] == "not_yet"
     assert rows(response.text, "data-step")[GIT]["status"] == "pending"
+
+
+# No write transaction, nor even a pooled connection, is held while an AI call is awaited
+# (#48): another request can write at once, without waiting for a lock.
+
+
+def review_first_step(client: TestClient) -> httpx2.Response:
+    return submit_evidence(client, client.get(open_python_backend(client)).text, 1)
+
+
+def ask_free_text_questions(client: TestClient) -> httpx2.Response:
+    create_developer(client)
+    return ask_questions(client)
+
+
+def plan_free_text_goal(client: TestClient) -> httpx2.Response:
+    create_developer(client)
+    return post_goal(client)
+
+
+@pytest.mark.parametrize(
+    ("ai_route", "answer"),
+    [
+        (review_first_step, ReviewAnswer(verdict=Verdict.DONE)),
+        (ask_free_text_questions, QUESTIONS),
+        (plan_free_text_goal, INTERPRETATION),
+    ],
+)
+def test_another_request_can_write_while_the_ai_answers(
+    client: TestClient,
+    ai_route: Callable[[TestClient], httpx2.Response],
+    answer: ReviewAnswer | FollowUpQuestions | GoalInterpretation,
+) -> None:
+    engine = cast(FastAPI, client.app).state.engine
+    outcomes: list[str] = []
+
+    def write_meanwhile() -> None:
+        try:
+            write_at_once(engine)
+            outcomes.append(f"written, {engine.pool.checkedout()} connection(s) held")
+        except Exception as exc:  # the AI fallback would hide it: keep it for the assert
+            outcomes.append(f"{type(exc).__name__}: {exc}")
+            raise
+
+    use_chat_models(client, ReviewWhileAnotherWriteLands(answer=answer, meanwhile=write_meanwhile))
+
+    response = ai_route(client)
+
+    assert response.status_code == 200
+    assert outcomes
+    assert set(outcomes) == {"written, 0 connection(s) held"}
+    assert NOTICE not in response.text

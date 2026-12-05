@@ -31,3 +31,11 @@ if [[ -n "$py" && -f "$root/pyproject.toml" ]]; then
   # shellcheck disable=SC2086
   $ruff format --check $py && $ruff check $py
 fi
+# No sync DB session on the event loop (#48, D15), in staged app/ files. The app's
+# Python parses them (3.12 syntax); the script itself needs only the standard library.
+app_py=$(git diff --cached --name-only --diff-filter=ACMR -- 'app/*.py' || true)
+if [[ -n "$app_py" ]]; then
+  if [[ -x "$root/.venv/bin/python" ]]; then app_python="$root/.venv/bin/python"; else app_python="uv run --quiet python"; fi
+  # shellcheck disable=SC2086
+  (cd "$root" && $app_python scripts/check_async_db.py $app_py)
+fi

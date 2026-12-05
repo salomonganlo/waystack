@@ -55,7 +55,7 @@ def _is_id(raw: str) -> bool:
 
 
 @router.post("/exclusions", response_class=HTMLResponse)
-async def exclude_skill(
+def exclude_skill(
     request: Request,
     session: DbSession,
     graph: Graph,
@@ -79,7 +79,7 @@ async def exclude_skill(
 
 
 @router.post("/additions", response_class=HTMLResponse)
-async def add_skill(
+def add_skill(
     request: Request,
     session: DbSession,
     graph: Graph,
@@ -102,7 +102,7 @@ async def add_skill(
 
 
 @router.delete("/adjustments/{adjustment_id}", response_class=HTMLResponse)
-async def undo_adjustment(
+def undo_adjustment(
     request: Request,
     session: DbSession,
     graph: Graph,

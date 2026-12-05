@@ -5,9 +5,12 @@ the roadmap carries the AI unavailable notice. With no template close enough, th
 developer is asked to pick one.
 """
 
+from dataclasses import dataclass
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
 from sqlmodel import Session
 
@@ -15,16 +18,18 @@ from app.agent.graph import GoalPlan, plan_goal
 from app.api.profile import custom_skill_named
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
+    RoadmapAnswers,
     open_roadmap,
     render_goal_panel,
     validated_answers,
 )
-from app.domain.follow_ups import answered
+from app.domain.follow_ups import FollowUpAnswer, answered
 from app.domain.goal_interpretation import GoalTarget
 from app.domain.profile import GoalSource, GoalType
 from app.domain.skill_graph import SkillGraph
-from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
-from app.web import CurrentDeveloper, DbSession, Graph, Planner, Today
+from app.llm.failures import AIResult
+from app.models import Developer, Roadmap, RoadmapFollowUp, RoadmapTarget
+from app.web import CurrentDeveloper, DbSession, Graph, Planner, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -59,7 +64,39 @@ async def choose_free_text_goal(
         "preferred_format": preferred_format,
     }
     text = " ".join(goal_text.split())
-    if error := goal_error(text, goal_type):
+    answers = await run_in_threadpool(
+        _checked_answers, request, session, developer, today, text, form
+    )
+    if isinstance(answers, HTMLResponse):
+        return answers
+    follow_ups = answered(follow_up_question or [], follow_up_answer or [])
+    goal = _FreeTextGoal(text, GoalType(goal_type), answers, follow_ups)  # checked above
+    result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
+    return await run_in_threadpool(
+        _open_planned_roadmap, request, session, graph, developer, form, goal, result
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _FreeTextGoal:
+    """A valid free-text goal with its answers, ready for the planner."""
+
+    text: str
+    kind: GoalType
+    answers: RoadmapAnswers
+    follow_ups: tuple[FollowUpAnswer, ...]
+
+
+def _checked_answers(
+    request: Request,
+    session: Session,
+    developer: Developer,
+    today: date,
+    text: str,
+    form: dict[str, str],
+) -> RoadmapAnswers | HTMLResponse:
+    """The valid roadmap answers, or the goal panel with the goal's or answers' error."""
+    if error := goal_error(text, form["goal_type"]):
         return render_goal_panel(
             request,
             session,
@@ -69,11 +106,20 @@ async def choose_free_text_goal(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     answers = validated_answers(request, session, developer, form, today)
-    if isinstance(answers, HTMLResponse):
-        return answers
-    kind = GoalType(goal_type)  # checked by goal_error
-    follow_ups = answered(follow_up_question or [], follow_up_answer or [])
-    result = await plan_goal(text, kind, planner, follow_ups)
+    release_connection(session)
+    return answers
+
+
+def _open_planned_roadmap(
+    request: Request,
+    session: Session,
+    graph: SkillGraph,
+    developer: Developer,
+    form: dict[str, str],
+    goal: _FreeTextGoal,
+    result: AIResult[GoalPlan | None],
+) -> Response:
+    """Open the roadmap for the planned goal; without a plan, ask to pick a template."""
     if result.value is None:
         return render_goal_panel(
             request,
@@ -86,14 +132,14 @@ async def choose_free_text_goal(
     assert developer.id is not None  # a stored developer
     roadmap = Roadmap(
         developer_id=developer.id,
-        goal_type=kind,
-        goal_text=text,
+        goal_type=goal.kind,
+        goal_text=goal.text,
         template_id=result.value.template.id if result.value.template else None,
         goal_source=GoalSource.AI if result.ai_available else GoalSource.FALLBACK,
         ai_unavailable_reason=result.reason,
-        **answers.model_dump(),
+        **goal.answers.model_dump(),
         targets=_roadmap_targets(session, graph, result.value),
-        follow_ups=RoadmapFollowUp.storing(follow_ups),
+        follow_ups=RoadmapFollowUp.storing(goal.follow_ups),
     )
     return open_roadmap(request, session, roadmap)
 
