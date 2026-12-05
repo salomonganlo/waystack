@@ -81,7 +81,8 @@ def _pending_enrichment(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
     if version.enriched:
         return roadmap
-    assert version.id is not None  # a stored version
+    version_id = version.id  # read now: it expires with the transaction
+    assert version_id is not None  # a stored version
     levels = profile_levels(session, developer)
     steps, changes = version.steps, version.changes
     label = labeller(
@@ -107,7 +108,7 @@ def _pending_enrichment(
         ),
     )
     release_connection(session)
-    return _PendingEnrichment(roadmap, version.id, path)
+    return _PendingEnrichment(roadmap, version_id, path)
 
 
 def _store_enrichment(

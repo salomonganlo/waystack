@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.domain.enrichment import StepText, StepTexts
+from app.domain.enrichment import ChangeSummary, StepText, StepTexts
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
@@ -733,58 +733,6 @@ def test_instructions_inside_a_linked_page_are_delimited_truncated_and_change_no
     assert rows(response.text, "data-step")[GIT]["status"] == "pending"
 
 
-# No write transaction, nor even a pooled connection, is held while an AI call is awaited
-# (#48): another request can write at once, without waiting for a lock.
-
-
-def review_first_step(client: TestClient) -> httpx2.Response:
-    return submit_evidence(client, client.get(open_python_backend(client)).text, 1)
-
-
-def ask_free_text_questions(client: TestClient) -> httpx2.Response:
-    create_developer(client)
-    return ask_questions(client)
-
-
-def plan_free_text_goal(client: TestClient) -> httpx2.Response:
-    create_developer(client)
-    return post_goal(client)
-
-
-@pytest.mark.parametrize(
-    ("ai_route", "answer"),
-    [
-        (review_first_step, ReviewAnswer(verdict=Verdict.DONE)),
-        (ask_free_text_questions, QUESTIONS),
-        (plan_free_text_goal, INTERPRETATION),
-    ],
-)
-def test_another_request_can_write_while_the_ai_answers(
-    client: TestClient,
-    ai_route: Callable[[TestClient], httpx2.Response],
-    answer: ReviewAnswer | FollowUpQuestions | GoalInterpretation,
-) -> None:
-    engine = cast(FastAPI, client.app).state.engine
-    outcomes: list[str] = []
-
-    def write_meanwhile() -> None:
-        try:
-            write_at_once(engine)
-            outcomes.append(f"written, {engine.pool.checkedout()} connection(s) held")
-        except Exception as exc:  # the AI fallback would hide it: keep it for the assert
-            outcomes.append(f"{type(exc).__name__}: {exc}")
-            raise
-
-    use_chat_models(client, ReviewWhileAnotherWriteLands(answer=answer, meanwhile=write_meanwhile))
-
-    response = ai_route(client)
-
-    assert response.status_code == 200
-    assert outcomes
-    assert set(outcomes) == {"written, 0 connection(s) held"}
-    assert NOTICE not in response.text
-
-
 # AI-enriched path (#12): the path is stored and shown with template text and the official
 # docs at once; then the path view asks for its enrichment, a separate request in which the
 # chat model writes each step's text, Tavily finds resources and, after a re-plan, the
@@ -855,3 +803,362 @@ def test_an_enriched_path_shows_ai_step_text_in_the_same_order_without_a_new_ver
     assert path_version(page) == "1"
     assert ENRICHMENT_URL.search(page) is None  # enriched once, asked no more
     assert notice(page) == ""
+
+
+TEMPLATE_TEXT = "Build and explain Git features at Intermediate level"
+TEXT_FAILURES = {
+    "missing step id": (FakeChatModel(answer=step_texts(range(1, 6))), "unusable answer"),
+    "extra step id": (FakeChatModel(answer=step_texts(range(1, 8))), "unusable answer"),
+    "repeated step id": (
+        FakeChatModel(answer=step_texts([1, 1, 2, 3, 4, 5])),
+        "unusable answer",
+    ),
+    "empty answer": (FakeChatModel(answer=StepTexts(steps=[])), "unusable answer"),
+    "blank text": (
+        FakeChatModel(
+            answer=StepTexts(
+                steps=[
+                    *step_texts(range(1, 6)).steps,
+                    StepText(step_id=6, objective=" ", checkpoint="c", why_now="w"),
+                ]
+            )
+        ),
+        "unusable answer",
+    ),
+    "timeout": (FakeChatModel(error=timeout_error()), "the AI service timed out"),
+    "http 500": (FakeChatModel(error=server_error()), "the AI service failed"),
+    "bad key": (FakeChatModel(error=auth_error()), "the AI service refused its key"),
+    "malformed output": (FakeChatModel(error=malformed_output()), "unusable answer"),
+}
+
+
+@pytest.mark.parametrize(("model", "reason"), TEXT_FAILURES.values(), ids=TEXT_FAILURES)
+def test_when_step_text_fails_every_step_keeps_its_template_text_in_the_same_order(
+    client: TestClient, model: FakeChatModel, reason: str
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    before = levels(page)
+    use_chat_models(client, model)
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, page)
+
+    assert levels(response.text) == before
+    assert "AI objective" not in response.text
+    assert TEMPLATE_TEXT in response.text
+    assert set(re.findall(r'data-text-by="(\w+)"', response.text)) == {"fallback"}
+    assert NOTICE in notice(response.text)
+    assert reason in notice(response.text)
+    assert "search unavailable" not in notice(response.text)  # the search worked
+    assert 'href="https://docs.example.com/guide"' in response.text
+    assert "raw provider text" not in response.text
+    page = client.get(roadmap).text
+    assert reason in notice(page)  # the notice stays with the version
+    assert ENRICHMENT_URL.search(page) is None
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        FakeSearch(error=RuntimeError("raw Tavily text")),
+        FakeSearch({"error": RuntimeError("raw Tavily text")}),
+        FakeSearch("Error: ToolException('No results')"),  # a handled tool error
+        FakeSearch(found([("Only a script", "javascript:alert(1)")])),  # no usable link
+        None,  # no Tavily key
+    ],
+    ids=["raises", "error-object", "tool-error-text", "no-http-link", "no-key"],
+)
+def test_ai_text_with_failing_search_keeps_the_official_docs_and_names_only_search(
+    client: TestClient, search: FakeSearch | None
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(client, search)
+
+    response = enrich(client, page)
+
+    assert "AI objective 1" in response.text
+    assert set(re.findall(r'data-text-by="(\w+)"', response.text)) == {"ai"}
+    assert 'href="https://git-scm.com/doc"' in response.text  # the official docs
+    assert set(re.findall(r'data-resources-by="(\w+)"', response.text)) == {"fallback"}
+    assert notice(response.text).count("Reason:") == 1
+    assert "Reason: search unavailable." in notice(response.text)
+    assert "raw Tavily text" not in response.text
+
+
+def test_found_resources_keep_only_http_links_each_once_and_are_escaped(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    results = [
+        ("<script>alert(1)</script> Guide", "https://docs.example.com/guide"),
+        ("The same guide again", "https://docs.example.com/guide"),
+        ("A script link", "javascript:alert(1)"),
+        ("A file link", "file:///etc/passwd"),
+        ("A plain tutorial", "http://tutorials.example.com/start"),
+        ("A third resource", "https://course.example.com/"),
+        ("A fourth resource", "https://more.example.com/"),
+    ]
+    search = FakeSearch(found(results))
+    use_resource_search(client, search)
+
+    response = enrich(client, page).text
+
+    git = response[response.index('id="next-step"') :]
+    git = git[: git.index("</li>")]
+    assert re.findall(r'<a href="([^"]+)"', git) == [
+        "https://docs.example.com/guide",
+        "http://tutorials.example.com/start",
+        "https://course.example.com/",
+    ]
+    assert "<script>alert(1)</script>" not in response
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; Guide" in git
+    assert "javascript:" not in response
+    assert len(search.queries) == 6  # one search per step
+    assert "Git" in search.queries[0]
+    assert "official documentation" in search.queries[0]  # the preferred format: reading
+
+
+SUMMARY = ChangeSummary(summary="You added Elixir, so it joins the end of your path.")
+
+
+def step_prompts(model: FakeChatModel) -> list[str]:
+    """The step-text requests the model received (their human message)."""
+    return [text for text in model.received if "Steps (id:" in text]
+
+
+def summary_prompts(model: FakeChatModel) -> list[str]:
+    return [text for text in model.received if "Path diff:" in text]
+
+
+def test_a_re_plan_asks_only_for_its_new_steps_and_carried_steps_keep_their_text(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    enrich(client, client.get(roadmap).text)
+    model = FakeChatModel(answers=[step_texts([7], tag="New"), SUMMARY])
+    search = FakeSearch(found([("Elixir guide", "https://elixir.example.com/guide")]))
+    use_chat_models(client, model)
+    use_resource_search(client, search)
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
+    ).text
+    assert "AI objective 1" in page  # carried over at once, before any AI call
+    response = enrich(client, page).text
+
+    (prompt,) = step_prompts(model)  # one call, for the new step only
+    assert "7: Elixir" in prompt
+    assert "1: Git" not in prompt
+    assert len(search.queries) == 1
+    assert "Elixir" in search.queries[0]
+    assert "AI objective 1" in response and "AI why now 6" in response
+    assert "New objective 7" in response
+    assert response.count('href="https://docs.example.com/guide"') == 6  # kept links
+    assert 'href="https://elixir.example.com/guide"' in response
+    assert path_version(response) == "2"
+    assert 'id="ai-notice"' not in response
+
+
+def test_a_completed_step_keeps_its_text_and_asks_for_no_new_text(client: TestClient) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    page = enrich(client, client.get(roadmap).text).text
+    model = FakeChatModel(answer=SUMMARY)
+    search = FakeSearch(found(GOOD_RESULTS))
+    use_chat_models(client, model)
+    use_resource_search(client, search)
+
+    page = complete(client, page, 1).text
+    response = enrich(client, page).text
+
+    assert rows(response, "data-step")[GIT]["status"] == "done_self_reported"
+    assert "AI objective 1" in response
+    assert step_prompts(model) == []
+    assert search.queries == []
+    assert len(summary_prompts(model)) == 1
+
+
+def test_a_re_plan_summary_appears_above_the_path_diff(client: TestClient) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
+    ).text
+    model = FakeChatModel(answers=[step_texts(range(1, 8)), SUMMARY])
+    use_chat_models(client, model)
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, page).text
+
+    assert "Elixir" in summary_prompts(model)[0]
+    assert "added by you" in summary_prompts(model)[0]
+    summary = response.index("You added Elixir, so it joins the end of your path.")
+    assert response.index('id="what-changed"') < summary < response.index("data-change=")
+    assert 'id="ai-notice"' not in response
+    history = client.get(f"{roadmap}/versions/2").text
+    assert "You added Elixir, so it joins the end of your path." in history
+
+
+@pytest.mark.parametrize(
+    "summary_model",
+    [
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=ChangeSummary(summary="  ")),  # an empty answer
+        FakeChatModel(answer=ChangeSummary(summary="x" * 601)),
+    ],
+    ids=["timeout", "empty", "too-long"],
+)
+def test_without_a_summary_the_plain_diff_shows_with_the_notice(
+    client: TestClient, summary_model: FakeChatModel
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    use_chat_models(client, summary_model)
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, page).text
+
+    assert "data-replan-summary" not in response
+    assert diff_rows(response)[DOCKER] == "dropped"  # the plain diff
+    assert NOTICE in notice(response)
+
+
+def diff_rows(page: str) -> dict[int | str, str]:
+    return {skill: row["change"] for skill, row in rows(page, "data-change").items()}
+
+
+def test_with_the_outage_switch_on_the_path_keeps_its_order_and_template_text_without_calls(
+    outage_client: TestClient,
+) -> None:
+    roadmap = open_python_backend(outage_client)
+    page = outage_client.get(roadmap).text
+    before = levels(page)
+    model = FakeChatModel(answers=[step_texts(range(1, 7)), SUMMARY])
+    search = FakeSearch(found(GOOD_RESULTS))
+    use_chat_models(outage_client, model)
+    use_resource_search(outage_client, search)
+
+    response = enrich(outage_client, page).text
+
+    assert levels(response) == before
+    assert [skill for skill, *_ in levels(response)] == V1_ORDER
+    assert TEMPLATE_TEXT in response
+    assert 'href="https://git-scm.com/doc"' in response
+    assert model.received == []
+    assert search.queries == []
+    assert "Reason: AI calls are switched off; search unavailable." in notice(response)
+
+
+@pytest.mark.parametrize("goal", [FREE_TEXT, {"template_id": "python-backend"}])
+def test_step_text_is_asked_with_the_roadmap_s_follow_up_answers(
+    client: TestClient, goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[INTERPRETATION, step_texts(range(1, 7))])
+    use_chat_models(client, model)
+
+    enrich(client, build_roadmap(client, goal, **ANSWERED))
+
+    (prompt,) = step_prompts(model)
+    assert "Follow-up answers:\n- Which kind of service? Public REST API" in prompt
+    assert "- Which database do you use today? SQLite" in prompt
+
+
+def test_without_follow_up_answers_step_text_is_asked_without_an_answers_block(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    model = FakeChatModel(answer=step_texts(range(1, 7)))
+    use_chat_models(client, model)
+
+    enrich(client, page)
+
+    (prompt,) = step_prompts(model)
+    assert "Follow-up answers" not in prompt
+    assert prompt.startswith(
+        "Goal type: role\nGoal: Python backend\nPreferred format: reading\n"
+        "Current skills:\n- Python: Advanced\n"
+    )
+    skills, steps = prompt.split("Steps (id: skill, current level → target level):\n")
+    assert skills.endswith("- Rust: Expert\n")  # the skills, then the steps at once
+    assert steps.startswith("1: Git, Beginner → Intermediate\n")
+
+
+# No write transaction, nor even a pooled connection, is held while an AI call is awaited
+# (#48): another request can write at once, without waiting for a lock.
+
+
+def review_first_step(client: TestClient) -> httpx2.Response:
+    return submit_evidence(client, client.get(open_python_backend(client)).text, 1)
+
+
+def ask_free_text_questions(client: TestClient) -> httpx2.Response:
+    create_developer(client)
+    return ask_questions(client)
+
+
+def plan_free_text_goal(client: TestClient) -> httpx2.Response:
+    create_developer(client)
+    return post_goal(client)
+
+
+def enrich_first_version(client: TestClient) -> httpx2.Response:
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    return enrich(client, client.get(open_python_backend(client)).text)
+
+
+@pytest.mark.parametrize(
+    ("ai_route", "answer"),
+    [
+        (review_first_step, ReviewAnswer(verdict=Verdict.DONE)),
+        (ask_free_text_questions, QUESTIONS),
+        (plan_free_text_goal, INTERPRETATION),
+        (enrich_first_version, step_texts(range(1, 7))),
+    ],
+)
+def test_another_request_can_write_while_the_ai_answers(
+    client: TestClient,
+    ai_route: Callable[[TestClient], httpx2.Response],
+    answer: ReviewAnswer | FollowUpQuestions | GoalInterpretation | StepTexts,
+) -> None:
+    engine = cast(FastAPI, client.app).state.engine
+    outcomes: list[str] = []
+
+    def write_meanwhile() -> None:
+        try:
+            write_at_once(engine)
+            outcomes.append(f"written, {engine.pool.checkedout()} connection(s) held")
+        except Exception as exc:  # the AI fallback would hide it: keep it for the assert
+            outcomes.append(f"{type(exc).__name__}: {exc}")
+            raise
+
+    use_chat_models(client, ReviewWhileAnotherWriteLands(answer=answer, meanwhile=write_meanwhile))
+
+    response = ai_route(client)
+
+    assert response.status_code == 200
+    assert outcomes
+    assert set(outcomes) == {"written, 0 connection(s) held"}
+    assert NOTICE not in response.text
+
+
+def test_an_enriched_version_is_never_enriched_again(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    enrich(client, page)
+    model = FakeChatModel(answer=step_texts(range(1, 7), tag="Again"))
+    search = FakeSearch(found(GOOD_RESULTS))
+    use_chat_models(client, model)
+    use_resource_search(client, search)
+
+    response = enrich(client, page)  # a second tab, or a repeated request
+
+    assert model.received == []
+    assert search.queries == []
+    assert "AI objective 1" in response.text
