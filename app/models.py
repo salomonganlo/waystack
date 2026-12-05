@@ -3,7 +3,7 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from typing import Self
 
@@ -11,6 +11,7 @@ from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
+from app.domain.enrichment import MAX_SUMMARY, TextSource, WrittenText
 from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.path import PlannedStep, StepStatus
@@ -207,6 +208,15 @@ class PathVersion(SQLModel, table=True):
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
     number: int
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Enrichment requests that stored their outcome: each claims the next number, so of
+    # two concurrent ones only the first stores. The path view asks by itself while 0.
+    enrichment_attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    summary: str | None = Field(default=None, max_length=MAX_SUMMARY)  # the AI's "what changed"
+    summary_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
+    # Why a part of the last enrichment fell back, in words fit for the developer.
+    ai_unavailable_reason: str | None = None
     steps: list["Step"] = Relationship(
         back_populates="path_version",
         sa_relationship_kwargs={"order_by": "Step.position", "cascade": "all, delete-orphan"},
@@ -219,6 +229,14 @@ class PathVersion(SQLModel, table=True):
             "cascade": "all, delete-orphan",
         },
     )
+
+    @property
+    def needs_enrichment(self) -> bool:
+        """A part of the AI enrichment is still to do: a step's text or resources, or the
+        summary of a re-plan. A part that fell back for good is done."""
+        return any(
+            TextSource.PENDING in (s.text_source, s.resources_source) for s in self.steps
+        ) or (bool(self.changes) and self.summary_source is TextSource.PENDING)
 
 
 class Step(SQLModel, table=True):
@@ -248,6 +266,13 @@ class Step(SQLModel, table=True):
     estimate_hours: int
     estimate_weeks: int
     status: StepStatus = StepStatus.PENDING
+    # Where the objective, checkpoint and why-now came from, and where the resources did.
+    text_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
+    resources_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
 
     @classmethod
     def planned(cls, step: PlannedStep, status: StepStatus = StepStatus.PENDING) -> Self:
@@ -271,6 +296,38 @@ class Step(SQLModel, table=True):
             estimate_weeks=step.weeks,
             status=status,
         )
+
+    def carry_enrichment(self, previous: "Step") -> None:
+        """Keep what the enrichment made of the same step (same skill and levels) in the
+        version before: its AI text and found resources, or a fallback kept for good, so a
+        re-plan asks nothing twice. A part still pending stays pending, and template text
+        and links stay as planned now."""
+        self.text_source, self.resources_source = previous.text_source, previous.resources_source
+        if previous.text_source is TextSource.AI:
+            self.objective, self.checkpoint = previous.objective, previous.checkpoint
+            self.why_now = previous.why_now
+        if previous.resources_source is TextSource.AI:
+            self.resources = list(previous.resources)
+
+    def store_text(self, text: WrittenText | None) -> None:
+        """The AI's text for this step, or (None) its template text, kept for good."""
+        if text is None:
+            self.text_source = TextSource.FALLBACK
+            return
+        self.objective, self.checkpoint, self.why_now = (
+            text.objective,
+            text.checkpoint,
+            text.why_now,
+        )
+        self.text_source = TextSource.AI
+
+    def store_resources(self, resources: Sequence[Resource] | None) -> None:
+        """The resources search found, or (None) the official-docs links, kept for good."""
+        if resources is None:
+            self.resources_source = TextSource.FALLBACK
+            return
+        self.resources = [{"title": r.title, "url": r.url} for r in resources]
+        self.resources_source = TextSource.AI
 
     def as_planned(self) -> PlannedStep:
         """The planned step this row stores."""

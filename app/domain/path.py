@@ -6,7 +6,7 @@ priority, then skills the developer added, then skill name. Nothing here reorder
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date, timedelta
 from enum import StrEnum
 
@@ -96,6 +96,18 @@ class PlannedStep:
     resources: tuple[Resource, ...]
     hours: int
     weeks: int
+
+    @property
+    def shape(self) -> tuple[object, ...]:
+        """Every field but the text and resources, which the AI may rewrite: what makes
+        two planned steps the same step, so a field added later counts by default."""
+        return tuple(
+            getattr(self, field.name) for field in fields(self) if field.name not in AI_WRITTEN
+        )
+
+
+AI_WRITTEN = frozenset({"objective", "checkpoint", "why_now", "resources"})
+"""The fields of a planned step that the AI enrichment may replace."""
 
 
 def plan_path(

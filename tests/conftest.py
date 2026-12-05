@@ -24,7 +24,12 @@ from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels
 from app.main import create_app
-from app.web import get_chat_models, get_github_client, get_link_reader
+from app.web import (
+    get_chat_models,
+    get_github_client,
+    get_link_reader,
+    get_resource_search,
+)
 
 FAKE_SESSION_KEY = "test-key"
 
@@ -190,4 +195,37 @@ def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         use_chat_models(test_client)
         use_link_reader(test_client, None)
+        use_resource_search(test_client, None)
         yield test_client
+
+
+@dataclass
+class FakeSearch:
+    """Stands in for Tavily Search: answers every query with `response` (a raw search
+    response, or what the LangChain tool returns on an error), or raises `error`."""
+
+    response: object = None
+    error: Exception | None = None
+    queries: list[str] = field(default_factory=list[str])
+
+    async def __call__(self, query: str) -> object:
+        self.queries.append(query)
+        if self.error:
+            raise self.error
+        return self.response
+
+
+def found(results: Sequence[tuple[str, str]]) -> dict[str, object]:
+    """A successful Tavily Search response listing `results` as (title, url)."""
+    return {
+        "query": "q",
+        "results": [
+            {"title": title, "url": url, "content": "…", "score": 0.9} for title, url in results
+        ],
+    }
+
+
+def use_resource_search(client: TestClient, search: FakeSearch | None) -> None:
+    """Serve `search` in place of Tavily Search; None = no Tavily key set."""
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_resource_search] = lambda: search

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from langchain_core.exceptions import OutputParserException
 from pydantic import ValidationError
 
+from app.domain.enrichment import InvalidEnrichment
 from app.domain.evidence import InvalidReview
 from app.domain.follow_ups import InvalidFollowUps
 from app.domain.goal_interpretation import InvalidInterpretation
@@ -17,6 +18,7 @@ TIMED_OUT = "the AI service timed out"
 REFUSED_KEY = "the AI service refused its key"
 UNUSABLE_ANSWER = "the AI gave an unusable answer"
 FAILED = "the AI service failed"
+SEARCH_UNAVAILABLE = "search unavailable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +54,7 @@ def failure_reason(error: Exception) -> str:
             | InvalidInterpretation()
             | InvalidFollowUps()
             | InvalidReview()
+            | InvalidEnrichment()
         ):
             return UNUSABLE_ANSWER
         case _ if "timeout" in type(error).__name__.casefold():

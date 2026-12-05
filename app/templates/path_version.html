@@ -13,6 +13,7 @@
 {% if change_rows %}
 <section class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">What changed <span class="{{ ui.muted }}">· version {{ version.number - 1 }} → {{ version.number }}</span></h3>
+  {% if version.summary %}<p data-replan-summary class="mb-3 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-900"><span class="mr-1 rounded bg-indigo-600 px-1.5 py-0.5 text-xs font-semibold text-white">AI summary</span>{{ version.summary }}</p>{% endif %}
   {% include "partials/path_diff.html" %}
 </section>
 {% endif %}
