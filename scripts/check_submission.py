@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from _leaks import find_leaks  # noqa: E402
+from _worklog import HEADING, heading_ids  # noqa: E402
 
 DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)  # Wed 9 Dec 09:00 CET
 WORKLOG = ROOT / ".worklog" / "README.md"
@@ -132,12 +133,8 @@ def worklog_text() -> str:
     return WORKLOG.read_text(encoding="utf-8") if WORKLOG.exists() else ""
 
 
-# A heading may name several IDs ("### D10 + D12. Title"): one entry that carries them all.
-HEADING = re.compile(r"(?m)^###\s+(D\d+(?:\s*\+\s*D\d+)*)\.")
-
-
 def decision_ids(text: str) -> list[int]:
-    return [int(n) for h in HEADING.findall(text) for n in re.findall(r"\d+", h)]
+    return [n for h in HEADING.findall(text) for n in heading_ids(h)]
 
 
 def untraced_decisions(ids: list[int]) -> list[str]:

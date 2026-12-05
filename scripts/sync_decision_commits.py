@@ -17,11 +17,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _worklog import HEADING_ID, heading_ids  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKLOG = ROOT / ".worklog" / "README.md"
 PENDING = "filled in the next commit"
-# A heading may name several IDs ("### D10 + D12. Title"); the entry then lists all their commits.
-ENTRY = re.compile(r"(?ms)^###\s+(D\d+(?:\s*\+\s*D\d+)*)\..*?(?=^###\s|^##\s|\Z)")
+ENTRY = re.compile(rf"(?ms)^###\s+({HEADING_ID})\..*?(?=^###\s|^##\s|\Z)")
 FIELD = re.compile(r"(?m)^(- \*\*Commits:\*\*)[^\n]*$")
 
 
@@ -47,7 +49,7 @@ def hashes_for(*numbers: int) -> list[str]:
 
 def synced(text: str) -> str:
     def fix_entry(m: re.Match[str]) -> str:
-        hashes = hashes_for(*map(int, re.findall(r"\d+", m.group(1))))
+        hashes = hashes_for(*heading_ids(m.group(1)))
         value = ", ".join(f"`{h}`" for h in hashes) if hashes else PENDING
         return FIELD.sub(lambda f: f"{f.group(1)} {value}", m.group(0), count=1)
 
