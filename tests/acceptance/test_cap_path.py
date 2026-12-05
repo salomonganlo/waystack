@@ -5,12 +5,14 @@ from datetime import date, timedelta
 from typing import cast
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
+from app.api.free_text_goals import GOAL_TEXT_ERROR
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step
@@ -73,6 +75,82 @@ def test_invalid_answers_re_render_the_goal_form_with_errors_and_store_nothing(
     assert message in response.text
     assert f'value="{value}"' in response.text or field == "preferred_format"
     assert 'name="template_id"' in client.get("/profile").text  # no roadmap was made
+
+
+def test_a_refused_template_goal_without_htmx_renders_a_full_page_with_the_error_and_form(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps", data={"template_id": "python-backend", "hours_per_week": "0"}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert HOURS_ERROR in response.text
+    assert 'name="template_id" value="python-backend"' in response.text
+
+
+def test_a_refused_answer_to_the_questions_step_without_htmx_renders_a_full_page(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend", "hours_per_week": "0"}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert HOURS_ERROR in response.text
+    assert 'name="template_id" value="python-backend"' in response.text
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+@pytest.mark.parametrize(
+    ("form", "message"),
+    [
+        ({"goal_text": "", "goal_type": "role"}, GOAL_TEXT_ERROR),
+        ({"goal_text": "Rust dev", "goal_type": "role", "hours_per_week": "0"}, HOURS_ERROR),
+    ],
+)
+def test_a_refused_free_text_goal_shows_the_error_and_form_as_the_request_can_show_it(
+    client: TestClient, headers: dict[str, str], form: dict[str, str], message: str
+) -> None:
+    create_developer(client)
+
+    response = client.post("/roadmaps/free-text", data=form, headers=headers)
+
+    assert response.status_code == 422
+    assert message in response.text
+    assert 'name="goal_text"' in response.text
+    assert ("<html" in response.text) is (not headers)  # a full page only without HTMX
+
+
+@pytest.fixture
+def clashing_roadmap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next roadmap to open clashes with a store constraint that no earlier roadmap of
+    the template explains."""
+
+    def clash(request: Request, session: Session, roadmap: Roadmap) -> Response:
+        raise IntegrityError("insert", {}, Exception("clash"))
+
+    monkeypatch.setattr("app.api.roadmaps.open_roadmap", clash)
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_a_clashing_template_goal_shows_the_roadmaps_changed_message_with_the_form(
+    client: TestClient, clashing_roadmap: None, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    response = client.post("/roadmaps", data={"template_id": "python-backend"}, headers=headers)
+
+    assert response.status_code == 409
+    assert "Your roadmaps changed meanwhile" in response.text
+    assert 'name="template_id" value="python-backend"' in response.text
+    assert ("<html" in response.text) is (not headers)
 
 
 TODAY = date(2026, 12, 7)
