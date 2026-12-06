@@ -46,7 +46,7 @@ def seed_demo(settings: Settings) -> None:
     graph = load_skill_graph(settings.skill_graph_path)
     app = create_app(settings)
     app.dependency_overrides[verify_csrf] = lambda: None  # no browser here: nothing to forge
-    app.dependency_overrides[get_chat_models] = lambda: ChatModels(())
+    app.dependency_overrides[get_chat_models] = lambda: ChatModels((), outage=settings.ai_outage)
     app.dependency_overrides[get_link_reader] = lambda: None
     app.dependency_overrides[get_resource_search] = lambda: None
     with TestClient(app) as client:

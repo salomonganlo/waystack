@@ -203,12 +203,15 @@ def use_chat_models(
     callbacks: tuple[BaseCallbackHandler, ...] = (),
     choices: tuple[ModelChoice, ...] = (),
     tracing: LangSmithTracing | None = None,
+    outage: bool | None = None,
 ) -> None:
     """Serve `models` as the configured chat models, primary first; none = no key set.
-    `callbacks` record runs, `tracing` is LangSmith's, `choices` name each model."""
+    `callbacks` record runs, `tracing` is LangSmith's, `choices` name each model; `outage`
+    is the switch, by default the one the app was built with (`AI_OUTAGE`)."""
     app = cast(FastAPI, client.app)
+    switched: bool = app.state.chat_models.outage if outage is None else outage
     app.dependency_overrides[get_chat_models] = lambda: ChatModels(
-        models, callbacks, choices, tracing
+        models, callbacks, choices, tracing, switched
     )
 
 

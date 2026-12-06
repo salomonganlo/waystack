@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.domain.profile import MAX_CUSTOM_NAME, Level
 from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.domain.unusable_answer import UnusableAnswer
 
 MAX_TARGETS = 15
 
@@ -48,7 +49,7 @@ class GoalTarget:
     priority: int
 
 
-class InvalidInterpretation(ValueError):
+class InvalidInterpretation(UnusableAnswer):
     """The LLM's answer holds no usable target skill."""
 
 

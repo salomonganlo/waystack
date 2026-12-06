@@ -2,13 +2,11 @@
 Record the decisions that shaped your solution, and why you made them. Pick real choices you had to weigh, not every small step. Judges and reviewers read this alongside your code, demo and agent files. Keep it short: a few lines per field is enough. Don't put your name or other personal details in this file.
 ## Linking decisions to your git history
 Every decision must be traceable in your commits:
-
 1. **Give each decision an ID**: `D1`, `D2`, `D3`, and so on, in the order you make them.
 2. **Log it when you make it**, in the same commit as the first code that carries it out, or in an earlier one. Don't write the log at the end.
 3. **Tag every commit that carries it out** with a trailer on the last line of the message, e.g. `Decision: D4` (one line per decision).
 
 Don't squash, rebase or force-push your history, because that removes the link between this log and your code.
-
 Check your links before you submit: `git log --grep="Decision: D4" --oneline` lists the commits for a decision; `git log --oneline -- .worklog/README.md` should show this file growing over the five days, not appearing in one commit at the end.
 ## About your build
 |                                 |                                                                                      |
@@ -181,7 +179,6 @@ Check your links before you submit: `git log --grep="Decision: D4" --oneline` li
 - **Agent's role:** the orchestrator gave the issue; the agent chose both alone, with no human in the loop.
 - **Commits:** `a7db6ad`, `ae41cd1`, `cdca777`, `e1c3b58`
 - **Looking back:** —
-
 ### D20. Roadmap module behind one interface: a bound class, refusals as values, a commit per write method
 - **When:** day 3 · **Area:** architecture, testing
 - **Context:** issue #85: re-plan, completion and activation rules (stale `based_on`, the unique version-number race, rollback) sat in `app/api/roadmaps.py` and `progress.py`, imported by ten modules, and could only be tested over HTTP.
@@ -190,4 +187,13 @@ Check your links before you submit: `git log --grep="Decision: D4" --oneline` li
 - **Why:** one place for the D15 race rules, testable without HTTP; the route no longer threads three arguments; the module holds no UI copy. Trade-off: callers must commit their own writes first, and the assert fails loudly when they do not.
 - **Agent's role:** the user chose each point in a grilling session: scope without goal opening; bound class over module functions; refusals as values; commit per method with an entry assert; tests kept at acceptance level plus new module tests; `render_gap_view` only re-parameterised, re-plan on view kept per D5. The agent implemented it test-first with no further confirmation.
 - **Commits:** `f449e48`, `104fb1c`, `cbca085`
+- **Looking back:** —
+### D21. One AI call module: `ChatModels.ask` owns outage, walk, fallback and outcome
+- **When:** day 3 · **Area:** architecture, agent setup
+- **Context:** issue #88: the same ~15-line sequence (outage check, structured call, validation, failure reason, logging, outcome record, fallback) was copied into five agent nodes; a forgotten step in a new node is a silent bug in the scored LLM-failure handling.
+- **Options considered:** a method on `ChatModels`; a free function; a decorator. Fallback passed in with a result carrying an `AIFailure` value object; a second tagged result type; an exception. The outage flag on each context; one switch on `ChatModels`. `with_fallbacks`; `ask` walking the models itself.
+- **Choice:** `ChatModels.ask(node, prompt, schema, inputs, *, validate, fallback) -> AIResult[T]`; the nodes keep prompt, validation and fallback mapping. `AIResult(value, failure: AIFailure | None, answered_by, skipped)`, with `ai_available` and `reason` as properties; nodes may `match` on it. `ask` walks the models in order and reports which answered and why earlier ones were skipped. `ChatModels.outage` is the only switch; contexts drop `ai_outage`. A shared `UnusableAnswer` base replaces the four domain imports in `failures.py`.
+- **Why:** one place for the failure rules, so a new node cannot skip one; no exception reaches a node; the walk reports the answering model for the preferred-model feature (#89). Retries, timeouts and the D17 deadline are unchanged. Trade-off: `ask` replaces `with_fallbacks`, so the walk (first error wins, as before) is ours to maintain.
+- **Agent's role:** the user chose each point in a grilling session: a `ChatModels` method over a free function or decorator; one outage switch on `ChatModels`, for DRY; the fallback passed in, with `AIResult` carrying an `AIFailure` value object and explicit `match`, over a second tagged type or an exception; `ask` walking the models itself, to report `answered_by` for #89; module tests added, acceptance tests kept. The agent implemented it test-first.
+- **Commits:** filled in the next commit
 - **Looking back:** —

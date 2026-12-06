@@ -190,7 +190,6 @@ def planner_context(settings: Settings) -> PlannerContext:
         chat_models=build_chat_models(settings),
         skill_graph=graph,
         goal_templates=load_goal_templates(settings.goal_templates_path, graph),
-        ai_outage=settings.ai_outage,
         deadline_seconds=settings.llm_deadline_seconds,
     )
 

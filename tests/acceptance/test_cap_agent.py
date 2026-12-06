@@ -1049,7 +1049,7 @@ def test_after_the_outage_switch_is_turned_off_the_existing_steps_get_ai_text(
     enrich(outage_client, outage_client.get(roadmap).text)
     assert model.received == []
 
-    cast(FastAPI, outage_client.app).state.ai_outage = False
+    use_chat_models(outage_client, model, outage=False)
     page = outage_client.get(roadmap).text
     assert AUTO_ENRICHMENT.search(page)
     response = enrich(outage_client, page).text

@@ -17,8 +17,8 @@ from typing import Any, cast
 
 from langchain.chat_models import init_chat_model
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langsmith import Client, tracing_context  # pyright: ignore[reportUnknownVariableType]
 from langsmith.run_helpers import get_current_run_tree
@@ -26,20 +26,21 @@ from pydantic import BaseModel, SecretStr
 
 from app.config import LLMProvider, ModelChoice, Settings
 from app.llm.deadline import within_deadline
+from app.llm.failures import (
+    AIFailure,
+    AIOutage,
+    AIResult,
+    NoChatModel,
+    NoStructuredAnswer,
+    SkippedModel,
+    failure_reason,
+    is_final,
+)
 
 logger = logging.getLogger(__name__)
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 type InitChatModel = Callable[..., BaseChatModel]
-
-
-class NoChatModel(LookupError):
-    """No chat model is configured: no provider has its key and its package."""
-
-
-class NoStructuredAnswer(OutputParserException):
-    """A model gave no structured answer (it skipped the tool call): unlike a malformed
-    answer, a later attempt may well succeed. Its reason is the same: an unusable answer."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,12 +54,14 @@ class LangSmithTracing:
 @dataclass(frozen=True, slots=True)
 class ChatModels:
     """The configured chat models, primary first; the LangSmith tracing, if switched on;
-    and extra callbacks (tests record runs with them)."""
+    extra callbacks (tests record runs with them); and the demo outage switch, the only
+    one: `ask` and the Tavily calls all read it."""
 
     models: tuple[BaseChatModel, ...]
     callbacks: tuple[BaseCallbackHandler, ...] = ()
     choices: tuple[ModelChoice, ...] = ()  # the provider and model of each of `models`
     tracing: LangSmithTracing | None = None
+    outage: bool = False  # the demo switch: every AI call, Tavily's included, fails at once
 
     @asynccontextmanager
     async def tracing_scope(self) -> AsyncGenerator[None]:
@@ -89,7 +92,7 @@ class ChatModels:
         primary = self.choices[0]
         return {"node": node, "provider": primary.provider, "model": primary.model}
 
-    async def record_outcome(self, node: str, reason: str | None) -> None:
+    async def _record_outcome(self, node: str, reason: str | None) -> None:
         """Marks `node`'s trace with how it ended: `ai`, or `fallback` and why (`reason` is
         the developer-facing failure reason, as shown in the notice)."""
         outcome = "ai" if reason is None else "fallback"
@@ -104,40 +107,84 @@ class ChatModels:
             ),
         )
 
-    def structured[S: BaseModel](
-        self, schema: type[S], *, node: str
-    ) -> Runnable[LanguageModelInput, S]:
-        """A runnable answering with `schema`, falling through the models in order.
-        Its run is named `node` and tagged with it, the provider and the model.
+    async def ask[S: BaseModel, T](
+        self,
+        node: str,
+        prompt: ChatPromptTemplate,
+        schema: type[S],
+        inputs: dict[str, Any],
+        *,
+        validate: Callable[[S], T],
+        fallback: T,
+    ) -> AIResult[T]:
+        """One AI call of graph node `node`: `prompt` filled from `inputs`, answered with
+        `schema` by the first model that can, then checked by `validate`.
 
-        Raises `NoChatModel` when none is configured. Any error from a model's call or
-        from parsing its answer into `schema` moves on to the next model, and so does no
-        answer at all (a model that skips the tool call answers None); checks the caller
-        makes on a parsed answer run after the chain, so they are not retried. The
-        runnable is async only (`ainvoke`), and bounded by the request's overall deadline.
+        Never raises: when the call fails for any reason, the result holds `fallback`
+        and the `AIFailure`. A failing model is skipped for the next one (an error from
+        the call, an unparsable answer, or no answer at all: a model that skips the tool
+        call answers None); `validate` runs once on the answer, so its failure is not
+        retried on another model. The walk, retries included, is bounded by the
+        request's overall deadline. The run is named and tagged `node`, with the
+        provider and the model; its outcome is recorded for the trace.
         """
-        if not self.models:
-            raise NoChatModel("no chat model is configured")
-        answered: Runnable[S | None, S] = RunnableLambda(_answered, name="answered")
-        primary, *fallbacks = (
-            cast(Runnable[LanguageModelInput, S | None], model.with_structured_output(schema))
-            | answered
-            for model in self.models
-        )
-        chain = primary.with_fallbacks(fallbacks) if fallbacks else primary
+        skipped: list[SkippedModel] = []
+        try:
+            if self.outage:
+                raise AIOutage
+            answer, answered_by = await self._walk(node, prompt, schema, inputs, skipped)
+            value = validate(answer)
+        except Exception as error:  # every failure has the same fallback
+            failure = AIFailure(failure_reason(error), is_final(error))
+            # The class name only: a provider's message may quote the request or the key.
+            logger.warning("%s fell back (%s): %s", node, type(error).__name__, failure.reason)
+            await self._record_outcome(node, failure.reason)
+            return AIResult(fallback, failure, skipped=tuple(skipped))
+        await self._record_outcome(node, None)
+        return AIResult(value, None, answered_by, tuple(skipped))
 
-        async def within_the_deadline(value: LanguageModelInput, config: RunnableConfig) -> S:
-            """The whole chain, retries and fallbacks included, under the request's deadline."""
+    async def _walk[S: BaseModel](
+        self,
+        node: str,
+        prompt: ChatPromptTemplate,
+        schema: type[S],
+        inputs: dict[str, Any],
+        skipped: list[SkippedModel],
+    ) -> tuple[S, ModelChoice | None]:
+        """The first model's answer with its name, trying the models in order; each one
+        that fails is added to `skipped`. When none answers, raises the first error."""
+        answered: Runnable[S | None, S] = RunnableLambda(_answered, name="answered")
+
+        async def walk(
+            values: dict[str, Any], config: RunnableConfig
+        ) -> tuple[S, ModelChoice | None]:
+            first_error: Exception | None = None
             async with within_deadline():
-                return await chain.ainvoke(value, config)
+                for index, model in enumerate(self.models):
+                    named = self.choices[index] if index < len(self.choices) else None
+                    structured = cast(
+                        Runnable[LanguageModelInput, S | None], model.with_structured_output(schema)
+                    )
+                    chain = prompt | structured | answered
+                    try:
+                        return await chain.ainvoke(values, config), named
+                    except Exception as error:  # this model failed: on to the next
+                        first_error = first_error or error
+                        skipped.append(SkippedModel(named, failure_reason(error)))
+            raise first_error or NoChatModel("no chat model is configured")
 
         metadata = self._trace_metadata(node)
-        bounded = RunnableLambda(within_the_deadline, name="within_deadline")
-        return bounded.with_config(
-            callbacks=list(self.callbacks),
-            run_name=node,
-            tags=[node, *(f"{key}:{value}" for key, value in metadata.items() if key != "node")],
-            metadata=metadata,
+        return await RunnableLambda(walk, name=node).ainvoke(
+            inputs,
+            RunnableConfig(
+                callbacks=list(self.callbacks),
+                run_name=node,
+                tags=[
+                    node,
+                    *(f"{key}:{value}" for key, value in metadata.items() if key != "node"),
+                ],
+                metadata=metadata,
+            ),
         )
 
 
@@ -175,7 +222,12 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
             continue
         models.append(model)
         built.append(choice)
-    return ChatModels(tuple(models), choices=tuple(built), tracing=_tracing(settings))
+    return ChatModels(
+        tuple(models),
+        choices=tuple(built),
+        tracing=_tracing(settings),
+        outage=settings.ai_outage,
+    )
 
 
 def _limits(settings: Settings, provider: LLMProvider) -> dict[str, Any]:

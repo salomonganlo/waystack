@@ -8,6 +8,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
+from app.domain.unusable_answer import UnusableAnswer
+
 MAX_QUESTIONS = 3
 MAX_QUESTION_LENGTH = 200  # characters, for a question and for each of its options
 MIN_OPTIONS, MAX_OPTIONS = 2, 5
@@ -57,7 +59,7 @@ class FollowUp:
     options: tuple[str, ...] = ()
 
 
-class InvalidFollowUps(ValueError):
+class InvalidFollowUps(UnusableAnswer):
     """The LLM's questions break a rule: too long, empty, or a choice with too few or too
     many options."""
 

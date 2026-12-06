@@ -48,14 +48,8 @@ from app.domain.follow_ups import FollowUpAnswer, answers_context
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.resources import Resource
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
-from app.llm.factory import ChatModels, NoStructuredAnswer
-from app.llm.failures import (
-    SEARCH_UNAVAILABLE,
-    UNUSABLE_ANSWER,
-    AIOutage,
-    AIResult,
-    failure_reason,
-)
+from app.llm.factory import ChatModels
+from app.llm.failures import SEARCH_UNAVAILABLE, AIFailure, AIResult
 from app.llm.tavily import SearchResources
 
 logger = logging.getLogger(__name__)
@@ -67,7 +61,6 @@ class EnricherContext:
 
     chat_models: ChatModels
     search: SearchResources | None = None  # None without a Tavily key
-    ai_outage: bool = False
     search_timeout_seconds: float = 5.0
     deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
@@ -124,14 +117,12 @@ class EnrichUpdate(TypedDict, total=False):
     """What the nodes write; each node its own keys, so they can run in parallel."""
 
     texts: dict[int, WrittenText]
-    text_failure: str | None
-    text_final: bool
+    text_failure: AIFailure | None
     resources: dict[int, tuple[Resource, ...]]
     no_resources: frozenset[int]
     search_failure: str | None
     summary: str | None
-    summary_failure: str | None
-    summary_final: bool
+    summary_failure: AIFailure | None
 
 
 class EnrichState(EnrichUpdate):
@@ -214,31 +205,22 @@ def search_query(step: StepBrief, preferred_format: LearningFormat) -> str:
     )
 
 
-def is_final(error: Exception) -> bool:
-    """Whether the fallback is kept for good: a malformed answer will not improve, but a
-    skipped tool call (no answer at all) is as transient as a timeout."""
-    return failure_reason(error) == UNUSABLE_ANSWER and not isinstance(error, NoStructuredAnswer)
-
-
 async def write_step_text(state: EnrichState, runtime: Runtime[EnricherContext]) -> EnrichUpdate:
     """The LLM node: the text of every step to write, in one call, or the failure."""
     path, context = state["path"], runtime.context
     if not path.to_write:
         return {"texts": {}, "text_failure": None}
-    try:
-        if context.ai_outage:
-            raise AIOutage
-        chain = STEP_TEXT_PROMPT | context.chat_models.structured(StepTexts, node="write_step_text")
-        answer = await chain.ainvoke(step_text_input(path))
-        texts = validated_step_texts(answer, [step.step_id for step in path.to_write])
-    except Exception as error:  # every failure has the same fallback: template text
-        reason = failure_reason(error)
-        # The class name only: a provider's message may quote the request or the key.
-        logger.warning("Step text fell back (%s): %s", type(error).__name__, reason)
-        await context.chat_models.record_outcome("write_step_text", reason)
-        return {"texts": {}, "text_failure": reason, "text_final": is_final(error)}
-    await context.chat_models.record_outcome("write_step_text", None)
-    return {"texts": texts, "text_failure": None}
+    result = await context.chat_models.ask(
+        "write_step_text",
+        STEP_TEXT_PROMPT,
+        StepTexts,
+        step_text_input(path),
+        validate=lambda answer: validated_step_texts(
+            answer, [step.step_id for step in path.to_write]
+        ),
+        fallback={},
+    )
+    return {"texts": result.value, "text_failure": result.failure}
 
 
 async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) -> EnrichUpdate:
@@ -247,7 +229,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     path, context = state["path"], runtime.context
     if not path.to_search:
         return {"resources": {}, "search_failure": None}
-    if context.ai_outage:  # switched off for now: no call
+    if context.chat_models.outage:  # switched off for now: no call
         return {"resources": {}, "search_failure": SEARCH_UNAVAILABLE}
     search = context.search
     if search is None:  # no Tavily key: configuration, so the fallback doc links for good
@@ -293,23 +275,15 @@ async def summarize_changes(state: EnrichState, runtime: Runtime[EnricherContext
     path, context = state["path"], runtime.context
     if not path.changes:
         return {"summary": None, "summary_failure": None}
-    try:
-        if context.ai_outage:
-            raise AIOutage
-        chain = SUMMARY_PROMPT | context.chat_models.structured(
-            ChangeSummary, node="summarize_changes"
-        )
-        answer = await chain.ainvoke(
-            {"goal_text": path.goal_text, "changes": "\n".join(path.changes)}
-        )
-        summary = validated_summary(answer)
-    except Exception as error:  # every failure has the same fallback: the plain diff
-        reason = failure_reason(error)
-        logger.warning("Re-plan summary skipped (%s): %s", type(error).__name__, reason)
-        await context.chat_models.record_outcome("summarize_changes", reason)
-        return {"summary": None, "summary_failure": reason, "summary_final": is_final(error)}
-    await context.chat_models.record_outcome("summarize_changes", None)
-    return {"summary": summary, "summary_failure": None}
+    result = await context.chat_models.ask(
+        "summarize_changes",
+        SUMMARY_PROMPT,
+        ChangeSummary,
+        {"goal_text": path.goal_text, "changes": "\n".join(path.changes)},
+        validate=validated_summary,
+        fallback=None,
+    )
+    return {"summary": result.value, "summary_failure": result.failure}
 
 
 _builder = StateGraph(EnrichState, context_schema=EnricherContext)
@@ -330,15 +304,19 @@ async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enr
     ):
         state = await enricher.ainvoke({"path": path}, context=context)
     text_failure, summary_failure = state.get("text_failure"), state.get("summary_failure")
-    found = (text_failure, state.get("search_failure"), summary_failure)
+    found = (
+        text_failure and text_failure.reason,
+        state.get("search_failure"),
+        summary_failure and summary_failure.reason,
+    )
     failures = tuple(dict.fromkeys(failure for failure in found if failure))
     enrichment = Enrichment(
         texts=state.get("texts", {}),
-        text_final=state.get("text_final", False),
+        text_final=text_failure is not None and text_failure.final,
         resources=state.get("resources", {}),
         no_resources=state.get("no_resources", frozenset()),
         summary=state.get("summary"),
-        summary_final=state.get("summary_final", False),
+        summary_final=summary_failure is not None and summary_failure.final,
         failures=failures,
     )
-    return AIResult(enrichment, ai_available=not failures, reason="; ".join(failures) or None)
+    return AIResult(enrichment, AIFailure("; ".join(failures), final=False) if failures else None)

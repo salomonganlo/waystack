@@ -13,7 +13,6 @@ keyword, or none when no keyword matches.
 # LangGraph ships no type stubs and leaves a cache-policy generic unknown.
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
 
-import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Required, TypedDict
@@ -35,9 +34,7 @@ from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline
 from app.llm.factory import ChatModels
-from app.llm.failures import AIOutage, AIResult, failure_reason
-
-logger = logging.getLogger(__name__)
+from app.llm.failures import AIFailure, AIResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +44,6 @@ class PlannerContext:
     chat_models: ChatModels
     skill_graph: SkillGraph
     goal_templates: Mapping[str, GoalTemplate]
-    ai_outage: bool = False
     deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
 
@@ -60,11 +56,10 @@ class GoalPlan:
 
 
 class GoalUpdate(TypedDict, total=False):
-    """What the nodes write: the plan, and whether the AI made it."""
+    """What the nodes write: the plan, and why the AI did not make it (None if it did)."""
 
     plan: GoalPlan | None
-    ai_available: bool
-    ai_unavailable_reason: str | None
+    failure: AIFailure | None
 
 
 class GoalState(GoalUpdate):
@@ -95,29 +90,20 @@ GOAL_PROMPT = ChatPromptTemplate.from_messages(
 async def interpret_goal(state: GoalState, runtime: Runtime[PlannerContext]) -> GoalUpdate:
     """The LLM node: the goal's targets from the chat model, or the reason it failed."""
     context = runtime.context
-    try:
-        if context.ai_outage:
-            raise AIOutage
-        chain = GOAL_PROMPT | context.chat_models.structured(
-            GoalInterpretation, node="interpret_goal"
-        )
-        answer = await chain.ainvoke(
-            {
-                "skills": "\n".join(f"{skill.id}: {skill.name}" for skill in context.skill_graph),
-                "goal_type": state["goal_type"].value,
-                "goal_text": state["goal_text"],
-                "follow_up_answers": answers_context(state["follow_up_answers"]),
-            }
-        )
-        targets = validated_targets(answer, context.skill_graph)
-    except Exception as error:  # every failure has the same fallback
-        reason = failure_reason(error)
-        # The class name only: a provider's message may quote the request or the key.
-        logger.warning("Goal interpretation fell back (%s): %s", type(error).__name__, reason)
-        await context.chat_models.record_outcome("interpret_goal", reason)
-        return {"ai_available": False, "ai_unavailable_reason": reason}
-    await context.chat_models.record_outcome("interpret_goal", None)
-    return {"plan": GoalPlan(targets), "ai_available": True, "ai_unavailable_reason": None}
+    result = await context.chat_models.ask(
+        "interpret_goal",
+        GOAL_PROMPT,
+        GoalInterpretation,
+        {
+            "skills": "\n".join(f"{skill.id}: {skill.name}" for skill in context.skill_graph),
+            "goal_type": state["goal_type"].value,
+            "goal_text": state["goal_text"],
+            "follow_up_answers": answers_context(state["follow_up_answers"]),
+        },
+        validate=lambda answer: GoalPlan(validated_targets(answer, context.skill_graph)),
+        fallback=None,
+    )
+    return {"plan": result.value, "failure": result.failure}
 
 
 def match_template(state: GoalState, runtime: Runtime[PlannerContext]) -> GoalUpdate:
@@ -134,7 +120,7 @@ def _goal_target(target: TargetSkill) -> GoalTarget:
 
 
 def _ai_answered(state: GoalState) -> bool:
-    return state.get("ai_available", False)
+    return state.get("failure") is None
 
 
 _builder = StateGraph(GoalState, context_schema=PlannerContext)
@@ -168,4 +154,4 @@ async def plan_goal(
             },
             context=context,
         )
-    return AIResult(state["plan"], state["ai_available"], reason=state.get("ai_unavailable_reason"))
+    return AIResult(state["plan"], state["failure"])

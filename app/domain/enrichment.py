@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field
 
 from app.domain.resources import Resource
+from app.domain.unusable_answer import UnusableAnswer
 
 MAX_STEP_TEXT = 400  # characters, for an objective, a checkpoint and a why-now
 MAX_SUMMARY = 600  # characters
@@ -61,7 +62,7 @@ class WrittenText:
     why_now: str
 
 
-class InvalidEnrichment(ValueError):
+class InvalidEnrichment(UnusableAnswer):
     """An answer breaks a rule: missing or extra step ids, an empty text, an empty or too
     long summary, or a search without one usable link. The whole answer is a failure, and
     a final one: asking again would give the same."""

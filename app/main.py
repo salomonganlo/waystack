@@ -64,7 +64,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.database_url, settings.database_busy_timeout_seconds
         )
         app.state.chat_models = build_chat_models(settings)
-        app.state.ai_outage = settings.ai_outage
         app.state.llm_deadline_seconds = settings.llm_deadline_seconds
         app.state.link_reader = build_link_reader(settings)
         app.state.resource_search = build_resource_search(settings)
