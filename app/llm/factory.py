@@ -267,6 +267,11 @@ def _connection(settings: Settings, provider: LLMProvider) -> dict[str, Any] | N
             return {"model_provider": "ollama", "base_url": settings.ollama_base_url}
 
 
+def provider_has_credentials(settings: Settings, provider: LLMProvider) -> bool:
+    """False when `provider` needs a key that is unset (the model is then left out)."""
+    return _connection(settings, provider) is not None
+
+
 def _tracing(settings: Settings) -> LangSmithTracing | None:
     """LangSmith tracing when it is switched on and has a key; otherwise none."""
     key = settings.langsmith_api_key

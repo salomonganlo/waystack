@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env # your own file, never baked into the image; optional (fallback mode)
+        required: false
+    environment:
+      # Wins over env_file (a copied .env.example has `DATABASE_URL=` empty).
+      DATABASE_URL: sqlite:////data/waystack.db
+    volumes:
+      - waystack-data:/data # the SQLite database survives a restart
+
+volumes:
+  waystack-data:
