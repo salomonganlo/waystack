@@ -80,7 +80,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Waystack", lifespan=lifespan, dependencies=[Depends(verify_csrf)])
     app.add_middleware(SwitchScopeMiddleware)
-    app.add_middleware(SessionMiddleware, secret_key=_session_key(settings), same_site="lax")
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=_session_key(settings),
+        same_site="lax",
+        https_only=settings.session_https_only,
+    )
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)
     app.include_router(profile.router)
