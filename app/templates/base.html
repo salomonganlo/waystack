@@ -24,6 +24,7 @@
     {# Filled whenever any part of the page came from a fallback instead of the AI. #}
     {% with ai_notice_oob=False %}{% include "partials/ai_notice.html" %}{% endwith %}
     {% block content %}{% endblock %}
+    <datalist id="domain-options">{% for domain in domain_choices %}<option value="{{ domain }}">{% endfor %}</datalist>
   </main>
 </body>
 </html>

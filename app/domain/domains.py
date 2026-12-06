@@ -32,3 +32,8 @@ def checked_domain(raw: str) -> str:
     if not name or len(name) > MAX_DOMAIN_NAME:
         raise ValueError(DOMAIN_ERROR)
     return next((listed for listed in DOMAINS if domain_key(listed) == domain_key(name)), name)
+
+
+def optional_domain(raw: str) -> str | None:
+    """`checked_domain`, except that a blank `raw` means no domain."""
+    return checked_domain(raw) if raw.strip() else None
