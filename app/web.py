@@ -56,6 +56,9 @@ def get_chat_models(request: Request) -> ChatModels:
     return request.app.state.chat_models
 
 
+ConfiguredModels = Annotated[ChatModels, Depends(get_chat_models)]
+
+
 def get_llm_deadline_seconds(request: Request) -> float:
     """The most one AI-backed request waits for all its AI calls together."""
     return request.app.state.llm_deadline_seconds

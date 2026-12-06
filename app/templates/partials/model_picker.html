@@ -1,0 +1,10 @@
+{% import "_ui.html" as ui %}
+<form id="model-picker" hx-post="/profile/preferred-model" hx-trigger="change" hx-swap="outerHTML" class="flex flex-col gap-2">
+  {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+  <label class="{{ ui.label }}">Model
+    <select name="preferred_model" class="{{ ui.field }}">
+      <option value="">Default order</option>
+      {% for choice in model_choices %}<option value="{{ choice.name }}"{% if choice.name == developer.preferred_model %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}
+    </select>
+  </label>
+</form>

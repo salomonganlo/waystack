@@ -48,6 +48,9 @@ def _tables(engine: Engine) -> set[str]:
     return set(inspect(engine).get_table_names())
 
 
+INSERT_DEVELOPER = "INSERT INTO developer (id, display_name, email) VALUES "
+
+
 def test_the_migrations_have_a_single_head() -> None:
     """Two branches that each add a migration on the same parent leave two heads."""
     script = ScriptDirectory.from_config(Config(PROJECT_ROOT / "alembic.ini"))
@@ -137,9 +140,7 @@ def test_downgrading_below_the_github_source_turns_github_skills_into_manual_one
 ) -> None:
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
-        connection.execute(
-            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
-        )
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'ada@example.com')"))
         connection.execute(
             text("INSERT INTO profileskill VALUES (1, 1, 75, NULL, 'BEGINNER', 1.0, 'GITHUB')")
         )
@@ -158,7 +159,7 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
         command.upgrade(_config(connection), "0c851892a6ee")
         connection.execute(
             text(
-                "INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com'),"
+                INSERT_DEVELOPER + "(1, 'Ada Example', 'ada@example.com'),"
                 " (2, 'Bo Example', 'bo@example.com')"
             )
         )
@@ -199,7 +200,7 @@ def test_a_gap_adjustment_needs_one_skill_and_a_level_exactly_when_it_adds(
 ) -> None:
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
-        connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'a@example.com')"))
         connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust', 'rust')"))
         connection.execute(
             text(
@@ -219,9 +220,7 @@ def test_roadmaps_made_before_free_text_goals_keep_their_targets_as_template_goa
     custom-skill targets, which the older schema cannot hold."""
     with engine.begin() as connection:
         command.upgrade(_config(connection), "23eea82aaccf")
-        connection.execute(
-            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
-        )
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'ada@example.com')"))
         connection.execute(
             text(
                 "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, template_id,"
@@ -250,9 +249,7 @@ def test_roadmaps_made_before_free_text_goals_keep_their_targets_as_template_goa
 def test_a_roadmap_target_is_a_graph_skill_or_a_custom_skill_never_both(engine: Engine) -> None:
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
-        connection.execute(
-            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
-        )
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'ada@example.com')"))
         connection.execute(
             text(
                 "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, is_active,"
@@ -286,8 +283,8 @@ def _insert_roadmap(
 def test_a_developer_has_at_most_one_active_roadmap(engine: Engine) -> None:
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
-        connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
-        connection.execute(text("INSERT INTO developer VALUES (2, 'Bo Example', 'b@example.com')"))
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'a@example.com')"))
+        connection.execute(text(INSERT_DEVELOPER + "(2, 'Bo Example', 'b@example.com')"))
         _insert_roadmap(connection, 1, developer_id=1, active=1)
         _insert_roadmap(connection, 2, developer_id=1, active=0)  # inactive ones: any number
         _insert_roadmap(connection, 3, developer_id=1, active=0)
@@ -312,8 +309,8 @@ def test_a_developer_has_at_most_one_roadmap_per_goal_template(engine: Engine) -
 
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
-        connection.execute(text("INSERT INTO developer VALUES (1, 'Ada Example', 'a@example.com')"))
-        connection.execute(text("INSERT INTO developer VALUES (2, 'Bo Example', 'b@example.com')"))
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'a@example.com')"))
+        connection.execute(text(INSERT_DEVELOPER + "(2, 'Bo Example', 'b@example.com')"))
         insert(1, developer_id=1, source="TEMPLATE")
         insert(2, developer_id=1, source="FALLBACK")  # a free-text goal matched to it
         insert(3, developer_id=2, source="TEMPLATE")  # another developer's
@@ -328,9 +325,7 @@ def test_upgrading_to_whole_years_converts_stored_years_and_downgrading_restores
     """0 stays 0, 0.5 becomes 1, 1.5 becomes 1 and 2.5 becomes 2."""
     with engine.begin() as connection:
         command.upgrade(_config(connection), "8ad4c7575f82")
-        connection.execute(
-            text("INSERT INTO developer VALUES (1, 'Ada Example', 'ada@example.com')")
-        )
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'ada@example.com')"))
         connection.execute(
             text(
                 "INSERT INTO profileskill VALUES"
@@ -353,3 +348,16 @@ def test_upgrading_to_whole_years_converts_stored_years_and_downgrading_restores
     assert [row[0] for row in upgraded] == [0, 1, 1, 2]
     assert years_type.python_type is int
     assert [row[0] for row in downgraded] == [0.0, 1.0, 1.0, 2.0]
+
+
+def test_upgrading_adds_a_nullable_preferred_model_that_existing_developers_lack(
+    engine: Engine,
+) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "3f1a9c27d4b6")
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada', 'a@example.com')"))
+        command.upgrade(_config(connection), "head")
+
+        stored = connection.execute(text("SELECT preferred_model FROM developer")).scalar_one()
+
+    assert stored is None
