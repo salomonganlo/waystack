@@ -17,3 +17,4 @@ Not planned for v0.0.2 or v0.0.3; each needs its own grilling or decision before
 - [ ] DOCX CV input.
 - [ ] OCR for scanned CVs (v0.0.3 refuses them with "paste your CV text instead").
 - [ ] Store CVs in S3/MinIO. This reverses the memory-only rule for CVs, so it needs its own decision first: consent, retention and deletion, encryption, access keys via env, and what re-import gains.
+- [ ] Public hosting. Today the app is local-only by design (D3: no sign-in, a profile picker), so on a public address anyone could act as any profile, see every email, and spend the server's LLM and Tavily keys. Hosting needs its own grilling and decisions first: real sign-in (reverses part of D3), HTTPS with `SESSION_HTTPS_ONLY=true` and a fixed `SESSION_SECRET`, per-user quotas and rate limits on the AI routes, request body limits on every route, and whether SQLite still fits or Postgres replaces it.
