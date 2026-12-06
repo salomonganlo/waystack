@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # Signs the session cookie. When unset, a random key is made at startup,
     # so sessions last only until the server restarts.
     session_secret: SecretStr | None = None
+    # Marks the session cookie Secure (sent over HTTPS only). Off by default: the app is
+    # local-only and served over plain HTTP on 127.0.0.1.
+    session_https_only: bool = False
 
     # Import from GitHub reads public data and needs no token. An optional token only
     # raises the API rate limit; it is sent to the API host only and never stored.
