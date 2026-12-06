@@ -3,10 +3,15 @@
 `Roadmaps(session, graph, developer)` is bound to one developer. Its reads never write,
 except `current_path`, which re-plans a stale path first (D5: others on their next view).
 Its write methods (`current_path` when it re-plans, `replan_active`, `activate`,
-`complete`) each commit their own transaction and, on a lost race, roll it back (D15).
+`complete`) each commit their own transaction. `current_path`, `replan_active` and
+`complete` roll it back on a lost race (D15); `activate` does not: its caller handles the
+`IntegrityError` of a concurrent choice of the same goal template.
 
 Callers commit their own pending writes first: a write method asserts on entry that the
 session has nothing new or modified, so it never commits someone else's half-done work.
+The assert sees only ORM state: Core writes (such as the insert-or-ignore of a custom
+skill) must be committed too before calling a write method, since a lost race rolls back
+the whole session.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -58,7 +63,8 @@ class Roadmaps:
 
     def activate(self, roadmap: Roadmap) -> None:
         """Make `roadmap` (new or stored) the developer's one active roadmap. The others
-        stay as they are, only inactive."""
+        stay as they are, only inactive. An `IntegrityError` (a concurrent request opened the
+        same goal template) is left to the caller, who rolls back."""
         self._expect_no_pending()
         self.session.exec(
             update(Roadmap)
