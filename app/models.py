@@ -33,6 +33,8 @@ class Developer(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     display_name: str = Field(max_length=MAX_DISPLAY_NAME)
     email: str = Field(unique=True, index=True)
+    # The model to ask first, as `provider:model`: only the name, never a key.
+    preferred_model: str | None = None
 
 
 class CustomSkill(SQLModel, table=True):
