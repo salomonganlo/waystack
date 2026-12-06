@@ -67,3 +67,12 @@ def test_compose_reads_the_env_file_and_keeps_the_database_on_a_named_volume() -
     assert "env_file:" in compose
     assert re.search(r"^\s+- waystack-data:/data", compose, re.MULTILINE)
     assert re.search(r"^volumes:\n  waystack-data:", compose, re.MULTILINE)
+
+
+@needs_make
+def test_seed_docker_restarts_the_app_so_it_sees_the_new_database() -> None:
+    lines = make("-n", "seed-docker").stdout.splitlines()
+
+    seed = next(i for i, line in enumerate(lines) if "seed_demo.py" in line)
+    restart = next(i for i, line in enumerate(lines) if "compose restart" in line)
+    assert seed < restart

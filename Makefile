@@ -31,5 +31,6 @@ up: ## Build and start the app in Docker (http://127.0.0.1:8000)
 down: ## Stop the Docker app (the database volume is kept)
 	docker compose down
 
-seed-docker: ## Reset the Docker database to the demo data
+seed-docker: ## Reset the Docker database to the demo data, then restart the app
 	docker compose run --rm app python scripts/seed_demo.py --yes --configured-database
+	docker compose restart app

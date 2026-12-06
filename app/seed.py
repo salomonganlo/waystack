@@ -2,6 +2,9 @@
 
     uv run python scripts/seed_demo.py --yes
 
+`--configured-database` resets `DATABASE_URL` even when it is not the local default; the
+Docker volume's database needs it (`make seed-docker`).
+
 The seeds go through the app itself (its routes and completion code), so they stay valid
 as the app changes. Nothing here calls the LLM, Tavily or GitHub: the chat models and
 Tavily are switched off for the run, and goal templates plan without the AI.
