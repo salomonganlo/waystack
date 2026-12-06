@@ -19,15 +19,12 @@ from sqlalchemy import update
 from sqlmodel import col
 
 from app.agent.path_enrichment import Enrichment, PathBrief, StepBrief, enrich_path
-from app.api.roadmaps import (
-    change_rows,
-    owned_roadmap,
-    render_gap_view,
-)
+from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpAnswer
 from app.llm.failures import SEARCH_UNAVAILABLE, UNUSABLE_ANSWER
 from app.models import PathVersion, Roadmap, Step
+from app.roadmap_page import change_rows
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, Enricher, RowId, Today, release_connection
 
