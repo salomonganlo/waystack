@@ -3183,6 +3183,7 @@ dependencies = [
     { name = "langgraph" },
     { name = "pydantic-settings" },
     { name = "python-multipart" },
+    { name = "sentry-sdk" },
     { name = "sqlmodel" },
 ]
 
@@ -3213,6 +3214,7 @@ requires-dist = [
     { name = "langgraph", specifier = ">=1.2.25" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "python-multipart", specifier = ">=0.0.34" },
+    { name = "sentry-sdk", specifier = ">=3.0.2" },
     { name = "sqlmodel", specifier = ">=0.0.50" },
 ]
 

@@ -86,6 +86,12 @@ class Settings(BaseSettings):
     langsmith_api_key: SecretStr | None = None
     langsmith_project: str = "waystack"
 
+    # Optional Sentry error reporting: on only when the DSN is set; the DSN is the one switch.
+    sentry_dsn: SecretStr | None = None
+    sentry_environment: str = "development"
+    sentry_release: str | None = None
+    sentry_traces_sample_rate: float = Field(default=0.0, ge=0, le=1)
+
     @model_validator(mode="after")
     def _per_call_timeouts_fit_the_deadline(self) -> Self:
         """The calls of one model, retries included, and a Tavily call must each end before

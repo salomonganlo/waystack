@@ -11,6 +11,7 @@ from typing import Any, cast
 import anthropic
 import httpx2  # the HTTP client the Anthropic SDK is built on
 import pytest
+import sentry_sdk
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import BaseCallbackHandler
@@ -23,6 +24,8 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from langsmith.schemas import LangSmithInfo
 from langsmith.utils import get_env_var
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from sentry_sdk.envelope import Envelope
+from sentry_sdk.transport import Transport
 from sqlalchemy import Engine
 
 from app.config import ModelChoice, Settings
@@ -252,6 +255,41 @@ def langsmith_isolation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
     get_env_var.cache_clear()  # pyright: ignore[reportFunctionMemberAccess]
     assert looked_up == [], f"a test looked up the real LangSmith host: {looked_up}"
+
+
+class FakeSentryTransport(Transport):
+    """Where every Sentry client built in a test sends: nowhere; it keeps the events."""
+
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
+        super().__init__(options)
+        self.events: list[dict[str, Any]] = []
+
+    def capture_envelope(self, envelope: Envelope) -> None:
+        self.events.extend(
+            cast(dict[str, Any], item.get_event()) for item in envelope.items if item.get_event()
+        )
+
+
+@pytest.fixture(autouse=True)
+def sentry_transport(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSentryTransport]:
+    """No test sends to a real DSN: `SENTRY_*` of the developer's shell is dropped, and
+    `sentry_sdk.init` always gets the fake transport, whatever DSN it is given. The client
+    is closed after each test, so one test's Sentry never reports another's."""
+    for variable in os.environ:
+        if variable.startswith("SENTRY_"):
+            monkeypatch.delenv(variable)
+    transport = FakeSentryTransport()
+    real_init = sentry_sdk.init
+
+    def init(*args: Any, **kwargs: Any) -> Any:
+        return real_init(*args, **{**kwargs, "transport": transport})
+
+    monkeypatch.setattr(sentry_sdk, "init", init)
+    yield transport
+    sentry_sdk.get_client().close()
+    sentry_sdk.get_global_scope().set_client(None)
+    sentry_sdk.get_isolation_scope().set_client(None)
+    sentry_sdk.get_current_scope().set_client(None)
 
 
 def isolated_settings(**values: Any) -> Settings:

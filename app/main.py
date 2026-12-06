@@ -27,6 +27,7 @@ from app.csrf import verify_csrf
 from app.db import create_db_engine
 from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
+from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
 from app.llm.factory import build_chat_models
 from app.llm.tavily import build_link_reader, build_resource_search
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        init_error_reporting(settings)
         app.state.skill_graph = load_skill_graph(settings.skill_graph_path)
         app.state.goal_templates = load_goal_templates(
             settings.goal_templates_path, app.state.skill_graph

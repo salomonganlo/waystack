@@ -64,6 +64,14 @@ The default is Anthropic Claude (`claude-haiku-5-5`): set `ANTHROPIC_API_KEY` in
 
 With no working provider the app still works: a free-text goal is matched to the closest goal template by keyword, and the page shows "AI is unavailable right now — showing a standard result" with a short reason.
 
+## Sentry error reporting
+
+Optional and **off by default**: with no `SENTRY_DSN`, Sentry is not started and nothing leaves your machine (D24).
+
+- **Turn on:** put `SENTRY_DSN` (a secret, from your Sentry project) in your own env file; optionally `SENTRY_ENVIRONMENT` (default `development`), `SENTRY_RELEASE` and `SENTRY_TRACES_SAMPLE_RATE` (default `0`, no performance traces). The app starts Sentry once at startup. Unset `SENTRY_DSN` (in your shell too) to turn it off.
+- **What is sent:** only unhandled exceptions: the exception type, the stack (file, function, line), the request method and path, the Python and server details, and the environment and release. A handled AI failure (the fallback and its notice) is not an error and sends no event.
+- **What is scrubbed** (one `before_send`, `app/error_reporting.py`): request body, cookies, headers and query string, the exception message, log messages, local variables, source lines, breadcrumb data and user data. The goal, evidence, emails and API keys you type never reach Sentry. Tests use a fake transport and never send.
+
 ## LangSmith tracing
 
 Tracing is optional and **off by default**. The app's `LANGSMITH_TRACING` setting is the one switch (D19). The app reads it from your env file and from the process environment, and the process environment (your shell) wins.
