@@ -215,6 +215,17 @@ def test_it_refuses_a_database_that_is_not_the_local_default(
     assert not Path(seeded_url.removeprefix("sqlite:///")).exists()
 
 
+def test_the_container_flag_seeds_the_configured_database_wherever_it_is(
+    tmp_path: Path,
+) -> None:
+    elsewhere = f"sqlite:///{tmp_path / 'volume.db'}"
+
+    code = seed.main(["--yes", "--configured-database"], isolated_settings(database_url=elsewhere))
+
+    assert code == 0
+    assert len(dump(elsewhere)["developer"]) == 3
+
+
 def test_a_confirmed_run_on_the_local_database_seeds_it(seeded_url: str) -> None:
     code = seed.main(["--yes"], isolated_settings(database_url=seeded_url))
 

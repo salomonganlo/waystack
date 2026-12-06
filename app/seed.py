@@ -154,12 +154,17 @@ def _frontend_developer(client: TestClient, graph: SkillGraph) -> None:
 def main(argv: Sequence[str] | None = None, settings: Settings | None = None) -> int:
     parser = argparse.ArgumentParser(description="Reset the local database to the demo data.")
     parser.add_argument("--yes", action="store_true", help="confirm that the database is reset")
+    parser.add_argument(
+        "--configured-database",
+        action="store_true",
+        help="reset DATABASE_URL even when it is not the local default (the Docker volume)",
+    )
     args = parser.parse_args(argv)
     settings = settings or Settings()
     if not args.yes:
         print("Refusing: this deletes the local database. Run again with --yes.", file=sys.stderr)
         return 2
-    if settings.database_url != LOCAL_DATABASE_URL:
+    if settings.database_url != LOCAL_DATABASE_URL and not args.configured_database:
         print(
             "Refusing: DATABASE_URL is not the local default database"
             f" ({LOCAL_DATABASE_URL}); the seed only resets that one.",
@@ -167,5 +172,5 @@ def main(argv: Sequence[str] | None = None, settings: Settings | None = None) ->
         )
         return 2
     seed_demo(settings)
-    print(f"Seeded 3 demo developers into {LOCAL_DATABASE_URL}")
+    print("Seeded 3 demo developers")
     return 0
