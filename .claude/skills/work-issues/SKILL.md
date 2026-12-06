@@ -14,18 +14,21 @@ Git flow: `main` is the production branch, `develop` the integration branch. Eve
 
 1. `git status`. The tree is clean apart from `agent-logs/` changes. Anything else: stop and ask the user what to do with it.
 2. `git fetch origin`. If `develop` exists on origin, `git switch develop && git pull --ff-only`. If not, create it from `main` (`git switch main && git pull --ff-only && git switch -c develop && git push -u origin develop`).
-3. Fetch the queue: `gh issue list --state open --limit 100 --json number,title,labels,body`.
+3. Fetch the queue: `gh issue list --state open --limit 100 --json number,title,labels,milestone,body`.
 4. Drop from the queue, and note for the final report:
    - issues labelled `needs-triage`, `needs-info`, `ready-for-human` or `wontfix`;
-   - issues that already have an open PR (`gh pr list --state open --search "<number> in:body"`).
+   - issues that already have an open PR (`gh pr list --state open --search "<number> in:body"`);
+   - **parent/spec issues**, whatever their labels: an issue that open issues name under their `## Parent` heading, or whose body is a slice checklist of other issues (e.g. #1, #104, #113). They are specs, never implemented directly.
 5. Find each remaining issue's **blockers**: the issues its body or comments name as `Blocked by #x`, `Depends on #x` or `After #x`. An issue is **ready** when every blocker is closed, and **waiting** otherwise.
-6. Show the user the queue in pick order (rule below), each issue marked ready or waiting (with its open blockers), plus the dropped issues and their reason. Then start.
+6. Show the user the queue grouped by milestone, in pick order (rule below), each issue marked ready or waiting (with its open blockers), plus the dropped issues and their reason. Then start.
 
 ## Pick order
 
 Always pick the **ready issue you judge most important now**, not the lowest number. A waiting issue is never started early, however important.
 
-Weigh, in this order:
+**Milestone first.** Work the earliest open milestone, ordered by version (v0.0.2 before v0.0.3). Issues with no milestone come after every milestone, except those that rule 1 below covers: they keep top priority. A ready issue in a later milestone waits while the earlier milestone still has a ready issue. When the earlier milestone has only waiting issues left, say so and ask the user before moving to the next milestone.
+
+Within the milestone, weigh, in this order:
 1. **What the score and the demo need most:** a gap in one of the five capabilities or the LLM-failure fallback; security, data loss or races; anything that blocks commits or the worklog (e.g. no room for a decision).
 2. **How much it unblocks:** an issue that other open issues are `Blocked by` goes before one nothing waits on.
 3. **The `priority:` label** (high > medium > low > none). The label is an input, not the rule: overrule it when 1 or 2 say so, and say why.
