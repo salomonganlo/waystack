@@ -890,7 +890,9 @@ def test_an_unknown_model_without_htmx_answers_422_with_the_full_page_and_the_er
     refused = client.post("/profile/preferred-model", data={"preferred_model": "garbage"})
 
     assert refused.status_code == 422
-    assert UNKNOWN_MODEL in refused.text
+    assert refused.text.count(UNKNOWN_MODEL) == 1  # once, in the picker only
+    picker = re.search(r'<form id="model-picker".*?</form>', refused.text, re.DOTALL)
+    assert picker is not None and UNKNOWN_MODEL in picker.group(0)
     assert "<h1" in refused.text and "Skill profile" in refused.text  # the whole page
     assert 'id="model-picker"' in refused.text
     assert stored_preferred_model(client) is None
@@ -913,6 +915,7 @@ def test_the_model_picker_is_a_plain_form_with_a_token_and_a_submit_button(
 
     assert 'action="/profile/preferred-model"' in picker and 'method="post"' in picker
     assert '<button type="submit"' in picker
+    assert 'hx-trigger="change, submit"' in picker  # the button swaps the picker with JS on
     saved = bare_client.post(
         "/profile/preferred-model",
         data={"preferred_model": "openai:gpt-x", "csrf_token": token.group(1)},

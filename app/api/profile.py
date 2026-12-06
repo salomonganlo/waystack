@@ -222,7 +222,7 @@ def render_model_picker(
     return templates.TemplateResponse(
         request,
         "partials/model_picker.html",
-        {"developer": roadmaps.developer, "model_choices": models.choices, "error": error},
+        {"developer": roadmaps.developer, "model_choices": models.choices, "model_error": error},
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
 
@@ -267,7 +267,7 @@ def render_profile(
         {
             "developer": roadmaps.developer,
             "model_choices": models.choices,
-            "error": error,
+            "model_error": error,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),

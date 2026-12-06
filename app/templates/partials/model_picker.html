@@ -1,6 +1,6 @@
 {% import "_ui.html" as ui %}
-<form id="model-picker" action="/profile/preferred-model" method="post" hx-post="/profile/preferred-model" hx-trigger="change" hx-swap="outerHTML" class="flex flex-col gap-2">
-  {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+<form id="model-picker" action="/profile/preferred-model" method="post" hx-post="/profile/preferred-model" hx-trigger="change, submit" hx-swap="outerHTML" class="flex flex-col gap-2">
+  {% if model_error %}<p class="{{ ui.error }}" role="alert">{{ model_error }}</p>{% endif %}
   <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
   <label class="{{ ui.label }}">Model
     <select name="preferred_model" class="{{ ui.field }}">
