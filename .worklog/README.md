@@ -165,4 +165,4 @@ Check your links before you submit: `git log --grep="Decision: D4" --oneline` li
 - **Choice:** `make dev` = `check-env`, seed, `fastapi dev`; `app/envcheck.py` loads `Settings()`, prints each error by variable name (never a value), and fails on an explicitly set `LLM_PROVIDER` without its key (the factory's own credential test); other missing keys only warn. A uv multi-stage non-root image with no env file, Compose with optional `env_file` and the volume `waystack-data`; `seed-docker` is explicit through a new `--configured-database` seed flag.
 - **Why:** one source of validation, so a new validator reaches the check for free; the default provider without a key is the normal fallback-mode clone, so only a deliberate choice fails. `DATABASE_URL` sits in `environment` because an empty copied `.env` entry overrides an image `ENV`. Trade-off: the key variable names live in one small table.
 - **Agent's role:** the orchestrator gave the issue and the DRY constraint; the agent chose alone, test-first, and ran the image with Compose, a restart and `make dev`.
-- **Commits:** `bb713a1`
+- **Commits:** `bb713a1`, `f27d5ff`
