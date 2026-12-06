@@ -1,0 +1,74 @@
+"""The session-log redactor hides any home path and machine hostname, not just this machine's.
+
+The sample values are built at runtime so this file itself never holds a home path or a
+`.local` hostname (the pre-commit leak scan would refuse it).
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.scratch_repo import PROJECT_ROOT, load_script
+
+leaks = load_script("_leaks")
+redact_logs = load_script("redact_logs")
+
+SOMEONE = "jdoe-dev"
+HOSTNAME = "Demo-MacBook-Pro" + ".local"
+HOME_PATHS = [
+    "/" + f"Users/{SOMEONE}/dev/waystack/app/main.py",
+    "/" + f"home/{SOMEONE}/src/waystack",
+    "\\/" + f"Users\\/{SOMEONE}\\/dev\\/waystack",  # as JSON escapes slashes
+]
+
+
+@pytest.mark.parametrize("path", HOME_PATHS)
+def test_any_home_path_is_replaced(path: str) -> None:
+    redacted = leaks.redact_text(f"cd {path} && ls")
+
+    assert SOMEONE not in redacted
+    assert leaks.find_leaks(redacted) == []
+
+
+def test_a_local_hostname_is_replaced() -> None:
+    redacted = leaks.redact_text(f"ssh {HOSTNAME} uptime")
+
+    assert HOSTNAME not in redacted
+    assert "Demo-MacBook-Pro" not in redacted
+    assert leaks.find_leaks(redacted) == []
+
+
+@pytest.mark.parametrize("text", [f"cd {HOME_PATHS[0]}", f"host {HOSTNAME}"])
+def test_the_check_reports_a_home_path_or_hostname(text: str) -> None:
+    assert leaks.find_leaks(text)
+
+
+@pytest.mark.parametrize("name", ["settings.local.json", ".claude/settings.local.json", ".env.local"])
+def test_local_config_file_names_are_not_hostnames(name: str) -> None:
+    assert leaks.redact_text(name) == name
+    assert leaks.find_leaks(name) == []
+
+
+def test_a_redacted_log_holds_neither(tmp_path: Path) -> None:
+    src = tmp_path / "in.jsonl"
+    entry = {"type": "user", "cwd": HOME_PATHS[0], "host": HOSTNAME}
+    src.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    out = tmp_path / "out"
+
+    redact_logs.redact_file(src, out / "log.jsonl")
+
+    assert redact_logs.check_tree(out) == []
+    assert SOMEONE not in (out / "log.jsonl").read_text(encoding="utf-8")
+
+
+def test_the_committed_session_logs_hold_no_home_path_or_hostname() -> None:
+    logs = PROJECT_ROOT / "agent-logs"
+    offenders = [
+        path.relative_to(PROJECT_ROOT).as_posix()
+        for path in sorted(logs.rglob("*.jsonl"))
+        if leaks.HOME_PATH_RE.search(text := path.read_text(encoding="utf-8", errors="replace"))
+        or leaks.LOCAL_HOST_RE.search(text)
+    ]
+
+    assert offenders == []

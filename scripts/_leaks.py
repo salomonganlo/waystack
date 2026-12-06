@@ -41,6 +41,11 @@ ALLOWED_EMAIL_SUFFIXES = (
 TMP_PATH_RE = re.compile(
     r"(?:/private)?/(?:tmp|var/folders)/[^\s\"'`)\]}>,;]*"
 )
+# Anyone's home folder, also with JSON-escaped slashes: the user name is the second part.
+HOME_PATH_RE = re.compile(r"\\*/(?:Users|home)\\*/[A-Za-z0-9._-]+")
+# A machine's mDNS hostname (e.g. a Mac's "<name>-MacBook-Pro.local"). The lookarounds
+# keep file names such as settings.local.json and .env.local out.
+LOCAL_HOST_RE = re.compile(r"(?<![\w.-])[A-Za-z0-9][A-Za-z0-9-]*\.local(?![\w.-])")
 
 
 def _git_user_name() -> str:
@@ -90,11 +95,13 @@ def _email_allowed(email: str) -> bool:
 
 
 def redact_text(text: str) -> str:
-    """Replace secrets, emails, temp paths and personal tokens."""
+    """Replace secrets, emails, temp and home paths, hostnames and personal tokens."""
     for name, pat in SECRET_PATTERNS.items():
         text = pat.sub(f"<secret:{name}>", text)
     text = EMAIL_RE.sub(lambda m: m.group(0) if _email_allowed(m.group(0)) else "<email>", text)
     text = TMP_PATH_RE.sub("<tmp>", text)
+    text = HOME_PATH_RE.sub("~", text)
+    text = LOCAL_HOST_RE.sub("<host>", text)
     pat = _personal_re()
     if pat is not None:
         lookup = {k.lower(): v for k, v in personal_tokens().items()}
@@ -118,4 +125,8 @@ def find_leaks(text: str, *, personal: bool = True) -> list[str]:
             found.append("personal identifier (home path, username or name)")
         if TMP_PATH_RE.search(text):
             found.append("machine temp path")
+        if HOME_PATH_RE.search(text):
+            found.append("home path")
+        if LOCAL_HOST_RE.search(text):
+            found.append("machine hostname")
     return found
