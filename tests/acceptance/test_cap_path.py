@@ -971,3 +971,185 @@ def test_a_re_plan_stores_its_version_at_once_and_asks_for_its_own_enrichment(
 
     assert stored_versions(client, roadmap) == [V1, V1[:-1]]
     assert f'hx-post="{roadmap}/versions/2/enrichment"' in page
+
+
+# --- Runway, learning deadline and the deadline line (D28) ---------------------------------
+# The python-backend path at 10 h/week: steps end after 20, 30, 60, 90, 120, 130 hours,
+# that is in weeks 2, 3, 6, 9, 12, 13 from TODAY (7 Dec 2026).
+
+
+def set_runway(client: TestClient, duration: str) -> None:
+    assert client.post("/profile/runway", data={"duration": duration}).status_code == 200
+
+
+def set_buffer(client: TestClient, roadmap_path: str, weeks: str) -> int:
+    return client.post(f"{roadmap_path}/buffer", data={"buffer_weeks": weeks}).status_code
+
+
+def buffer_of(page: str) -> dict[str, str]:
+    (buffer,) = rows_without_skill(page, "data-buffer-weeks")
+    return buffer
+
+
+def after_deadline(page: str) -> list[int | str]:
+    """The ids of the steps marked after the deadline, in page order."""
+    return [
+        skill
+        for skill, step in rows(page, "data-step").items()
+        if step.get("after-deadline") == "true"
+    ]
+
+
+def test_a_role_roadmap_defaults_to_an_eight_week_job_search_buffer_shown_as_a_guess(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")
+
+    page = client.get(path).text
+
+    assert buffer_of(page) == {"buffer-weeks": "8", "buffer-kind": "job-search"}
+    assert "Job-search buffer" in page and "our guess" in page and "change it" in page.lower()
+    # Runway ends 180 days out; minus 8 weeks: 124 days from 7 Dec 2026.
+    assert 'data-learning-deadline="2027-04-10"' in page
+
+
+def test_a_project_roadmap_defaults_to_a_four_week_launch_buffer(
+    client: TestClient, today: date
+) -> None:
+    create_developer(client)
+    set_runway(client, "6 months")
+    response = client.post(
+        "/roadmaps/free-text",
+        data={
+            "goal_text": "Build a FastAPI service for my own product",
+            "goal_type": "project",
+            "hours_per_week": "10",
+            "target_date": "",
+            "preferred_format": "video",
+        },
+        headers=HTMX,
+    )
+
+    page = client.get(response.headers["HX-Redirect"]).text
+
+    assert buffer_of(page) == {"buffer-weeks": "4", "buffer-kind": "launch"}
+    assert "Launch buffer" in page
+    assert 'data-learning-deadline="2027-05-08"' in page  # 180 days minus 4 weeks = day 152
+
+
+def test_the_buffer_is_editable_per_roadmap_and_no_longer_a_guess_once_set(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")
+
+    assert set_buffer(client, path, "12") == 200
+    page = client.get(path).text
+
+    assert buffer_of(page)["buffer-weeks"] == "12"
+    assert 'data-learning-deadline="2027-03-13"' in page  # day 180 - 84 = day 96
+    assert "our guess" not in page
+
+
+@pytest.mark.parametrize("weeks", ["", "-1", "x", "53", "0.5"])
+def test_an_unusable_buffer_is_refused_and_keeps_the_old_one(
+    client: TestClient, today: date, weeks: str
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")
+
+    assert set_buffer(client, path, weeks) == 422
+    assert buffer_of(client.get(path).text)["buffer-weeks"] == "8"
+
+
+def test_a_roadmap_without_a_runway_shows_no_buffer_and_uses_its_target_date(
+    client: TestClient, today: date
+) -> None:
+    page = client.get(open_python_backend(client, "2027-03-01")).text
+
+    assert "data-buffer-weeks" not in page and "data-learning-deadline" not in page
+    assert "Behind your target date" in page
+    assert after_deadline(page) == []
+
+
+def test_clearing_the_runway_brings_back_the_target_date_behaviour(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client, "2027-03-01")
+    set_runway(client, "6 months")
+    client.post("/profile/runway/clear")
+
+    page = client.get(path).text
+
+    assert "data-learning-deadline" not in page
+    assert "Behind your target date" in page
+
+
+def test_a_path_that_fits_the_learning_deadline_has_no_deadline_line_and_no_shortfall(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")  # 17 weeks to the learning deadline; the path needs 13
+
+    page = client.get(path).text
+
+    assert "On track for your learning deadline" in page
+    assert after_deadline(page) == []
+    assert "data-deadline-line" not in page and "data-shortfall" not in page
+
+
+def test_late_steps_stay_in_order_below_a_deadline_line_with_the_hours_that_would_fit(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "26 weeks")  # 182 days
+    set_buffer(client, path, "15")  # learning deadline after 77 days: 11 weeks
+
+    page = client.get(path).text
+
+    steps = rows(page, "data-step")
+    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]  # same order
+    assert after_deadline(page) == [POSTGRESQL, DOCKER]  # their weeks 12 and 13 pass week 11
+    line = page.index("data-deadline-line")
+    assert (
+        page.index(f'data-skill-id="{FASTAPI}"')
+        < line
+        < page.index(f'data-skill-id="{POSTGRESQL}"')
+    )
+    assert "after the deadline" in page
+    (shortfall,) = rows_without_skill(page, "data-shortfall")
+    assert shortfall == {"shortfall": "yes", "hours-per-week": "12", "lower-level": "fits"}
+    assert "12 hours a week would fit" in page  # ceil(130 / 11)
+    assert "lower target level" in page
+
+
+def test_the_shortfall_offers_no_lower_level_when_it_would_not_fit_either(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "26 weeks")
+    set_buffer(client, path, "22")  # learning deadline after 28 days: 4 weeks
+
+    page = client.get(path).text
+
+    assert after_deadline(page) == [REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    (shortfall,) = rows_without_skill(page, "data-shortfall")
+    assert shortfall == {"shortfall": "yes", "hours-per-week": "33", "lower-level": "no"}
+    assert "33 hours a week would fit" in page  # ceil(130 / 4)
+    assert "lower target level" not in page
+
+
+def test_a_learning_deadline_in_the_past_has_every_step_late_and_no_hours_that_fit(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "4 weeks")
+    set_buffer(client, path, "8")
+
+    page = client.get(path).text
+
+    assert len(after_deadline(page)) == 6
+    (shortfall,) = rows_without_skill(page, "data-shortfall")
+    assert shortfall["hours-per-week"] == "none"
+    assert "hours a week would fit" not in page

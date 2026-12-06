@@ -20,6 +20,7 @@ from sqlmodel import Session, col, select
 from app.domain.follow_ups import answered
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
+from app.domain.runway import MAX_BUFFER_WEEKS
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     Developer,
@@ -253,6 +254,9 @@ def choose_goal_template(
         return open_roadmap(request, roadmaps, earlier)
 
 
+BUFFER_ERROR = f"The buffer must be a whole number of weeks from 0 to {MAX_BUFFER_WEEKS}."
+
+
 def owned_roadmap(roadmaps: Roadmaps, roadmap_id: int) -> Roadmap:
     """A roadmap of this developer; any other id is "not found", even if it exists."""
     roadmap = roadmaps.session.get(Roadmap, roadmap_id)
@@ -391,6 +395,28 @@ def switch_roadmap(request: Request, roadmaps: CurrentRoadmaps, roadmap_id: RowI
     """Make one of the developer's roadmaps the active one and go to it; its page
     re-plans it against the profile as it is now."""
     return open_roadmap(request, roadmaps, owned_roadmap(roadmaps, roadmap_id))
+
+
+@router.post("/{roadmap_id}/buffer", response_class=HTMLResponse)
+def set_buffer(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    today: Today,
+    roadmap_id: RowId,
+    buffer_weeks: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Set the roadmap's own job-search or launch buffer, in whole weeks (0 to 52)."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    if not (
+        buffer_weeks.isascii()
+        and buffer_weeks.isdecimal()
+        and int(buffer_weeks) <= MAX_BUFFER_WEEKS
+    ):
+        return render_gap_view(request, roadmaps, roadmap, today, error=BUFFER_ERROR)
+    roadmap.buffer_weeks = int(buffer_weeks)
+    roadmaps.session.add(roadmap)
+    roadmaps.session.commit()
+    return render_gap_view(request, roadmaps, roadmap, today)
 
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)

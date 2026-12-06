@@ -1,7 +1,8 @@
 """Capability 1 — skill profile, through the HTTP seam (TestClient + temporary SQLite)."""
 
+import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import cast
 
@@ -18,6 +19,7 @@ from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
 from app.models import CustomSkill, Developer
+from app.web import get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,
     TOKEN_META,
@@ -941,3 +943,102 @@ def test_an_unknown_preferred_model_is_refused_with_422(client: TestClient, choi
 
     assert refused.status_code == 422
     assert stored_preferred_model(client) is None
+
+
+RUNWAY_TODAY = date(2026, 12, 7)
+
+
+@pytest.fixture
+def runway_today(client: TestClient) -> date:
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: RUNWAY_TODAY
+    return RUNWAY_TODAY
+
+
+def stored_runway(client: TestClient) -> date | None:
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        return session.exec(select(Developer)).one().runway_end
+
+
+def test_a_new_profile_has_no_runway_and_the_form_explains_it_with_examples(
+    client: TestClient, runway_today: date
+) -> None:
+    page = create_developer(client).text
+
+    assert 'name="duration"' in page
+    for example in ("between jobs", "leaving a job", "launching your own product"):
+        assert example in page
+    assert "data-runway-end" not in page
+    assert stored_runway(client) is None
+
+
+def test_a_runway_duration_is_stored_as_a_date_and_shown_on_the_profile(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    saved = client.post("/profile/runway", data={"duration": "6 months"}, headers=HTMX)
+
+    assert saved.status_code == 200
+    assert stored_runway(client) == date(2027, 6, 5)  # 180 days from the fixed today
+    for page in (saved.text, client.get("/profile").text):
+        assert 'data-runway-end="2027-06-05"' in page
+        assert "5 Jun 2027" in page
+
+
+def test_clearing_the_runway_deletes_it(client: TestClient, runway_today: date) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+
+    cleared = client.post("/profile/runway/clear", headers=HTMX)
+
+    assert cleared.status_code == 200
+    assert stored_runway(client) is None
+    assert "data-runway-end" not in client.get("/profile").text
+
+
+def test_a_plain_form_post_stores_the_runway_and_redirects_to_it(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    saved = client.post("/profile/runway", data={"duration": "10 weeks"}, follow_redirects=False)
+
+    assert saved.status_code == 303
+    assert saved.headers["location"] == "/profile#runway"
+    assert stored_runway(client) == date(2027, 2, 15)
+
+
+@pytest.mark.parametrize("duration", ["", "soon", "0 months", "7 years", "-3 weeks"])
+def test_an_unusable_runway_duration_is_refused_and_keeps_the_old_runway(
+    client: TestClient, runway_today: date, duration: str
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+
+    refused = client.post("/profile/runway", data={"duration": duration}, headers=HTMX)
+
+    assert refused.status_code == 422
+    assert "duration such as" in refused.text
+    assert stored_runway(client) == date(2027, 6, 5)
+
+
+def test_no_employment_status_is_asked_or_stored(client: TestClient) -> None:
+    page = create_developer(client).text
+
+    assert not re.search(r'name="[^"]*(employ|status|job)[^"]*"', page, re.IGNORECASE)
+    columns = {column.name for column in Developer.__table__.columns}  # pyright: ignore[reportAttributeAccessIssue]
+    assert not {name for name in columns if re.search("employ|status", name)}
+
+
+def test_a_runway_value_appears_in_no_log_record(
+    client: TestClient, runway_today: date, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    create_developer(client)
+
+    client.post("/profile/runway", data={"duration": "6 months"})
+    client.get("/profile")
+    client.post("/profile/runway/clear")
+
+    assert "2027-06-05" not in caplog.text
+    assert "6 months" not in caplog.text

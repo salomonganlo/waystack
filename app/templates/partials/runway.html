@@ -1,0 +1,22 @@
+{% import "_ui.html" as ui %}
+<div id="runway" class="flex flex-col gap-3">
+  {% if runway_error %}<p class="{{ ui.error }}" role="alert">{{ runway_error }}</p>{% endif %}
+  {% if developer.runway_end %}
+  <p data-runway-end="{{ developer.runway_end.isoformat() }}" class="text-sm text-slate-700">Your runway ends on <strong class="font-semibold text-slate-900">{{ developer.runway_end.day }} {{ developer.runway_end.strftime("%b %Y") }}</strong>.</p>
+  {% else %}
+  <p class="{{ ui.muted }}">No runway set.</p>
+  {% endif %}
+  <form action="/profile/runway" method="post" hx-post="/profile/runway" hx-target="#runway" hx-swap="outerHTML" class="flex flex-wrap items-end gap-3">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <label class="{{ ui.label }}">{{ "Change it" if developer.runway_end else "Runway" }} (a duration from today)
+      <input name="duration" required maxlength="20" placeholder="e.g. 6 months or 10 weeks" class="{{ ui.field }}">
+    </label>
+    <button type="submit" class="{{ ui.button_secondary }}">Save runway</button>
+  </form>
+  {% if developer.runway_end %}
+  <form action="/profile/runway/clear" method="post" hx-post="/profile/runway/clear" hx-target="#runway" hx-swap="outerHTML">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <button type="submit" class="{{ ui.button_danger }}">Clear runway</button>
+  </form>
+  {% endif %}
+</div>
