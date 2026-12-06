@@ -1,0 +1,389 @@
+"""Capability 2 — gap analysis, through the HTTP seam (TestClient + temporary SQLite)."""
+
+import json
+import re
+from pathlib import Path
+from typing import cast
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel import Session
+
+from app.config import Settings
+from app.domain.goal_templates import GoalTemplateError
+from app.main import create_app
+from app.models import Roadmap, RoadmapTarget
+from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
+
+
+def test_the_app_does_not_start_with_an_invalid_goal_template(
+    settings: Settings, tmp_path: Path
+) -> None:
+    broken = tmp_path / "goal_templates.json"
+    target = {"skill_id": 999_999, "level": "Beginner", "priority": 1}
+    broken.write_text(
+        json.dumps([{"id": "x", "name": "X", "keywords": ["x"], "targets": [target]}])
+    )
+    app = create_app(settings.model_copy(update={"goal_templates_path": broken}))
+
+    with pytest.raises(GoalTemplateError, match="999999"), TestClient(app):
+        pass
+
+
+TEMPLATE_IDS = [
+    "python-backend",
+    "react-frontend",
+    "devops-engineer",
+    "ai-engineer",
+    "flutter-mobile",
+    "data-engineer",
+]
+
+
+def test_without_a_roadmap_the_profile_offers_every_goal_template(client: TestClient) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert 'action="/roadmaps/questions"' in page
+    for template_id in TEMPLATE_IDS:
+        assert f'name="template_id" value="{template_id}"' in page
+    assert "Python backend" in page
+
+
+GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
+
+
+def rows(page: str, marker: str) -> dict[int | str, dict[str, str]]:
+    """The data attributes of every element carrying `marker`, by graph skill id or by
+    custom skill name."""
+    found: dict[int | str, dict[str, str]] = {}
+    for opening in re.findall(r"<[a-z]+ [^>]*>", page):
+        if marker in opening:
+            attributes = dict(re.findall(r'data-([a-z-]+)="([^"]*)"', opening))
+            key = attributes.pop("custom-skill", None) or int(attributes.pop("skill-id"))
+            found[key] = attributes
+    return found
+
+
+def gap_item(kind: str, current: str, target: str, role: str = "target") -> dict[str, str]:
+    return {"kind": kind, "current": current, "target": target, "role": role}
+
+
+def choose_template(client: TestClient, template_id: str = "python-backend"):
+    return client.post("/roadmaps", data={"template_id": template_id})
+
+
+def test_choosing_a_template_shows_the_gap_and_the_already_covered_skills(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Advanced", "4")  # above the target: covered
+    add_graph_skill(client, SQL, "Intermediate", "2")  # at the target: covered
+    add_graph_skill(client, GIT, "Beginner", "1")  # below the target: level up
+    add_custom_skill(client, "Rust", "Expert", "3")  # not a target: ignored
+
+    response = choose_template(client, "python-backend")
+
+    assert response.status_code == 200
+    assert response.url.path.startswith("/roadmaps/")
+    page = response.text
+    assert "Python backend" in page
+    assert rows(page, "data-gap-item") == {
+        GIT: gap_item("level up", "Beginner", "Intermediate"),
+        API: gap_item("missing", "none", "Beginner", role="implied"),
+        REST_API: gap_item("missing", "none", "Intermediate"),
+        FASTAPI: gap_item("missing", "none", "Intermediate"),
+        POSTGRESQL: gap_item("missing", "none", "Intermediate"),
+        DOCKER: gap_item("missing", "none", "Beginner"),
+    }
+    assert rows(page, "data-covered-item") == {
+        PYTHON: {"current": "Advanced", "target": "Intermediate", "role": "target"},
+        SQL: {"current": "Intermediate", "target": "Intermediate", "role": "target"},
+    }
+    assert "API › REST API" in page  # skills are named with their parent path
+
+
+def test_with_a_roadmap_the_profile_links_the_active_roadmap_instead_of_the_templates(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    roadmap_path = choose_template(client, "ai-engineer").url.path
+
+    page = client.get("/profile").text
+
+    assert 'name="template_id"' not in page
+    assert f'href="{roadmap_path}"' in page
+    assert "Active roadmap" in page
+    assert "AI engineer" in page
+
+
+def test_an_unknown_goal_template_is_refused(client: TestClient) -> None:
+    create_developer(client)
+
+    assert choose_template(client, "astronaut").status_code == 404
+    assert client.post("/roadmaps", data={}).status_code == 422  # no template chosen
+    assert 'name="template_id"' in client.get("/profile").text
+
+
+def test_a_developer_cannot_see_another_developers_roadmap(client: TestClient) -> None:
+    create_developer(client, "Ada Example", "ada@example.com")
+    adas_roadmap = choose_template(client).url.path
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    assert client.get(adas_roadmap).status_code == 404
+    assert 'name="template_id"' in client.get("/profile").text  # Bo has no roadmap yet
+    client.cookies.clear()
+    assert client.get(adas_roadmap, follow_redirects=False).headers["location"] == "/"
+
+
+HTMX = {"HX-Request": "true"}
+
+
+def open_roadmap(client: TestClient, template_id: str = "python-backend") -> str:
+    create_developer(client)
+    return choose_template(client, template_id).url.path
+
+
+def test_excluding_a_gap_item_moves_it_to_the_excluded_list_and_persists(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert 'id="gap-view"' in response.text
+    assert "<html" not in response.text  # a partial, swapped in place
+    for page in (response.text, client.get(roadmap).text):
+        assert DOCKER not in rows(page, "data-gap-item")
+        assert DOCKER in rows(page, "data-excluded-item")
+        assert FASTAPI in rows(page, "data-gap-item")
+
+
+def add_to_gap(client: TestClient, roadmap: str, name: str, level: str = "Beginner"):
+    return client.post(f"{roadmap}/additions", data={"name": name, "level": level}, headers=HTMX)
+
+
+def test_adding_a_custom_skill_puts_it_in_the_gap_as_missing_and_persists(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = add_to_gap(client, roadmap, "Rust", "Beginner")
+
+    assert response.status_code == 200
+    for page in (response.text, client.get(roadmap).text):
+        assert rows(page, "data-gap-item")["Rust"] == gap_item("missing", "none", "Beginner")
+
+
+NEXT_JS, NODE_JS, JAVASCRIPT = 113, 33, 7
+
+
+def test_adding_a_name_from_the_skill_graph_adds_that_skill_with_its_implied_parents(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    page = add_to_gap(client, roadmap, " next.JS ", "Advanced").text
+
+    gap = rows(page, "data-gap-item")
+    assert gap[NEXT_JS] == gap_item("missing", "none", "Advanced")
+    assert gap[NODE_JS] == gap_item("missing", "none", "Beginner", role="implied")
+    assert gap[JAVASCRIPT] == gap_item("missing", "none", "Beginner", role="implied")
+    assert not any(isinstance(key, str) for key in gap)  # no custom skill was made
+
+
+@pytest.mark.parametrize(
+    ("name", "level", "message"),
+    [
+        ("Rust", "Guru", "Choose a target level: Beginner, Intermediate, Advanced or Expert."),
+        ("Rust", "", "Choose a target level: Beginner, Intermediate, Advanced or Expert."),
+        ("  ", "Beginner", "Enter the name of the skill to add."),
+        ("x" * 61, "Beginner", "A skill name has at most 60 characters."),
+    ],
+    ids=["unknown-level", "no-level", "no-name", "long-name"],
+)
+def test_an_invalid_addition_is_refused_with_a_message_and_not_stored(
+    client: TestClient, name: str, level: str, message: str
+) -> None:
+    roadmap = open_roadmap(client)
+    before = rows(client.get(roadmap).text, "data-gap-item")
+
+    response = add_to_gap(client, roadmap, name, level)
+
+    assert response.status_code == 422
+    assert 'id="gap-view"' in response.text
+    assert message in response.text
+    assert rows(client.get(roadmap).text, "data-gap-item") == before
+
+
+def undo_url(page: str, kind: str, skill: int | str) -> str:
+    """The undo link of the adjustment of `kind` on `skill` in "Your adjustments"."""
+    adjustments = rows(page, "data-adjustment")
+    (url,) = [a["undo"] for key, a in adjustments.items() if key == skill and a["kind"] == kind]
+    return url
+
+
+def test_undoing_adjustments_restores_the_previous_gap_and_persists(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    initial = rows(client.get(roadmap).text, "data-gap-item")
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    page = add_to_gap(client, roadmap, "Rust").text
+    assert set(rows(page, "data-adjustment")) == {DOCKER, "Rust"}
+
+    page = client.delete(undo_url(page, "exclude", DOCKER), headers=HTMX).text
+    assert rows(page, "data-gap-item") == initial | {
+        "Rust": gap_item("missing", "none", "Beginner")
+    }
+    response = client.delete(undo_url(page, "add", "Rust"), headers=HTMX)
+
+    assert 'id="gap-view"' in response.text
+    for page in (response.text, client.get(roadmap).text):
+        assert rows(page, "data-gap-item") == initial
+        assert rows(page, "data-excluded-item") == {}
+        assert rows(page, "data-adjustment") == {}
+
+
+def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    page = add_to_gap(client, roadmap, "Rust").text
+    (custom_skill_id,) = re.findall(r"""hx-vals='\{"custom_skill_id": (\d+)\}'""", page)
+
+    page = client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": custom_skill_id}, headers=HTMX
+    ).text
+
+    assert "Rust" not in rows(page, "data-gap-item")
+    assert "Rust" in rows(page, "data-excluded-item")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"skill_id": "999999"},
+        {"custom_skill_id": "999999"},
+        {},
+        {"skill_id": "x"},
+        {"custom_skill_id": "²"},  # a Unicode digit, but no integer
+    ],
+    ids=["unknown-graph-skill", "unknown-custom-skill", "no-skill", "not-an-id", "superscript"],
+)
+def test_excluding_an_unknown_skill_is_refused_and_not_stored(
+    client: TestClient, data: dict[str, str]
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(f"{roadmap}/exclusions", data=data, headers=HTMX)
+
+    assert response.status_code == 422
+    assert "That skill is not in this gap" in response.text
+    assert rows(client.get(roadmap).text, "data-adjustment") == {}
+
+
+def add_inactive_roadmap(client: TestClient, active_roadmap: str) -> str:
+    """A second roadmap of the same developer and goal, stored directly: the routes
+    reopen a goal's roadmap rather than make a second one."""
+    app = cast(FastAPI, client.app)
+    with Session(app.state.engine) as session:
+        active = session.get(Roadmap, int(active_roadmap.rsplit("/", 1)[1]))
+        assert active is not None
+        targets = [
+            RoadmapTarget(skill_id=t.skill_id, level=t.level, priority=t.priority)
+            for t in active.targets
+        ]
+        other = Roadmap(
+            developer_id=active.developer_id,
+            goal_type=active.goal_type,
+            goal_text=active.goal_text,
+            is_active=False,
+            targets=targets,
+        )
+        session.add(other)
+        session.commit()
+        return f"/roadmaps/{other.id}"
+
+
+def test_adjustments_belong_to_one_roadmap_and_leave_the_others_unaffected(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    other = add_inactive_roadmap(client, roadmap)
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    page = add_to_gap(client, roadmap, "Rust").text
+
+    other_page = client.get(other).text
+    assert DOCKER in rows(other_page, "data-gap-item")
+    assert "Rust" not in rows(other_page, "data-gap-item")
+    assert rows(other_page, "data-adjustment") == {}
+
+    undo_from_other = undo_url(page, "exclude", DOCKER).replace(roadmap, other)
+    assert client.delete(undo_from_other, headers=HTMX).status_code == 404
+    assert DOCKER in rows(client.get(roadmap).text, "data-excluded-item")
+
+
+def test_another_developer_cannot_adjust_a_roadmap(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    page = add_to_gap(client, roadmap, "Rust").text
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    assert client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}).status_code == 404
+    assert add_to_gap(client, roadmap, "Elixir").status_code == 404
+    assert client.delete(undo_url(page, "add", "Rust")).status_code == 404
+
+
+def test_the_gap_respects_every_adjustment_after_a_profile_change(client: TestClient) -> None:
+    """The issue's walk-through: exclude Docker, add Rust, undo, change the profile."""
+    roadmap = open_roadmap(client)
+    initial = rows(client.get(roadmap).text, "data-gap-item")
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    assert DOCKER not in rows(page, "data-gap-item")
+    assert DOCKER in rows(page, "data-excluded-item")
+    after_exclusion = rows(page, "data-gap-item")
+
+    page = add_to_gap(client, roadmap, "Rust", "Beginner").text
+    assert rows(page, "data-gap-item")["Rust"] == gap_item("missing", "none", "Beginner")
+
+    page = client.delete(undo_url(page, "add", "Rust"), headers=HTMX).text
+    assert rows(page, "data-gap-item") == after_exclusion
+
+    add_graph_skill(client, FASTAPI, "Expert", "3")  # the profile changes
+    add_custom_skill(client, "Rust", "Expert", "3")
+    page = client.get(roadmap).text
+    assert DOCKER not in rows(page, "data-gap-item") | rows(page, "data-covered-item")
+    assert DOCKER in rows(page, "data-excluded-item")
+    assert FASTAPI in rows(page, "data-covered-item")
+    assert set(rows(page, "data-gap-item")) == set(initial) - {DOCKER, FASTAPI}
+
+
+def test_adding_a_custom_skill_the_profile_already_covers_keeps_the_adjustment(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    add_custom_skill(client, "Rust", "Advanced", "2")
+
+    page = add_to_gap(client, roadmap, "rust", "Intermediate").text
+
+    assert "Rust" not in rows(page, "data-gap-item")
+    assert rows(page, "data-covered-item")["Rust"] == {
+        "current": "Advanced",
+        "target": "Intermediate",
+        "role": "target",
+    }
+    assert rows(page, "data-adjustment")["Rust"]["kind"] == "add"
+
+
+def test_adding_the_same_custom_skill_in_another_case_reuses_it(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, "Ärlang", "Beginner")
+
+    page = add_to_gap(client, roadmap, "ärlang", "Advanced").text
+
+    custom = {
+        key: item for key, item in rows(page, "data-gap-item").items() if isinstance(key, str)
+    }
+    assert custom == {"Ärlang": gap_item("missing", "none", "Advanced")}

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Stop every automatic merge commit. git skips pre-commit for a merge it commits
+# on its own, so the worklog sync and the conflict-marker and Alembic-head guards
+# would never run. Stopped here, the merge stays in progress (MERGE_HEAD is kept),
+# and the `git commit` that finishes it runs pre-commit. Syncing from this hook
+# does not work: MERGE_HEAD does not exist yet.
+echo "pre-merge-commit: merge stopped before its commit so the pre-commit checks run." >&2
+echo "Finish it with git commit (the /commit skill); the merge is still in progress." >&2
+exit 1

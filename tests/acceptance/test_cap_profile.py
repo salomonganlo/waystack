@@ -1,0 +1,943 @@
+"""Capability 1 — skill profile, through the HTTP seam (TestClient + temporary SQLite)."""
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import cast
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import Connection, Engine, event
+from sqlalchemy.engine.interfaces import DBAPICursor
+from sqlmodel import Session, create_engine, delete, select
+
+from app.api.profile import UNKNOWN_MODEL
+from app.config import ModelChoice, Settings
+from app.domain.github_import import Repo
+from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
+from app.main import create_app
+from app.models import CustomSkill, Developer
+from tests.conftest import (
+    FAKE_SESSION_KEY,
+    TOKEN_META,
+    CsrfTestClient,
+    FakeChatModel,
+    FakeGitHub,
+    use_chat_models,
+    write_at_once,
+)
+
+
+def test_without_a_session_the_root_page_shows_the_profile_picker(client: TestClient) -> None:
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "New profile" in response.text
+    assert 'name="display_name"' in response.text
+    assert 'name="email"' in response.text
+
+
+def create_developer(
+    client: TestClient, display_name: str = "Ada Example", email: str = "ada@example.com"
+):
+    return client.post("/developers", data={"display_name": display_name, "email": email})
+
+
+def test_creating_a_profile_opens_the_skill_profile_page(client: TestClient) -> None:
+    response = create_developer(client)
+
+    assert response.status_code == 200
+    assert response.url.path == "/profile"
+    assert "Ada Example" in response.text
+    assert "Skill profile" in response.text
+
+
+def test_with_a_valid_session_the_root_page_redirects_to_the_skill_profile(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.get("/", follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/profile"
+
+
+@pytest.mark.parametrize(
+    ("display_name", "email", "message"),
+    [
+        ("", "ada@example.com", "Display name is required"),
+        ("   ", "ada@example.com", "Display name is required"),
+        ("Ada Example", "", "valid email"),
+        ("Ada Example", "not-an-email", "valid email"),
+    ],
+    ids=["no-name", "blank-name", "no-email", "bad-email"],
+)
+def test_creating_a_profile_requires_a_name_and_a_valid_email(
+    client: TestClient, display_name: str, email: str, message: str
+) -> None:
+    response = create_developer(client, display_name, email)
+
+    assert response.status_code == 422
+    assert message in response.text
+    assert "New profile" in response.text
+
+
+def test_a_display_name_over_80_characters_is_refused_with_its_own_message(
+    client: TestClient,
+) -> None:
+    response = create_developer(client, "A" * 81)
+
+    assert response.status_code == 422
+    assert "Display name must be 80 characters or fewer." in response.text
+    assert "Display name is required." not in response.text
+
+
+def test_a_display_name_of_exactly_80_characters_is_accepted(client: TestClient) -> None:
+    response = create_developer(client, "A" * 80)
+
+    assert response.status_code == 200
+    assert response.url.path == "/profile"
+
+
+def test_creating_a_profile_with_a_taken_email_is_refused(client: TestClient) -> None:
+    create_developer(client, "Ada Example", "ada@example.com")
+    client.cookies.clear()
+
+    response = create_developer(client, "Another Ada", "ADA@example.com")
+
+    assert response.status_code == 422
+    assert "already exists" in response.text
+    assert client.get("/").text.count("ada@example.com") == 1
+
+
+def test_picking_an_existing_developer_opens_their_skill_profile(client: TestClient) -> None:
+    create_developer(client, "Ada Example", "ada@example.com")
+    create_developer(client, "Bo Example", "bo@example.com")
+    client.cookies.clear()
+    picker = client.get("/")
+    assert "Ada Example" in picker.text
+    assert "bo@example.com" in picker.text
+
+    response = client.post("/developers/1/select")
+
+    assert response.url.path == "/profile"
+    assert "Ada Example" in response.text
+
+
+def test_picking_an_unknown_developer_returns_404(client: TestClient) -> None:
+    assert client.post("/developers/999/select").status_code == 404
+
+
+HTMX = {"HX-Request": "true"}
+FULL_WIDTH_PYTHON = "\uff30\uff39\uff34\uff28\uff2f\uff2e"
+FULL_WIDTH_RUST = "\uff32\uff35\uff33\uff34"
+NEXT_JS = 113
+
+
+def profile_row(page: str, marker: str) -> str:
+    """The opening tag of the skill profile row carrying `marker`."""
+    rows = [tag for tag in page.split("<tr ")[1:] if marker in tag.split(">", 1)[0]]
+    assert len(rows) == 1, f"expected one row with {marker}, found {len(rows)}"
+    return rows[0].split(">", 1)[0]
+
+
+def add_graph_skill(
+    client: TestClient, skill_id: int | str, level: str = "Intermediate", years: str = "2"
+):
+    return client.post(
+        "/profile/skills",
+        data={"skill_id": str(skill_id), "level": level, "years": years},
+        headers=HTMX,
+    )
+
+
+def test_the_skill_select_lists_all_100_graph_skills_with_their_parent_path(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert page.count('class="graph-skill-option"') == 100
+    assert "JavaScript › Node.js › Next.js" in page
+
+
+def test_the_skill_select_can_be_searched(client: TestClient) -> None:
+    create_developer(client)
+
+    options = client.get("/profile/skill-options", params={"q": "node"}, headers=HTMX).text
+
+    assert "JavaScript › Node.js" in options
+    assert "JavaScript › Node.js › Next.js" in options
+    assert "Python" not in options
+
+
+def test_adding_a_graph_skill_stores_level_years_and_manual_source(client: TestClient) -> None:
+    create_developer(client)
+
+    response = add_graph_skill(client, NEXT_JS, "Intermediate", "3")
+
+    assert response.status_code == 200
+    assert "<html" not in response.text  # an HTMX partial, not a full page
+    assert "JavaScript › Node.js › Next.js" in response.text
+    page = client.get("/profile").text
+    row = profile_row(page, f'data-skill-id="{NEXT_JS}"')
+    for shown in ('data-level="Intermediate"', 'data-years="3"', 'data-source="manual"'):
+        assert shown in row
+
+
+def test_adding_the_same_graph_skill_twice_updates_it(client: TestClient) -> None:
+    create_developer(client)
+    add_graph_skill(client, NEXT_JS, "Beginner", "1")
+
+    add_graph_skill(client, NEXT_JS, "Advanced", "3")
+
+    page = client.get("/profile").text
+    assert page.count(f'data-skill-id="{NEXT_JS}"') == 1
+    row = profile_row(page, f'data-skill-id="{NEXT_JS}"')
+    assert 'data-level="Advanced"' in row
+    assert 'data-years="3"' in row
+
+
+def test_adding_an_unknown_graph_skill_is_refused(client: TestClient) -> None:
+    create_developer(client)
+
+    response = add_graph_skill(client, 999_999)
+
+    assert response.status_code == 422
+    assert "not in the skill graph" in response.text
+
+
+@pytest.mark.parametrize(
+    "skill_id",
+    ["²", "٣", "١١٣", "-1", "1.5", "abc", "", "1" * 30, "9" * 5000],
+    ids=[
+        "superscript-two",
+        "arabic-indic-three",
+        "arabic-indic-next-js",
+        "negative",
+        "decimal",
+        "letters",
+        "empty",
+        "30-digits",
+        "5000-digits",
+    ],
+)
+def test_a_malformed_graph_skill_id_is_refused_like_an_unknown_one(
+    client: TestClient, skill_id: str
+) -> None:
+    create_developer(client)
+
+    response = add_graph_skill(client, skill_id)
+
+    assert response.status_code == 422
+    assert "not in the skill graph" in response.text
+    assert 'data-skill-id="' not in client.get("/profile").text
+
+
+def add_custom_skill(client: TestClient, name: str, level: str = "Beginner", years: str = "1"):
+    return client.post(
+        "/profile/custom-skills",
+        data={"name": name, "level": level, "years": years},
+        headers=HTMX,
+    )
+
+
+def test_adding_a_custom_skill_stores_it_with_level_and_years(client: TestClient) -> None:
+    create_developer(client)
+
+    response = add_custom_skill(client, "Rust", "Beginner", "1")
+
+    assert response.status_code == 200
+    assert "Rust" in response.text
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    for shown in ('data-level="Beginner"', 'data-years="1"', 'data-source="manual"'):
+        assert shown in row
+
+
+@pytest.mark.parametrize(
+    ("first", "again"), [("Rust", " rust "), ("Rust", " RUST "), ("Ärlang", "ärlang")]
+)
+def test_adding_the_same_custom_skill_twice_updates_it(
+    client: TestClient, settings: Settings, first: str, again: str
+) -> None:
+    create_developer(client)
+    add_custom_skill(client, first, "Beginner", "0.5")
+
+    add_custom_skill(client, again, "Intermediate", "2")
+
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert 'data-level="Intermediate"' in row
+    with Session(create_engine(settings.database_url)) as session:
+        assert len(session.exec(select(CustomSkill)).all()) == 1
+
+
+def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
+    client: TestClient, settings: Settings
+) -> None:
+    """Another request stores "RUST" between our lookup and our insert: no 500, one row."""
+    create_developer(client)
+    engine: Engine = cast(FastAPI, client.app).state.engine
+    raced: list[str] = []
+
+    def concurrent_insert(
+        _conn: Connection, cursor: DBAPICursor, statement: str, *_args: object
+    ) -> None:
+        if statement.startswith("INSERT INTO custom_skills") and not raced:
+            raced.append(statement)
+            cursor.execute("INSERT INTO custom_skills (name, name_key) VALUES ('RUST', 'rust')")
+
+    event.listen(engine, "before_cursor_execute", concurrent_insert)
+    try:
+        response = add_custom_skill(client, "Rust", "Advanced", "3")
+    finally:
+        event.remove(engine, "before_cursor_execute", concurrent_insert)
+
+    assert raced
+    assert response.status_code == 200
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert 'data-level="Advanced"' in row
+    with Session(create_engine(settings.database_url)) as session:
+        assert [skill.name for skill in session.exec(select(CustomSkill))] == ["RUST"]
+
+
+@pytest.mark.parametrize("name", ["Next.js", "next.js", "  PYTHON ", FULL_WIDTH_PYTHON])
+def test_a_custom_skill_named_like_a_graph_skill_is_refused(client: TestClient, name: str) -> None:
+    create_developer(client)
+
+    response = add_custom_skill(client, name)
+
+    assert response.status_code == 422
+    assert "is in the skill graph" in response.text
+    assert 'data-custom="true"' not in client.get("/profile").text
+
+
+def test_a_custom_skill_needs_a_name(client: TestClient) -> None:
+    create_developer(client)
+
+    response = add_custom_skill(client, "   ")
+
+    assert response.status_code == 422
+    assert "name" in response.text.lower()
+
+
+@pytest.mark.parametrize(
+    ("level", "years", "message"),
+    [
+        ("Guru", "2", "Choose a level"),
+        ("", "2", "Choose a level"),
+    ],
+    ids=["unknown-level", "no-level"],
+)
+def test_an_invalid_level_is_refused_with_a_message(
+    client: TestClient, level: str, years: str, message: str
+) -> None:
+    create_developer(client)
+
+    graph_response = add_graph_skill(client, NEXT_JS, level, years)
+    custom_response = add_custom_skill(client, "Rust", level, years)
+
+    for response in (graph_response, custom_response):
+        assert response.status_code == 422
+        assert message in response.text
+    assert "No skills yet" in client.get("/profile").text
+
+
+WHOLE_NUMBER_MESSAGE = "Years of experience must be a whole number from 0 to 50."
+NOT_WHOLE_YEARS = ["1.5", "1e1", "-1", "51", "abc", "", "1.0", " 3", "\u0663"]
+
+
+@pytest.mark.parametrize("years", NOT_WHOLE_YEARS)
+def test_years_that_are_not_a_whole_number_from_0_to_50_are_refused_and_nothing_is_stored(
+    client: TestClient, years: str
+) -> None:
+    create_developer(client)
+    row_id = profile_skill_id(add_graph_skill(client, NEXT_JS, "Beginner", "1").text, "data-level")
+
+    responses = [
+        add_graph_skill(client, 75, "Expert", years),
+        add_custom_skill(client, "Rust", "Expert", years),
+        client.put(
+            f"/profile/skills/{row_id}", data={"level": "Expert", "years": years}, headers=HTMX
+        ),
+        confirm_detected(client, "Expert", years, skill_id="430"),
+        confirm_detected(client, "Expert", years, custom_name="Elixir"),
+    ]
+
+    for response in responses:
+        assert response.status_code == 422
+        assert WHOLE_NUMBER_MESSAGE in response.text
+    page = client.get("/profile").text
+    assert page.count("<tr ") == 1  # only the first skill; no add or confirm stored
+    row = profile_row(page, f'data-skill-id="{NEXT_JS}"')
+    assert 'data-level="Beginner"' in row and 'data-years="1"' in row
+
+
+@pytest.mark.parametrize("years", ["0", "3", "50"])
+def test_whole_years_from_0_to_50_are_stored_as_given(client: TestClient, years: str) -> None:
+    create_developer(client)
+
+    assert add_graph_skill(client, NEXT_JS, "Expert", years).status_code == 200
+
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{NEXT_JS}"')
+    assert f'data-years="{years}"' in row
+
+
+def profile_skill_id(page: str, marker: str) -> int:
+    """The id of the profile row carrying `marker`, as the edit and remove controls use it."""
+    row = profile_row(page, marker)
+    return int(row.split('id="profile-skill-', 1)[1].split('"', 1)[0])
+
+
+def test_editing_a_skill_updates_it_in_place_and_persists(client: TestClient) -> None:
+    create_developer(client)
+    page = add_graph_skill(client, NEXT_JS, "Beginner", "1").text
+    row_id = profile_skill_id(page, f'data-skill-id="{NEXT_JS}"')
+
+    response = client.put(
+        f"/profile/skills/{row_id}", data={"level": "Expert", "years": "4"}, headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{NEXT_JS}"')
+    assert 'data-level="Expert"' in row
+    assert 'data-years="4"' in row
+
+
+def test_editing_a_custom_skill_with_invalid_years_is_refused(client: TestClient) -> None:
+    create_developer(client)
+    page = add_custom_skill(client, "Elixir", "Beginner", "1").text
+    row_id = profile_skill_id(page, 'data-custom="true"')
+
+    response = client.put(
+        f"/profile/skills/{row_id}", data={"level": "Expert", "years": "51"}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    assert WHOLE_NUMBER_MESSAGE in response.text
+    assert 'data-years="1"' in profile_row(client.get("/profile").text, 'data-custom="true"')
+
+
+def test_removing_a_skill_takes_it_out_of_the_list_and_persists(client: TestClient) -> None:
+    create_developer(client)
+    add_custom_skill(client, "Rust")
+    page = add_graph_skill(client, NEXT_JS).text
+    row_id = profile_skill_id(page, f'data-skill-id="{NEXT_JS}"')
+
+    response = client.delete(f"/profile/skills/{row_id}", headers=HTMX)
+
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    assert f'data-skill-id="{NEXT_JS}"' not in response.text
+    page = client.get("/profile").text
+    assert f'data-skill-id="{NEXT_JS}"' not in page
+    assert 'data-custom="true"' in page
+
+
+def test_a_developer_cannot_see_or_change_another_developers_skills(client: TestClient) -> None:
+    create_developer(client, "Ada Example", "ada@example.com")
+    page = add_graph_skill(client, NEXT_JS, "Advanced", "3").text
+    adas_row = profile_skill_id(page, f'data-skill-id="{NEXT_JS}"')
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    assert f'data-skill-id="{NEXT_JS}"' not in client.get("/profile").text
+    edit = client.put(
+        f"/profile/skills/{adas_row}", data={"level": "Beginner", "years": "0"}, headers=HTMX
+    )
+    remove = client.delete(f"/profile/skills/{adas_row}", headers=HTMX)
+
+    assert edit.status_code == 404
+    assert remove.status_code == 404
+    client.cookies.clear()
+    client.post("/developers/1/select")
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{NEXT_JS}"')
+    assert 'data-level="Advanced"' in row
+
+
+def test_the_skill_profile_without_a_session_goes_back_to_the_picker(client: TestClient) -> None:
+    response = client.get("/profile", follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    assert client.post("/profile/skills", data={}, follow_redirects=False).status_code == 303
+
+
+def test_a_session_for_a_deleted_developer_falls_back_to_the_picker(
+    client: TestClient, settings: Settings
+) -> None:
+    create_developer(client)
+    with Session(create_engine(settings.database_url)) as session:
+        session.exec(delete(Developer))
+        session.commit()
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "New profile" in response.text
+
+
+def test_the_session_cookie_is_signed_with_the_secret_from_settings(
+    client: TestClient, settings: Settings
+) -> None:
+    create_developer(client)
+    cookie = client.cookies["session"]
+    assert FAKE_SESSION_KEY not in cookie
+
+    forged = TestClient(create_app(settings.model_copy(update={"session_secret": None})))
+    with forged:
+        forged.cookies.set("session", cookie)
+        response = forged.get("/", follow_redirects=False)
+
+    assert response.status_code == 200  # a cookie signed with another key is ignored
+    assert "New profile" in response.text
+
+
+def test_no_secret_value_is_stored_in_the_database(client: TestClient, settings: Settings) -> None:
+    create_developer(client)
+    add_custom_skill(client, "Rust")
+
+    database_file = Path(settings.database_url.removeprefix("sqlite:///"))
+    assert FAKE_SESSION_KEY.encode() not in database_file.read_bytes()
+
+
+# --- Import from GitHub: detected skills the developer confirms ------------------------------
+
+
+def pushed(day: str) -> datetime:
+    return datetime.fromisoformat(day).replace(tzinfo=UTC)
+
+
+DEMO_REPOS = [
+    Repo(
+        name="shop-api",
+        pushed_at=pushed("2025-06-01"),
+        languages={"Python": 9_000, "Rust": 1_000},
+        topics=("fastapi",),
+        files={"pyproject.toml": '[project]\ndependencies = ["fastapi"]', "Dockerfile": ""},
+    ),
+    Repo(
+        name="data-notebooks",
+        pushed_at=pushed("2023-12-01"),
+        languages={"Python": 5_000},
+        topics=(),
+        files={},
+    ),
+]
+PYTHON = 75
+
+
+def import_github(client: TestClient, username: str = "dev-example"):
+    return client.post("/profile/github-import", data={"username": username}, headers=HTMX)
+
+
+def detected_item(page: str, marker: str) -> str:
+    """The detected skill entry (opening tag up to its end) carrying `marker`."""
+    items = [item for item in page.split('<li class="detected-skill"')[1:] if marker in item]
+    assert len(items) == 1, f"expected one detected skill with {marker}, found {len(items)}"
+    return items[0]
+
+
+def test_importing_a_username_lists_detected_skills_with_evidence_level_and_years(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    assert fake_github.usernames == ["dev-example"]
+    python = detected_item(response.text, f'data-skill-id="{PYTHON}"')
+    assert "shop-api: language, Python, 90% of bytes" in python
+    assert "data-notebooks: language, Python, 100% of bytes" in python
+    assert 'data-level="Intermediate"' in python  # 2 repos
+    assert 'data-years="1"' in python  # Dec 2023 → Jun 2025: 1.5 years, dropped to 1
+    fastapi = detected_item(response.text, "FastAPI")
+    assert "shop-api: dependency, pyproject.toml depends on fastapi" in fastapi
+    assert "shop-api: topic, fastapi" in fastapi
+    assert 'data-level="Beginner"' in fastapi
+    assert 'data-years="0"' in fastapi
+    assert 'data-custom-name="Rust"' in response.text
+
+
+def test_the_detected_list_offers_to_confirm_the_selected_skills_at_once(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    assert f'<input type="hidden" name="key" value="id:{PYTHON}">' in page
+    assert '<input type="hidden" name="key" value="custom:Rust">' in page
+    assert f'name="selected" value="id:{PYTHON}"' in page
+    assert 'hx-post="/profile/github-import/confirm-selected"' in page
+
+
+def test_another_request_can_write_while_github_is_scanned(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    engine = cast(FastAPI, client.app).state.engine
+    held: list[int] = []
+
+    def write_meanwhile() -> None:
+        write_at_once(engine)  # fails with "database is locked" if a write is open
+        held.append(engine.pool.checkedout())
+
+    fake_github.meanwhile = write_meanwhile
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert held == [0]  # no pooled connection kept during the scan either
+
+
+def confirm_detected(client: TestClient, level: str, years: str, **skill: str):
+    return client.post(
+        "/profile/github-import/confirm",
+        data={"level": level, "years": years, **skill},
+        headers=HTMX,
+    )
+
+
+def test_importing_writes_nothing_until_a_detected_skill_is_confirmed(
+    client: TestClient, fake_github: FakeGitHub, settings: Settings
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    import_github(client)
+
+    assert "No skills yet" in client.get("/profile").text
+    database = Path(settings.database_url.removeprefix("sqlite:///")).read_bytes()
+    for from_github in (b"shop-api", b"dev-example", b"Rust", b"pyproject"):
+        assert from_github not in database
+
+
+def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_source(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    response = confirm_detected(client, "Advanced", "3", skill_id=str(PYTHON))
+
+    assert response.status_code == 200
+    assert "Added to your profile" in response.text
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Advanced"', 'data-years="3"', 'data-source="github"'):
+        assert shown in row
+
+
+def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    confirm_detected(client, "Beginner", "0", custom_name="Rust")
+
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert 'data-source="github"' in row
+
+
+@pytest.mark.parametrize(
+    ("skill", "years", "message"),
+    [
+        ({"skill_id": "999999"}, "1", "not in the skill graph"),
+        ({"skill_id": "²"}, "1", "not in the skill graph"),
+        ({"custom_name": "Python"}, "1", "is in the skill graph"),
+        ({"skill_id": str(PYTHON)}, "51", "whole number from 0 to 50"),
+    ],
+    ids=["unknown-skill", "malformed-skill-id", "custom-named-like-graph", "too-many-years"],
+)
+def test_a_refused_confirmation_keeps_the_detected_skill_and_stores_nothing(
+    client: TestClient, skill: dict[str, str], years: str, message: str
+) -> None:
+    create_developer(client)
+
+    response = confirm_detected(client, "Beginner", years, **skill)
+
+    assert response.status_code == 422
+    assert response.headers["HX-Reswap"] == "none"  # the detected entry stays editable
+    assert message in response.text
+    assert "No skills yet" in client.get("/profile").text
+
+
+def test_a_detected_skill_already_in_the_profile_is_labelled_and_kept_until_confirmed(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    assert "already in profile" in detected_item(page, f'data-skill-id="{PYTHON}"')
+    assert "already in profile" not in detected_item(page, "FastAPI")
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
+    assert 'data-level="Expert"' in row
+    assert 'data-source="manual"' in row
+
+    confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
+
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Intermediate"', 'data-years="2"', 'data-source="github"'):
+        assert shown in row
+
+
+def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_custom_skill(client, FULL_WIDTH_RUST, "Advanced", "4")
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    assert "already in profile" in detected_item(page, 'data-custom-name="Rust"')
+    confirm_detected(client, "Beginner", "0", custom_name="Rust")
+    row = profile_row(client.get("/profile").text, 'data-custom="true"')
+    assert 'data-source="github"' in row
+
+
+def test_each_detected_skill_offers_confirm_with_editable_level_and_years_and_reject(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    fastapi = detected_item(import_github(client).text, "FastAPI")
+
+    assert 'hx-post="/profile/github-import/confirm"' in fastapi
+    assert 'name="skill_id" value="430"' in fastapi
+    assert "<option selected>Beginner</option>" in fastapi
+    assert 'name="years"' in fastapi and 'value="0"' in fastapi
+    assert "Confirm" in fastapi
+    assert "Reject" in fastapi  # discards the entry in the page; nothing is sent or stored
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (GitHubUserNotFound(), "No public GitHub user has that username"),
+        (GitHubRateLimited(), "GitHub is limiting requests"),
+        (GitHubTimeout(), "GitHub took too long to answer"),
+        (GitHubError(), "GitHub could not be reached"),
+    ],
+    ids=["unknown-user-404", "rate-limited-403-429", "timeout", "network-error"],
+)
+def test_a_github_failure_shows_a_friendly_message_and_manual_entry_still_works(
+    client: TestClient, fake_github: FakeGitHub, error: GitHubError, message: str
+) -> None:
+    create_developer(client)
+    fake_github.error = error
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert message in response.text
+    assert "add your skills by hand" in response.text
+    assert 'class="detected-skill"' not in response.text
+    assert add_graph_skill(client, PYTHON, "Beginner", "1").status_code == 200
+    assert 'data-source="manual"' in profile_row(client.get("/profile").text, 'data-skill-id="75"')
+
+
+@pytest.mark.parametrize("username", ["", "-dev", "dev_example", "../../rate_limit", "a" * 40])
+def test_an_invalid_username_is_refused_before_any_request_to_github(
+    client: TestClient, fake_github: FakeGitHub, username: str
+) -> None:
+    create_developer(client)
+
+    response = import_github(client, username)
+
+    assert response.status_code == 422
+    assert "valid GitHub username" in response.text
+    assert fake_github.usernames == []
+
+
+def test_a_partial_import_says_some_repos_could_not_be_read(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    fake_github.complete = False
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert "Some repositories could not be read" in response.text
+    detected_item(response.text, f'data-skill-id="{PYTHON}"')
+
+
+def test_a_user_without_usable_public_repos_is_told_so(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+
+    response = import_github(client)
+
+    assert response.status_code == 200
+    assert "No skills could be detected" in response.text
+
+
+def test_the_skill_profile_page_offers_an_import_from_a_public_github_username(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert "Import from GitHub" in page
+    assert 'hx-post="/profile/github-import"' in page
+    assert 'name="username"' in page
+    assert 'id="detected-skills"' in page
+    assert "No skills could be detected" not in page  # nothing imported yet
+    own_token = page.lower().replace("csrf-token", "").replace("csrf_token", "")
+    assert "token" not in own_token  # public data only, no sign-in (the CSRF token aside)
+
+
+def test_every_years_input_takes_whole_numbers(client: TestClient, fake_github: FakeGitHub) -> None:
+    create_developer(client)
+    add_graph_skill(client, NEXT_JS, "Beginner", "1")
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    page = client.get("/profile").text
+    detected = import_github(client).text
+
+    inputs = [
+        tag.split(">", 1)[0]
+        for html in (page, detected)
+        for tag in html.split("<input ")[1:]
+        if 'name="years"' in tag.split(">", 1)[0]
+    ]
+    assert len(inputs) >= 3  # add form, table row, detected skills
+    for tag in inputs:
+        assert 'step="1"' in tag and 'inputmode="numeric"' in tag
+
+
+ANTHROPIC = ModelChoice(provider="anthropic", model="claude-haiku-5-5")
+OPENAI = ModelChoice(provider="openai", model="gpt-x")
+
+
+def stored_preferred_model(client: TestClient) -> str | None:
+    engine: Engine = cast(FastAPI, client.app).state.engine
+    with Session(engine) as session:
+        return session.exec(select(Developer)).one().preferred_model
+
+
+def test_the_model_picker_lists_only_the_configured_models_and_saves_a_choice(
+    client: TestClient,
+) -> None:
+    use_chat_models(client, FakeChatModel(), FakeChatModel(), choices=(ANTHROPIC, OPENAI))
+    create_developer(client)
+
+    page = client.get("/profile").text
+    saved = client.post(
+        "/profile/preferred-model", data={"preferred_model": "openai:gpt-x"}, headers=HTMX
+    )
+
+    assert "Default order" in page
+    assert 'value="anthropic:claude-haiku-5-5"' in page and "Anthropic · claude-haiku-5-5" in page
+    assert 'value="openai:gpt-x"' in page
+    assert "ollama" not in page.lower()  # not configured: not offered
+    assert saved.status_code == 200
+    assert stored_preferred_model(client) == "openai:gpt-x"
+    assert '<option value="openai:gpt-x" selected>' in client.get("/profile").text
+
+
+def test_the_default_order_choice_clears_the_preferred_model(client: TestClient) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+    client.post("/profile/preferred-model", data={"preferred_model": "openai:gpt-x"})
+
+    client.post("/profile/preferred-model", data={"preferred_model": ""})
+
+    assert stored_preferred_model(client) is None
+
+
+def test_a_plain_form_post_stores_the_model_and_redirects_to_the_picker(
+    client: TestClient,
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    saved = client.post(
+        "/profile/preferred-model", data={"preferred_model": "openai:gpt-x"}, follow_redirects=False
+    )
+
+    assert saved.status_code == 303
+    assert saved.headers["location"] == "/profile#model-picker"
+    assert stored_preferred_model(client) == "openai:gpt-x"
+
+
+def test_an_unknown_model_without_htmx_answers_422_with_the_full_page_and_the_error(
+    client: TestClient,
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    refused = client.post("/profile/preferred-model", data={"preferred_model": "garbage"})
+
+    assert refused.status_code == 422
+    assert refused.text.count(UNKNOWN_MODEL) == 1  # once, in the picker only
+    picker = re.search(r'<form id="model-picker".*?</form>', refused.text, re.DOTALL)
+    assert picker is not None and UNKNOWN_MODEL in picker.group(0)
+    assert "<h1" in refused.text and "Skill profile" in refused.text  # the whole page
+    assert 'id="model-picker"' in refused.text
+    assert stored_preferred_model(client) is None
+
+
+def test_the_model_picker_is_a_plain_form_with_a_token_and_a_submit_button(
+    bare_client: CsrfTestClient,
+) -> None:
+    use_chat_models(bare_client, FakeChatModel(), choices=(OPENAI,))
+    token = TOKEN_META.search(bare_client.get("/").text)
+    assert token is not None
+    bare_client.post(
+        "/developers",
+        data={"display_name": "Ada", "email": "ada@example.com", "csrf_token": token.group(1)},
+    )
+    page = bare_client.get("/profile").text
+    form = re.search(r'<form id="model-picker".*?</form>', page, re.DOTALL)
+    assert form is not None
+    picker = form.group(0)
+
+    assert 'action="/profile/preferred-model"' in picker and 'method="post"' in picker
+    assert '<button type="submit"' in picker
+    assert 'hx-trigger="change, submit"' in picker  # the button swaps the picker with JS on
+    saved = bare_client.post(
+        "/profile/preferred-model",
+        data={"preferred_model": "openai:gpt-x", "csrf_token": token.group(1)},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303  # the form's own token works without the header
+    assert (
+        bare_client.post(
+            "/profile/preferred-model", data={"preferred_model": ""}, follow_redirects=False
+        ).status_code
+        == 403
+    )
+
+
+@pytest.mark.parametrize("choice", ["ollama:llama3.1", "garbage", "openai:gpt-x "])
+def test_an_unknown_preferred_model_is_refused_with_422(client: TestClient, choice: str) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    refused = client.post(
+        "/profile/preferred-model", data={"preferred_model": choice}, headers=HTMX
+    )
+
+    assert refused.status_code == 422
+    assert stored_preferred_model(client) is None

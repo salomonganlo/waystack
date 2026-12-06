@@ -1,0 +1,158 @@
+"""Free-text goals: the planner graph turns the developer's own words into target skills.
+
+The AI interprets the goal when it can; otherwise the closest goal template is used and
+the roadmap carries the AI unavailable notice. With no template close enough, the
+developer is asked to pick one.
+"""
+
+from dataclasses import dataclass
+from datetime import date
+from typing import Annotated
+
+from fastapi import APIRouter, Form, Request, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, Response
+from sqlmodel import Session
+
+from app.agent.graph import GoalPlan, plan_goal
+from app.api.profile import custom_skill_named
+from app.api.roadmaps import (
+    DEFAULT_ANSWERS,
+    RoadmapAnswers,
+    open_roadmap,
+    render_goal_panel,
+    validated_answers,
+)
+from app.domain.follow_ups import FollowUpAnswer, answered
+from app.domain.goal_interpretation import GoalTarget
+from app.domain.profile import GoalSource, GoalType
+from app.domain.skill_graph import SkillGraph
+from app.llm.failures import AIResult
+from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
+from app.roadmaps import Roadmaps
+from app.web import CurrentRoadmaps, Planner, Today, flash_model_switch, release_connection
+
+router = APIRouter(prefix="/roadmaps")
+
+MAX_GOAL_TEXT = 300
+GOAL_TEXT_ERROR = f"Describe your goal in 1 to {MAX_GOAL_TEXT} characters."
+GOAL_TYPE_ERROR = "Choose a goal type: role, project or new stack."
+PICK_A_TEMPLATE = "We could not turn your goal into skills: pick one of the goal templates."
+
+
+@router.post("/free-text")
+async def choose_free_text_goal(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    planner: Planner,
+    today: Today,
+    goal_text: Annotated[str, Form()] = "",
+    goal_type: Annotated[str, Form()] = GoalType.ROLE.value,
+    hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
+    target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
+    preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    follow_up_question: Annotated[list[str] | None, Form()] = None,
+    follow_up_answer: Annotated[list[str] | None, Form()] = None,
+) -> Response:
+    """Open a roadmap for a free-text goal, interpreted by AI or matched to a template."""
+    form = {
+        "goal_text": goal_text,
+        "goal_type": goal_type,
+        "hours_per_week": hours_per_week,
+        "target_date": target_date,
+        "preferred_format": preferred_format,
+    }
+    text = " ".join(goal_text.split())
+    answers = await run_in_threadpool(_checked_answers, request, roadmaps, today, text, form)
+    if isinstance(answers, HTMLResponse):
+        return answers
+    follow_ups = answered(follow_up_question or [], follow_up_answer or [])
+    goal = _FreeTextGoal(text, GoalType(goal_type), answers, follow_ups)  # checked above
+    result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
+    return await run_in_threadpool(_open_planned_roadmap, request, roadmaps, form, goal, result)
+
+
+@dataclass(frozen=True, slots=True)
+class _FreeTextGoal:
+    """A valid free-text goal with its answers, ready for the planner."""
+
+    text: str
+    kind: GoalType
+    answers: RoadmapAnswers
+    follow_ups: tuple[FollowUpAnswer, ...]
+
+
+def _checked_answers(
+    request: Request,
+    roadmaps: Roadmaps,
+    today: date,
+    text: str,
+    form: dict[str, str],
+) -> RoadmapAnswers | HTMLResponse:
+    """The valid roadmap answers, or the goal panel with the goal's or answers' error."""
+    if error := goal_error(text, form["goal_type"]):
+        return render_goal_panel(
+            request,
+            roadmaps,
+            answers=form,
+            error=error,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        )
+    answers = validated_answers(request, roadmaps, form, today)
+    release_connection(roadmaps.session)
+    return answers
+
+
+def _open_planned_roadmap(
+    request: Request,
+    roadmaps: Roadmaps,
+    form: dict[str, str],
+    goal: _FreeTextGoal,
+    result: AIResult[GoalPlan | None],
+) -> Response:
+    """Open the roadmap for the planned goal; without a plan, ask to pick a template."""
+    if result.value is None:
+        return render_goal_panel(
+            request,
+            roadmaps,
+            answers=form,
+            notice=PICK_A_TEMPLATE,
+            ai_unavailable_reason=result.reason,
+        )
+    session, developer = roadmaps.session, roadmaps.developer
+    assert developer.id is not None  # a stored developer
+    roadmap = Roadmap(
+        developer_id=developer.id,
+        goal_type=goal.kind,
+        goal_text=goal.text,
+        template_id=result.value.template.id if result.value.template else None,
+        goal_source=GoalSource.AI if result.ai_available else GoalSource.FALLBACK,
+        ai_unavailable_reason=result.reason,
+        **goal.answers.model_dump(),
+        targets=_roadmap_targets(session, roadmaps.graph, result.value),
+        follow_ups=RoadmapFollowUp.storing(goal.follow_ups),
+    )
+    flash_model_switch(request)
+    return open_roadmap(request, roadmaps, roadmap)
+
+
+def goal_error(text: str, goal_type: str) -> str | None:
+    if not text or len(text) > MAX_GOAL_TEXT:
+        return GOAL_TEXT_ERROR
+    if goal_type not in GoalType:
+        return GOAL_TYPE_ERROR
+    return None
+
+
+def _roadmap_targets(session: Session, graph: SkillGraph, plan: GoalPlan) -> list[RoadmapTarget]:
+    return [_roadmap_target(session, graph, target) for target in plan.targets]
+
+
+def _roadmap_target(session: Session, graph: SkillGraph, target: GoalTarget) -> RoadmapTarget:
+    """A graph skill target as is; a custom skill by its stored row, created if new."""
+    if isinstance(target.skill, int):
+        return RoadmapTarget(skill_id=target.skill, level=target.level, priority=target.priority)
+    custom_skill = custom_skill_named(session, graph, target.skill)
+    return RoadmapTarget(
+        custom_skill_id=custom_skill.id, level=target.level, priority=target.priority
+    )

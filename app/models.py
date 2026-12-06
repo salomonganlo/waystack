@@ -1,0 +1,483 @@
+"""Persistence: SQLModel tables.
+
+A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
+"""
+
+from collections.abc import Iterable, Sequence
+from datetime import UTC, date, datetime
+from typing import Self
+
+from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
+from sqlmodel import Field, Relationship, SQLModel
+
+from app.domain import gap
+from app.domain.enrichment import MAX_SUMMARY, TextSource, WrittenText
+from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
+from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
+from app.domain.path import PlannedStep, StepStatus
+from app.domain.profile import (
+    MAX_DISPLAY_NAME,
+    GoalSource,
+    GoalType,
+    LearningFormat,
+    Level,
+    SkillSource,
+)
+from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
+from app.domain.resources import Resource
+
+DEFAULT_HOURS_PER_WEEK = 5
+
+
+class Developer(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    display_name: str = Field(max_length=MAX_DISPLAY_NAME)
+    email: str = Field(unique=True, index=True)
+    # The model to ask first, as `provider:model`: only the name, never a key.
+    preferred_model: str | None = None
+
+
+class CustomSkill(SQLModel, table=True):
+    """A skill that is not in the skill graph (e.g. Rust). It has no parent."""
+
+    __tablename__ = "custom_skills"  # pyright: ignore[reportAssignmentType]
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(unique=True, index=True)
+    name_key: str = Field(unique=True, index=True)  # skill_name_key(name): one row per key
+
+
+class ProfileSkill(SQLModel, table=True):
+    """One skill of a developer's skill profile: a graph skill or a custom skill."""
+
+    __table_args__ = (
+        UniqueConstraint("developer_id", "skill_id"),
+        UniqueConstraint("developer_id", "custom_skill_id"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    developer_id: int = Field(foreign_key="developer.id", index=True)
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    custom_skill: CustomSkill | None = Relationship()
+    level: Level
+    years: int
+    source: SkillSource = SkillSource.MANUAL
+
+
+class Roadmap(SQLModel, table=True):
+    """One goal of a developer, with its target skills; at most one roadmap is active, and
+    at most one is made from each goal template."""
+
+    __table_args__ = (
+        Index(
+            "uq_roadmap_one_active_per_developer",
+            "developer_id",
+            unique=True,
+            sqlite_where=text("is_active"),
+        ),
+        Index(
+            "uq_roadmap_one_per_goal_template",
+            "developer_id",
+            "template_id",
+            unique=True,
+            sqlite_where=text("goal_source = 'TEMPLATE'"),
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    developer_id: int = Field(foreign_key="developer.id", index=True)
+    goal_type: GoalType
+    goal_text: str
+    template_id: str | None = None  # the goal template it was made from, if any
+    goal_source: GoalSource = GoalSource.TEMPLATE
+    # Why the AI could not interpret the goal, in words fit for the developer; never
+    # raw provider text.
+    ai_unavailable_reason: str | None = None
+    hours_per_week: int = DEFAULT_HOURS_PER_WEEK
+    target_date: date | None = None
+    # Stored for the AI layer, which picks resources in this format; the fixed fallback
+    # resources (doc links) are the same for every format.
+    preferred_format: LearningFormat = LearningFormat.HANDS_ON
+    is_active: bool = True
+    targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
+    follow_ups: list["RoadmapFollowUp"] = Relationship(
+        back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapFollowUp.position"}
+    )
+
+
+class RoadmapFollowUp(SQLModel, table=True):
+    """An answered follow-up question of a roadmap's goal; skipped ones are not stored."""
+
+    __tablename__ = "roadmap_follow_up"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "position"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int | None = Field(
+        default=None, foreign_key="roadmap.id", index=True, nullable=False
+    )
+    roadmap: Roadmap | None = Relationship(back_populates="follow_ups")
+    position: int  # 1 for the first answered question
+    question: str = Field(max_length=MAX_QUESTION_LENGTH)
+    answer: str = Field(max_length=MAX_QUESTION_LENGTH)
+
+    @classmethod
+    def storing(cls, answers: Iterable[FollowUpAnswer]) -> list[Self]:
+        return [
+            cls(position=position, question=a.question, answer=a.answer)
+            for position, a in enumerate(answers, start=1)
+        ]
+
+
+class RoadmapTarget(SQLModel, table=True):
+    """A target skill of a roadmap's goal: kept with the roadmap, so later edits to the
+    goal templates do not change an existing roadmap behind the developer's back."""
+
+    __table_args__ = (
+        UniqueConstraint("roadmap_id", "skill_id"),
+        UniqueConstraint("roadmap_id", "custom_skill_id"),
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_roadmaptarget_one_skill"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int | None = Field(
+        default=None, foreign_key="roadmap.id", index=True, nullable=False
+    )
+    roadmap: Roadmap | None = Relationship(back_populates="targets")
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    level: Level
+    priority: int
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+
+class GapAdjustment(SQLModel, table=True):
+    """A developer's own change to a roadmap's gap: a graph or custom skill added with a
+    target level, or excluded. Reapplied in creation order on every re-plan."""
+
+    __table_args__ = (
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_gapadjustment_one_skill"
+        ),
+        CheckConstraint(
+            "(kind = 'ADD') = (level IS NOT NULL)", name="ck_gapadjustment_level_when_adding"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    kind: gap.AdjustmentKind
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    level: Level | None = None  # set for an add
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @classmethod
+    def storing(cls, roadmap_id: int, adjustment: gap.GapAdjustment) -> Self:
+        """The row that stores `adjustment` for the roadmap."""
+        match adjustment.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            roadmap_id=roadmap_id,
+            kind=adjustment.kind,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            level=adjustment.level,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+    def as_adjustment(self) -> gap.GapAdjustment:
+        return gap.GapAdjustment(self.kind, self.skill, self.level)
+
+
+class PathVersion(SQLModel, table=True):
+    """One ordered list of steps for a roadmap; a re-plan makes the next number."""
+
+    __tablename__ = "path_version"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "number"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    number: int
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # Enrichment requests that stored their outcome: each claims the next number, so of
+    # two concurrent ones only the first stores. The path view asks by itself while 0.
+    enrichment_attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    summary: str | None = Field(default=None, max_length=MAX_SUMMARY)  # the AI's "what changed"
+    summary_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
+    # Why a part of the last enrichment fell back, in words fit for the developer.
+    ai_unavailable_reason: str | None = None
+    steps: list["Step"] = Relationship(
+        back_populates="path_version",
+        sa_relationship_kwargs={"order_by": "Step.position", "cascade": "all, delete-orphan"},
+    )
+    # The path diff from the version before; empty for version 1.
+    changes: list["PathChange"] = Relationship(
+        back_populates="path_version",
+        sa_relationship_kwargs={
+            "order_by": "PathChange.position",
+            "cascade": "all, delete-orphan",
+        },
+    )
+
+    @property
+    def needs_enrichment(self) -> bool:
+        """A part of the AI enrichment is still to do: a step's text or resources, or the
+        summary of a re-plan. A part that fell back for good is done."""
+        return any(
+            TextSource.PENDING in (s.text_source, s.resources_source) for s in self.steps
+        ) or (bool(self.changes) and self.summary_source is TextSource.PENDING)
+
+
+class Step(SQLModel, table=True):
+    """The work that closes one gap item, at its position in a path version."""
+
+    __table_args__ = (
+        UniqueConstraint("path_version_id", "position"),
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_step_one_skill"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    path_version_id: int | None = Field(
+        default=None, foreign_key="path_version.id", index=True, nullable=False
+    )
+    path_version: PathVersion | None = Relationship(back_populates="steps")
+    position: int  # 1 for the first step
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    current_level: Level | None
+    target_level: Level
+    objective: str
+    checkpoint: str
+    why_now: str
+    resources: list[dict[str, str]] = Field(sa_type=JSON)  # [{"title": ..., "url": ...}]
+    estimate_hours: int
+    estimate_weeks: int
+    status: StepStatus = StepStatus.PENDING
+    # Where the objective, checkpoint and why-now came from, and where the resources did.
+    text_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
+    resources_source: TextSource = Field(
+        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+    )
+
+    @classmethod
+    def planned(cls, step: PlannedStep, status: StepStatus = StepStatus.PENDING) -> Self:
+        """The row that stores a planned step, pending unless told otherwise."""
+        match step.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            position=step.position,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            current_level=step.current_level,
+            target_level=step.target_level,
+            objective=step.objective,
+            checkpoint=step.checkpoint,
+            why_now=step.why_now,
+            resources=[{"title": r.title, "url": r.url} for r in step.resources],
+            estimate_hours=step.hours,
+            estimate_weeks=step.weeks,
+            status=status,
+        )
+
+    def carry_enrichment(self, previous: "Step") -> None:
+        """Keep what the enrichment made of the same step (same skill and levels) in the
+        version before: its AI text and found resources, or a fallback kept for good, so a
+        re-plan asks nothing twice. A part still pending stays pending, and template text
+        and links stay as planned now."""
+        self.text_source, self.resources_source = previous.text_source, previous.resources_source
+        if previous.text_source is TextSource.AI:
+            self.objective, self.checkpoint = previous.objective, previous.checkpoint
+            self.why_now = previous.why_now
+        if previous.resources_source is TextSource.AI:
+            self.resources = list(previous.resources)
+
+    def store_text(self, text: WrittenText | None) -> None:
+        """The AI's text for this step, or (None) its template text, kept for good."""
+        if text is None:
+            self.text_source = TextSource.FALLBACK
+            return
+        self.objective, self.checkpoint, self.why_now = (
+            text.objective,
+            text.checkpoint,
+            text.why_now,
+        )
+        self.text_source = TextSource.AI
+
+    def store_resources(self, resources: Sequence[Resource] | None) -> None:
+        """The resources search found, or (None) the fallback doc links, kept for good."""
+        if resources is None:
+            self.resources_source = TextSource.FALLBACK
+            return
+        self.resources = [{"title": r.title, "url": r.url} for r in resources]
+        self.resources_source = TextSource.AI
+
+    def as_planned(self) -> PlannedStep:
+        """The planned step this row stores."""
+        return PlannedStep(
+            skill=self.skill,
+            position=self.position,
+            current_level=self.current_level,
+            target_level=self.target_level,
+            objective=self.objective,
+            checkpoint=self.checkpoint,
+            why_now=self.why_now,
+            resources=tuple(Resource(**resource) for resource in self.resources),
+            hours=self.estimate_hours,
+            weeks=self.estimate_weeks,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+    def as_version_step(self) -> VersionStep:
+        return VersionStep(self.as_planned(), self.status)
+
+    @property
+    def is_done(self) -> bool:
+        return self.status is not StepStatus.PENDING
+
+    @property
+    def is_self_reported(self) -> bool:
+        return self.status is StepStatus.DONE_SELF_REPORTED
+
+
+class PathChange(SQLModel, table=True):
+    """One line of a path version's path diff: a step's skill kept, added or dropped, and
+    why. `implied_for` is the child skill of a new implied skill."""
+
+    __tablename__ = "path_change"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        UniqueConstraint("path_version_id", "position"),
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)", name="ck_path_change_one_skill"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    path_version_id: int | None = Field(
+        default=None, foreign_key="path_version.id", index=True, nullable=False
+    )
+    path_version: PathVersion | None = Relationship(back_populates="changes")
+    position: int  # 1 for the first line of the diff
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    target_level: Level
+    kind: ChangeKind
+    reason: ChangeReason
+    implied_for: int | None = None  # id in the skill graph
+
+    @classmethod
+    def storing(cls, position: int, change: StepChange) -> Self:
+        """The row that stores `change` as line `position` of the diff."""
+        match change.skill:
+            case gap.CustomSkillRef(id=custom_skill_id):
+                skill_id = None
+            case skill_id:
+                custom_skill_id = None
+        return cls(
+            position=position,
+            skill_id=skill_id,
+            custom_skill_id=custom_skill_id,
+            target_level=change.target_level,
+            kind=change.kind,
+            reason=change.reason,
+            implied_for=change.implied_for,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
+
+
+class EvidenceSubmission(SQLModel, table=True):
+    """Evidence submitted for a step's checkpoint, with its review. Every attempt is kept;
+    without the AI there is no verdict, and the step can be self-reported instead.
+
+    Kept by roadmap and skill, not by step row: a re-plan stores new step rows, and the
+    attempts must stay listed under the step for the same skill.
+    """
+
+    __tablename__ = "evidence_submission"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        CheckConstraint(
+            "(skill_id IS NULL) != (custom_skill_id IS NULL)",
+            name="ck_evidence_submission_one_skill",
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    skill_id: int | None = None  # id in the skill graph
+    custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
+    text: str = Field(max_length=MAX_TEXT)
+    link: str | None = None
+    link_read: bool | None = None  # None without a link
+    verdict: Verdict | None = None  # None when the AI was unavailable
+    hint: str | None = Field(default=None, max_length=MAX_HINT)
+    ai_available: bool
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @classmethod
+    def storing(
+        cls,
+        roadmap_id: int,
+        step: Step,
+        evidence: Evidence,
+        review: Review | None,
+        *,
+        link_read: bool | None,
+    ) -> Self:
+        """The row that stores one attempt at the step's checkpoint and its review (None
+        when the AI was unavailable)."""
+        return cls(
+            roadmap_id=roadmap_id,
+            skill_id=step.skill_id,
+            custom_skill_id=step.custom_skill_id,
+            text=evidence.text,
+            link=evidence.link,
+            link_read=link_read,
+            verdict=review.verdict if review else None,
+            hint=review.hint if review else None,
+            ai_available=review is not None,
+        )
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)

@@ -1,0 +1,372 @@
+import os
+import re
+import socket
+import sqlite3
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+
+import anthropic
+import httpx2  # the HTTP client the Anthropic SDK is built on
+import pytest
+import sentry_sdk
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.exceptions import OutputParserException
+from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.messages import BaseMessage
+from langchain_core.outputs import ChatResult
+from langchain_core.prompt_values import PromptValue
+from langchain_core.runnables import Runnable, RunnableLambda
+from langsmith.schemas import LangSmithInfo
+from langsmith.utils import get_env_var
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from sentry_sdk.envelope import Envelope
+from sentry_sdk.transport import Transport
+from sqlalchemy import Engine
+
+from app.config import ModelChoice, Settings
+from app.csrf import HEADER_NAME, SAFE_METHODS
+from app.domain.github_import import Repo
+from app.github import GitHubError, GitHubScan
+from app.llm.factory import ChatModels, LangSmithTracing
+from app.main import create_app
+from app.web import (
+    get_chat_models,
+    get_github_client,
+    get_link_reader,
+    get_resource_search,
+)
+
+FAKE_SESSION_KEY = "test-key"
+TOKEN_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
+
+
+class CsrfTestClient(TestClient):
+    """Sends the session's token, read from the page the app renders, with every
+    state-changing request: the check stays on, as in a browser. A request that sets the
+    token header itself is sent as it is; `send_token=False` sends none."""
+
+    def __init__(self, app: FastAPI, *, send_token: bool = True) -> None:
+        super().__init__(app)
+        self.send_token = send_token
+        self._token: tuple[str | None, str] | None = None  # (session cookie, its token)
+
+    def page_token(self) -> str:
+        """The token of the current session, as the layout shows it; refetched only when
+        the session cookie has changed since."""
+        cookie = self.cookies.get("session")
+        if self._token is None or cookie is None or self._token[0] != cookie:
+            match = TOKEN_META.search(self.get("/").text)
+            if match is None:
+                raise LookupError("the page carries no CSRF token")
+            self._token = (self.cookies.get("session"), match.group(1))
+        return self._token[1]
+
+    def request(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, method: str, url: httpx2.URL | str, **kwargs: Any
+    ) -> httpx2.Response:
+        headers: dict[str, str] = dict(kwargs.pop("headers", None) or {})
+        if self.send_token and method.upper() not in SAFE_METHODS and HEADER_NAME not in headers:
+            headers[HEADER_NAME] = self.page_token()
+        return super().request(method, url, headers=headers, **kwargs)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep the suite offline: `network` tests run only when `-m` selects them by name."""
+    if "network" in (config.getoption("-m") or ""):
+        return
+    offline = pytest.mark.skip(reason="needs the internet: run with `-m network`")
+    for item in items:
+        if item.get_closest_marker("network"):
+            item.add_marker(offline)
+
+
+@dataclass
+class FakeGitHub:
+    """Stands in for the public GitHub API: serves `repos`, or raises `error`, after
+    `meanwhile` ran (a concurrent request finishing while the scan is under way)."""
+
+    repos: list[Repo] = field(default_factory=list[Repo])
+    complete: bool = True
+    error: GitHubError | None = None
+    usernames: list[str] = field(default_factory=list[str])
+    meanwhile: Callable[[], object] = lambda: None
+
+    async def scan(self, username: str) -> GitHubScan:
+        self.usernames.append(username)
+        self.meanwhile()
+        if self.error:
+            raise self.error
+        return GitHubScan(repos=self.repos, complete=self.complete)
+
+
+@dataclass
+class FakeLinkReader:
+    """Stands in for Tavily Extract: answers with `response` (a raw Extract response, or
+    the `{"error": ...}` the LangChain tool returns), or raises `error`."""
+
+    response: object = None
+    error: Exception | None = None
+    urls: list[str] = field(default_factory=list[str])
+
+    async def __call__(self, url: str) -> object:
+        self.urls.append(url)
+        if self.error:
+            raise self.error
+        return self.response
+
+
+def extracted(url: str, page: str) -> dict[str, object]:
+    """A successful Tavily Extract response for `url`."""
+    return {"results": [{"url": url, "raw_content": page, "images": []}], "failed_results": []}
+
+
+def use_link_reader(client: TestClient, reader: FakeLinkReader | None) -> None:
+    """Serve `reader` in place of Tavily Extract; None = no Tavily key set."""
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_link_reader] = lambda: reader
+
+
+class FakeChatModel(BaseChatModel):
+    """Stands in for a provider's chat model: answers a structured call with the one of
+    `answer` and `answers` that has the requested schema, or raises `error`. Without an
+    answer of that schema it fails as malformed output; with `no_answer` it answers None,
+    as a provider does when the model skips the tool call. `received` keeps the text of
+    each message it was sent."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    answer: BaseModel | None = None
+    answers: list[BaseModel] = Field(default_factory=list[BaseModel])
+    error: Exception | None = None
+    no_answer: bool = False
+    received: list[str] = Field(default_factory=list[str])
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake"
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        raise NotImplementedError("only structured output is faked")
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        def respond(prompt: LanguageModelInput) -> Any:
+            messages = prompt.to_messages() if isinstance(prompt, PromptValue) else prompt
+            self.received.extend(
+                str(message.content) for message in cast(Sequence[BaseMessage], messages)
+            )
+            if self.error is not None:
+                raise self.error
+            if self.no_answer:
+                return None
+            for answer in (self.answer, *self.answers):
+                if isinstance(answer, schema):
+                    return answer
+            raise malformed_output()
+
+        return RunnableLambda(respond)
+
+
+PROVIDER_REQUEST = httpx2.Request("POST", "https://api.anthropic.invalid/v1/messages")
+
+
+def timeout_error() -> Exception:
+    return anthropic.APITimeoutError(request=PROVIDER_REQUEST)
+
+
+def server_error() -> Exception:
+    return anthropic.InternalServerError(
+        "raw provider text: overloaded",
+        response=httpx2.Response(500, request=PROVIDER_REQUEST),
+        body=None,
+    )
+
+
+def auth_error() -> Exception:
+    return anthropic.AuthenticationError(
+        "raw provider text: invalid x-api-key test-secret",
+        response=httpx2.Response(401, request=PROVIDER_REQUEST),
+        body=None,
+    )
+
+
+def malformed_output() -> Exception:
+    return OutputParserException("raw provider text: not the requested JSON")
+
+
+def use_chat_models(
+    client: TestClient,
+    *models: BaseChatModel,
+    callbacks: tuple[BaseCallbackHandler, ...] = (),
+    choices: tuple[ModelChoice, ...] = (),
+    tracing: LangSmithTracing | None = None,
+    outage: bool | None = None,
+) -> None:
+    """Serve `models` as the configured chat models, primary first; none = no key set.
+    `callbacks` record runs, `tracing` is LangSmith's, `choices` name each model; `outage`
+    is the switch, by default the one the app was built with (`AI_OUTAGE`)."""
+    app = cast(FastAPI, client.app)
+    switched: bool = app.state.chat_models.outage if outage is None else outage
+    app.dependency_overrides[get_chat_models] = lambda: ChatModels(
+        models, callbacks, choices, tracing, switched
+    )
+
+
+def write_at_once(engine: Engine) -> None:
+    """Commit a write from another connection that never waits for a lock: it fails with
+    "database is locked" while any request holds a write transaction open."""
+    assert engine.url.database
+    with closing(sqlite3.connect(engine.url.database, timeout=0)) as other:
+        other.execute("UPDATE developer SET display_name = display_name")
+        other.commit()
+
+
+@pytest.fixture(autouse=True)
+def langsmith_isolation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every test starts with no LangSmith or LangChain variable of the developer's shell
+    (a test sets the ones it needs) and with `get_env_var`'s cache empty, so a result never
+    depends on test order. No test reaches a LangSmith host: a client built anywhere in a
+    test (they start a background thread that asks the API for its info) points at a name
+    that never resolves, and a lookup of a real LangSmith host fails, and fails the test."""
+    for variable in os.environ:
+        if variable.startswith(("LANGSMITH_", "LANGCHAIN_")):
+            monkeypatch.delenv(variable)
+    for variable in ("LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT"):
+        monkeypatch.setenv(variable, "http://langsmith.invalid")
+    get_env_var.cache_clear()  # pyright: ignore[reportFunctionMemberAccess]
+    looked_up: list[str] = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def getaddrinfo(host: str | bytes | None, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(host, str) and host.endswith("smith.langchain.com"):
+            looked_up.append(host)
+            raise socket.gaierror(socket.EAI_NONAME, "blocked: tests never reach LangSmith")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    # What a client asks the API for on its first run: none, rather than a failed lookup.
+    monkeypatch.setattr("langsmith.Client.info", LangSmithInfo())
+    yield
+    get_env_var.cache_clear()  # pyright: ignore[reportFunctionMemberAccess]
+    assert looked_up == [], f"a test looked up the real LangSmith host: {looked_up}"
+
+
+class FakeSentryTransport(Transport):
+    """Where every Sentry client built in a test sends: nowhere; it keeps the events."""
+
+    def __init__(self, options: dict[str, Any] | None = None) -> None:
+        super().__init__(options)
+        self.events: list[dict[str, Any]] = []
+        self.spans: list[dict[str, Any]] = []
+
+    def capture_envelope(self, envelope: Envelope) -> None:
+        for item in envelope.items:
+            if item.type == "span":
+                self.spans.extend(cast(dict[str, Any], item.payload.json)["items"])
+            elif item.get_event():
+                self.events.append(cast(dict[str, Any], item.get_event()))
+
+
+@pytest.fixture(autouse=True)
+def sentry_transport(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSentryTransport]:
+    """No test sends to a real DSN: `SENTRY_*` of the developer's shell is dropped, and
+    `sentry_sdk.init` always gets the fake transport, whatever DSN it is given. The client
+    is closed after each test, so one test's Sentry never reports another's."""
+    for variable in os.environ:
+        if variable.startswith("SENTRY_"):
+            monkeypatch.delenv(variable)
+    transport = FakeSentryTransport()
+    real_init = sentry_sdk.init
+
+    def init(*args: Any, **kwargs: Any) -> Any:
+        return real_init(*args, **{**kwargs, "transport": transport})
+
+    monkeypatch.setattr(sentry_sdk, "init", init)
+    yield transport
+    sentry_sdk.get_client().close()
+    sentry_sdk.get_global_scope().set_client(None)
+    sentry_sdk.get_isolation_scope().set_client(None)
+    sentry_sdk.get_current_scope().set_client(None)
+
+
+def isolated_settings(**values: Any) -> Settings:
+    """Settings from the code's defaults and `values`, never from the developer's own env
+    file: an outage switch or tracing set there must not change what tests see."""
+    return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return isolated_settings(
+        database_url=f"sqlite:///{tmp_path / 'test.db'}",
+        session_secret=SecretStr(FAKE_SESSION_KEY),
+    )
+
+
+@pytest.fixture
+def fake_github() -> FakeGitHub:
+    return FakeGitHub()
+
+
+@pytest.fixture
+def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[CsrfTestClient]:
+    """The app over a fresh temporary SQLite file; the context runs the lifespan.
+
+    GitHub, the chat models and Tavily are always fakes: no test reaches the network or
+    needs a key. Unless a test serves its own, no chat model or Tavily key is configured.
+    """
+    app = create_app(settings)
+    app.dependency_overrides[get_github_client] = lambda: fake_github
+    with CsrfTestClient(app) as test_client:
+        use_chat_models(test_client)
+        use_link_reader(test_client, None)
+        use_resource_search(test_client, None)
+        yield test_client
+
+
+@pytest.fixture
+def bare_client(settings: Settings) -> Iterator[CsrfTestClient]:
+    """The app as `client`, but sending no CSRF token: for tests of the check itself."""
+    with CsrfTestClient(create_app(settings), send_token=False) as test_client:
+        use_chat_models(test_client)
+        use_link_reader(test_client, None)
+        use_resource_search(test_client, None)
+        yield test_client
+
+
+@dataclass
+class FakeSearch:
+    """Stands in for Tavily Search: answers every query with `response` (a raw search
+    response, or what the LangChain tool returns on an error), or raises `error`."""
+
+    response: object = None
+    error: Exception | None = None
+    queries: list[str] = field(default_factory=list[str])
+
+    async def __call__(self, query: str) -> object:
+        self.queries.append(query)
+        if self.error:
+            raise self.error
+        return self.response
+
+
+def found(results: Sequence[tuple[str, str]]) -> dict[str, object]:
+    """A successful Tavily Search response listing `results` as (title, url)."""
+    return {
+        "query": "q",
+        "results": [
+            {"title": title, "url": url, "content": "…", "score": 0.9} for title, url in results
+        ],
+    }
+
+
+def use_resource_search(client: TestClient, search: FakeSearch | None) -> None:
+    """Serve `search` in place of Tavily Search; None = no Tavily key set."""
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_resource_search] = lambda: search

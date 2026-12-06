@@ -1,0 +1,120 @@
+{
+  "name": "waystack-goal-interpretation-v1",
+  "version": 1,
+  "description": "Invented free-text goals with the goal template and skill-graph ids a good interpretation reaches.",
+  "examples": [
+    {
+      "inputs": {
+        "goal_text": "I want to build REST APIs with FastAPI and PostgreSQL",
+        "goal_type": "project"
+      },
+      "outputs": {
+        "template": "python-backend",
+        "skill_ids": [
+          75,
+          430,
+          14,
+          377
+        ]
+      }
+    },
+    {
+      "inputs": {
+        "goal_text": "Become a backend engineer working in Python and SQL",
+        "goal_type": "role"
+      },
+      "outputs": {
+        "template": "python-backend",
+        "skill_ids": [
+          75,
+          92,
+          377
+        ]
+      }
+    },
+    {
+      "inputs": {
+        "goal_text": "Make a React web app with TypeScript and Tailwind",
+        "goal_type": "project"
+      },
+      "outputs": {
+        "template": "react-frontend",
+        "skill_ids": [
+          9,
+          26,
+          129
+        ]
+      }
+    },
+    {
+      "inputs": {
+        "goal_text": "Move into frontend work: HTML, CSS and JavaScript first",
+        "goal_type": "role"
+      },
+      "outputs": {
+        "template": "react-frontend",
+        "skill_ids": [
+          21,
+          22,
+          7
+        ]
+      }
+    },
+    {
+      "inputs": {
+        "goal_text": "Run our services on Kubernetes with Terraform and CI/CD",
+        "goal_type": "role"
+      },
+      "outputs": {
+        "template": "devops-engineer",
+        "skill_ids": [
+          88,
+          152,
+          1183
+        ]
+      }
+    },
+    {
+      "inputs": {
+        "goal_text": "Build a RAG chatbot with LangChain and an OpenAI model",
+        "goal_type": "project"
+      },
+      "outputs": {
+        "template": "ai-engineer",
+        "skill_ids": [
+          612,
+          1319,
+          558
+        ]
+      }
+    },
+    {
+      "inputs": {
+        "goal_text": "Ship a Flutter mobile app that talks to a Firebase backend",
+        "goal_type": "project"
+      },
+      "outputs": {
+        "template": "flutter-mobile",
+        "skill_ids": [
+          42,
+          186,
+          139
+        ]
+      }
+    },
+    {
+      "inputs": {
+        "goal_text": "Learn data pipelines and ETL with Pandas and PostgreSQL",
+        "goal_type": "new stack"
+      },
+      "outputs": {
+        "template": "data-engineer",
+        "skill_ids": [
+          173,
+          14,
+          179
+        ]
+      }
+    }
+  ]
+}

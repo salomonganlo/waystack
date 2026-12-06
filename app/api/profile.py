@@ -1,0 +1,366 @@
+"""The developer's skill profile: graph skills and custom skills, each with level and years.
+
+Mutating routes answer HTMX with the re-rendered skill list partial; a refused
+change re-renders it with a message and status 422.
+"""
+
+from dataclasses import dataclass
+from typing import Annotated
+
+from fastapi import APIRouter, Form, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlmodel import Session, col, select
+
+from app.api.roadmaps import active_header, goal_panel
+from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
+from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.llm.factory import ChatModels
+from app.models import CustomSkill, Developer, ProfileSkill
+from app.roadmaps import Roadmaps
+from app.web import (
+    ConfiguredModels,
+    CurrentDeveloper,
+    CurrentRoadmaps,
+    Graph,
+    RowId,
+    templates,
+)
+
+router = APIRouter(prefix="/profile")
+
+
+class SkillRating(BaseModel):
+    level: Level
+    years: Annotated[int, Field(strict=True, ge=0, le=MAX_YEARS)]
+
+
+RATING_ERRORS = {
+    "level": "Choose a level: Beginner, Intermediate, Advanced or Expert.",
+    "years": f"Years of experience must be a whole number from 0 to {MAX_YEARS}.",
+}
+
+
+class ProfileError(Exception):
+    """A change to the skill profile that is refused, with the message to show."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileRow:
+    id: int
+    label: str
+    level: Level
+    years: int
+    source: SkillSource
+    skill_id: int | None
+    is_custom: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SkillOption:
+    id: int
+    label: str
+
+
+def _skill_options(graph: SkillGraph, query: str = "") -> list[SkillOption]:
+    needle = query.strip().casefold()
+    options = (SkillOption(skill.id, graph.path_label(skill.id)) for skill in graph)
+    return sorted(
+        (option for option in options if needle in option.label.casefold()),
+        key=lambda option: option.label.casefold(),
+    )
+
+
+def profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> list[ProfileRow]:
+    profile_skills = session.exec(
+        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id)
+    ).all()
+    rows = [
+        ProfileRow(
+            id=profile_skill.id or 0,
+            label=(
+                profile_skill.custom_skill.name
+                if profile_skill.custom_skill
+                else graph.path_label(profile_skill.skill_id or 0)
+            ),
+            level=profile_skill.level,
+            years=profile_skill.years,
+            source=profile_skill.source,
+            skill_id=profile_skill.skill_id,
+            is_custom=profile_skill.custom_skill is not None,
+        )
+        for profile_skill in profile_skills
+    ]
+    return sorted(rows, key=lambda row: row.label.casefold())
+
+
+def parse_rating(level: str, years: str) -> SkillRating:
+    # A strict int refuses text, so plain digits are converted here and nothing else
+    # ("1.5", "1e1", "+3", " 3" and non-ASCII digits stay text and are refused).
+    whole = int(years) if len(years) <= 3 and years.isascii() and years.isdecimal() else years
+    try:
+        return SkillRating.model_validate({"level": level, "years": whole})
+    except ValidationError as exc:
+        raise ProfileError(RATING_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
+
+
+def render_skill_list(
+    request: Request,
+    roadmaps: Roadmaps,
+    error: str | None = None,
+    *,
+    out_of_band: bool = False,
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request,
+        "partials/skill_list.html",
+        {
+            "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
+            "levels": list(Level),
+            "error": error,
+            "out_of_band": out_of_band,
+            **active_header(roadmaps),
+            "header_oob": True,
+        },
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+# Pydantic int: refuses non-ASCII digits that int() would read (int("٣") == 3).
+SKILL_ID = TypeAdapter(int)
+NOT_IN_GRAPH = "That skill is not in the skill graph: add it as a custom skill."
+
+
+def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
+    """The posted id of a skill in the graph; anything else, malformed or unknown, is refused."""
+    try:
+        skill_id = SKILL_ID.validate_python(raw_id)
+    except ValidationError as exc:
+        raise ProfileError(NOT_IN_GRAPH) from exc
+    if skill_id not in graph:
+        raise ProfileError(NOT_IN_GRAPH)
+    return skill_id
+
+
+def checked_custom_name(graph: SkillGraph, name: str) -> str:
+    """The custom skill name with its whitespace collapsed; a blank, too long or graph name
+    is refused."""
+    name = " ".join(name.split())
+    if not name:
+        raise ProfileError("Enter the name of the custom skill.")
+    if len(name) > MAX_CUSTOM_NAME:
+        raise ProfileError(f"A skill name has at most {MAX_CUSTOM_NAME} characters.")
+    if graph_skill := graph.find_by_name(name):
+        raise ProfileError(
+            f"{graph_skill.name} is in the skill graph as {graph.path_label(graph_skill.id)}:"
+            " add it from the skill graph instead."
+        )
+    return name
+
+
+def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
+    """The custom skill with this name's `skill_name_key`, created if new.
+
+    Graph skill names are refused.
+    """
+    name = checked_custom_name(graph, name)
+    key = skill_name_key(name)
+    # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused.
+    session.exec(
+        sqlite_insert(CustomSkill)
+        .values(name=name, name_key=key)
+        .on_conflict_do_nothing(index_elements=[col(CustomSkill.name_key)])
+    )
+    return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
+
+
+def upsert_profile_skill(
+    session: Session,
+    developer: Developer,
+    rating: SkillRating,
+    *,
+    skill_id: int | None = None,
+    custom_skill_id: int | None = None,
+    source: SkillSource = SkillSource.MANUAL,
+) -> None:
+    """Add a skill to the profile, or update it when the developer already has it."""
+    same_skill = (
+        ProfileSkill.skill_id == skill_id
+        if skill_id is not None
+        else ProfileSkill.custom_skill_id == custom_skill_id
+    )
+    existing = session.exec(
+        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id, same_skill)
+    ).first()
+    profile_skill = existing or ProfileSkill(
+        developer_id=developer.id or 0,
+        skill_id=skill_id,
+        custom_skill_id=custom_skill_id,
+        **rating.model_dump(),
+    )
+    profile_skill.sqlmodel_update(rating.model_dump() | {"source": source})
+    session.add(profile_skill)
+    session.commit()
+
+
+def _owned_profile_skill(session: Session, developer: Developer, row_id: int) -> ProfileSkill:
+    """A row of this developer's profile; any other id is "not found", even if it exists."""
+    profile_skill = session.get(ProfileSkill, row_id)
+    if profile_skill is None or profile_skill.developer_id != developer.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such skill in your profile.")
+    return profile_skill
+
+
+UNKNOWN_MODEL = "That model is not configured: choose one from the list."
+
+
+def render_model_picker(
+    request: Request, roadmaps: Roadmaps, models: ChatModels, error: str | None = None
+) -> HTMLResponse:
+    """The preferred-model picker: the configured models only, `Default order` first."""
+    return templates.TemplateResponse(
+        request,
+        "partials/model_picker.html",
+        {"developer": roadmaps.developer, "model_choices": models.choices, "model_error": error},
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+@router.post("/preferred-model", response_model=None)
+def set_preferred_model(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    models: ConfiguredModels,
+    preferred_model: Annotated[str, Form()] = "",
+) -> Response:
+    """Store the developer's preferred model (empty: the default order), one of the
+    configured models only. HTMX swaps the picker; a plain form post (no JS) is redirected
+    back to it, or gets the whole page with the error."""
+    htmx = bool(request.headers.get("HX-Request"))
+    if preferred_model and preferred_model not in (choice.name for choice in models.choices):
+        if htmx:
+            return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
+        return render_profile(
+            request, roadmaps, models, status.HTTP_422_UNPROCESSABLE_CONTENT, UNKNOWN_MODEL
+        )
+    developer = roadmaps.developer
+    developer.preferred_model = preferred_model or None
+    roadmaps.session.add(developer)
+    roadmaps.session.commit()
+    if htmx:
+        return render_model_picker(request, roadmaps, models)
+    return RedirectResponse("/profile#model-picker", status.HTTP_303_SEE_OTHER)
+
+
+def render_profile(
+    request: Request,
+    roadmaps: Roadmaps,
+    models: ChatModels,
+    status_code: int = status.HTTP_200_OK,
+    error: str | None = None,
+) -> HTMLResponse:
+    """The whole skill profile page; `error` shows in the model picker."""
+    return templates.TemplateResponse(
+        request,
+        "profile.html",
+        {
+            "developer": roadmaps.developer,
+            "model_choices": models.choices,
+            "model_error": error,
+            "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
+            "levels": list(Level),
+            "options": _skill_options(roadmaps.graph),
+            **goal_panel(request, roadmaps),
+            **active_header(roadmaps),
+        },
+        status_code=status_code,
+    )
+
+
+@router.get("", response_class=HTMLResponse)
+def skill_profile(
+    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels
+) -> HTMLResponse:
+    return render_profile(request, roadmaps, models)
+
+
+@router.get("/skill-options", response_class=HTMLResponse)
+def skill_options(
+    request: Request, graph: Graph, _developer: CurrentDeveloper, q: str = ""
+) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, "partials/skill_options.html", {"options": _skill_options(graph, q)}
+    )
+
+
+@router.post("/skills", response_class=HTMLResponse)
+def add_graph_skill(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    skill_id: Annotated[str, Form()] = "",
+    level: Annotated[str, Form()] = "",
+    years: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    try:
+        rating = parse_rating(level, years)
+        upsert_profile_skill(
+            roadmaps.session,
+            roadmaps.developer,
+            rating,
+            skill_id=graph_skill_id(roadmaps.graph, skill_id),
+        )
+    except ProfileError as exc:
+        return render_skill_list(request, roadmaps, str(exc))
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)
+
+
+@router.post("/custom-skills", response_class=HTMLResponse)
+def add_custom_skill(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    name: Annotated[str, Form()] = "",
+    level: Annotated[str, Form()] = "",
+    years: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    try:
+        rating = parse_rating(level, years)
+        custom_skill = custom_skill_named(roadmaps.session, roadmaps.graph, name)
+        upsert_profile_skill(
+            roadmaps.session, roadmaps.developer, rating, custom_skill_id=custom_skill.id
+        )
+    except ProfileError as exc:
+        return render_skill_list(request, roadmaps, str(exc))
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)
+
+
+@router.put("/skills/{row_id}", response_class=HTMLResponse)
+def edit_skill(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    row_id: RowId,
+    level: Annotated[str, Form()] = "",
+    years: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    session = roadmaps.session
+    profile_skill = _owned_profile_skill(session, roadmaps.developer, row_id)
+    try:
+        rating = parse_rating(level, years)
+    except ProfileError as exc:
+        return render_skill_list(request, roadmaps, str(exc))
+    profile_skill.sqlmodel_update(rating.model_dump())
+    session.add(profile_skill)
+    session.commit()
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)
+
+
+@router.delete("/skills/{row_id}", response_class=HTMLResponse)
+def remove_skill(request: Request, roadmaps: CurrentRoadmaps, row_id: RowId) -> HTMLResponse:
+    session = roadmaps.session
+    session.delete(_owned_profile_skill(session, roadmaps.developer, row_id))
+    session.commit()
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)

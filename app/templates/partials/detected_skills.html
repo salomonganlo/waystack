@@ -1,0 +1,48 @@
+{% import "_ui.html" as ui %}
+<section id="detected-skills" class="space-y-4">
+  {% if error %}
+  <p class="{{ ui.error }}" role="alert">{{ error }}</p>
+  {% elif detected is not defined %}{# no import yet #}
+  {% elif not detected %}
+  <p class="{{ ui.muted }}" role="status">No skills could be detected from this user's public repositories. You can add your skills by hand.</p>
+  {% else %}
+  {% if not complete %}<p class="{{ ui.notice }}" role="status">Some repositories could not be read (GitHub limits requests without sign-in), so a few skills may be missing.</p>{% endif %}
+  <p class="{{ ui.muted }}">Confirm the skills that are right (edit the level and years first if needed) and reject the others. Only confirmed skills enter your profile.</p>
+  <p class="flex flex-wrap items-center gap-3">
+    <button type="button" class="{{ ui.button }}" hx-post="/profile/github-import/confirm-selected"
+            hx-include="#detected-skills form" hx-target="#detected-bulk-result" hx-swap="innerHTML">Confirm selected</button>
+    <span id="detected-bulk-result"></span>
+  </p>
+  <ul class="divide-y divide-slate-100">
+    {% for skill in detected %}
+    {% set custom = skill.skill_id is none %}
+    {% set owned = skill.name in owned_custom_names if custom else skill.skill_id in owned_skill_ids %}
+    <li class="detected-skill" data-skill-id="{{ '' if custom else skill.skill_id }}"
+        data-custom-name="{{ skill.name if custom else '' }}" data-level="{{ skill.level }}" data-years="{{ skill.years }}">
+      <div class="flex flex-col gap-3 py-3">
+        <p class="font-medium text-slate-900">{{ skill.name }}
+          {% if custom %}<small class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-600">(custom)</small>{% endif %}
+          {% if owned %}<small class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-normal text-amber-800">already in profile</small>{% endif %}
+        </p>
+        <ul class="list-disc pl-5 {{ ui.muted }}">
+          {% for evidence in skill.evidence %}<li>{{ evidence }}</li>{% endfor %}
+        </ul>
+        <form hx-post="/profile/github-import/confirm" hx-target="closest li" hx-swap="outerHTML" class="flex flex-wrap items-end gap-3">
+          <input type="hidden" name="key" value="{{ 'custom:' ~ skill.name if custom else 'id:' ~ skill.skill_id }}">
+          {% if custom %}<input type="hidden" name="custom_name" value="{{ skill.name }}">{% else %}<input type="hidden" name="skill_id" value="{{ skill.skill_id }}">{% endif %}
+          <label class="{{ ui.label }} flex items-center gap-1"><input type="checkbox" name="selected" value="{{ 'custom:' ~ skill.name if custom else 'id:' ~ skill.skill_id }}"> Select</label>
+          <label class="{{ ui.label }}">Level
+            <select name="level" class="{{ ui.field }}">
+              {% for level in levels %}<option{% if level == skill.level %} selected{% endif %}>{{ level }}</option>{% endfor %}
+            </select>
+          </label>
+          <label class="{{ ui.label }}">Years <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="{{ skill.years }}" class="w-24 {{ ui.field }}"></label>
+          <button type="submit" class="{{ ui.button }}">Confirm{% if owned %} and update{% endif %}</button>
+          <button type="button" class="{{ ui.button_danger }}" hx-on:click="this.closest('li').remove()">Reject</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>

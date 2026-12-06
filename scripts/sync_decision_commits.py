@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fill each decision's **Commits:** field in .worklog/README.md from git history.
+"""Fill each decision's **Commits:** field in .worklog/README.md from the current branch's history
+(plus the commits being merged in while a merge is in progress).
 
 A commit can't contain its own hash, so every commit records the hashes of the
 earlier commits tagged `Decision: Dn`. The pre-commit hook runs this, so the
@@ -16,35 +17,39 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _worklog import HEADING_ID, heading_ids  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKLOG = ROOT / ".worklog" / "README.md"
 PENDING = "filled in the next commit"
-ENTRY = re.compile(r"(?ms)^###\s+D(\d+)\..*?(?=^###\s|^##\s|\Z)")
+ENTRY = re.compile(rf"(?ms)^###\s+({HEADING_ID})\..*?(?=^###\s|^##\s|\Z)")
 FIELD = re.compile(r"(?m)^(- \*\*Commits:\*\*)[^\n]*$")
 
 
-def hashes_for(n: int) -> list[str]:
-    out = subprocess.run(
-        [
-            "git",
-            "log",
-            "--all",
-            "--reverse",
-            "--format=%h",
-            "--abbrev=7",
-            f"--grep=^Decision: D{n}$",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=False
     ).stdout
+
+
+def merge_heads() -> list[str]:
+    """The commits being merged in, if a merge is in progress (one per line, octopus too)."""
+    path = Path(git("rev-parse", "--git-path", "MERGE_HEAD").strip())
+    path = path if path.is_absolute() else ROOT / path
+    return path.read_text(encoding="utf-8").split() if path.is_file() else []
+
+
+def hashes_for(*numbers: int) -> list[str]:
+    revs = ["HEAD", *merge_heads()]
+    greps = [f"--grep=^Decision: D{n}$" for n in numbers]
+    out = git("log", *revs, "--reverse", "--format=%h", "--abbrev=7", *greps)
     return out.split()
 
 
 def synced(text: str) -> str:
     def fix_entry(m: re.Match[str]) -> str:
-        hashes = hashes_for(int(m.group(1)))
+        hashes = hashes_for(*heading_ids(m.group(1)))
         value = ", ".join(f"`{h}`" for h in hashes) if hashes else PENDING
         return FIELD.sub(lambda f: f"{f.group(1)} {value}", m.group(0), count=1)
 

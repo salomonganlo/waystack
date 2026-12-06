@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}Waystack{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='css/app.css') }}">
+  {# htmx 2.0.4, vendored (dist/htmx.min.js) so no third-party script runs and the app works offline. #}
+  <script src="{{ url_for('static', path='js/htmx.min.js') }}"></script>
+  {# Swap 409 and 422 responses too, so refusal and validation messages show in place. #}
+  <meta name="htmx-config" content='{"responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "409", "swap": true}, {"code": "422", "swap": true}, {"code": "[45]..", "swap": false, "error": true}]}'>
+</head>
+{# htmx sends the token as a header on every request it makes (hx-headers is inherited). #}
+<body class="min-h-screen bg-slate-50 text-slate-800 antialiased" hx-headers='{{ {csrf_header: csrf_token}|tojson }}'>
+  <header class="border-b border-slate-200 bg-white">
+    <div class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-4">
+      <h1 class="text-xl font-bold tracking-tight"><a href="/" class="text-indigo-700 hover:text-indigo-900">Waystack</a></h1>
+      {% if active_header %}{% with header_oob=False %}{% include "partials/active_header.html" %}{% endwith %}{% endif %}
+      {% block header %}{% endblock %}
+    </div>
+  </header>
+  <main class="mx-auto max-w-4xl space-y-8 px-4 py-8">
+    {# Filled whenever any part of the page came from a fallback instead of the AI. #}
+    {% with ai_notice_oob=False %}{% include "partials/ai_notice.html" %}{% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

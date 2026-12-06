@@ -1,0 +1,200 @@
+"""The roadmap page, built from loaded data: the AI unavailable notice and the page's
+template context. Pure: no request, no session (D20 loads, this builds)."""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+from app.domain.gap import Gap, GapItem, SkillKey
+from app.domain.path import forecast
+from app.domain.profile import GoalSource, Level
+from app.domain.progress import Progress, next_step
+from app.domain.skill_graph import SkillGraph
+from app.models import (
+    Developer,
+    EvidenceSubmission,
+    GapAdjustment,
+    PathChange,
+    PathVersion,
+    Roadmap,
+    RoadmapTarget,
+    Step,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class GapRow:
+    """A gap item (or an already covered skill) as the roadmap page shows it."""
+
+    item: GapItem
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class StepRow:
+    """A step of the path as the roadmap page shows it."""
+
+    step: Step
+    label: str
+    is_next: bool
+    attempts: Sequence[EvidenceSubmission] = ()  # newest first
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceFeedback:
+    """What the evidence form of one step shows after a refused submission."""
+
+    step_id: int
+    text: str = ""
+    link: str = ""
+    errors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeRow:
+    """A line of a path diff as the "What changed" panel shows it."""
+
+    change: PathChange
+    label: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class GoalTargetRow:
+    """A target skill of a free-text goal, as the roadmap page lists it."""
+
+    target: RoadmapTarget
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class AdjustmentRow:
+    """A stored gap adjustment as the "Your adjustments" list shows it."""
+
+    adjustment: GapAdjustment
+    label: str
+
+
+def change_rows(
+    version: PathVersion, graph: SkillGraph, label: Callable[[SkillKey], str]
+) -> list[ChangeRow]:
+    """The version's path diff, each line with its skill's label and its reason in words."""
+    return [
+        ChangeRow(
+            change,
+            label(change.skill),
+            change.reason
+            if change.implied_for is None
+            else f"{change.reason} {graph[change.implied_for].name}",
+        )
+        for change in version.changes
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class Notice:
+    """The AI unavailable notice; `reason` is in words fit for the developer, if known."""
+
+    reason: str | None
+
+
+def ai_notice(
+    goal: Roadmap, version: PathVersion | None, request_reason: str | None
+) -> Notice | None:
+    """The notice the page shows, or None. One source wins, never the sum of all:
+
+    1. the request's own reason, when it has one;
+    2. else the goal's reason (only if the goal fell back to a template) followed by the
+       `version`'s (given only where the page shows its enrichment state), each once;
+       a goal that fell back shows the notice even with no reason in hand;
+    3. else no notice.
+    """
+    if request_reason:
+        return Notice(request_reason)
+    goal_fell_back = goal.goal_source is GoalSource.FALLBACK
+    goal_reason = goal.ai_unavailable_reason if goal_fell_back else None
+    version_reason = version.ai_unavailable_reason if version else None
+    reasons = dict.fromkeys(reason for reason in (goal_reason, version_reason) if reason)
+    if not (goal_fell_back or reasons):
+        return None
+    return Notice("; ".join(reasons) or None)
+
+
+def roadmap_page_context(
+    *,
+    developer: Developer,
+    roadmap: Roadmap,
+    gap: Gap,
+    adjustments: Sequence[GapAdjustment],
+    version: PathVersion,
+    attempts: Mapping[SkillKey, Sequence[EvidenceSubmission]],
+    version_numbers: list[int],
+    graph: SkillGraph,
+    goal_template_name: str | None,
+    label: Callable[[SkillKey], str],
+    today: date,
+    page: bool = False,
+    error: str | None = None,
+    feedback: EvidenceFeedback | None = None,
+    ai_unavailable_reason: str | None = None,
+    enrichment_notice: bool = False,
+) -> dict[str, Any]:
+    """The template context of the roadmap page (`page`) or of its gap view alone.
+
+    The notice shows the version's enrichment state only on the page or with
+    `enrichment_notice`; an `ai_unavailable_reason` of the request overrides it and
+    swaps the notice into the page's slot out of band.
+    """
+    steps = version.steps
+    upcoming = next_step(steps)
+
+    def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
+        return [GapRow(item, label(item.skill)) for item in items]
+
+    notice = ai_notice(
+        roadmap, version if page or enrichment_notice else None, ai_unavailable_reason
+    )
+    return {
+        "developer": developer,
+        "roadmap": roadmap,
+        "gap_rows": rows(gap.items),
+        "covered_rows": rows(gap.covered),
+        "excluded": [(skill, label(skill)) for skill in gap.excluded],
+        "adjustments": [
+            AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
+        ],
+        "step_rows": [
+            StepRow(step, label(step.skill), step is upcoming, attempts.get(step.skill, ()))
+            for step in steps
+        ],
+        "progress": Progress.of(steps),
+        "version": version,
+        "change_rows": change_rows(version, graph, label),
+        "upcoming_step": upcoming,
+        "next_label": label(upcoming.skill) if upcoming else None,
+        "version_numbers": version_numbers,
+        **(
+            {}
+            if roadmap.goal_source is GoalSource.TEMPLATE
+            else {
+                "goal_target_rows": [GoalTargetRow(t, label(t.skill)) for t in roadmap.targets],
+                "goal_template_name": goal_template_name,
+            }
+        ),
+        "forecast": forecast(
+            sum(step.estimate_hours for step in steps if not step.is_done),
+            roadmap.hours_per_week,
+            today,
+            roadmap.target_date,
+        ),
+        "levels": list(Level),
+        "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
+        "error": error,
+        "header_oob": not page,
+        "feedback": feedback,
+        "ai_unavailable": notice is not None,
+        "ai_unavailable_reason": notice.reason if notice else None,
+        "ai_notice_oob": enrichment_notice or bool(ai_unavailable_reason),
+        "auto_enrich": page or version.enrichment_attempts == 0,
+    }

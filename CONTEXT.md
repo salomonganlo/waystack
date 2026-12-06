@@ -27,7 +27,7 @@ How well a developer knows a skill: Beginner, Intermediate, Advanced or Expert. 
 _Avoid_: Score, rating, proficiency
 
 **Skill profile**:
-The developer's confirmed skills, each with a level and years of experience, shared by all their roadmaps.
+The developer's confirmed skills, each with a level and whole years of experience (0 to 50), shared by all their roadmaps.
 _Avoid_: Profile skills, CV, resume
 
 **Detected skill**:
@@ -123,6 +123,14 @@ _Avoid_: Changelog, delta
 **AI unavailable notice**:
 The visible message shown whenever an answer came from the fixed fallback instead of the AI.
 _Avoid_: Error banner, degraded mode
+
+**Preferred model**:
+The configured chat model a developer chose, on their profile, to be asked first; the others stay as fallbacks in configured order. Stored as a `provider:model` name, never a key. Without one, the configured order applies.
+_Avoid_: Default model, favourite model
+
+**Model switch notice**:
+The info message shown with a response when the first model in the order failed and another model answered. It names both models and the reason; it is per response and never stored. The AI unavailable notice wins when the fixed fallback answered.
+_Avoid_: Fallback warning, provider error
 
 ## Relationships
 

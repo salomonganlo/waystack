@@ -1,0 +1,130 @@
+"""Typed settings read from the environment (and the gitignored env file)."""
+
+from pathlib import Path
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from app.llm.deadline import DEFAULT_DEADLINE_SECONDS
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+type LLMProvider = Literal["anthropic", "openai", "google_genai", "ollama", "openrouter"]
+
+
+PROVIDER_LABELS: dict[LLMProvider, str] = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "google_genai": "Google Gemini",
+    "ollama": "Ollama",
+    "openrouter": "OpenRouter",
+}
+
+
+class ModelChoice(BaseModel):
+    """One chat model of the provider chain: a provider and its model name."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: LLMProvider
+    model: str = Field(min_length=1)
+
+    @property
+    def name(self) -> str:
+        """The `provider:model` form: how a choice is stored, posted and configured."""
+        return f"{self.provider}:{self.model}"
+
+    @property
+    def label(self) -> str:
+        """The choice as the developer reads it: "Anthropic · claude-haiku-5-5"."""
+        return f"{PROVIDER_LABELS[self.provider]} · {self.model}"
+
+
+def _parse_fallbacks(raw: object) -> object:
+    """`"ollama:llama3.1, openai:gpt-x"` → model choices, in order; anything else as is."""
+    if not isinstance(raw, str):
+        return raw
+    choices: list[dict[str, str]] = []
+    for pair in filter(None, (part.strip() for part in raw.split(","))):
+        provider, separator, model = pair.partition(":")
+        if not separator:
+            raise ValueError(f"LLM_FALLBACKS entry {pair!r} is not provider:model")
+        choices.append({"provider": provider.strip(), "model": model.strip()})
+    return choices
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
+
+    database_url: str = f"sqlite:///{PROJECT_ROOT / 'waystack.db'}"
+    # How long a write waits for another one to finish before "database is locked".
+    database_busy_timeout_seconds: float = Field(default=15.0, gt=0)
+    skill_graph_path: Path = PROJECT_ROOT / "skills.json"
+    goal_templates_path: Path = PROJECT_ROOT / "app" / "data" / "goal_templates.json"
+    # Signs the session cookie. When unset, a random key is made at startup,
+    # so sessions last only until the server restarts.
+    session_secret: SecretStr | None = None
+    # Marks the session cookie Secure (sent over HTTPS only). Off by default: the app is
+    # local-only and served over plain HTTP on 127.0.0.1.
+    session_https_only: bool = False
+
+    # Import from GitHub reads public data and needs no token. An optional token only
+    # raises the API rate limit; it is sent to the API host only and never stored.
+    github_token: SecretStr | None = None
+    github_api_url: str = "https://api.github.com"
+    github_raw_url: str = "https://raw.githubusercontent.com"
+    github_timeout_seconds: float = Field(default=10.0, gt=0)
+
+    # The chat model, then its fallbacks in order. A provider whose key is unset is
+    # left out; with none left, every AI call takes its fixed fallback.
+    llm_provider: LLMProvider = "anthropic"
+    llm_model: str = Field(default="claude-haiku-5-5", min_length=1)
+    llm_fallbacks: Annotated[
+        tuple[ModelChoice, ...], NoDecode, BeforeValidator(_parse_fallbacks)
+    ] = ()
+    llm_timeout_seconds: float = Field(default=4.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=2)
+    # The most one AI-backed request waits for all its AI calls together (model and
+    # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
+    llm_deadline_seconds: float = Field(default=DEFAULT_DEADLINE_SECONDS, gt=0, le=120)
+    # Demo and test switch: every LLM and Tavily call fails at once, so the fallbacks show.
+    ai_outage: bool = False
+
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    google_api_key: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = None
+    ollama_base_url: str = "http://localhost:11434"
+
+    # Tavily Extract reads the public link of a step's evidence, and Tavily Search finds
+    # resources for new steps. Without a key, links are not read (the review uses the
+    # evidence text alone) and steps keep their fallback doc links.
+    tavily_api_key: SecretStr | None = None
+    tavily_timeout_seconds: float = Field(default=5.0, gt=0)
+
+    # Optional LangSmith tracing: on only with both the switch and a key.
+    langsmith_tracing: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = "waystack"
+
+    # Optional Sentry error reporting: on only when the DSN is set; the DSN is the one switch.
+    sentry_dsn: SecretStr | None = None
+    sentry_environment: str = "development"
+    sentry_release: str | None = None
+    sentry_traces_sample_rate: float = Field(default=0.0, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _per_call_timeouts_fit_the_deadline(self) -> Self:
+        """The calls of one model, retries included, and a Tavily call must each end before
+        the overall deadline; otherwise the first slow call uses the whole budget and a
+        fallback model never gets a turn (the provider SDKs retry a timeout)."""
+        tries = self.llm_max_retries + 1
+        if tries * self.llm_timeout_seconds >= self.llm_deadline_seconds:
+            raise ValueError(
+                "(LLM_MAX_RETRIES + 1) x LLM_TIMEOUT_SECONDS must be shorter than"
+                " LLM_DEADLINE_SECONDS"
+            )
+        if self.tavily_timeout_seconds >= self.llm_deadline_seconds:
+            raise ValueError("TAVILY_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS")
+        return self

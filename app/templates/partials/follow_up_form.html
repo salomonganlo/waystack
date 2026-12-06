@@ -1,0 +1,42 @@
+{% import "_ui.html" as ui %}
+{# The second step of choosing a goal: the AI's follow-up questions (none when the AI is
+   unavailable) and the fixed questions, then the roadmap is made. Every answer to a
+   generated question is optional: a blank one is skipped. #}
+<section id="goal-panel" class="{{ ui.card }}">
+  <h2 class="{{ ui.heading }}">A few questions about your goal</h2>
+  <p class="mb-4 text-lg font-semibold text-slate-900">{{ goal_text }}</p>
+  {% set action = "/roadmaps" if template_id else "/roadmaps/free-text" %}
+  <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    {% if template_id %}
+    <input type="hidden" name="template_id" value="{{ template_id }}">
+    {% else %}
+    <input type="hidden" name="goal_text" value="{{ goal_text }}">
+    <input type="hidden" name="goal_type" value="{{ goal_type }}">
+    {% endif %}
+    {% if questions %}
+    <div class="space-y-3">
+      <p class="{{ ui.muted }}">AI asks about your goal so your path fits it. Every answer is optional.</p>
+      {% for question in questions %}
+      <input type="hidden" name="follow_up_question" value="{{ question.text }}">
+      <label class="{{ ui.label }}" data-follow-up="{{ question.text }}">{{ question.text }}
+        {% if question.options %}
+        <select name="follow_up_answer" class="{{ ui.field }}">
+          <option value="">Skip this question</option>
+          {% for option in question.options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
+        </select>
+        {% else %}
+        <input name="follow_up_answer" type="text" maxlength="200" class="{{ ui.field }}">
+        {% endif %}
+      </label>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% include "partials/fixed_questions.html" %}
+    <div class="flex flex-wrap items-center gap-3">
+      <button type="submit" class="{{ ui.button }}">Build my roadmap</button>
+      <a href="/profile" class="{{ ui.button_secondary }}">Change the goal</a>
+    </div>
+  </form>
+</section>
+{% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}

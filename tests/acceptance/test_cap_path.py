@@ -1,0 +1,973 @@
+"""Capability 3 — learning path, through the HTTP seam (TestClient + temporary SQLite)."""
+
+import re
+from datetime import date, timedelta
+from typing import cast
+
+import pytest
+from fastapi import FastAPI, Request, Response
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import ORMExecuteState
+from sqlmodel import Session, col, select
+
+from app.api.free_text_goals import GOAL_TEXT_ERROR
+from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
+from app.domain.path import StepStatus
+from app.domain.profile import GoalType, Level
+from app.models import PathVersion, Roadmap, RoadmapTarget, Step
+from app.web import get_today
+from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_profile import (
+    add_custom_skill,
+    add_graph_skill,
+    confirm_detected,
+    create_developer,
+    profile_skill_id,
+)
+from tests.conftest import FakeChatModel, timeout_error, use_chat_models
+
+HTMX = {"HX-Request": "true"}
+
+
+def test_choosing_a_goal_asks_hours_per_week_target_date_and_format(client: TestClient) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert 'name="hours_per_week" type="number" min="1" max="60" value="5"' in page
+    assert 'name="target_date" type="date"' in page
+    for value in ("video", "reading", "hands-on"):
+        assert f'<option value="{value}"' in page
+
+
+HOURS_ERROR = "Hours per week must be a whole number from 1 to 60."
+DATE_ERROR = "The target date must be a date in the future."
+FORMAT_ERROR = "Choose a preferred format: video, reading or hands-on."
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("hours_per_week", "0", HOURS_ERROR),
+        ("hours_per_week", "61", HOURS_ERROR),
+        ("hours_per_week", "2.5", HOURS_ERROR),
+        ("hours_per_week", "five", HOURS_ERROR),
+        ("target_date", date.today().isoformat(), DATE_ERROR),
+        ("target_date", (date.today() - timedelta(days=3)).isoformat(), DATE_ERROR),
+        ("target_date", "next spring", DATE_ERROR),
+        ("preferred_format", "podcast", FORMAT_ERROR),
+    ],
+)
+def test_invalid_answers_re_render_the_goal_form_with_errors_and_store_nothing(
+    client: TestClient, field: str, value: str, message: str
+) -> None:
+    create_developer(client)
+    answers = {"hours_per_week": "8", "target_date": "", "preferred_format": "video"}
+
+    response = client.post(
+        "/roadmaps",
+        data={"template_id": "python-backend", **answers, field: value},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert 'id="goal-panel"' in response.text
+    assert message in response.text
+    assert f'value="{value}"' in response.text or field == "preferred_format"
+    assert 'name="template_id"' in client.get("/profile").text  # no roadmap was made
+
+
+def test_a_refused_template_goal_without_htmx_renders_a_full_page_with_the_error_and_form(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps", data={"template_id": "python-backend", "hours_per_week": "0"}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert HOURS_ERROR in response.text
+    assert 'name="template_id" value="python-backend"' in response.text
+
+
+def test_a_refused_answer_to_the_questions_step_without_htmx_renders_a_full_page(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend", "hours_per_week": "0"}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert HOURS_ERROR in response.text
+    assert 'name="template_id" value="python-backend"' in response.text
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+@pytest.mark.parametrize(
+    ("form", "message"),
+    [
+        ({"goal_text": "", "goal_type": "role"}, GOAL_TEXT_ERROR),
+        ({"goal_text": "Rust dev", "goal_type": "role", "hours_per_week": "0"}, HOURS_ERROR),
+    ],
+)
+def test_a_refused_free_text_goal_shows_the_error_and_form_as_the_request_can_show_it(
+    client: TestClient, headers: dict[str, str], form: dict[str, str], message: str
+) -> None:
+    create_developer(client)
+
+    response = client.post("/roadmaps/free-text", data=form, headers=headers)
+
+    assert response.status_code == 422
+    assert message in response.text
+    assert 'name="goal_text"' in response.text
+    assert ("<html" in response.text) is (not headers)  # a full page only without HTMX
+
+
+NO_JS_GOAL = {"goal_text": "Build APIs with FastAPI", "goal_type": "project"}
+NO_JS_QUESTION = "Which kind of service?"
+NO_JS_QUESTIONS = FollowUpQuestions(
+    questions=[
+        SuggestedQuestion(
+            text=NO_JS_QUESTION,
+            kind=QuestionKind.SINGLE_CHOICE,
+            options=["Public REST API", "Internal worker"],
+        )
+    ]
+)
+AI_DOWN = "AI is unavailable right now"
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+@pytest.mark.parametrize(
+    "goal", [NO_JS_GOAL, {"template_id": "python-backend"}], ids=["free-text", "template"]
+)
+def test_the_questions_step_is_a_full_page_without_htmx_and_a_fragment_with_it(
+    client: TestClient, headers: dict[str, str], goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(answers=[NO_JS_QUESTIONS]))
+
+    response = client.post(
+        "/roadmaps/questions", data={**goal, "hours_per_week": "9"}, headers=headers
+    )
+
+    assert response.status_code == 200
+    page = response.text
+    assert NO_JS_QUESTION in page
+    assert 'value="9"' in page  # the answers so far are kept
+    assert (goal.get("goal_text") or "Python backend") in page
+    assert ("<html" in page) is (not headers)
+    if goal.get("goal_text"):
+        assert 'name="goal_text" value="Build APIs with FastAPI"' in page
+    if not headers:
+        assert '<meta name="csrf-token"' in page
+        assert "<header" in page
+        assert 'name="csrf_token"' in page  # the form's own token, for a post without JS
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_the_questions_step_without_the_ai_shows_the_notice_as_the_request_can_show_it(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))
+
+    response = client.post("/roadmaps/questions", data=NO_JS_GOAL, headers=headers)
+
+    assert response.status_code == 200
+    assert AI_DOWN in response.text
+    assert NO_JS_QUESTION not in response.text
+    assert ("<html" in response.text) is (not headers)
+    assert ('hx-swap-oob="true"' in response.text) is bool(headers)
+
+
+@pytest.mark.parametrize(
+    "goal", [NO_JS_GOAL, {"template_id": "python-backend"}], ids=["free-text", "template"]
+)
+def test_without_js_the_full_page_follow_up_form_completes_the_goal_and_lands_on_the_roadmap(
+    client: TestClient, goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(answers=[NO_JS_QUESTIONS]))
+    page = client.post("/roadmaps/questions", data=goal).text
+    assert "<html" in page
+
+    # The browser submits the form's own fields and follows the redirect.
+    form = re.search(r"<form[^>]*>(.*?)</form>", page, re.S)
+    assert form is not None
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form[1]))
+    action = re.search(r'<form method="post" action="([^"]+)"', page)
+    assert action is not None
+    response = client.post(
+        action[1],
+        data={**fields, "hours_per_week": "6", "preferred_format": "video", "target_date": ""},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303, response.text
+    landed = client.get(response.headers["location"])
+    assert re.fullmatch(r"/roadmaps/\d+", response.headers["location"])
+    assert landed.status_code == 200
+    assert "<html" in landed.text
+    assert (goal.get("goal_text") or "Python backend") in landed.text
+
+
+@pytest.fixture
+def clashing_roadmap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next roadmap to open clashes with a store constraint that no earlier roadmap of
+    the template explains."""
+
+    def clash(request: Request, session: Session, roadmap: Roadmap) -> Response:
+        raise IntegrityError("insert", {}, Exception("clash"))
+
+    monkeypatch.setattr("app.api.roadmaps.open_roadmap", clash)
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_a_clashing_template_goal_shows_the_roadmaps_changed_message_with_the_form(
+    client: TestClient, clashing_roadmap: None, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    response = client.post("/roadmaps", data={"template_id": "python-backend"}, headers=headers)
+
+    assert response.status_code == 409
+    assert "Your roadmaps changed meanwhile" in response.text
+    assert 'name="template_id" value="python-backend"' in response.text
+    assert ("<html" in response.text) is (not headers)
+
+
+TODAY = date(2026, 12, 7)
+GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
+JAVASCRIPT, NODE, NEXT_JS = 7, 33, 113
+
+
+@pytest.fixture
+def today(client: TestClient) -> date:
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY
+    return TODAY
+
+
+def open_python_backend(client: TestClient, target_date: str = "") -> str:
+    """A seeded profile (Python above target, SQL at it, Git below it) choosing the
+    Python backend template at 10 hours a week; returns the roadmap page's path."""
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Advanced", "4")
+    add_graph_skill(client, SQL, "Intermediate", "2")
+    add_graph_skill(client, GIT, "Beginner", "1")
+    add_custom_skill(client, "Rust", "Expert", "3")  # not a target: no step
+    response = client.post(
+        "/roadmaps",
+        data={
+            "template_id": "python-backend",
+            "hours_per_week": "10",
+            "target_date": target_date,
+            "preferred_format": "reading",
+        },
+    )
+    assert response.status_code == 200
+    return response.url.path
+
+
+def test_the_roadmap_page_shows_the_ordered_steps_and_highlights_the_next_one(
+    client: TestClient, today: date
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    steps = rows(page, "data-step")
+    # Priority 1 Git; priority 2 API before REST API (parent first); priority 3 by name.
+    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert [step["position"] for step in steps.values()] == ["1", "2", "3", "4", "5", "6"]
+    assert steps[GIT] == {
+        "position": "1",
+        "current": "Beginner",
+        "target": "Intermediate",
+        "hours": "20",
+        "weeks": "2",
+        "status": "pending",
+        "next": "true",
+    }
+    assert [step["next"] for step in steps.values()].count("true") == 1
+    assert steps[REST_API]["hours"] == "30"  # missing → Intermediate: 10 + 20
+    assert steps[DOCKER]["weeks"] == "1"
+    assert "Build and explain Git features at Intermediate level" in page
+    assert "Build a small project that uses REST API to implement one feature end to end" in page
+    assert "Needed before REST API" in page  # why now, for API
+    assert "Highest priority for your goal" in page  # why now, for Git
+    assert 'href="https://fastapi.tiangolo.com/tutorial/"' in page
+    assert "Next step" in page
+
+
+@pytest.mark.parametrize(
+    ("target_date", "on_track", "message"),
+    [
+        ("2027-03-01", "no", "Behind your target date"),
+        ("2027-03-08", "yes", "On track for your target date"),
+        ("", "unknown", "No target date"),
+    ],
+)
+def test_the_roadmap_shows_its_expected_finish_date_and_whether_it_is_on_track(
+    client: TestClient, today: date, target_date: str, on_track: str, message: str
+) -> None:
+    page = client.get(open_python_backend(client, target_date)).text
+
+    # 130 hours at 10 hours a week: 13 weeks from today.
+    (finish,) = rows_without_skill(page, "data-finish")
+    assert finish == {"finish": "2027-03-08", "weeks": "13", "on-track": on_track}
+    assert "8 Mar 2027" in page
+    assert message in page
+
+
+def test_path_version_1_and_its_steps_are_stored(client: TestClient, today: date) -> None:
+    roadmap_id = int(open_python_backend(client).rsplit("/", 1)[1])
+
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        roadmap = session.get(Roadmap, roadmap_id)
+        assert roadmap is not None
+        assert (roadmap.hours_per_week, roadmap.preferred_format) == (10, "reading")
+        (version,) = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == roadmap_id)
+        ).all()
+        assert version.number == 1
+        steps = session.exec(
+            select(Step).where(Step.path_version_id == version.id).order_by(col(Step.position))
+        ).all()
+
+    assert [step.skill_id for step in steps] == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert {step.status for step in steps} == {StepStatus.PENDING}
+    git = steps[0]
+    assert (git.position, git.current_level, git.target_level) == (1, "Beginner", "Intermediate")
+    assert git.objective.startswith("Build and explain Git features at Intermediate level")
+    assert git.checkpoint.startswith("Build a small project that uses Git")
+    assert git.why_now == "Highest priority for your goal"
+    assert git.resources == [
+        {"title": "Git official documentation", "url": "https://git-scm.com/doc"}
+    ]
+    assert (git.estimate_hours, git.estimate_weeks) == (20, 2)
+
+
+def rows_without_skill(page: str, marker: str) -> list[dict[str, str]]:
+    """The data attributes of every element carrying `marker`."""
+    return [
+        dict(re.findall(r'data-([a-z-]+)="([^"]*)"', opening))
+        for opening in re.findall(r"<[a-z]+ [^>]*>", page)
+        if marker in opening
+    ]
+
+
+def stored_versions(client: TestClient, roadmap: str) -> list[list[int | None]]:
+    """The stored path versions of a roadmap, each as its steps' graph skill ids."""
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        versions = session.exec(
+            select(PathVersion)
+            .where(PathVersion.roadmap_id == int(roadmap.rsplit("/", 1)[1]))
+            .order_by(col(PathVersion.number))
+        ).all()
+        return [[step.skill_id for step in version.steps] for version in versions]
+
+
+V1 = [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+
+
+def diff(page: str) -> dict[int | str, tuple[str, str]]:
+    """The "What changed" panel: each step's skill → (kept / added / dropped, reason)."""
+    return {
+        skill: (row["change"], row["reason"]) for skill, row in rows(page, "data-change").items()
+    }
+
+
+def path_version(page: str) -> str:
+    (version,) = rows_without_skill(page, "data-path-version")
+    return version["path-version"]
+
+
+STILL_NEEDED = ("kept", "still needed for your goal")
+
+
+def test_excluding_a_skill_re_plans_into_one_new_version_with_its_diff(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    assert path_version(page) == "2"
+    assert diff(page) == {
+        **dict.fromkeys(V1[:-1], STILL_NEEDED),
+        DOCKER: ("dropped", "excluded by you"),
+    }
+
+
+def test_adding_a_skill_re_plans_with_the_skill_added_by_you(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    assert stored_versions(client, roadmap) == [V1, [*V1, None]]
+    assert diff(page)["Elixir"] == ("added", "added by you")
+    steps = rows(page, "data-step")
+    assert steps["Elixir"]["next"] == "false"
+    (finish,) = rows_without_skill(page, "data-finish")
+    assert finish["weeks"] == "14"  # 130 + 10 hours at 10 a week
+
+
+def test_undoing_an_adjustment_re_plans_into_one_new_version(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    (undo,) = re.findall(r'data-undo="([^"]+)"', page)
+
+    page = client.delete(undo, headers=HTMX).text
+
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
+    assert path_version(page) == "3"
+    assert diff(page)[DOCKER] == ("added", "needed for your goal")
+
+
+def test_each_profile_change_re_plans_the_active_roadmap_into_one_new_version(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = add_graph_skill(client, DOCKER, "Beginner", "1").text  # Docker at its target
+    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    docker_row = profile_skill_id(page, f'data-skill-id="{DOCKER}"')
+
+    client.put(f"/profile/skills/{docker_row}", data={"level": "Expert", "years": "2"})
+    assert len(stored_versions(client, roadmap)) == 2  # still at target: no new version
+
+    client.delete(f"/profile/skills/{docker_row}", headers=HTMX)  # Docker below target again
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
+
+    add_custom_skill(client, "Elixir", "Expert", "3")  # not in the goal: no new version
+    assert len(stored_versions(client, roadmap)) == 3
+
+    confirm_detected(client, "Beginner", "1", skill_id=str(DOCKER))  # from a GitHub import
+    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1, V1[:-1]]
+
+    page = client.get(roadmap).text
+    assert path_version(page) == "4"
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_confirming_several_detected_skills_at_once_makes_one_version_with_every_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    response = client.post(
+        "/profile/github-import/confirm-selected",
+        data={
+            "key": [f"id:{DOCKER}", f"id:{GIT}", "custom:Elixir", "custom:Rust"],
+            "level": ["Beginner", "Intermediate", "Advanced", "Beginner"],
+            "years": ["1", "2", "3", "0"],
+            "selected": [f"id:{DOCKER}", f"id:{GIT}", "custom:Elixir"],  # Rust left out
+        },
+        headers=HTMX,
+    )
+
+    assert response.status_code == 200
+    assert stored_versions(client, roadmap) == [V1, [API, REST_API, FASTAPI, POSTGRESQL]]
+    page = client.get(roadmap).text
+    assert path_version(page) == "2"
+    changes = diff(page)
+    assert changes[DOCKER] == ("dropped", "already at target level in your profile")
+    assert changes[GIT] == ("dropped", "already at target level in your profile")
+    assert changes[FASTAPI] == STILL_NEEDED
+
+
+def confirm_selected(client: TestClient, **fields: list[str]):
+    return client.post("/profile/github-import/confirm-selected", data=fields, headers=HTMX)
+
+
+def profile_skill_names(client: TestClient) -> list[str]:
+    page = client.get("/profile").text
+    return re.findall(r'<td class="py-2 pr-4 font-medium text-slate-900">([^<]+?)\s*(?:<|$)', page)
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (  # the second selected row has an empty Years field
+            {
+                "key": [f"id:{DOCKER}", f"id:{GIT}"],
+                "level": ["Beginner", "Intermediate"],
+                "years": ["1", ""],
+                "selected": [f"id:{DOCKER}", f"id:{GIT}"],
+            },
+            "Git",
+        ),
+        (  # a custom name that is a graph skill
+            {
+                "key": [f"id:{DOCKER}", "custom:Python"],
+                "level": ["Beginner", "Beginner"],
+                "years": ["1", "1"],
+                "selected": [f"id:{DOCKER}", "custom:Python"],
+            },
+            "Python",
+        ),
+        (  # an unknown graph id
+            {
+                "key": [f"id:{DOCKER}", "id:999999"],
+                "level": ["Beginner", "Beginner"],
+                "years": ["1", "1"],
+                "selected": [f"id:{DOCKER}", "id:999999"],
+            },
+            "999999",
+        ),
+        (  # nothing selected
+            {"key": [f"id:{DOCKER}"], "level": ["Beginner"], "years": ["1"]},
+            "Select at least one skill.",
+        ),
+        (  # the parallel lists differ in length
+            {
+                "key": [f"id:{DOCKER}", f"id:{GIT}"],
+                "level": ["Beginner"],
+                "years": ["1", "2"],
+                "selected": [f"id:{DOCKER}"],
+            },
+            "",
+        ),
+    ],
+)
+def test_a_refused_bulk_confirm_writes_nothing_and_makes_no_version(
+    client: TestClient, today: date, fields: dict[str, list[str]], message: str
+) -> None:
+    roadmap = open_python_backend(client)
+    before = profile_skill_names(client)
+
+    response = confirm_selected(client, **fields)
+
+    assert response.status_code == 422
+    assert message in response.text
+    assert response.headers["HX-Reswap"] == "none"
+    assert profile_skill_names(client) == before
+    assert stored_versions(client, roadmap) == [V1]
+
+
+def test_a_skill_at_target_level_in_the_profile_is_dropped_with_that_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    add_graph_skill(client, DOCKER, "Beginner", "1")
+
+    page = client.get(roadmap).text
+
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_a_graph_skill_added_to_the_gap_brings_new_implied_skills_with_their_reason(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Next.js", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    changes = diff(page)
+    assert changes[NEXT_JS] == ("added", "added by you")
+    assert changes[NODE] == ("added", "new implied skill for Next.js")
+    assert changes[JAVASCRIPT] == ("added", "new implied skill for Node.js")
+
+
+def test_earlier_versions_stay_viewable_read_only_with_their_steps_and_statuses(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    history = re.findall(r'href="([^"]+)" data-version-link="(\d+)"', page)
+    assert history == [(f"{roadmap}/versions/2", "2"), (f"{roadmap}/versions/1", "1")]
+
+    response = client.get(f"{roadmap}/versions/1")
+
+    assert response.status_code == 200
+    assert path_version(response.text) == "1"
+    steps = rows(response.text, "data-step")
+    assert list(steps) == V1
+    assert {step["status"] for step in steps.values()} == {"pending"}
+    assert "data-completes" not in response.text  # read-only
+    assert "Read-only" in response.text
+    assert len(stored_versions(client, roadmap)) == 2  # viewing re-plans nothing
+
+
+def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = ""
+    for _ in range(3):  # exclude, undo: versions 2 to 7
+        page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+        (undo,) = re.findall(r'data-undo="([^"]+)"', page)
+        page = client.delete(undo, headers=HTMX).text
+    assert len(stored_versions(client, roadmap)) == 7
+
+    shown = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[0])
+    folded = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[1])
+
+    assert shown == ["7", "6", "5", "4", "3"]
+    assert folded == ["2", "1"]
+    assert "Show all versions" in page
+    assert client.get(f"{roadmap}/versions/1").status_code == 200  # a folded one stays reachable
+
+
+def test_a_short_history_has_no_show_all_control(client: TestClient, today: date) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    assert "data-version-link" in page
+    assert "Show all versions" not in page
+
+
+def test_an_unknown_version_or_another_developers_version_is_not_found(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    assert client.get(f"{roadmap}/versions/2").status_code == 404
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    assert client.get(f"{roadmap}/versions/1").status_code == 404
+
+
+def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, today: date) -> None:
+    roadmap = open_python_backend(client)
+
+    client.get(roadmap)
+    page = client.get(roadmap).text
+
+    assert stored_versions(client, roadmap) == [V1]
+    assert path_version(page) == "1"
+    assert "What changed" not in page
+
+
+def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) -> None:
+    create_developer(client)
+
+    response = client.post("/roadmaps", data={"template_id": "ai-engineer"}, headers=HTMX)
+
+    assert response.status_code == 200
+    roadmap = response.headers["HX-Redirect"]
+    assert rows(client.get(roadmap).text, "data-step")  # a path from the defaults
+
+
+# Multiple roadmaps: one per goal, exactly one active, the profile shared.
+
+
+def active_roadmap(page: str) -> str:
+    """The link to the active roadmap in the profile's goal panel."""
+    (link,) = re.findall(r'href="([^"]+)"[^>]*data-active-roadmap', page)
+    return link
+
+
+def roadmap_list(page: str) -> dict[str, dict[str, str]]:
+    """The "My roadmaps" list: each roadmap's link → its data attributes."""
+    return {row.pop("roadmap"): row for row in rows_without_skill(page, "data-roadmap=")}
+
+
+def test_a_new_goal_opens_a_second_active_roadmap_and_keeps_the_first_intact(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    client.post(f"{first}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    page = client.get(first).text
+    url = re.search(r'hx-post="([^"]+)" data-completes="1"', page)
+    assert url
+    client.post(url.group(1), headers=HTMX)  # Git done: version 3
+    before = client.get(first).text
+
+    response = client.post("/roadmaps", data={"template_id": "ai-engineer"})
+
+    assert response.status_code == 200
+    second = response.url.path
+    assert second != first
+    assert "AI engineer" in response.text
+    assert active_roadmap(client.get("/profile").text) == second
+    assert stored_versions(client, first) == [V1, V1[:-1], V1[:-1]]
+    after = client.get(first).text
+    assert stored_versions(client, first) == [V1, V1[:-1], V1[:-1]]  # no re-plan
+    assert rows(after, "data-step") == rows(before, "data-step")  # statuses kept
+    assert rows(after, "data-adjustment") == rows(before, "data-adjustment")
+    assert DOCKER in rows(after, "data-excluded-item")
+
+
+def test_choosing_the_goal_template_of_an_earlier_roadmap_reopens_it(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    response = client.post("/roadmaps", data={"template_id": "python-backend"})
+
+    assert response.url.path == first
+    assert active_roadmap(client.get("/profile").text) == first
+    assert stored_versions(client, first) == [V1]  # the same roadmap, nothing re-made
+    page = client.get(first).text
+    assert "data-follow-up-answer" not in page  # its own answers, not the new ones
+    assert client.get(second).status_code == 200
+
+
+def test_asking_the_questions_for_an_earlier_roadmap_s_template_reopens_it_at_once(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    client.post("/roadmaps", data={"template_id": "ai-engineer"})
+
+    response = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend"}, headers=HTMX
+    )
+
+    assert response.headers["HX-Redirect"] == first
+    assert active_roadmap(client.get("/profile").text) == first
+
+
+def test_a_template_roadmap_made_by_a_concurrent_request_is_reopened_not_duplicated(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+    app = cast(FastAPI, client.app)
+    made: list[str] = []
+
+    def other_request(state: ORMExecuteState) -> None:  # before the request's first write
+        if not state.is_update or made:
+            return
+        with Session(app.state.engine) as other:
+            roadmap = Roadmap(
+                developer_id=1,
+                goal_type=GoalType.ROLE,
+                goal_text="AI engineer",
+                template_id="ai-engineer",
+                is_active=False,
+                targets=[RoadmapTarget(skill_id=PYTHON, level=Level.INTERMEDIATE, priority=1)],
+            )
+            other.add(roadmap)
+            other.commit()
+            made.append(f"/roadmaps/{roadmap.id}")
+
+    event.listen(Session, "do_orm_execute", other_request)
+    try:
+        response = client.post("/roadmaps", data={"template_id": "ai-engineer"})
+    finally:
+        event.remove(Session, "do_orm_execute", other_request)
+
+    assert response.status_code == 200
+    assert response.url.path == made[0]
+    assert active_roadmap(client.get("/profile").text) == made[0]
+
+
+def test_my_roadmaps_lists_each_goal_with_its_progress_last_update_and_the_active_one(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    page = client.get(first).text
+    url = re.search(r'hx-post="([^"]+)" data-completes="1"', page)
+    assert url
+    client.post(url.group(1), headers=HTMX)  # Git done
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    for page in (client.get("/profile").text, client.get(second).text):
+        listed = roadmap_list(page)
+        assert list(listed) == [second, first]  # the latest update first
+        assert {k: listed[first][k] for k in ("goal", "done", "total", "active")} == {
+            "goal": "Python backend",
+            "done": "1",
+            "total": "6",
+            "active": "false",
+        }
+        assert listed[second]["goal"] == "AI engineer"
+        assert listed[second]["active"] == "true"
+        assert listed[second]["done"] == "0"
+        assert date.fromisoformat(listed[first]["updated"][:10]) <= date.today()
+
+
+def test_switching_back_shows_the_earlier_roadmap_as_it_was_left(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    before = client.get(first).text
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    response = client.post(f"{first}/activation")
+
+    assert response.status_code == 200
+    assert response.url.path == first
+    assert active_roadmap(client.get("/profile").text) == first
+    assert roadmap_list(response.text)[second]["active"] == "false"
+    assert rows(response.text, "data-step") == rows(before, "data-step")
+    assert stored_versions(client, first) == [V1]
+    assert "What changed" not in response.text
+
+
+def test_switching_back_re_plans_the_earlier_roadmap_against_the_profile_changed_since(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    client.post("/roadmaps", data={"template_id": "ai-engineer"})
+    add_graph_skill(client, DOCKER, "Beginner", "1")  # re-plans only the active roadmap
+
+    assert stored_versions(client, first) == [V1]
+    page = client.post(f"{first}/activation").text
+
+    assert stored_versions(client, first) == [V1, V1[:-1]]
+    assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
+
+
+def test_another_developers_roadmap_is_never_listed_or_switchable(
+    client: TestClient, today: date
+) -> None:
+    adas = open_python_backend(client)
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+    bos = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+
+    assert client.post(f"{adas}/activation").status_code == 404
+    assert list(roadmap_list(client.get("/profile").text)) == [bos]
+    assert active_roadmap(client.get("/profile").text) == bos
+
+
+def test_new_goal_on_the_roadmap_page_offers_the_goal_templates_and_a_free_text_goal(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    assert 'href="/roadmaps/new"' in client.get(roadmap).text
+    assert 'href="/roadmaps/new"' in client.get("/profile").text
+
+    page = client.get("/roadmaps/new").text
+
+    assert 'action="/roadmaps/questions"' in page
+    assert 'name="template_id" value="ai-engineer"' in page
+    assert 'name="goal_text"' in page
+
+
+def test_a_refused_answer_for_a_new_goal_shows_the_goal_form_again(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    response = client.post(
+        "/roadmaps/questions",
+        data={"template_id": "ai-engineer", "hours_per_week": "0"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert HOURS_ERROR in response.text
+    assert 'name="template_id" value="ai-engineer"' in response.text
+
+
+def header(page: str) -> dict[str, str]:
+    """The header's active roadmap: its goal and link, and its next step and link."""
+    (found,) = rows_without_skill(page, "data-header-roadmap")
+    return found
+
+
+def test_the_header_shows_the_active_roadmap_and_links_its_next_step_on_every_page(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+    expected = {
+        "header-roadmap": first,
+        "goal": "Python backend",
+        "next": "Git",
+        "next-link": f"{first}#next-step",
+    }
+
+    for url in ("/profile", first, f"{first}/versions/1", "/roadmaps/new"):
+        assert header(client.get(url).text) == expected, url
+    assert 'id="next-step"' in client.get(first).text
+
+    second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
+    assert header(client.get(first).text)["header-roadmap"] == second  # first is inactive
+
+
+def test_completing_a_step_updates_the_header_s_next_step_in_place(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    url = re.search(r'hx-post="([^"]+)" data-completes="1"', page)
+    assert url
+
+    response = client.post(url.group(1), headers=HTMX)
+
+    assert 'hx-swap-oob="true"' in response.text
+    assert header(response.text)["next"] == "API"
+
+
+def test_a_profile_change_updates_the_header_s_next_step_in_place(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    response = add_graph_skill(client, GIT, "Intermediate", "2")  # Git leaves the path
+
+    assert header(response.text)["next"] == "API"
+
+
+def test_a_free_text_goal_opens_another_active_roadmap_next_to_the_first(
+    client: TestClient, today: date
+) -> None:
+    first = open_python_backend(client)
+
+    response = client.post(
+        "/roadmaps/free-text",
+        data={"goal_text": "Build mobile apps with Flutter", "goal_type": "role"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 200
+    second = response.headers["HX-Redirect"]
+    assert second != first
+    assert active_roadmap(client.get("/profile").text) == second
+    assert stored_versions(client, first) == [V1]
+
+
+def test_confirming_a_detected_skill_updates_the_header_s_next_step_in_place(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    response = confirm_detected(client, "Intermediate", "2", skill_id=str(GIT))
+
+    assert 'hx-swap-oob="true"' in response.text
+    assert header(response.text)["next"] == "API"
+
+
+def test_a_path_is_shown_at_once_with_template_text_and_asks_once_for_its_enrichment(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.get(roadmap).text
+
+    assert list(rows(page, "data-step")) == V1
+    assert re.findall(r'hx-post="([^"]+/enrichment)" hx-trigger="load"', page) == [
+        f"{roadmap}/versions/1/enrichment"
+    ]
+    assert set(re.findall(r'data-text-by="(\w+)"', page)) == {"pending"}
+    assert set(re.findall(r'data-resources-by="(\w+)"', page)) == {"pending"}
+    assert "Build and explain Git features at Intermediate level" in page
+    assert 'href="https://git-scm.com/doc"' in page
+
+
+def test_a_re_plan_stores_its_version_at_once_and_asks_for_its_own_enrichment(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    assert f'hx-post="{roadmap}/versions/2/enrichment"' in page

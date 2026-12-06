@@ -1,0 +1,37 @@
+{% import "_ui.html" as ui %}
+<section id="skill-list"{% if out_of_band %} hx-swap-oob="true"{% endif %}>
+  {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+  {% if rows %}
+  <div class="overflow-x-auto">
+  <table class="w-full text-left text-sm">
+    <thead class="border-b border-slate-200 text-xs tracking-wide text-slate-500 uppercase">
+      <tr><th class="py-2 pr-4">Skill</th><th class="py-2 pr-4">Level</th><th class="py-2 pr-4">Years</th><th class="py-2 pr-4">Source</th><th class="py-2"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100">
+      {% for row in rows %}
+      <tr id="profile-skill-{{ row.id }}" data-skill-id="{{ row.skill_id if row.skill_id is not none else '' }}"
+          data-custom="{{ row.is_custom | lower }}" data-level="{{ row.level }}" data-years="{{ row.years }}" data-source="{{ row.source }}">
+        <td class="py-2 pr-4 font-medium text-slate-900">{{ row.label }}{% if row.is_custom %} <small class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-600">(custom)</small>{% endif %}</td>
+        <td class="py-2 pr-4">
+          <form id="edit-{{ row.id }}" hx-put="/profile/skills/{{ row.id }}" hx-target="#skill-list" hx-swap="outerHTML">
+            <select name="level" aria-label="Level" class="{{ ui.field }}">
+              {% for level in levels %}<option{% if level == row.level %} selected{% endif %}>{{ level }}</option>{% endfor %}
+            </select>
+          </form>
+        </td>
+        <td class="py-2 pr-4"><input form="edit-{{ row.id }}" name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="{{ row.years }}" aria-label="Years" class="w-24 {{ ui.field }}"></td>
+        <td class="py-2 pr-4 text-slate-500">{{ row.source }}</td>
+        <td class="py-2 whitespace-nowrap">
+          <button form="edit-{{ row.id }}" type="submit" class="{{ ui.button_secondary }}">Save</button>
+          <button hx-delete="/profile/skills/{{ row.id }}" hx-target="#skill-list" hx-swap="outerHTML" class="{{ ui.button_danger }}">Remove</button>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="{{ ui.muted }}">No skills yet. Add your first one below.</p>
+  {% endif %}
+</section>
+{% if header_oob and active_header %}{% include "partials/active_header.html" %}{% endif %}

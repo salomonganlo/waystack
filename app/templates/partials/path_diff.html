@@ -1,0 +1,11 @@
+{% set change_styles = {"kept": "bg-slate-100 text-slate-700", "added": "bg-emerald-50 text-emerald-800", "dropped": "bg-red-50 text-red-800"} %}
+<ul class="divide-y divide-slate-100 text-sm">
+  {% for row in change_rows %}{% set change = row.change %}
+  <li data-change="{{ change.kind }}" {% if change.skill_id is not none %}data-skill-id="{{ change.skill_id }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %} data-reason="{{ row.reason }}"
+      class="flex flex-wrap items-baseline gap-2 py-1.5">
+    <span class="rounded px-1.5 py-0.5 text-xs font-semibold {{ change_styles[change.kind] }}">{{ change.kind }}</span>
+    <span class="font-medium text-slate-900 {{ 'line-through decoration-slate-400' if change.kind == 'dropped' }}">{{ row.label }}</span>
+    <span class="text-slate-500">· {{ change.target_level }} · {{ row.reason }}</span>
+  </li>
+  {% endfor %}
+</ul>

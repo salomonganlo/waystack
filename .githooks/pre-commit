@@ -16,6 +16,14 @@ if ! python3 "$root/scripts/sync_decision_commits.py" --check 2>/dev/null; then
   fi
 fi
 python3 "$root/scripts/scan_staged.py"
+# Merge leftovers: conflict markers, and a second Alembic head from a parallel branch.
+# Like the worklog sync above, these run only when a commit goes through this hook.
+# git skips it for a merge it commits on its own, so pre-merge-commit stops those
+# merges and the `git commit` that finishes them runs this hook. Only
+# `git merge --no-verify` gets past: post-merge then warns, and pre-push rechecks
+# the Alembic heads.
+python3 "$root/scripts/check_conflict_markers.py"
+python3 "$root/scripts/check_alembic_heads.py" --staged
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks protect --staged --redact --no-banner
 fi
@@ -28,6 +36,15 @@ fi
 py=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py' || true)
 if [[ -n "$py" && -f "$root/pyproject.toml" ]]; then
   if [[ -x "$root/.venv/bin/ruff" ]]; then ruff="$root/.venv/bin/ruff"; else ruff="uvx --quiet ruff"; fi
+  # --force-exclude: paths named on the command line still honour pyproject's excludes.
   # shellcheck disable=SC2086
-  $ruff format --check $py && $ruff check $py
+  $ruff format --check --force-exclude $py && $ruff check --force-exclude $py
+fi
+# No sync DB session on the event loop (#48, D15), in staged app/ files. The app's
+# Python parses them (3.12 syntax); the script itself needs only the standard library.
+app_py=$(git diff --cached --name-only --diff-filter=ACMR -- 'app/*.py' || true)
+if [[ -n "$app_py" ]]; then
+  if [[ -x "$root/.venv/bin/python" ]]; then app_python="$root/.venv/bin/python"; else app_python="uv run --quiet python"; fi
+  # shellcheck disable=SC2086
+  (cd "$root" && $app_python scripts/check_async_db.py $app_py)
 fi

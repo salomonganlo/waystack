@@ -1,0 +1,328 @@
+"""The roadmap module's interface, against a real SQLite session: planning, completion and
+activation as one developer's `Roadmaps` sees them (D5, D15)."""
+
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine, event
+from sqlmodel import Session, create_engine
+
+from app.config import PROJECT_ROOT
+from app.db import migrate_to_head
+from app.domain import gap
+from app.domain.gap import CustomSkillRef
+from app.domain.path import StepStatus
+from app.domain.profile import GoalType, Level
+from app.domain.skill_graph import SkillGraph, load_skill_graph
+from app.models import (
+    CustomSkill,
+    Developer,
+    GapAdjustment,
+    ProfileSkill,
+    Roadmap,
+    RoadmapTarget,
+    Step,
+)
+from app.roadmaps import Refusal, Roadmaps
+
+
+@pytest.fixture(scope="session")
+def graph() -> SkillGraph:
+    return load_skill_graph(PROJECT_ROOT / "skills.json")
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Iterator[Engine]:
+    engine = create_engine(f"sqlite:///{tmp_path / 'roadmaps.db'}")
+    migrate_to_head(engine)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def session(engine: Engine) -> Iterator[Session]:
+    with Session(engine) as session:
+        yield session
+
+
+def skill_id(graph: SkillGraph, name: str) -> int:
+    skill = graph.find_by_name(name)
+    assert skill is not None, name
+    return skill.id
+
+
+def developer_named(session: Session, email: str = "dev@example.com") -> Developer:
+    developer = Developer(display_name="Dev", email=email)
+    session.add(developer)
+    session.commit()
+    return developer
+
+
+def roadmap_for(
+    session: Session, graph: SkillGraph, developer: Developer, *names: str, active: bool = True
+) -> Roadmap:
+    """A stored roadmap whose targets are `names` at Beginner, not yet planned."""
+    assert developer.id is not None
+    roadmap = Roadmap(
+        developer_id=developer.id,
+        goal_type=GoalType.ROLE,
+        goal_text="Goal",
+        is_active=active,
+        targets=[
+            RoadmapTarget(skill_id=skill_id(graph, name), level=Level.BEGINNER, priority=1)
+            for name in names
+        ],
+    )
+    session.add(roadmap)
+    session.commit()
+    return roadmap
+
+
+def test_the_first_view_plans_version_1_with_a_step_per_gap_item(
+    session: Session, graph: SkillGraph
+) -> None:
+    developer = developer_named(session)
+    roadmap = roadmap_for(session, graph, developer, "Git", "Docker")
+    roadmaps = Roadmaps(session, graph, developer)
+
+    version = roadmaps.current_path(roadmap)
+
+    assert version.number == 1
+    assert {step.skill for step in version.steps} >= {skill_id(graph, "Git")}
+    assert roadmaps.latest_version(roadmap) == version
+    assert roadmaps.current_path(roadmap).id == version.id  # nothing changed: no new version
+
+
+def first_step(version_steps: Sequence[Step]) -> Step:
+    return min(version_steps, key=lambda step: step.position)
+
+
+def planned(session: Session, graph: SkillGraph, *names: str) -> tuple[Roadmaps, Roadmap]:
+    developer = developer_named(session)
+    roadmap = roadmap_for(session, graph, developer, *names)
+    roadmaps = Roadmaps(session, graph, developer)
+    roadmaps.current_path(roadmap)
+    return roadmaps, roadmap
+
+
+def test_completing_a_step_raises_the_level_and_stores_the_next_version(
+    session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    version_1 = roadmaps.latest_version(roadmap)
+    assert version_1 is not None
+    step = first_step(version_1.steps)
+
+    refusal = roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED)
+
+    assert refusal is None
+    latest = roadmaps.latest_version(roadmap)
+    assert latest is not None and latest.number == 2
+    assert [s.status for s in latest.steps if s.skill == step.skill] == [
+        StepStatus.DONE_SELF_REPORTED
+    ]
+    assert roadmaps.profile_levels()[step.skill] == step.target_level
+
+
+def exclude(session: Session, roadmaps: Roadmaps, roadmap: Roadmap, graph: SkillGraph, name: str):
+    """A gap change re-planned into the next version: `name` leaves the gap."""
+    assert roadmap.id is not None
+    session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill_id(graph, name))))
+    session.commit()
+    return roadmaps.current_path(roadmap)
+
+
+def test_a_done_step_cannot_be_completed_again(session: Session, graph: SkillGraph) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    version_1 = roadmaps.latest_version(roadmap)
+    assert version_1 is not None
+    step = first_step(version_1.steps)
+    assert roadmaps.can_complete(step) is None
+    roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED)
+    latest = roadmaps.latest_version(roadmap)
+    assert latest is not None
+    done = next(s for s in latest.steps if s.skill == step.skill)
+
+    assert roadmaps.can_complete(done) is Refusal.ALREADY_DONE
+    assert roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED) is Refusal.ALREADY_DONE
+
+
+def test_a_step_of_an_earlier_version_is_stale(session: Session, graph: SkillGraph) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    version_1 = roadmaps.latest_version(roadmap)
+    assert version_1 is not None
+    docker = next(s for s in version_1.steps if s.skill == skill_id(graph, "Docker"))
+    exclude(session, roadmaps, roadmap, graph, "Git")
+
+    assert roadmaps.can_complete(docker) is Refusal.STALE_STEP
+    assert roadmaps.complete(docker, StepStatus.DONE_SELF_REPORTED) is Refusal.STALE_STEP
+    assert skill_id(graph, "Docker") not in roadmaps.profile_levels()
+
+
+def test_a_lost_race_is_stale_and_leaves_the_profile_unchanged(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    version_1 = roadmaps.latest_version(roadmap)
+    assert version_1 is not None
+    docker = next(s for s in version_1.steps if s.skill == skill_id(graph, "Docker"))
+
+    def other_request(*_: object) -> None:  # Git leaves the gap first: version 2 is stored
+        with Session(engine) as other:
+            theirs = Roadmaps(other, graph, other.get_one(Developer, roadmap.developer_id))
+            exclude(other, theirs, other.get_one(Roadmap, roadmap.id), graph, "Git")
+
+    event.listen(Session, "before_flush", other_request, once=True)
+    try:
+        refusal = roadmaps.complete(docker, StepStatus.DONE_SELF_REPORTED)
+    finally:
+        event.remove(Session, "before_flush", other_request)
+
+    assert refusal is Refusal.STALE_STEP
+    assert roadmaps.profile_levels() == {}
+    latest = roadmaps.latest_version(roadmap)
+    assert latest is not None and latest.number == 2
+    assert all(not step.is_done for step in latest.steps)
+
+
+def test_current_path_uses_the_winners_version_when_another_request_stored_first(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    git, docker = skill_id(graph, "Git"), skill_id(graph, "Docker")
+    current = roadmaps.gap(roadmap)
+    ours = replace(  # our view saw Git leave the gap: it would store version 2 without Git
+        current,
+        items=tuple(item for item in current.items if item.skill != git),
+        excluded=(git,),
+    )
+
+    def other_request(*_: object) -> None:  # Docker leaves first: their version 2 wins
+        with Session(engine) as other:
+            theirs = Roadmaps(other, graph, other.get_one(Developer, roadmap.developer_id))
+            exclude(other, theirs, other.get_one(Roadmap, roadmap.id), graph, "Docker")
+
+    event.listen(Session, "before_flush", other_request, once=True)
+    try:
+        version = roadmaps.current_path(roadmap, ours)
+    finally:
+        event.remove(Session, "before_flush", other_request)
+
+    skills = {step.skill for step in version.steps}
+    assert version.number == 2
+    assert git in skills
+    assert docker not in skills
+
+
+def test_activating_a_roadmap_leaves_exactly_one_active(
+    session: Session, graph: SkillGraph
+) -> None:
+    developer = developer_named(session)
+    other = developer_named(session, "other@example.com")
+    first = roadmap_for(session, graph, developer, "Git")
+    second = roadmap_for(session, graph, developer, "Docker", active=False)
+    theirs = roadmap_for(session, graph, other, "Git")
+    roadmaps = Roadmaps(session, graph, developer)
+
+    roadmaps.activate(second)
+
+    session.expire_all()
+    assert [r.is_active for r in (first, second)] == [False, True]
+    assert theirs.is_active  # another developer's roadmap is not touched
+    assert roadmaps.active() == second
+
+
+def test_activating_a_new_roadmap_stores_it_as_the_active_one(
+    session: Session, graph: SkillGraph
+) -> None:
+    developer = developer_named(session)
+    first = roadmap_for(session, graph, developer, "Git")
+    assert developer.id is not None
+    new = Roadmap(
+        developer_id=developer.id, goal_type=GoalType.ROLE, goal_text="New", is_active=False
+    )
+    roadmaps = Roadmaps(session, graph, developer)
+
+    roadmaps.activate(new)
+
+    session.expire_all()
+    assert new.id is not None and not first.is_active
+    assert roadmaps.active() == new
+
+
+def test_replanning_the_active_roadmap_leaves_the_others_for_their_next_view(
+    session: Session, graph: SkillGraph
+) -> None:
+    developer = developer_named(session)
+    assert developer.id is not None
+    active = roadmap_for(session, graph, developer, "Git", "Docker")
+    other = roadmap_for(session, graph, developer, "Git", "Docker", active=False)
+    roadmaps = Roadmaps(session, graph, developer)
+    for roadmap in (active, other):
+        roadmaps.current_path(roadmap)
+    session.add(
+        ProfileSkill(
+            developer_id=developer.id,
+            skill_id=skill_id(graph, "Git"),
+            level=Level.BEGINNER,
+            years=1,
+        )
+    )
+    session.commit()
+
+    roadmaps.replan_active()
+
+    numbers = []
+    for roadmap in (active, other):
+        latest = roadmaps.latest_version(roadmap)
+        assert latest is not None
+        numbers.append(latest.number)
+    assert numbers == [2, 1]
+    assert roadmaps.current_path(other).number == 2  # re-planned on its next view
+
+
+@pytest.mark.parametrize("pending", ["new", "dirty"])
+@pytest.mark.parametrize("write", ["complete", "activate", "replan_active", "current_path"])
+def test_a_write_method_refuses_a_session_with_pending_changes(
+    session: Session, graph: SkillGraph, write: str, pending: str
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    version = roadmaps.latest_version(roadmap)
+    assert version is not None
+    step = version.steps[0]  # loaded now: a later load would flush the pending change
+    calls = {
+        "complete": lambda: roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED),
+        "activate": lambda: roadmaps.activate(roadmap),
+        "replan_active": roadmaps.replan_active,
+        "current_path": lambda: roadmaps.current_path(roadmap),
+    }
+    if pending == "new":
+        assert roadmap.id is not None
+        session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(1)))
+    else:
+        roadmap.goal_text = "changed but not committed"
+
+    with pytest.raises(AssertionError, match="pending"):
+        calls[write]()
+
+    session.rollback()
+    assert session.get_one(Roadmap, roadmap.id).goal_text == "Goal"
+
+
+def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
+    session: Session, graph: SkillGraph
+) -> None:
+    developer = developer_named(session)
+    rust = CustomSkill(name="Rust", name_key="rust")
+    session.add(rust)
+    session.commit()
+    assert rust.id is not None
+    git = skill_id(graph, "Git")
+    roadmaps = Roadmaps(session, graph, developer)
+
+    label = roadmaps.labeller([git, CustomSkillRef(rust.id)])
+
+    assert label(git) == graph.path_label(git)
+    assert label(CustomSkillRef(rust.id)) == "Rust"

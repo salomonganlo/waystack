@@ -1,0 +1,87 @@
+[
+  {
+    "id": "python-backend",
+    "name": "Python backend",
+    "keywords": ["python", "backend", "api", "fastapi", "django", "server"],
+    "targets": [
+      {"skill_id": 233, "level": "Intermediate", "priority": 1},
+      {"skill_id": 75, "level": "Intermediate", "priority": 1},
+      {"skill_id": 92, "level": "Intermediate", "priority": 2},
+      {"skill_id": 377, "level": "Intermediate", "priority": 2},
+      {"skill_id": 430, "level": "Intermediate", "priority": 3},
+      {"skill_id": 14, "level": "Intermediate", "priority": 3},
+      {"skill_id": 13, "level": "Beginner", "priority": 4}
+    ]
+  },
+  {
+    "id": "react-frontend",
+    "name": "React frontend",
+    "keywords": ["react", "frontend", "front-end", "web", "ui", "next.js"],
+    "targets": [
+      {"skill_id": 21, "level": "Intermediate", "priority": 1},
+      {"skill_id": 22, "level": "Intermediate", "priority": 1},
+      {"skill_id": 7, "level": "Intermediate", "priority": 1},
+      {"skill_id": 26, "level": "Intermediate", "priority": 2},
+      {"skill_id": 9, "level": "Advanced", "priority": 3},
+      {"skill_id": 129, "level": "Beginner", "priority": 4},
+      {"skill_id": 113, "level": "Intermediate", "priority": 5},
+      {"skill_id": 452, "level": "Beginner", "priority": 6}
+    ]
+  },
+  {
+    "id": "devops-engineer",
+    "name": "DevOps engineer",
+    "keywords": ["devops", "infrastructure", "ci/cd", "kubernetes", "cloud", "sre"],
+    "targets": [
+      {"skill_id": 204, "level": "Intermediate", "priority": 1},
+      {"skill_id": 233, "level": "Intermediate", "priority": 1},
+      {"skill_id": 97, "level": "Intermediate", "priority": 2},
+      {"skill_id": 13, "level": "Intermediate", "priority": 3},
+      {"skill_id": 1183, "level": "Intermediate", "priority": 4},
+      {"skill_id": 88, "level": "Intermediate", "priority": 4},
+      {"skill_id": 17, "level": "Beginner", "priority": 5},
+      {"skill_id": 152, "level": "Beginner", "priority": 5},
+      {"skill_id": 134, "level": "Beginner", "priority": 6}
+    ]
+  },
+  {
+    "id": "ai-engineer",
+    "name": "AI engineer",
+    "keywords": ["ai", "llm", "rag", "agent", "chatbot", "langchain", "genai"],
+    "targets": [
+      {"skill_id": 75, "level": "Intermediate", "priority": 1},
+      {"skill_id": 559, "level": "Intermediate", "priority": 2},
+      {"skill_id": 558, "level": "Intermediate", "priority": 3},
+      {"skill_id": 612, "level": "Intermediate", "priority": 4},
+      {"skill_id": 1319, "level": "Intermediate", "priority": 5},
+      {"skill_id": 430, "level": "Beginner", "priority": 5},
+      {"skill_id": 1574, "level": "Intermediate", "priority": 6}
+    ]
+  },
+  {
+    "id": "flutter-mobile",
+    "name": "Flutter mobile",
+    "keywords": ["flutter", "dart", "mobile", "app", "ios", "android"],
+    "targets": [
+      {"skill_id": 233, "level": "Beginner", "priority": 1},
+      {"skill_id": 186, "level": "Intermediate", "priority": 1},
+      {"skill_id": 42, "level": "Advanced", "priority": 2},
+      {"skill_id": 377, "level": "Beginner", "priority": 3},
+      {"skill_id": 139, "level": "Beginner", "priority": 3}
+    ]
+  },
+  {
+    "id": "data-engineer",
+    "name": "Data engineer",
+    "keywords": ["data", "etl", "pipeline", "warehouse", "pandas", "sql"],
+    "targets": [
+      {"skill_id": 75, "level": "Intermediate", "priority": 1},
+      {"skill_id": 92, "level": "Advanced", "priority": 1},
+      {"skill_id": 173, "level": "Intermediate", "priority": 2},
+      {"skill_id": 14, "level": "Intermediate", "priority": 2},
+      {"skill_id": 179, "level": "Intermediate", "priority": 3},
+      {"skill_id": 13, "level": "Beginner", "priority": 4},
+      {"skill_id": 17, "level": "Beginner", "priority": 4}
+    ]
+  }
+]
