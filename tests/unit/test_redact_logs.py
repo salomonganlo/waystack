@@ -31,23 +31,41 @@ def test_any_home_path_is_replaced(path: str) -> None:
     assert leaks.find_leaks(redacted) == []
 
 
-def test_a_local_hostname_is_replaced() -> None:
-    redacted = leaks.redact_text(f"ssh {HOSTNAME} uptime")
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"ssh {HOSTNAME} uptime",
+        f"The host is {HOSTNAME}.",
+        f"The host is {HOSTNAME}.\nNext line",
+        f'"Seen on {HOSTNAME}."',
+    ],
+)
+def test_a_local_hostname_is_replaced(text: str) -> None:
+    redacted = leaks.redact_text(text)
 
-    assert HOSTNAME not in redacted
     assert "Demo-MacBook-Pro" not in redacted
     assert leaks.find_leaks(redacted) == []
 
 
-@pytest.mark.parametrize("text", [f"cd {HOME_PATHS[0]}", f"host {HOSTNAME}"])
+@pytest.mark.parametrize("text", [f"cd {HOME_PATHS[0]}", f"host {HOSTNAME}", f"on {HOSTNAME}."])
 def test_the_check_reports_a_home_path_or_hostname(text: str) -> None:
     assert leaks.find_leaks(text)
 
 
 @pytest.mark.parametrize(
-    "name", ["settings.local.json", ".claude/settings.local.json", ".env.local"]
+    "name",
+    [
+        "settings.local.json",
+        ".claude/settings.local.json",
+        ".env.local",
+        "x.local.foo",
+        "threading.local",
+        "state = threading.local()",
+        "Use threading.local.",
+        "make_local.local()",
+    ],
 )
-def test_local_config_file_names_are_not_hostnames(name: str) -> None:
+def test_file_and_python_names_are_not_hostnames(name: str) -> None:
     assert leaks.redact_text(name) == name
     assert leaks.find_leaks(name) == []
 
