@@ -1,6 +1,5 @@
 """Goals and roadmaps: choose a goal template, then see the roadmap's gap."""
 
-from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Annotated, Any, cast
@@ -19,25 +18,21 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.domain.follow_ups import answered
-from app.domain.gap import (
-    GapItem,
-    SkillKey,
-)
-from app.domain.path import forecast
-from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
+from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
-from app.domain.skill_graph import SkillGraph
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     Developer,
-    EvidenceSubmission,
-    GapAdjustment,
-    PathChange,
     PathVersion,
     Roadmap,
     RoadmapFollowUp,
     RoadmapTarget,
-    Step,
+)
+from app.roadmap_page import (
+    EvidenceFeedback,
+    StepRow,
+    change_rows,
+    roadmap_page_context,
 )
 from app.roadmaps import Roadmaps
 from app.web import (
@@ -50,59 +45,6 @@ from app.web import (
 )
 
 router = APIRouter(prefix="/roadmaps")
-
-
-@dataclass(frozen=True, slots=True)
-class GapRow:
-    """A gap item (or an already covered skill) as the roadmap page shows it."""
-
-    item: GapItem
-    label: str
-
-
-@dataclass(frozen=True, slots=True)
-class StepRow:
-    """A step of the path as the roadmap page shows it."""
-
-    step: Step
-    label: str
-    is_next: bool
-    attempts: Sequence[EvidenceSubmission] = ()  # newest first
-
-
-@dataclass(frozen=True, slots=True)
-class EvidenceFeedback:
-    """What the evidence form of one step shows after a refused submission."""
-
-    step_id: int
-    text: str = ""
-    link: str = ""
-    errors: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class ChangeRow:
-    """A line of a path diff as the "What changed" panel shows it."""
-
-    change: PathChange
-    label: str
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class GoalTargetRow:
-    """A target skill of a free-text goal, as the roadmap page lists it."""
-
-    target: RoadmapTarget
-    label: str
-
-
-@dataclass(frozen=True, slots=True)
-class AdjustmentRow:
-    """A stored gap adjustment as the "Your adjustments" list shows it."""
-
-    adjustment: GapAdjustment
-    label: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,72 +318,42 @@ def render_gap_view(
     A version with enrichment still to do asks for it by itself on a full page, or
     before its first attempt; otherwise it offers a retry, so a failure never loops.
     """
-    graph = roadmaps.graph
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
     version = roadmaps.current_path(roadmap, gap)
-    steps = version.steps
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
         + [adjustment.skill for adjustment in adjustments]
-        + [step.skill for step in steps]
+        + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]
         + [target.skill for target in roadmap.targets],
     )
-    upcoming = next_step(steps)
-    attempts = roadmaps.attempts(roadmap)
-
-    def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
-        return [GapRow(item, label(item.skill)) for item in items]
-
+    template = get_goal_templates(request).get(roadmap.template_id or "")
+    context = roadmap_page_context(
+        developer=roadmaps.developer,
+        roadmap=roadmap,
+        gap=gap,
+        adjustments=adjustments,
+        version=version,
+        attempts=roadmaps.attempts(roadmap),
+        version_numbers=roadmaps.version_numbers(roadmap),
+        graph=roadmaps.graph,
+        goal_template_name=template.name if template else None,
+        label=label,
+        today=today,
+        page=page,
+        error=error,
+        feedback=feedback,
+        ai_unavailable_reason=ai_unavailable_reason,
+        enrichment_notice=enrichment_notice,
+    )
     return templates.TemplateResponse(
         request,
         "roadmap.html" if page else "partials/gap_view.html",
         {
-            "developer": roadmaps.developer,
-            "roadmap": roadmap,
-            "gap_rows": rows(gap.items),
-            "covered_rows": rows(gap.covered),
-            "excluded": [(skill, label(skill)) for skill in gap.excluded],
-            "adjustments": [
-                AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
-            ],
-            "step_rows": [
-                StepRow(step, label(step.skill), step is upcoming, attempts.get(step.skill, ()))
-                for step in steps
-            ],
-            "progress": Progress.of(steps),
-            "version": version,
-            "change_rows": change_rows(version, graph, label),
-            "upcoming_step": upcoming,
-            "next_label": label(upcoming.skill) if upcoming else None,
-            "version_numbers": roadmaps.version_numbers(roadmap),
-            **_goal_source_context(request, roadmap, label),
-            "forecast": forecast(
-                sum(step.estimate_hours for step in steps if not step.is_done),
-                roadmap.hours_per_week,
-                today,
-                roadmap.target_date,
-            ),
-            "levels": list(Level),
-            "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
-            "error": error,
+            **context,
             **({"roadmap_rows": roadmap_rows(roadmaps)} if page else {}),
             **active_header(roadmaps),
-            "header_oob": not page,
-            "ai_notice_oob": enrichment_notice,
-            "feedback": feedback,
-            **(_page_notice(roadmap, version) if page or enrichment_notice else {}),
-            "auto_enrich": page or version.enrichment_attempts == 0,
-            **(
-                {
-                    "ai_unavailable": True,
-                    "ai_unavailable_reason": ai_unavailable_reason,
-                    "ai_notice_oob": True,
-                }
-                if ai_unavailable_reason
-                else {}
-            ),
         },
         status_code=error_status
         if error
@@ -449,50 +361,6 @@ def render_gap_view(
         if feedback and feedback.errors
         else status.HTTP_200_OK,
     )
-
-
-def _page_notice(roadmap: Roadmap, version: PathVersion) -> dict[str, Any]:
-    """The notice for the goal (a free-text goal matched to a template) and the parts of
-    the version's enrichment that fell back; empty when none did."""
-    goal_fell_back = roadmap.goal_source is GoalSource.FALLBACK
-    goal_reason = roadmap.ai_unavailable_reason if goal_fell_back else None
-    reasons = dict.fromkeys(r for r in (goal_reason, version.ai_unavailable_reason) if r)
-    return {
-        "ai_unavailable": goal_fell_back or bool(reasons),
-        "ai_unavailable_reason": "; ".join(reasons) or None,
-    }
-
-
-def change_rows(
-    version: PathVersion, graph: SkillGraph, label: Callable[[SkillKey], str]
-) -> list[ChangeRow]:
-    """The version's path diff, each line with its skill's label and its reason in words."""
-    return [
-        ChangeRow(
-            change,
-            label(change.skill),
-            change.reason
-            if change.implied_for is None
-            else f"{change.reason} {graph[change.implied_for].name}",
-        )
-        for change in version.changes
-    ]
-
-
-def _goal_source_context(
-    request: Request, roadmap: Roadmap, label: Callable[[SkillKey], str]
-) -> dict[str, Any]:
-    """Where a free-text goal's targets came from: the AI, or (with the AI unavailable
-    notice) the closest goal template. A goal template's roadmap shows neither."""
-    if roadmap.goal_source is GoalSource.TEMPLATE:
-        return {}
-    template = get_goal_templates(request).get(roadmap.template_id or "")
-    return {
-        "goal_target_rows": [GoalTargetRow(t, label(t.skill)) for t in roadmap.targets],
-        "goal_template_name": template.name if template else None,
-        "ai_unavailable": roadmap.goal_source is GoalSource.FALLBACK,
-        "ai_unavailable_reason": roadmap.ai_unavailable_reason,
-    }
 
 
 @router.get("/new", response_class=HTMLResponse)

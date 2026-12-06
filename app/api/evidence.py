@@ -14,11 +14,12 @@ from pydantic import ValidationError
 
 from app.agent.evidence_review import Checkpoint, EvidenceReview, review_evidence
 from app.api.progress import render_conflict, roadmap_step
-from app.api.roadmaps import EvidenceFeedback, owned_roadmap, render_gap_view
+from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.evidence import EVIDENCE_ERRORS, Evidence, Verdict
 from app.domain.path import StepStatus
 from app.llm.failures import AIResult
 from app.models import EvidenceSubmission, Roadmap, Step
+from app.roadmap_page import EvidenceFeedback
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, Reviewer, RowId, Today, release_connection
 
