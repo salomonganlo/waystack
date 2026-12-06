@@ -1,14 +1,20 @@
 """Opt-in Sentry error reporting (#66, D24): off without a DSN, privacy-safe with one."""
 
+import asyncio
 import json
 from typing import Any
 
 import pytest
 import sentry_sdk
-from pydantic import SecretStr
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel, SecretStr
 
-from app.config import Settings
+from app.config import PROJECT_ROOT, Settings
 from app.error_reporting import scrub_event
+from app.llm.factory import ChatModels
 from app.main import create_app
 from tests.acceptance.test_cap_agent import NOTICE, notice, open_free_text_goal
 from tests.acceptance.test_cap_profile import create_developer
@@ -129,3 +135,86 @@ def test_scrub_event_keeps_the_error_and_drops_everything_typed_by_a_developer()
     assert scrubbed["breadcrumbs"]["values"] == [{"category": "app.llm", "message": "fell back"}]
     assert "dev@example.com" not in json.dumps(scrubbed)
     assert not {"user", "extra", "logentry"} & scrubbed.keys()
+
+
+class Greeting(BaseModel):
+    text: str
+
+
+class ProviderModel(BaseChatModel):
+    """A chat model on the real LangChain path (callbacks, tool binding, output parser):
+    it raises `error`, or answers with a tool call when it has none."""
+
+    error: Exception | None = None
+
+    @property
+    def _llm_type(self) -> str:
+        return "provider"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return self
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        if self.error is not None:
+            raise self.error
+        call = {"name": "Greeting", "args": {"text": "hi"}, "id": "call-1"}
+        return ChatResult(generations=[ChatGeneration(message=AIMessage("", tool_calls=[call]))])
+
+
+PROMPT = ChatPromptTemplate.from_messages([("human", "Goal: {goal}")])
+GOAL = "goal: become a Rust dev, my evidence: kubernetes notes"
+
+
+async def ask_ai(model: ProviderModel) -> str:
+    result = await ChatModels((model,)).ask(
+        "greet",
+        PROMPT,
+        Greeting,
+        {"goal": GOAL},
+        validate=lambda greeting: greeting.text,
+        fallback="fallback",
+    )
+    return result.value
+
+
+def test_only_the_allowed_integrations_are_active(settings: Settings) -> None:
+    settings.sentry_dsn = SecretStr(FAKE_DSN)
+    with start_app(settings):
+        active = set(sentry_sdk.get_client().integrations)
+
+    assert {"fastapi", "starlette"} <= active
+    assert not {"anthropic", "openai", "google_genai", "langchain", "langgraph"} & active
+    assert not {"httpx", "httpx2", "aiohttp", "sqlalchemy"} & active
+
+
+def test_a_provider_error_the_app_handles_sends_no_event(
+    settings: Settings, sentry_transport: FakeSentryTransport
+) -> None:
+    settings.sentry_dsn = SecretStr(FAKE_DSN)
+    with start_app(settings):
+        answer = asyncio.run(ask_ai(ProviderModel(error=server_error())))
+        sentry_sdk.flush()
+
+    assert answer == "fallback"
+    assert sentry_transport.events == []
+
+
+def test_a_traced_request_sends_spans_without_prompts_paths_or_queries(
+    settings: Settings, sentry_transport: FakeSentryTransport
+) -> None:
+    settings.sentry_dsn = SecretStr(FAKE_DSN)
+    settings.sentry_traces_sample_rate = 1.0
+    app = create_app(settings)
+
+    async def greet() -> str:
+        return await ask_ai(ProviderModel())
+
+    app.add_api_route("/greet", greet)
+    with CsrfTestClient(app) as client:
+        assert client.get("/greet", params={"goal": GOAL}).json() == "hi"
+        sentry_sdk.flush()
+
+    assert sentry_transport.spans
+    dumped = json.dumps(sentry_transport.spans)
+    secrets = (GOAL, "Rust", "kubernetes", str(PROJECT_ROOT), "db.query.text")
+    assert [text for text in secrets if text in dumped] == []

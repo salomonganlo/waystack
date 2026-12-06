@@ -263,11 +263,14 @@ class FakeSentryTransport(Transport):
     def __init__(self, options: dict[str, Any] | None = None) -> None:
         super().__init__(options)
         self.events: list[dict[str, Any]] = []
+        self.spans: list[dict[str, Any]] = []
 
     def capture_envelope(self, envelope: Envelope) -> None:
-        self.events.extend(
-            cast(dict[str, Any], item.get_event()) for item in envelope.items if item.get_event()
-        )
+        for item in envelope.items:
+            if item.type == "span":
+                self.spans.extend(cast(dict[str, Any], item.payload.json)["items"])
+            elif item.get_event():
+                self.events.append(cast(dict[str, Any], item.get_event()))
 
 
 @pytest.fixture(autouse=True)

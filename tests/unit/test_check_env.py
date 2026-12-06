@@ -116,7 +116,8 @@ def test_sentry_is_opt_in_so_no_dsn_is_no_problem_but_a_bad_rate_is(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main() == 0
-    assert "SENTRY_DSN" not in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "SENTRY_DSN" not in out + err
 
     monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE", "2")
 

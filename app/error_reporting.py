@@ -3,6 +3,8 @@
 from typing import Any
 
 import sentry_sdk
+from sentry_sdk.integrations.fastapi import FastApiIntegration
+from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.types import DataCollectionUserOptions
 
 from app.config import Settings
@@ -17,7 +19,18 @@ _DATA_COLLECTION: DataCollectionUserOptions = {
     "url_query_params": {"mode": "off"},
     "stack_frame_variables": False,
     "database_query_data": False,
+    "gen_ai": {"inputs": False, "outputs": False},
 }
+
+# An allow-list: `auto_enabling_integrations=False` leaves out the AI-provider, LangChain,
+# LangGraph, HTTP-client and SQLAlchemy integrations, which would report prompts, answers,
+# URLs and queries (and would report an error the app then handles, as the AI fallback).
+_INTEGRATIONS = [FastApiIntegration(), StarletteIntegration()]
+
+# What a span keeps of its attributes (it is sent only with a non-zero trace sample rate).
+_SPAN_ATTRIBUTES = frozenset(
+    {"sentry.op", "http.request.method", "http.response.status_code", "http.route"}
+)
 
 FILTERED = "[Filtered]"
 
@@ -44,6 +57,15 @@ def scrub_event(event: Any, hint: Any) -> Any:
     return event
 
 
+def scrub_span(span: Any, hint: Any) -> Any:
+    """The `before_send_span`: a span keeps its name, ids, timing, status and a few
+    attributes; its other attributes (prompts, queries, URLs, paths) are dropped."""
+    span["attributes"] = {
+        key: value for key, value in span.get("attributes", {}).items() if key in _SPAN_ATTRIBUTES
+    }
+    return span
+
+
 def init_error_reporting(settings: Settings) -> None:
     """Start Sentry once, at app startup; without a DSN nothing starts and nothing is sent."""
     if settings.sentry_dsn is None:
@@ -55,5 +77,8 @@ def init_error_reporting(settings: Settings) -> None:
         traces_sample_rate=settings.sentry_traces_sample_rate,
         data_collection=_DATA_COLLECTION,
         before_send=scrub_event,
+        before_send_span=scrub_span,
+        auto_enabling_integrations=False,
+        integrations=_INTEGRATIONS,
         max_request_body_size="never",
     )
