@@ -30,6 +30,7 @@ from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
 from app.llm.factory import build_chat_models
+from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_resource_search
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.engine.dispose()
 
     app = FastAPI(title="Waystack", lifespan=lifespan, dependencies=[Depends(verify_csrf)])
+    app.add_middleware(SwitchScopeMiddleware)
     app.add_middleware(SessionMiddleware, secret_key=_session_key(settings), same_site="lax")
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)

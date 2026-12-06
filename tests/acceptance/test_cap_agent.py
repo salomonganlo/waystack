@@ -25,6 +25,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import LanguageModelInput
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import Field, SecretStr
 from sqlalchemy import update
@@ -32,6 +33,7 @@ from sqlmodel import Session, col, select
 
 from app.agent.graph import PlannerContext
 from app.config import ModelChoice, Settings
+from app.csrf import HEADER_NAME
 from app.domain.enrichment import ChangeSummary, StepText, StepTexts
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
@@ -2316,3 +2318,91 @@ def test_a_request_with_several_ai_calls_shows_one_model_switch_notice(
     assert response.count(SWITCH) == 1
     assert "AI objective 1" in response  # the AI wrote them: nothing fell back
     assert NOTICE not in response
+
+
+class FailsForOneGoal(FakeChatModel):
+    """Fails at once when the prompt mentions `goal`; answers any other after a short
+    wait, so the failing request finishes first."""
+
+    goal: str = ""
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        answering = super().with_structured_output(schema, **kwargs)
+
+        async def respond(prompt: LanguageModelInput) -> Any:
+            if self.goal in str(prompt):
+                raise timeout_error()
+            await asyncio.sleep(0.2)  # the failing request is answered by then
+            return await answering.ainvoke(prompt)
+
+        return RunnableLambda(respond)
+
+
+def test_a_model_switch_notice_shows_only_on_the_response_of_the_request_that_switched(
+    client: CsrfTestClient,
+) -> None:
+    """#98: two requests in flight at once; only the first one's first model fails."""
+    create_developer(client)
+    use_chat_models(
+        client,
+        FailsForOneGoal(goal="ALPHA goal", answer=QUESTIONS),
+        FakeChatModel(answer=QUESTIONS),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    app = cast(FastAPI, client.app)
+    token_header = {HEADER_NAME: client.page_token()}
+
+    def form(goal: str) -> dict[str, str]:
+        return {
+            "goal_text": goal,
+            "goal_type": "project",
+            "hours_per_week": "6",
+            "target_date": "",
+            "preferred_format": "video",
+        }
+
+    async def both() -> tuple[str, str]:
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="http://testserver", cookies=dict(client.cookies)
+        ) as http:
+            first, second = await asyncio.gather(
+                *(
+                    http.post("/roadmaps/questions", data=form(goal), headers=HTMX | token_header)
+                    for goal in ("ALPHA goal", "BETA goal")
+                )
+            )
+            return first.text, second.text
+
+    first, second = asyncio.run(both())
+
+    assert SWITCH in notice(first)
+    assert follow_up_fields(first)  # the second model answered: nothing fell back
+    assert SWITCH not in second
+    assert "Change it in your profile" not in second
+
+
+def test_a_call_on_the_app_level_models_leaves_no_switch_for_a_later_request(
+    client: CsrfTestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=QUESTIONS),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    app_level = cast(FastAPI, client.app).dependency_overrides[get_chat_models]()
+    prompt = ChatPromptTemplate.from_messages([("human", "Questions")])
+    asyncio.run(
+        app_level.ask(
+            "questions", prompt, FollowUpQuestions, {}, validate=lambda q: q, fallback=None
+        )
+    )
+
+    response = client.get("/profile")
+
+    assert SWITCH not in response.text
+    assert "Change it in your profile" not in response.text

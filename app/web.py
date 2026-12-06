@@ -19,6 +19,7 @@ from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
+from app.llm.switches import recorded_switches
 from app.llm.tavily import ReadLink, SearchResources
 from app.models import Developer
 from app.roadmaps import Roadmaps
@@ -28,8 +29,8 @@ def model_switch_context(request: Request) -> dict[str, object]:
     """Template context processor: the request's model switch notice, if a model other than
     the first of its order answered. `model_switch_oob`: an HTMX response swaps it into the
     notice slot. Never stored: it reads only what this request's AI calls recorded."""
-    models: ChatModels | None = getattr(request.state, "chat_models", None)
-    text = model_switch_notice(models.switches[0]) if models and models.switches else None
+    switches = recorded_switches()
+    text = model_switch_notice(switches[0]) if switches else None
     return {
         "model_switch": text,
         "model_switch_oob": bool(text and request.headers.get("HX-Request")),
@@ -134,16 +135,12 @@ CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]
 
 
 def get_request_chat_models(
-    request: Request,
     developer: CurrentDeveloper,
     chat_models: Annotated[ChatModels, Depends(get_chat_models)],
 ) -> ChatModels:
     """The configured models in this request's order: the developer's preferred model
-    first. One per request (FastAPI caches it), with its own model switches, which the
-    page's notice slot reads from `request.state`."""
-    request_models = chat_models.preferring(developer.preferred_model)
-    request.state.chat_models = request_models
-    return request_models
+    first. Its model switches are the request's own (`app.llm.switches`), not its state."""
+    return chat_models.preferring(developer.preferred_model)
 
 
 RequestChatModels = Annotated[ChatModels, Depends(get_request_chat_models)]
