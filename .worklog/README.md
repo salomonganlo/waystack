@@ -187,3 +187,10 @@ Check your links before you submit: `git log --grep="Decision: D4" --oneline` li
 - **Why:** safe by construction, one seam, no parameter through five call sites; the threadpool copies the context but shares the list. Trade-off: the notice reads hidden request state instead of an argument, and a pure ASGI middleware is needed since a dependency cannot set a variable the route sees.
 - **Agent's role:** the orchestrator gave the issue and the D17 hint; the agent chose alone, test-first, and checked that the two-request test fails when the list is shared.
 - **Commits:** `f4d3f88`
+### D26. The model switch notice crosses the free-text redirect as a one-shot session flash
+- **When:** day 3 · **Area:** interface, architecture · **Looking back:** —
+- **Context:** issue #99: `POST /roadmaps/free-text` answers `HX-Redirect` / 303, so the switch recorded in that request (D25) was lost before the roadmap page rendered. **Options considered:** a query parameter on the redirect; a cookie of its own; a session flash; storing it on the roadmap (ruled out by D23).
+- **Choice:** the route puts the notice text in `request.session` (`flash_model_switch`, `app/web.py`); the notice context processor pops it on the next render, so a reload shows nothing. A switch recorded by the rendering request itself wins. The AI unavailable notice still takes precedence in `ai_notice.html`.
+- **Why:** a query parameter is forgeable text on a shareable URL; a second cookie duplicates the session; nothing is stored. Trade-off: any next template render consumes the flash, not only the roadmap page; the signed session cookie carries one fixed sentence (model labels, no provider text).
+- **Agent's role:** the orchestrator gave the session flash hint; the agent implemented it test-first.
+- **Commits:** `943f585`

@@ -2406,3 +2406,49 @@ def test_a_call_on_the_app_level_models_leaves_no_switch_for_a_later_request(
 
     assert SWITCH not in response.text
     assert "Change it in your profile" not in response.text
+
+
+# --- The model switch notice survives the free-text goal's redirect (#99) ---------------
+
+
+def test_a_free_text_goal_answered_by_a_second_model_shows_the_switch_notice_once_on_its_roadmap(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=INTERPRETATION),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    response = post_goal(client)
+    assert response.status_code == 200, response.text
+
+    page = client.get(response.headers["HX-Redirect"]).text
+    reloaded = client.get(response.headers["HX-Redirect"]).text
+
+    assert notice(page).startswith(
+        "Your chosen model (Anthropic · claude-haiku-5-5) was unavailable"
+        " (the AI service timed out), so OpenAI · gpt-x answered."
+    )
+    assert NOTICE not in page  # the AI answered: nothing fell back
+    assert SWITCH not in reloaded  # one-shot
+    assert "Change it in your profile" not in reloaded
+
+
+def test_a_free_text_goal_whose_every_model_fails_shows_only_the_ai_unavailable_notice(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(error=timeout_error()),
+        choices=(ANTHROPIC, OPENAI),
+    )
+
+    page = open_free_text_goal(client, "Python backend developer")
+
+    assert NOTICE in notice(page)
+    assert SWITCH not in page
+    assert SWITCH not in client.get("/profile").text  # nothing is left to show later

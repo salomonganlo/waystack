@@ -24,13 +24,25 @@ from app.llm.tavily import ReadLink, SearchResources
 from app.models import Developer
 from app.roadmaps import Roadmaps
 
+_SWITCH_FLASH_KEY = "model_switch_flash"
+
+
+def flash_model_switch(request: Request) -> None:
+    """Carry this request's model switch notice across a redirect: kept in the session, shown
+    by the next page that renders and then cleared (#99). Never stored on a roadmap (D23)."""
+    switches = recorded_switches()
+    if switches:
+        request.session[_SWITCH_FLASH_KEY] = model_switch_notice(switches[0])
+
 
 def model_switch_context(request: Request) -> dict[str, object]:
     """Template context processor: the request's model switch notice, if a model other than
-    the first of its order answered. `model_switch_oob`: an HTMX response swaps it into the
-    notice slot. Never stored: it reads only what this request's AI calls recorded."""
+    the first of its order answered, else the one flashed by the request that redirected here.
+    `model_switch_oob`: an HTMX response swaps it into the notice slot. Never stored: it
+    reads only what AI calls recorded, once."""
     switches = recorded_switches()
-    text = model_switch_notice(switches[0]) if switches else None
+    flashed = request.session.pop(_SWITCH_FLASH_KEY, None)
+    text = model_switch_notice(switches[0]) if switches else flashed
     return {
         "model_switch": text,
         "model_switch_oob": bool(text and request.headers.get("HX-Request")),
