@@ -66,6 +66,7 @@ def test_github_needs_no_token_and_an_optional_one_is_never_shown(
         "LANGSMITH_TRACING",
         "LANGSMITH_API_KEY",
         "LANGSMITH_PROJECT",
+        "SESSION_HTTPS_ONLY",
     ],
 )
 def test_every_setting_is_named_in_the_example_env_file_with_an_empty_value(name: str) -> None:
