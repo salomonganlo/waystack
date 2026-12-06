@@ -30,7 +30,7 @@ from app.domain.skill_graph import SkillGraph
 from app.llm.failures import AIResult
 from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
 from app.roadmaps import Roadmaps
-from app.web import CurrentRoadmaps, Planner, Today, release_connection
+from app.web import CurrentRoadmaps, Planner, Today, flash_model_switch, release_connection
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -132,6 +132,7 @@ def _open_planned_roadmap(
         targets=_roadmap_targets(session, roadmaps.graph, result.value),
         follow_ups=RoadmapFollowUp.storing(goal.follow_ups),
     )
+    flash_model_switch(request)
     return open_roadmap(request, roadmaps, roadmap)
 
 
