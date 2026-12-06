@@ -110,3 +110,16 @@ def test_a_fallback_provider_without_its_key_is_a_warning_not_a_failure(
 
     assert main() == 0
     assert "OPENAI_API_KEY" in capsys.readouterr().out
+
+
+def test_sentry_is_opt_in_so_no_dsn_is_no_problem_but_a_bad_rate_is(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main() == 0
+    out, err = capsys.readouterr()
+    assert "SENTRY_DSN" not in out + err
+
+    monkeypatch.setenv("SENTRY_TRACES_SAMPLE_RATE", "2")
+
+    assert main() != 0
+    assert "SENTRY_TRACES_SAMPLE_RATE" in capsys.readouterr().err
