@@ -33,13 +33,15 @@ _SPAN_ATTRIBUTES = frozenset(
 )
 
 FILTERED = "[Filtered]"
+SERVER_NAME = "waystack"  # the machine's hostname can name a person
 
 
 def scrub_event(event: Any, hint: Any) -> Any:
     """The one `before_send`: what leaves the machine is the error's type, its stack frames
-    (file, function, line) and the request's method and path. Everything that could hold what
-    a developer typed (goal, evidence, emails, keys) is dropped or replaced, whatever put it
-    there: the request, the exception message, a log message, local variables, breadcrumb data."""
+    (relative file name, function, line) and the request's method and path. Everything that
+    could hold what a developer typed (goal, evidence, emails, keys) is dropped or replaced,
+    whatever put it there: the request, the exception message, a log message, local variables,
+    breadcrumb data. Absolute paths and the hostname go too."""
     request = event.get("request")
     if request is not None:
         event["request"] = {key: request[key] for key in ("method", "url") if key in request}
@@ -50,7 +52,7 @@ def scrub_event(event: Any, hint: Any) -> Any:
     for exception in event.get("exception", {}).get("values", []):
         exception["value"] = FILTERED
         for frame in exception.get("stacktrace", {}).get("frames", []):
-            for field in ("vars", "pre_context", "context_line", "post_context"):
+            for field in ("abs_path", "vars", "pre_context", "context_line", "post_context"):
                 frame.pop(field, None)
     for crumb in event.get("breadcrumbs", {}).get("values", []):
         crumb.pop("data", None)
@@ -76,6 +78,7 @@ def init_error_reporting(settings: Settings) -> None:
         release=settings.sentry_release,
         traces_sample_rate=settings.sentry_traces_sample_rate,
         data_collection=_DATA_COLLECTION,
+        server_name=SERVER_NAME,
         before_send=scrub_event,
         before_send_span=scrub_span,
         auto_enabling_integrations=False,

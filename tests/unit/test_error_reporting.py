@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import socket
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -84,6 +86,9 @@ def test_an_unhandled_error_is_one_event_without_request_data(
     assert not {"data", "cookies", "query_string"} & request.keys()
     dumped = json.dumps(event)
     assert [secret for secret in SECRETS if secret in dumped] == []
+    local = (str(PROJECT_ROOT), str(Path.home()), socket.gethostname())
+    assert [text for text in local if text in dumped] == []
+    assert event["server_name"] == "waystack"
 
 
 @pytest.mark.parametrize("outage", [True, False], ids=["outage switch", "provider error"])
