@@ -186,4 +186,4 @@ Check your links before you submit: `git log --grep="Decision: D4" --oneline` li
 - **Choice:** the third. `app/llm/switches.py` holds the list in a `ContextVar`; `SwitchScopeMiddleware` opens a fresh one per request; `ask` records into it and the notice context processor reads it. `ChatModels` has no per-request field, and `preferring` only reorders. A call outside any request scope records nothing.
 - **Why:** safe by construction, one seam, no parameter through five call sites; the threadpool copies the context but shares the list. Trade-off: the notice reads hidden request state instead of an argument, and a pure ASGI middleware is needed since a dependency cannot set a variable the route sees.
 - **Agent's role:** the orchestrator gave the issue and the D17 hint; the agent chose alone, test-first, and checked that the two-request test fails when the list is shared.
-- **Commits:** filled in the next commit
+- **Commits:** `f4d3f88`
