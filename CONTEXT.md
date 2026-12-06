@@ -30,9 +30,25 @@ _Avoid_: Score, rating, proficiency
 The developer's confirmed skills, each with a level and whole years of experience (0 to 50), shared by all their roadmaps.
 _Avoid_: Profile skills, CV, resume
 
+**Import source**:
+Where detected skills come from: a public GitHub account or a CV.
+_Avoid_: Provider, connector, integration
+
 **Detected skill**:
-A skill suggested from the developer's public GitHub activity, with the evidence behind it, that the developer has not yet confirmed.
+A skill suggested by one or more import sources, with the clues behind it, that the developer has not yet confirmed.
 _Avoid_: Imported skill, inferred skill
+
+**Clue**:
+What an import source shows for a detected skill: a repo's language, topic or manifest file, or a line of a CV. A hint, never proof; not to be confused with evidence, which is submitted for a checkpoint.
+_Avoid_: Evidence (that is for checkpoints), proof, signal
+
+**Domain**:
+An industry a developer works or wants to work in (e.g. fintech, healthtech).
+_Avoid_: Sector, vertical, industry (alone)
+
+**Domain experience**:
+A domain the developer has worked in, with whole years; part of what they bring, shared by all their roadmaps.
+_Avoid_: Background, industry knowledge
 
 ### Where they want to go
 
@@ -68,6 +84,52 @@ _Avoid_: Missing skill
 A developer's own change to a roadmap's gap: a skill added with a target level, or a skill excluded. It survives every re-plan.
 _Avoid_: Override, gap edit
 
+**Baseline skill**:
+A skill Waystack adds to every goal's target skills, whatever the goal (e.g. AI-assisted coding at Beginner). The developer can exclude it like any other.
+_Avoid_: Default skill, mandatory skill, core skill
+
+**Runway**:
+The date by which a developer needs income from their new path, whatever their current situation; shared by all their roadmaps.
+_Avoid_: Budget, savings, time left
+
+**Learning deadline**:
+The date a roadmap's path should be finished by: the runway's end minus the roadmap's job-search or launch buffer when a runway is set, otherwise an optional date the developer picks.
+_Avoid_: Target date, due date
+
+**Job-search buffer**:
+The weeks a job-seeking roadmap keeps free at the end of the runway to apply and interview, not to learn.
+_Avoid_: Margin, slack
+
+**Launch buffer**:
+The weeks a building roadmap keeps free at the end of the runway to ship its first version and find first users.
+_Avoid_: Margin, slack
+
+**Target domain**:
+The one domain a roadmap aims at, if any; it narrows the market search.
+_Avoid_: Preferred domain, focus
+
+**Target company**:
+A company a developer would like to work for, named on a roadmap; its current posts are shown and can suggest skills, but do not set the order.
+_Avoid_: Dream company, employer (alone)
+
+### The market
+
+**Market demand**:
+How often each target skill of a role goal appears in recent job posts for that role and domain; it sets the order of the steps.
+_Avoid_: Job trends, popularity, hotness
+
+**Product needs**:
+The target skills a project goal's first working version cannot ship without; it sets the order of the steps.
+_Avoid_: MVP skills, requirements
+
+**Market suggestion**:
+A skill outside the goal that many recent job posts (or the product needs) ask for, offered to the developer to add to their gap. Never added by itself.
+_Avoid_: Recommended skill, auto-added skill
+
+**Market snapshot**:
+The recent job posts and per-skill counts a roadmap's order was based on, with when and how they were searched. Re-plans reuse it until it is refreshed.
+_Avoid_: Cache, market data (alone)
+
 ### The path
 
 **Roadmap**:
@@ -93,6 +155,10 @@ _Avoid_: Exercise, assignment, problem set
 **Resource**:
 A link to learning material for a step (docs, tutorial, course).
 _Avoid_: Material, content, link
+
+**AI pairing tip**:
+A short suggestion, per step, for how to use the developer's own AI assistant to learn that step rather than skip it.
+_Avoid_: AI hint, prompt tip
 
 ### Progress
 
@@ -124,6 +190,10 @@ _Avoid_: Changelog, delta
 The visible message shown whenever an answer came from the fixed fallback instead of the AI.
 _Avoid_: Error banner, degraded mode
 
+**Market data notice**:
+The message shown when market demand could not set the order because too few recent posts were found, or when the search was widened. Nothing failed; it is not the AI unavailable notice.
+_Avoid_: Warning, low-data error
+
 **Preferred model**:
 The configured chat model a developer chose, on their profile, to be asked first; the others stay as fallbacks in configured order. Stored as a `provider:model` name, never a key. Without one, the configured order applies.
 _Avoid_: Default model, favourite model
@@ -135,7 +205,11 @@ _Avoid_: Fallback warning, provider error
 ## Relationships
 
 - A **Developer** has one **Skill profile** and many **Roadmaps**; one **Roadmap** is active.
+- A **Developer** has at most one **Runway** and their **Domain experience**, both shared by all their **Roadmaps**.
+- A **Detected skill** comes from one or more **Import sources**, each with its **Clues**; it joins the **Skill profile** only once the developer confirms it.
 - A **Roadmap** has one **Goal**, its **Gap adjustments**, and many **Path versions**; the latest is the current one.
+- A **Roadmap** has its **Job-search buffer** or **Launch buffer**, its **Learning deadline**, an optional **Target domain**, up to five **Target companies**, and one **Market snapshot**.
+- **Baseline skills** are among every **Goal**'s **Target skills**.
 - A **Path version** has ordered **Steps**; each **Step** closes one **Gap item**.
 - A **Step** is done by a "done" **Review** of its **Evidence**, or by **Self-reported completion**; either raises the skill's **Level** in the **Skill profile**.
 - Because the **Skill profile** is shared, progress in one **Roadmap** shrinks the **Gap** of the others at their next **Re-plan**.
