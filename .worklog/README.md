@@ -193,4 +193,4 @@ Check your links before you submit: `git log --grep="Decision: D4" --oneline` li
 - **Choice:** the route puts the notice text in `request.session` (`flash_model_switch`, `app/web.py`); the notice context processor pops it on the next render, so a reload shows nothing. A switch recorded by the rendering request itself wins. The AI unavailable notice still takes precedence in `ai_notice.html`.
 - **Why:** a query parameter is forgeable text on a shareable URL; a second cookie duplicates the session; nothing is stored. Trade-off: any next template render consumes the flash, not only the roadmap page; the signed session cookie carries one fixed sentence (model labels, no provider text).
 - **Agent's role:** the orchestrator gave the session flash hint; the agent implemented it test-first.
-- **Commits:** filled in the next commit
+- **Commits:** `943f585`
