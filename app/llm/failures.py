@@ -48,6 +48,23 @@ class SkippedModel:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelSwitch:
+    """The first model of the order failed and another one answered."""
+
+    first: ModelChoice
+    reason: str  # why `first` failed: a safe `failure_reason`, never provider text
+    answered_by: ModelChoice
+
+
+def model_switch_notice(switch: ModelSwitch) -> str:
+    """The model switch notice (info, not a warning): what the developer reads."""
+    return (
+        f"Your chosen model ({switch.first.label}) was unavailable ({switch.reason}),"
+        f" so {switch.answered_by.label} answered."
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class AIResult[T]:
     """The result of an AI-backed operation: the AI's answer, or the node's fallback
     together with the failure that caused it. `answered_by` names the model that

@@ -18,12 +18,27 @@ from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.llm.factory import ChatModels
+from app.llm.failures import model_switch_notice
 from app.llm.tavily import ReadLink, SearchResources
 from app.models import Developer
 from app.roadmaps import Roadmaps
 
+
+def model_switch_context(request: Request) -> dict[str, object]:
+    """Template context processor: the request's model switch notice, if a model other than
+    the first of its order answered. `model_switch_oob`: an HTMX response swaps it into the
+    notice slot. Never stored: it reads only what this request's AI calls recorded."""
+    models: ChatModels | None = getattr(request.state, "chat_models", None)
+    text = model_switch_notice(models.switches[0]) if models and models.switches else None
+    return {
+        "model_switch": text,
+        "model_switch_oob": bool(text and request.headers.get("HX-Request")),
+    }
+
+
 templates = Jinja2Templates(
-    directory=PROJECT_ROOT / "app" / "templates", context_processors=[csrf_context]
+    directory=PROJECT_ROOT / "app" / "templates",
+    context_processors=[csrf_context, model_switch_context],
 )
 
 
@@ -56,23 +71,12 @@ def get_chat_models(request: Request) -> ChatModels:
     return request.app.state.chat_models
 
 
+ConfiguredModels = Annotated[ChatModels, Depends(get_chat_models)]
+
+
 def get_llm_deadline_seconds(request: Request) -> float:
     """The most one AI-backed request waits for all its AI calls together."""
     return request.app.state.llm_deadline_seconds
-
-
-def get_planner_context(
-    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
-    skill_graph: Annotated[SkillGraph, Depends(get_skill_graph)],
-    goal_templates: Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)],
-    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
-) -> PlannerContext:
-    return PlannerContext(
-        chat_models=chat_models,
-        skill_graph=skill_graph,
-        goal_templates=goal_templates,
-        deadline_seconds=deadline_seconds,
-    )
 
 
 def get_link_reader(request: Request) -> ReadLink | None:
@@ -80,37 +84,9 @@ def get_link_reader(request: Request) -> ReadLink | None:
     return request.app.state.link_reader
 
 
-def get_reviewer_context(
-    request: Request,
-    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
-    read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
-    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
-) -> ReviewerContext:
-    return ReviewerContext(
-        chat_models=chat_models,
-        read_link=read_link,
-        link_timeout_seconds=request.app.state.tavily_timeout_seconds,
-        deadline_seconds=deadline_seconds,
-    )
-
-
 def get_resource_search(request: Request) -> SearchResources | None:
     """Tavily Search for step resources (None without a key): tests replace it."""
     return request.app.state.resource_search
-
-
-def get_enricher_context(
-    request: Request,
-    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
-    search: Annotated[SearchResources | None, Depends(get_resource_search)],
-    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
-) -> EnricherContext:
-    return EnricherContext(
-        chat_models=chat_models,
-        search=search,
-        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
-        deadline_seconds=deadline_seconds,
-    )
 
 
 def get_today() -> date:
@@ -126,9 +102,6 @@ Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
 GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]
 GitHub = Annotated[GitHubClient, Depends(get_github_client)]
 Today = Annotated[date, Depends(get_today)]
-Planner = Annotated[PlannerContext, Depends(get_planner_context)]
-Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
-Enricher = Annotated[EnricherContext, Depends(get_enricher_context)]
 
 
 SESSION_KEY = "developer_id"
@@ -158,3 +131,66 @@ def get_roadmaps(session: DbSession, graph: Graph, developer: CurrentDeveloper) 
 
 
 CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]
+
+
+def get_request_chat_models(
+    request: Request,
+    developer: CurrentDeveloper,
+    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
+) -> ChatModels:
+    """The configured models in this request's order: the developer's preferred model
+    first. One per request (FastAPI caches it), with its own model switches, which the
+    page's notice slot reads from `request.state`."""
+    request_models = chat_models.preferring(developer.preferred_model)
+    request.state.chat_models = request_models
+    return request_models
+
+
+RequestChatModels = Annotated[ChatModels, Depends(get_request_chat_models)]
+
+
+def get_planner_context(
+    chat_models: RequestChatModels,
+    skill_graph: Annotated[SkillGraph, Depends(get_skill_graph)],
+    goal_templates: Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
+) -> PlannerContext:
+    return PlannerContext(
+        chat_models=chat_models,
+        skill_graph=skill_graph,
+        goal_templates=goal_templates,
+        deadline_seconds=deadline_seconds,
+    )
+
+
+def get_reviewer_context(
+    request: Request,
+    chat_models: RequestChatModels,
+    read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
+) -> ReviewerContext:
+    return ReviewerContext(
+        chat_models=chat_models,
+        read_link=read_link,
+        link_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline_seconds,
+    )
+
+
+def get_enricher_context(
+    request: Request,
+    chat_models: RequestChatModels,
+    search: Annotated[SearchResources | None, Depends(get_resource_search)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
+) -> EnricherContext:
+    return EnricherContext(
+        chat_models=chat_models,
+        search=search,
+        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline_seconds,
+    )
+
+
+Planner = Annotated[PlannerContext, Depends(get_planner_context)]
+Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
+Enricher = Annotated[EnricherContext, Depends(get_enricher_context)]

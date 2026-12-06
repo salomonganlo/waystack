@@ -13,6 +13,15 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 type LLMProvider = Literal["anthropic", "openai", "google_genai", "ollama", "openrouter"]
 
 
+PROVIDER_LABELS: dict[LLMProvider, str] = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "google_genai": "Google Gemini",
+    "ollama": "Ollama",
+    "openrouter": "OpenRouter",
+}
+
+
 class ModelChoice(BaseModel):
     """One chat model of the provider chain: a provider and its model name."""
 
@@ -20,6 +29,16 @@ class ModelChoice(BaseModel):
 
     provider: LLMProvider
     model: str = Field(min_length=1)
+
+    @property
+    def name(self) -> str:
+        """The `provider:model` form: how a choice is stored, posted and configured."""
+        return f"{self.provider}:{self.model}"
+
+    @property
+    def label(self) -> str:
+        """The choice as the developer reads it: "Anthropic · claude-haiku-5-5"."""
+        return f"{PROVIDER_LABELS[self.provider]} · {self.model}"
 
 
 def _parse_fallbacks(raw: object) -> object:

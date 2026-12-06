@@ -2173,3 +2173,146 @@ def test_with_langsmith_configured_the_eval_uploads_the_dataset_and_runs_an_expe
         "skill_recall",
     ]
     assert "score:" in capsys.readouterr().out
+
+
+# --- The preferred model and the model switch notice (#89) -------------------------------
+
+ANTHROPIC = ModelChoice(provider="anthropic", model="claude-haiku-5-5")
+OPENAI = ModelChoice(provider="openai", model="gpt-x")
+SWITCH = "Your chosen model"
+
+
+def test_when_the_first_model_fails_and_another_answers_a_model_switch_notice_says_so(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=QUESTIONS),
+        choices=(ANTHROPIC, OPENAI),
+    )
+
+    response = ask_questions(client)
+
+    assert follow_up_fields(response.text)  # the AI answered: nothing fell back
+    assert notice(response.text).startswith(
+        "Your chosen model (Anthropic · claude-haiku-5-5) was unavailable"
+        " (the AI service timed out), so OpenAI · gpt-x answered."
+    )
+    assert NOTICE not in response.text
+
+
+def test_the_model_switch_notice_links_to_the_model_picker_on_the_profile_page(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=QUESTIONS),
+        choices=(ANTHROPIC, OPENAI),
+    )
+
+    response = ask_questions(client)
+
+    assert re.search(
+        r'<a href="/profile#model-picker"[^>]*>Change it in your profile</a>',
+        notice(response.text),
+    )
+    assert 'id="model-picker"' in client.get("/profile").text  # the anchor exists
+
+
+def test_the_developers_preferred_model_is_asked_first_and_its_failure_is_announced(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    anthropic = FakeChatModel(answer=QUESTIONS)
+    openai = FakeChatModel(error=server_error())
+    use_chat_models(client, anthropic, openai, choices=(ANTHROPIC, OPENAI))
+    client.post("/profile/preferred-model", data={"preferred_model": "openai:gpt-x"})
+
+    response = ask_questions(client)
+
+    assert openai.received  # asked first, as preferred
+    assert anthropic.received  # then the configured primary
+    assert "Your chosen model (OpenAI · gpt-x) was unavailable (the AI service failed)" in (
+        notice(response.text)
+    )
+    assert "so Anthropic · claude-haiku-5-5 answered." in notice(response.text)
+
+
+def test_when_every_model_fails_only_the_ai_unavailable_notice_shows(client: TestClient) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(error=server_error()),
+        choices=(ANTHROPIC, OPENAI),
+    )
+
+    response = ask_questions(client)
+
+    assert NOTICE in notice(response.text)
+    assert "Reason: the AI service timed out." in notice(response.text)
+    assert SWITCH not in response.text
+    assert "Change it in your profile" not in response.text  # only the switch notice links
+
+
+def test_the_model_switch_notice_carries_no_provider_message_and_no_key(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=auth_error()),  # its message quotes a key: never shown
+        FakeChatModel(answer=QUESTIONS),
+        choices=(ANTHROPIC, OPENAI),
+    )
+
+    response = ask_questions(client)
+
+    assert "the AI service refused its key" in notice(response.text)
+    assert "raw provider text" not in response.text
+    assert "test-secret" not in response.text
+
+
+def test_a_deadline_that_cuts_the_first_model_off_shows_only_the_ai_unavailable_notice(
+    deadline_client: TestClient,
+) -> None:
+    """No later model can answer after the deadline, and the cut-off model is not among the
+    models `ask` skipped: the notice is not built from the skipped models alone."""
+    create_developer(deadline_client)
+    use_chat_models(
+        deadline_client,
+        SlowChatModel(answer=QUESTIONS),
+        FakeChatModel(answer=QUESTIONS),
+        choices=(ANTHROPIC, OPENAI),
+    )
+
+    response, took = timed(lambda: ask_questions(deadline_client))
+
+    assert took < IN_TIME
+    assert TIMED_OUT in notice(response.text)
+    assert SWITCH not in response.text
+
+
+def test_a_request_with_several_ai_calls_shows_one_model_switch_notice(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
+    ).text
+    answering = FakeChatModel(answers=[step_texts(range(1, 8)), SUMMARY])
+    use_chat_models(
+        client, FakeChatModel(error=timeout_error()), answering, choices=(ANTHROPIC, OPENAI)
+    )
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, page).text
+
+    assert len(answering.received) > 2  # the step texts and the summary: several AI calls
+    assert response.count(SWITCH) == 1
+    assert "AI objective 1" in response  # the AI wrote them: nothing fell back
+    assert NOTICE not in response

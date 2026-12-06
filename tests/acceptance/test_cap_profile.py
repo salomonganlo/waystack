@@ -11,12 +11,18 @@ from sqlalchemy import Connection, Engine, event
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlmodel import Session, create_engine, delete, select
 
-from app.config import Settings
+from app.config import ModelChoice, Settings
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
 from app.models import CustomSkill, Developer
-from tests.conftest import FAKE_SESSION_KEY, FakeGitHub, write_at_once
+from tests.conftest import (
+    FAKE_SESSION_KEY,
+    FakeChatModel,
+    FakeGitHub,
+    use_chat_models,
+    write_at_once,
+)
 
 
 def test_without_a_session_the_root_page_shows_the_profile_picker(client: TestClient) -> None:
@@ -814,3 +820,52 @@ def test_every_years_input_takes_whole_numbers(client: TestClient, fake_github: 
     assert len(inputs) >= 3  # add form, table row, detected skills
     for tag in inputs:
         assert 'step="1"' in tag and 'inputmode="numeric"' in tag
+
+
+ANTHROPIC = ModelChoice(provider="anthropic", model="claude-haiku-5-5")
+OPENAI = ModelChoice(provider="openai", model="gpt-x")
+
+
+def stored_preferred_model(client: TestClient) -> str | None:
+    engine: Engine = cast(FastAPI, client.app).state.engine
+    with Session(engine) as session:
+        return session.exec(select(Developer)).one().preferred_model
+
+
+def test_the_model_picker_lists_only_the_configured_models_and_saves_a_choice(
+    client: TestClient,
+) -> None:
+    use_chat_models(client, FakeChatModel(), FakeChatModel(), choices=(ANTHROPIC, OPENAI))
+    create_developer(client)
+
+    page = client.get("/profile").text
+    saved = client.post("/profile/preferred-model", data={"preferred_model": "openai:gpt-x"})
+
+    assert "Default order" in page
+    assert 'value="anthropic:claude-haiku-5-5"' in page and "Anthropic · claude-haiku-5-5" in page
+    assert 'value="openai:gpt-x"' in page
+    assert "ollama" not in page.lower()  # not configured: not offered
+    assert saved.status_code == 200
+    assert stored_preferred_model(client) == "openai:gpt-x"
+    assert '<option value="openai:gpt-x" selected>' in client.get("/profile").text
+
+
+def test_the_default_order_choice_clears_the_preferred_model(client: TestClient) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+    client.post("/profile/preferred-model", data={"preferred_model": "openai:gpt-x"})
+
+    client.post("/profile/preferred-model", data={"preferred_model": ""})
+
+    assert stored_preferred_model(client) is None
+
+
+@pytest.mark.parametrize("choice", ["ollama:llama3.1", "garbage", "openai:gpt-x "])
+def test_an_unknown_preferred_model_is_refused_with_422(client: TestClient, choice: str) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    refused = client.post("/profile/preferred-model", data={"preferred_model": choice})
+
+    assert refused.status_code == 422
+    assert stored_preferred_model(client) is None

@@ -16,9 +16,17 @@ from sqlmodel import Session, col, select
 from app.api.roadmaps import active_header, goal_panel
 from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.llm.factory import ChatModels
 from app.models import CustomSkill, Developer, ProfileSkill
 from app.roadmaps import Roadmaps
-from app.web import CurrentDeveloper, CurrentRoadmaps, Graph, RowId, templates
+from app.web import (
+    ConfiguredModels,
+    CurrentDeveloper,
+    CurrentRoadmaps,
+    Graph,
+    RowId,
+    templates,
+)
 
 router = APIRouter(prefix="/profile")
 
@@ -204,13 +212,49 @@ def _owned_profile_skill(session: Session, developer: Developer, row_id: int) ->
     return profile_skill
 
 
+UNKNOWN_MODEL = "That model is not configured: choose one from the list."
+
+
+def render_model_picker(
+    request: Request, roadmaps: Roadmaps, models: ChatModels, error: str | None = None
+) -> HTMLResponse:
+    """The preferred-model picker: the configured models only, `Default order` first."""
+    return templates.TemplateResponse(
+        request,
+        "partials/model_picker.html",
+        {"developer": roadmaps.developer, "model_choices": models.choices, "error": error},
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+@router.post("/preferred-model", response_class=HTMLResponse)
+def set_preferred_model(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    models: ConfiguredModels,
+    preferred_model: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Store the developer's preferred model (empty: the default order), one of the
+    configured models only."""
+    if preferred_model and preferred_model not in (choice.name for choice in models.choices):
+        return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
+    developer = roadmaps.developer
+    developer.preferred_model = preferred_model or None
+    roadmaps.session.add(developer)
+    roadmaps.session.commit()
+    return render_model_picker(request, roadmaps, models)
+
+
 @router.get("", response_class=HTMLResponse)
-def skill_profile(request: Request, roadmaps: CurrentRoadmaps) -> HTMLResponse:
+def skill_profile(
+    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels
+) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "profile.html",
         {
             "developer": roadmaps.developer,
+            "model_choices": models.choices,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),
