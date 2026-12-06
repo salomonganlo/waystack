@@ -44,7 +44,9 @@ def test_the_check_reports_a_home_path_or_hostname(text: str) -> None:
     assert leaks.find_leaks(text)
 
 
-@pytest.mark.parametrize("name", ["settings.local.json", ".claude/settings.local.json", ".env.local"])
+@pytest.mark.parametrize(
+    "name", ["settings.local.json", ".claude/settings.local.json", ".env.local"]
+)
 def test_local_config_file_names_are_not_hostnames(name: str) -> None:
     assert leaks.redact_text(name) == name
     assert leaks.find_leaks(name) == []
