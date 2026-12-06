@@ -16,23 +16,20 @@ from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from sqlalchemy import update
-from sqlmodel import Session, col
+from sqlmodel import col
 
 from app.agent.path_enrichment import Enrichment, PathBrief, StepBrief, enrich_path
 from app.api.roadmaps import (
     change_rows,
-    labeller,
     owned_roadmap,
-    path_version,
-    profile_levels,
     render_gap_view,
 )
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpAnswer
-from app.domain.skill_graph import SkillGraph
 from app.llm.failures import SEARCH_UNAVAILABLE, UNUSABLE_ANSWER
-from app.models import Developer, PathVersion, Roadmap, Step
-from app.web import CurrentDeveloper, DbSession, Enricher, Graph, RowId, Today, release_connection
+from app.models import PathVersion, Roadmap, Step
+from app.roadmaps import Roadmaps
+from app.web import CurrentRoadmaps, Enricher, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/versions/{number}")
 
@@ -51,9 +48,7 @@ class _PendingEnrichment:
 @router.post("/enrichment", response_class=HTMLResponse)
 async def enrich_path_version(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     today: Today,
     enricher: Enricher,
     roadmap_id: RowId,
@@ -62,31 +57,23 @@ async def enrich_path_version(
     """Enrich what is still to do of the path version and answer with the gap view: AI
     text for its steps not yet written, resources for those not yet searched, and the
     re-plan summary; each part that fell back shows in the AI unavailable notice."""
-    pending = await run_in_threadpool(
-        _pending_enrichment, session, graph, developer, roadmap_id, number
-    )
+    pending = await run_in_threadpool(_pending_enrichment, roadmaps, roadmap_id, number)
     enrichment = (await enrich_path(pending.path, enricher)).value if pending.path else None
-    return await run_in_threadpool(
-        _store_enrichment, request, session, graph, developer, today, pending, enrichment
-    )
+    return await run_in_threadpool(_store_enrichment, request, roadmaps, today, pending, enrichment)
 
 
-def _pending_enrichment(
-    session: Session, graph: SkillGraph, developer: Developer, roadmap_id: int, number: int
-) -> _PendingEnrichment:
+def _pending_enrichment(roadmaps: Roadmaps, roadmap_id: int, number: int) -> _PendingEnrichment:
     """The version's brief for the AI, if a part of it is still to do."""
-    roadmap = owned_roadmap(session, developer, roadmap_id)
-    version = path_version(session, roadmap, number)
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    version = roadmaps.version(roadmap, number)
     if version is None or version.id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
     version_id, attempts = version.id, version.enrichment_attempts  # expire on release
     if not version.needs_enrichment:
         return _PendingEnrichment(roadmap, version_id, attempts, None)
-    levels = profile_levels(session, developer)
+    levels = roadmaps.profile_levels()
     steps, changes = version.steps, version.changes
-    label = labeller(
-        session, graph, [*levels, *(s.skill for s in steps), *(c.skill for c in changes)]
-    )
+    label = roadmaps.labeller([*levels, *(s.skill for s in steps), *(c.skill for c in changes)])
     to_write = [step for step in steps if step.text_source is TextSource.PENDING]
     to_search = [step for step in steps if step.resources_source is TextSource.PENDING]
 
@@ -103,19 +90,17 @@ def _pending_enrichment(
         to_search=tuple(map(brief, to_search)),
         changes=tuple(
             f"{row.change.kind}: {row.label} ({row.change.target_level}), {row.reason}"
-            for row in change_rows(version, graph, label)
+            for row in change_rows(version, roadmaps.graph, label)
             if version.summary_source is TextSource.PENDING
         ),
     )
-    release_connection(session)
+    release_connection(roadmaps.session)
     return _PendingEnrichment(roadmap, version_id, attempts, path)
 
 
 def _store_enrichment(
     request: Request,
-    session: Session,
-    graph: SkillGraph,
-    developer: Developer,
+    roadmaps: Roadmaps,
     today: date,
     pending: _PendingEnrichment,
     enrichment: Enrichment | None,
@@ -127,6 +112,7 @@ def _store_enrichment(
     stores. A step takes the AI's text or resources, keeps its fallback for good after an
     unusable answer, or stays to do after any other failure.
     """
+    session = roadmaps.session
     if enrichment is not None:
         # `exec`, not `execute`: SQLModel deprecates the latter.
         claimed = session.exec(
@@ -140,9 +126,7 @@ def _store_enrichment(
         if claimed.rowcount == 1:
             _store(session.get_one(PathVersion, pending.version_id), enrichment)
         session.commit()
-    return render_gap_view(
-        request, session, graph, developer, pending.roadmap, today, enrichment_notice=True
-    )
+    return render_gap_view(request, roadmaps, pending.roadmap, today, enrichment_notice=True)
 
 
 def _store(version: PathVersion, enrichment: Enrichment) -> None:

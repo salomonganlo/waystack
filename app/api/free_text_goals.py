@@ -28,8 +28,9 @@ from app.domain.goal_interpretation import GoalTarget
 from app.domain.profile import GoalSource, GoalType
 from app.domain.skill_graph import SkillGraph
 from app.llm.failures import AIResult
-from app.models import Developer, Roadmap, RoadmapFollowUp, RoadmapTarget
-from app.web import CurrentDeveloper, DbSession, Graph, Planner, Today, release_connection
+from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
+from app.roadmaps import Roadmaps
+from app.web import CurrentRoadmaps, Planner, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -42,10 +43,8 @@ PICK_A_TEMPLATE = "We could not turn your goal into skills: pick one of the goal
 @router.post("/free-text")
 async def choose_free_text_goal(
     request: Request,
-    session: DbSession,
-    graph: Graph,
+    roadmaps: CurrentRoadmaps,
     planner: Planner,
-    developer: CurrentDeveloper,
     today: Today,
     goal_text: Annotated[str, Form()] = "",
     goal_type: Annotated[str, Form()] = GoalType.ROLE.value,
@@ -64,17 +63,13 @@ async def choose_free_text_goal(
         "preferred_format": preferred_format,
     }
     text = " ".join(goal_text.split())
-    answers = await run_in_threadpool(
-        _checked_answers, request, session, developer, today, text, form
-    )
+    answers = await run_in_threadpool(_checked_answers, request, roadmaps, today, text, form)
     if isinstance(answers, HTMLResponse):
         return answers
     follow_ups = answered(follow_up_question or [], follow_up_answer or [])
     goal = _FreeTextGoal(text, GoalType(goal_type), answers, follow_ups)  # checked above
     result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
-    return await run_in_threadpool(
-        _open_planned_roadmap, request, session, graph, developer, form, goal, result
-    )
+    return await run_in_threadpool(_open_planned_roadmap, request, roadmaps, form, goal, result)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +84,7 @@ class _FreeTextGoal:
 
 def _checked_answers(
     request: Request,
-    session: Session,
-    developer: Developer,
+    roadmaps: Roadmaps,
     today: date,
     text: str,
     form: dict[str, str],
@@ -99,22 +93,19 @@ def _checked_answers(
     if error := goal_error(text, form["goal_type"]):
         return render_goal_panel(
             request,
-            session,
-            developer,
+            roadmaps,
             answers=form,
             error=error,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    answers = validated_answers(request, session, developer, form, today)
-    release_connection(session)
+    answers = validated_answers(request, roadmaps, form, today)
+    release_connection(roadmaps.session)
     return answers
 
 
 def _open_planned_roadmap(
     request: Request,
-    session: Session,
-    graph: SkillGraph,
-    developer: Developer,
+    roadmaps: Roadmaps,
     form: dict[str, str],
     goal: _FreeTextGoal,
     result: AIResult[GoalPlan | None],
@@ -123,12 +114,12 @@ def _open_planned_roadmap(
     if result.value is None:
         return render_goal_panel(
             request,
-            session,
-            developer,
+            roadmaps,
             answers=form,
             notice=PICK_A_TEMPLATE,
             ai_unavailable_reason=result.reason,
         )
+    session, developer = roadmaps.session, roadmaps.developer
     assert developer.id is not None  # a stored developer
     roadmap = Roadmap(
         developer_id=developer.id,
@@ -138,10 +129,10 @@ def _open_planned_roadmap(
         goal_source=GoalSource.AI if result.ai_available else GoalSource.FALLBACK,
         ai_unavailable_reason=result.reason,
         **goal.answers.model_dump(),
-        targets=_roadmap_targets(session, graph, result.value),
+        targets=_roadmap_targets(session, roadmaps.graph, result.value),
         follow_ups=RoadmapFollowUp.storing(goal.follow_ups),
     )
-    return open_roadmap(request, session, roadmap)
+    return open_roadmap(request, roadmaps, roadmap)
 
 
 def goal_error(text: str, goal_type: str) -> str | None:

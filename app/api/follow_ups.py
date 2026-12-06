@@ -12,7 +12,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
-from sqlmodel import Session
 
 from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
@@ -26,17 +25,8 @@ from app.api.roadmaps import (
 )
 from app.domain.goal_templates import GoalTemplate
 from app.domain.profile import GoalType, LearningFormat
-from app.models import Developer
-from app.web import (
-    CurrentDeveloper,
-    DbSession,
-    GoalTemplates,
-    Planner,
-    Today,
-    get_skill_graph,
-    release_connection,
-    templates,
-)
+from app.roadmaps import Roadmaps
+from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection, templates
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -44,10 +34,9 @@ router = APIRouter(prefix="/roadmaps")
 @router.post("/questions", response_class=HTMLResponse)
 async def ask_questions(
     request: Request,
-    session: DbSession,
+    roadmaps: CurrentRoadmaps,
     goal_templates: GoalTemplates,
     planner: Planner,
-    developer: CurrentDeveloper,
     today: Today,
     template_id: Annotated[str, Form()] = "",
     goal_text: Annotated[str, Form()] = "",
@@ -67,7 +56,7 @@ async def ask_questions(
         "preferred_format": preferred_format,
     }
     goal = await run_in_threadpool(
-        _goal_to_ask_about, request, session, goal_templates, developer, today, template_id, form
+        _goal_to_ask_about, request, roadmaps, goal_templates, today, template_id, form
     )
     if isinstance(goal, Response):
         return goal
@@ -83,12 +72,10 @@ async def ask_questions(
         "ai_unavailable": not result.ai_available,
         "ai_unavailable_reason": result.reason,
     }
-    return await run_in_threadpool(_follow_up_page, request, session, developer, context)
+    return await run_in_threadpool(_follow_up_page, request, roadmaps, context)
 
 
-def _follow_up_page(
-    request: Request, session: Session, developer: Developer, context: dict[str, Any]
-) -> Response:
+def _follow_up_page(request: Request, roadmaps: Roadmaps, context: dict[str, Any]) -> Response:
     """The follow-up form alone for HTMX, with the AI unavailable notice swapped out of
     band; a plain form post (no JS) gets the whole page, with the notice in its own slot."""
     if request.headers.get("HX-Request"):
@@ -101,17 +88,16 @@ def _follow_up_page(
         {
             **context,
             "ai_notice_oob": False,
-            "developer": developer,
-            **active_header(session, get_skill_graph(request), developer),
+            "developer": roadmaps.developer,
+            **active_header(roadmaps),
         },
     )
 
 
 def _goal_to_ask_about(
     request: Request,
-    session: Session,
+    roadmaps: Roadmaps,
     goal_templates: dict[str, GoalTemplate],
-    developer: Developer,
     today: date,
     template_id: str,
     form: dict[str, str],
@@ -122,23 +108,22 @@ def _goal_to_ask_about(
         template = goal_templates.get(template_id)
         if template is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "No such goal template.")
-        if earlier := template_roadmap(session, developer, template_id):
-            return open_roadmap(request, session, earlier)
+        if earlier := template_roadmap(roadmaps.session, roadmaps.developer, template_id):
+            return open_roadmap(request, roadmaps, earlier)
         text, kind = template.name, template.goal_type
     else:
         text = " ".join(form["goal_text"].split())
         if error := goal_error(text, form["goal_type"]):
             return render_goal_panel(
                 request,
-                session,
-                developer,
+                roadmaps,
                 answers=form,
                 error=error,
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         kind = GoalType(form["goal_type"])  # checked by goal_error
-    answers = validated_answers(request, session, developer, form, today)
+    answers = validated_answers(request, roadmaps, form, today)
     if isinstance(answers, HTMLResponse):
         return answers
-    release_connection(session)
+    release_connection(roadmaps.session)
     return text, kind

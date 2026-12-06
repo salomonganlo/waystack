@@ -17,8 +17,6 @@ from sqlalchemy import Engine
 from sqlalchemy.engine import make_url
 from sqlmodel import Session
 
-from app.api.progress import record_completion
-from app.api.roadmaps import latest_version
 from app.config import Settings
 from app.csrf import verify_csrf
 from app.domain.evidence import Evidence, Review, Verdict
@@ -27,6 +25,7 @@ from app.domain.skill_graph import SkillGraph, load_skill_graph
 from app.llm.factory import ChatModels
 from app.main import create_app
 from app.models import Developer, EvidenceSubmission, Roadmap, Step
+from app.roadmaps import Roadmaps
 from app.web import get_chat_models, get_link_reader, get_resource_search
 
 LOCAL_DATABASE_URL: str = Settings.model_fields["database_url"].default
@@ -96,35 +95,36 @@ def _python_developer(client: TestClient, engine: Engine, graph: SkillGraph) -> 
     client.get(page).raise_for_status()  # the redirect already made version 1; shows the page works
     roadmap_id = int(page.rsplit("/", 1)[1])
     with Session(engine) as session:
-        _record_reviewed_step(session, graph, roadmap_id)
-        step = _next_pending_step(session, session.get_one(Roadmap, roadmap_id))
+        roadmap = session.get_one(Roadmap, roadmap_id)
+        roadmaps = Roadmaps(session, graph, session.get_one(Developer, roadmap.developer_id))
+        _record_reviewed_step(roadmaps, roadmap)
+        step = _next_pending_step(roadmaps, roadmap)
         step_id = step.id
     client.post(f"/roadmaps/{roadmap_id}/steps/{step_id}/completion").raise_for_status()
 
 
-def _next_pending_step(session: Session, roadmap: Roadmap) -> Step:
-    version = latest_version(session, roadmap)
+def _next_pending_step(roadmaps: Roadmaps, roadmap: Roadmap) -> Step:
+    version = roadmaps.latest_version(roadmap)
     assert version is not None
     return next(step for step in version.steps if step.status is StepStatus.PENDING)
 
 
-def _record_reviewed_step(session: Session, graph: SkillGraph, roadmap_id: int) -> None:
+def _record_reviewed_step(roadmaps: Roadmaps, roadmap: Roadmap) -> None:
     """The next step done with a stored "done" review, as accepted evidence leaves it."""
-    roadmap = session.get_one(Roadmap, roadmap_id)
-    developer = session.get_one(Developer, roadmap.developer_id)
-    step = _next_pending_step(session, roadmap)
-    session.add(
+    assert roadmap.id is not None  # a stored roadmap
+    step = _next_pending_step(roadmaps, roadmap)
+    roadmaps.session.add(
         EvidenceSubmission.storing(
-            roadmap_id,
+            roadmap.id,
             step,
             Evidence(text=REVIEWED_EVIDENCE),
             Review(Verdict.DONE),
             link_read=None,
         )
     )
-    session.commit()
-    error = record_completion(session, graph, developer, roadmap, step, StepStatus.DONE)
-    assert error is None, error
+    roadmaps.session.commit()
+    refusal = roadmaps.complete(step, StepStatus.DONE)
+    assert refusal is None, refusal
 
 
 def _frontend_developer(client: TestClient, graph: SkillGraph) -> None:
