@@ -20,6 +20,7 @@ from app.github import GitHubClient
 from app.llm.factory import ChatModels
 from app.llm.tavily import ReadLink, SearchResources
 from app.models import Developer
+from app.roadmaps import Roadmaps
 
 templates = Jinja2Templates(
     directory=PROJECT_ROOT / "app" / "templates", context_processors=[csrf_context]
@@ -160,3 +161,11 @@ def require_developer(request: Request, session: DbSession) -> Developer:
 
 
 CurrentDeveloper = Annotated[Developer, Depends(require_developer)]
+
+
+def get_roadmaps(session: DbSession, graph: Graph, developer: CurrentDeveloper) -> Roadmaps:
+    """The roadmap module bound to the signed-in developer, on the request's session."""
+    return Roadmaps(session, graph, developer)
+
+
+CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]

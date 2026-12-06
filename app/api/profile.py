@@ -13,11 +13,12 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
-from app.api.roadmaps import active_header, goal_panel, replan_active_roadmap
+from app.api.roadmaps import active_header, goal_panel
 from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
-from app.web import CurrentDeveloper, DbSession, Graph, RowId, templates
+from app.roadmaps import Roadmaps
+from app.web import CurrentDeveloper, CurrentRoadmaps, Graph, RowId, templates
 
 router = APIRouter(prefix="/profile")
 
@@ -98,9 +99,7 @@ def parse_rating(level: str, years: str) -> SkillRating:
 
 def render_skill_list(
     request: Request,
-    session: Session,
-    graph: SkillGraph,
-    developer: Developer,
+    roadmaps: Roadmaps,
     error: str | None = None,
     *,
     out_of_band: bool = False,
@@ -109,11 +108,11 @@ def render_skill_list(
         request,
         "partials/skill_list.html",
         {
-            "rows": profile_rows(session, graph, developer),
+            "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "error": error,
             "out_of_band": out_of_band,
-            **active_header(session, graph, developer),
+            **active_header(roadmaps),
             "header_oob": True,
         },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
@@ -206,19 +205,17 @@ def _owned_profile_skill(session: Session, developer: Developer, row_id: int) ->
 
 
 @router.get("", response_class=HTMLResponse)
-def skill_profile(
-    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper
-) -> HTMLResponse:
+def skill_profile(request: Request, roadmaps: CurrentRoadmaps) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "profile.html",
         {
-            "developer": developer,
-            "rows": profile_rows(session, graph, developer),
+            "developer": roadmaps.developer,
+            "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
-            "options": _skill_options(graph),
-            **goal_panel(request, session, developer),
-            **active_header(session, graph, developer),
+            "options": _skill_options(roadmaps.graph),
+            **goal_panel(request, roadmaps),
+            **active_header(roadmaps),
         },
     )
 
@@ -235,69 +232,70 @@ def skill_options(
 @router.post("/skills", response_class=HTMLResponse)
 def add_graph_skill(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     skill_id: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     try:
         rating = parse_rating(level, years)
-        upsert_profile_skill(session, developer, rating, skill_id=graph_skill_id(graph, skill_id))
+        upsert_profile_skill(
+            roadmaps.session,
+            roadmaps.developer,
+            rating,
+            skill_id=graph_skill_id(roadmaps.graph, skill_id),
+        )
     except ProfileError as exc:
-        return render_skill_list(request, session, graph, developer, str(exc))
-    replan_active_roadmap(session, graph, developer)
-    return render_skill_list(request, session, graph, developer)
+        return render_skill_list(request, roadmaps, str(exc))
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)
 
 
 @router.post("/custom-skills", response_class=HTMLResponse)
 def add_custom_skill(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     try:
         rating = parse_rating(level, years)
-        custom_skill = custom_skill_named(session, graph, name)
-        upsert_profile_skill(session, developer, rating, custom_skill_id=custom_skill.id)
+        custom_skill = custom_skill_named(roadmaps.session, roadmaps.graph, name)
+        upsert_profile_skill(
+            roadmaps.session, roadmaps.developer, rating, custom_skill_id=custom_skill.id
+        )
     except ProfileError as exc:
-        return render_skill_list(request, session, graph, developer, str(exc))
-    replan_active_roadmap(session, graph, developer)
-    return render_skill_list(request, session, graph, developer)
+        return render_skill_list(request, roadmaps, str(exc))
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)
 
 
 @router.put("/skills/{row_id}", response_class=HTMLResponse)
 def edit_skill(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     row_id: RowId,
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
-    profile_skill = _owned_profile_skill(session, developer, row_id)
+    session = roadmaps.session
+    profile_skill = _owned_profile_skill(session, roadmaps.developer, row_id)
     try:
         rating = parse_rating(level, years)
     except ProfileError as exc:
-        return render_skill_list(request, session, graph, developer, str(exc))
+        return render_skill_list(request, roadmaps, str(exc))
     profile_skill.sqlmodel_update(rating.model_dump())
     session.add(profile_skill)
     session.commit()
-    replan_active_roadmap(session, graph, developer)
-    return render_skill_list(request, session, graph, developer)
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)
 
 
 @router.delete("/skills/{row_id}", response_class=HTMLResponse)
-def remove_skill(
-    request: Request, session: DbSession, graph: Graph, developer: CurrentDeveloper, row_id: RowId
-) -> HTMLResponse:
-    session.delete(_owned_profile_skill(session, developer, row_id))
+def remove_skill(request: Request, roadmaps: CurrentRoadmaps, row_id: RowId) -> HTMLResponse:
+    session = roadmaps.session
+    session.delete(_owned_profile_skill(session, roadmaps.developer, row_id))
     session.commit()
-    replan_active_roadmap(session, graph, developer)
-    return render_skill_list(request, session, graph, developer)
+    roadmaps.replan_active()
+    return render_skill_list(request, roadmaps)

@@ -11,12 +11,12 @@ from fastapi.responses import HTMLResponse
 from sqlmodel import Session
 
 from app.api.profile import ProfileError, custom_skill_named
-from app.api.roadmaps import owned_roadmap, render_gap_view, roadmap_gap
+from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain import gap
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.models import GapAdjustment
-from app.web import CurrentDeveloper, DbSession, Graph, RowId, Today
+from app.web import CurrentRoadmaps, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
 
@@ -57,64 +57,63 @@ def _is_id(raw: str) -> bool:
 @router.post("/exclusions", response_class=HTMLResponse)
 def exclude_skill(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     today: Today,
     roadmap_id: RowId,
     skill_id: Annotated[str, Form()] = "",
     custom_skill_id: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     """Exclude a gap item: a graph skill by `skill_id`, or a custom skill by its id."""
-    roadmap = owned_roadmap(session, developer, roadmap_id)
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    session = roadmaps.session
     assert roadmap.id is not None  # a stored roadmap
     skill = _posted_skill(skill_id, custom_skill_id)
-    in_gap = {item.skill for item in roadmap_gap(session, graph, developer, roadmap).items}
+    in_gap = {item.skill for item in roadmaps.gap(roadmap).items}
     if skill is None or skill not in in_gap:
         error = "That skill is not in this gap."
-        return render_gap_view(request, session, graph, developer, roadmap, today, error=error)
+        return render_gap_view(request, roadmaps, roadmap, today, error=error)
     session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill)))
     session.commit()
-    return render_gap_view(request, session, graph, developer, roadmap, today)
+    return render_gap_view(request, roadmaps, roadmap, today)
 
 
 @router.post("/additions", response_class=HTMLResponse)
 def add_skill(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     today: Today,
     roadmap_id: RowId,
     name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     """Add a graph skill (its parents follow) or a custom skill to the gap, at a level."""
-    roadmap = owned_roadmap(session, developer, roadmap_id)
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    session = roadmaps.session
     assert roadmap.id is not None  # a stored roadmap
     try:
-        adjustment = gap.GapAdjustment.add(_skill_named(session, graph, name), _target_level(level))
+        adjustment = gap.GapAdjustment.add(
+            _skill_named(session, roadmaps.graph, name), _target_level(level)
+        )
     except ProfileError as exc:
-        return render_gap_view(request, session, graph, developer, roadmap, today, error=str(exc))
+        return render_gap_view(request, roadmaps, roadmap, today, error=str(exc))
     session.add(GapAdjustment.storing(roadmap.id, adjustment))
     session.commit()
-    return render_gap_view(request, session, graph, developer, roadmap, today)
+    return render_gap_view(request, roadmaps, roadmap, today)
 
 
 @router.delete("/adjustments/{adjustment_id}", response_class=HTMLResponse)
 def undo_adjustment(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     today: Today,
     roadmap_id: RowId,
     adjustment_id: RowId,
 ) -> HTMLResponse:
-    roadmap = owned_roadmap(session, developer, roadmap_id)
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    session = roadmaps.session
     adjustment = session.get(GapAdjustment, adjustment_id)
     if adjustment is None or adjustment.roadmap_id != roadmap.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such gap adjustment.")
     session.delete(adjustment)
     session.commit()
-    return render_gap_view(request, session, graph, developer, roadmap, today)
+    return render_gap_view(request, roadmaps, roadmap, today)

@@ -15,10 +15,11 @@ from sqlalchemy import Engine
 from sqlmodel import Session, col, create_engine, select
 
 from app import seed
-from app.api.roadmaps import latest_version
+from app.config import PROJECT_ROOT
 from app.domain.evidence import Verdict
 from app.domain.gap import AdjustmentKind
 from app.domain.path import StepStatus
+from app.domain.skill_graph import load_skill_graph
 from app.models import (
     CustomSkill,
     Developer,
@@ -28,6 +29,7 @@ from app.models import (
     ProfileSkill,
     Roadmap,
 )
+from app.roadmaps import Roadmaps
 from tests.conftest import isolated_settings
 
 PYTHON_DEV = "python.dev@example.com"
@@ -134,7 +136,8 @@ def test_the_python_developer_is_two_steps_into_python_backend(engine: Engine) -
     with Session(engine) as session:
         dev = developer(session, PYTHON_DEV)
         (roadmap,) = session.exec(select(Roadmap).where(Roadmap.developer_id == dev.id)).all()
-        version = latest_version(session, roadmap)
+        graph = load_skill_graph(PROJECT_ROOT / "skills.json")
+        version = Roadmaps(session, graph, dev).latest_version(roadmap)
         assert version is not None
         statuses = [s.status for s in version.steps]
         evidence = session.exec(select(EvidenceSubmission)).all()

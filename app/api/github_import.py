@@ -24,13 +24,22 @@ from app.api.profile import (
     render_skill_list,
     upsert_profile_skill,
 )
-from app.api.roadmaps import active_header, replan_active_roadmap
+from app.api.roadmaps import active_header
 from app.domain.github_import import DetectedSkill, detect_skills, is_github_username
 from app.domain.profile import Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.github import GitHubError, GitHubScan
 from app.models import Developer
-from app.web import CurrentDeveloper, DbSession, GitHub, Graph, release_connection, templates
+from app.roadmaps import Roadmaps
+from app.web import (
+    CurrentDeveloper,
+    CurrentRoadmaps,
+    DbSession,
+    GitHub,
+    Graph,
+    release_connection,
+    templates,
+)
 
 router = APIRouter(prefix="/profile/github-import")
 
@@ -154,19 +163,15 @@ def _store(
 MISMATCHED_ENTRIES = "The detected skills could not be read: reload the list and try again."
 
 
-def _refused(
-    request: Request, session: Session, graph: SkillGraph, developer: Developer, message: str
-) -> HTMLResponse:
-    refused = render_skill_list(request, session, graph, developer, message, out_of_band=True)
+def _refused(request: Request, roadmaps: Roadmaps, message: str) -> HTMLResponse:
+    refused = render_skill_list(request, roadmaps, message, out_of_band=True)
     refused.headers["HX-Reswap"] = "none"
     return refused
 
 
 def _confirm_keys(
     request: Request,
-    session: Session,
-    graph: SkillGraph,
-    developer: Developer,
+    roadmaps: Roadmaps,
     ratings: Sequence[tuple[str, str, str]],
     template: str,
 ) -> HTMLResponse:
@@ -178,20 +183,20 @@ def _confirm_keys(
     try:
         if not ratings:
             raise ProfileError("Select at least one skill.")
-        checked = [_checked(graph, *entry) for entry in ratings]
+        checked = [_checked(roadmaps.graph, *entry) for entry in ratings]
     except ProfileError as exc:
-        return _refused(request, session, graph, developer, str(exc))
+        return _refused(request, roadmaps, str(exc))
     for confirmation in checked:
-        _store(session, graph, developer, confirmation)
-    replan_active_roadmap(session, graph, developer)
+        _store(roadmaps.session, roadmaps.graph, roadmaps.developer, confirmation)
+    roadmaps.replan_active()
     return templates.TemplateResponse(
         request,
         template,
         {
-            "rows": profile_rows(session, graph, developer),
+            "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "count": len(checked),
-            **active_header(session, graph, developer),
+            **active_header(roadmaps),
             "header_oob": True,
         },
     )
@@ -200,9 +205,7 @@ def _confirm_keys(
 @router.post("/confirm", response_class=HTMLResponse)
 def confirm_detected_skill(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     skill_id: Annotated[str, Form()] = "",
     custom_name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
@@ -216,9 +219,7 @@ def confirm_detected_skill(
     key = f"id:{skill_id}" if skill_id else f"custom:{custom_name}"
     return _confirm_keys(
         request,
-        session,
-        graph,
-        developer,
+        roadmaps,
         [(key, level, years)],
         "partials/detected_confirmed.html",
     )
@@ -227,9 +228,7 @@ def confirm_detected_skill(
 @router.post("/confirm-selected", response_class=HTMLResponse)
 def confirm_selected_skills(
     request: Request,
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
+    roadmaps: CurrentRoadmaps,
     key: Annotated[list[str] | None, Form()] = None,
     level: Annotated[list[str] | None, Form()] = None,
     years: Annotated[list[str] | None, Form()] = None,
@@ -241,9 +240,7 @@ def confirm_selected_skills(
     """
     keys, levels, all_years = key or [], level or [], years or []
     if not len(keys) == len(levels) == len(all_years):
-        return _refused(request, session, graph, developer, MISMATCHED_ENTRIES)
+        return _refused(request, roadmaps, MISMATCHED_ENTRIES)
     chosen = set(selected or ())
     ratings = [entry for entry in zip(keys, levels, all_years, strict=True) if entry[0] in chosen]
-    return _confirm_keys(
-        request, session, graph, developer, ratings, "partials/detected_bulk_confirmed.html"
-    )
+    return _confirm_keys(request, roadmaps, ratings, "partials/detected_bulk_confirmed.html")

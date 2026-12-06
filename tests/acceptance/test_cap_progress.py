@@ -17,14 +17,13 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from sqlalchemy import Connection, event, text
 from sqlmodel import Session
 
-from app.api.roadmaps import current_path, latest_version, replanned, roadmap_gap
 from app.csrf import HEADER_NAME
 from app.domain import gap
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.path import StepStatus
-from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
-from app.models import Developer, GapAdjustment, ProfileSkill, Roadmap
+from app.models import Developer, GapAdjustment, Roadmap
+from app.roadmaps import Roadmaps
 from tests.acceptance.test_cap_gap import PYTHON, rows
 from tests.acceptance.test_cap_path import (
     API,
@@ -202,7 +201,8 @@ def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) ->
         assert roadmap is not None
         developer = view.get(Developer, roadmap.developer_id)
         assert developer is not None
-        gap = roadmap_gap(view, graph, developer, roadmap)
+        roadmaps = Roadmaps(view, graph, developer)
+        gap = roadmaps.gap(roadmap)
         # The view re-plans version 1 (a change it saw: Docker left out) into version 2 …
         stale = replace(gap, items=gap.items[:-1], excluded=(DOCKER,))
 
@@ -210,7 +210,7 @@ def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) ->
         def complete_meanwhile(*_: object) -> None:  # … while Git is completed first
             complete(client, page, 1)
 
-        version = current_path(view, graph, roadmap, stale)
+        version = roadmaps.current_path(roadmap, stale)
 
         assert version.number == 2
         assert version.steps[0].status == "done_self_reported"
@@ -251,19 +251,17 @@ def exclude_git(session: Session, graph: SkillGraph, roadmap: Roadmap, developer
     assert roadmap.id is not None
     session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(GIT)))
     session.commit()
-    return current_path(session, graph, roadmap, roadmap_gap(session, graph, developer, roadmap))
+    return Roadmaps(session, graph, developer).current_path(roadmap)
 
 
 def complete_api(session: Session, graph: SkillGraph, roadmap: Roadmap, developer: Developer):
     """Another completion of API (step 2), stored as version 2 with API moved first."""
-    version_1 = latest_version(session, roadmap)
+    roadmaps = Roadmaps(session, graph, developer)
+    version_1 = roadmaps.latest_version(roadmap)
     assert version_1 is not None
-    assert developer.id is not None
-    api = ProfileSkill(developer_id=developer.id, skill_id=API, level=Level.BEGINNER, years=0)
-    session.add(api)
-    gap_now = roadmap_gap(session, graph, developer, roadmap)
-    done = {2: StepStatus.DONE_SELF_REPORTED}
-    return replanned(session, graph, roadmap, gap_now, based_on=version_1, done=done)
+    api = next(step for step in version_1.steps if step.position == 2)
+    assert api.skill == API
+    return roadmaps.complete(api, StepStatus.DONE_SELF_REPORTED)
 
 
 @pytest.mark.parametrize("other_write", [exclude_git, complete_api])
