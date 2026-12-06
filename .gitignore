@@ -18,3 +18,5 @@ dist/
 .claude/tmp/
 # os
 .DS_Store
+# agent session worktrees
+.claude/worktrees/
