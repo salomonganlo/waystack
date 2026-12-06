@@ -1,5 +1,6 @@
 """Capability 1 — skill profile, through the HTTP seam (TestClient + temporary SQLite)."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -11,6 +12,7 @@ from sqlalchemy import Connection, Engine, event
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlmodel import Session, create_engine, delete, select
 
+from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
 from app.domain.github_import import Repo
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
@@ -18,6 +20,8 @@ from app.main import create_app
 from app.models import CustomSkill, Developer
 from tests.conftest import (
     FAKE_SESSION_KEY,
+    TOKEN_META,
+    CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
     use_chat_models,
@@ -839,7 +843,9 @@ def test_the_model_picker_lists_only_the_configured_models_and_saves_a_choice(
     create_developer(client)
 
     page = client.get("/profile").text
-    saved = client.post("/profile/preferred-model", data={"preferred_model": "openai:gpt-x"})
+    saved = client.post(
+        "/profile/preferred-model", data={"preferred_model": "openai:gpt-x"}, headers=HTMX
+    )
 
     assert "Default order" in page
     assert 'value="anthropic:claude-haiku-5-5"' in page and "Anthropic · claude-haiku-5-5" in page
@@ -860,12 +866,78 @@ def test_the_default_order_choice_clears_the_preferred_model(client: TestClient)
     assert stored_preferred_model(client) is None
 
 
+def test_a_plain_form_post_stores_the_model_and_redirects_to_the_picker(
+    client: TestClient,
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    saved = client.post(
+        "/profile/preferred-model", data={"preferred_model": "openai:gpt-x"}, follow_redirects=False
+    )
+
+    assert saved.status_code == 303
+    assert saved.headers["location"] == "/profile#model-picker"
+    assert stored_preferred_model(client) == "openai:gpt-x"
+
+
+def test_an_unknown_model_without_htmx_answers_422_with_the_full_page_and_the_error(
+    client: TestClient,
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    refused = client.post("/profile/preferred-model", data={"preferred_model": "garbage"})
+
+    assert refused.status_code == 422
+    assert refused.text.count(UNKNOWN_MODEL) == 1  # once, in the picker only
+    picker = re.search(r'<form id="model-picker".*?</form>', refused.text, re.DOTALL)
+    assert picker is not None and UNKNOWN_MODEL in picker.group(0)
+    assert "<h1" in refused.text and "Skill profile" in refused.text  # the whole page
+    assert 'id="model-picker"' in refused.text
+    assert stored_preferred_model(client) is None
+
+
+def test_the_model_picker_is_a_plain_form_with_a_token_and_a_submit_button(
+    bare_client: CsrfTestClient,
+) -> None:
+    use_chat_models(bare_client, FakeChatModel(), choices=(OPENAI,))
+    token = TOKEN_META.search(bare_client.get("/").text)
+    assert token is not None
+    bare_client.post(
+        "/developers",
+        data={"display_name": "Ada", "email": "ada@example.com", "csrf_token": token.group(1)},
+    )
+    page = bare_client.get("/profile").text
+    form = re.search(r'<form id="model-picker".*?</form>', page, re.DOTALL)
+    assert form is not None
+    picker = form.group(0)
+
+    assert 'action="/profile/preferred-model"' in picker and 'method="post"' in picker
+    assert '<button type="submit"' in picker
+    assert 'hx-trigger="change, submit"' in picker  # the button swaps the picker with JS on
+    saved = bare_client.post(
+        "/profile/preferred-model",
+        data={"preferred_model": "openai:gpt-x", "csrf_token": token.group(1)},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303  # the form's own token works without the header
+    assert (
+        bare_client.post(
+            "/profile/preferred-model", data={"preferred_model": ""}, follow_redirects=False
+        ).status_code
+        == 403
+    )
+
+
 @pytest.mark.parametrize("choice", ["ollama:llama3.1", "garbage", "openai:gpt-x "])
 def test_an_unknown_preferred_model_is_refused_with_422(client: TestClient, choice: str) -> None:
     use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
     create_developer(client)
 
-    refused = client.post("/profile/preferred-model", data={"preferred_model": choice})
+    refused = client.post(
+        "/profile/preferred-model", data={"preferred_model": choice}, headers=HTMX
+    )
 
     assert refused.status_code == 422
     assert stored_preferred_model(client) is None

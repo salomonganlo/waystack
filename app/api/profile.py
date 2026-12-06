@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
@@ -222,46 +222,67 @@ def render_model_picker(
     return templates.TemplateResponse(
         request,
         "partials/model_picker.html",
-        {"developer": roadmaps.developer, "model_choices": models.choices, "error": error},
+        {"developer": roadmaps.developer, "model_choices": models.choices, "model_error": error},
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
 
 
-@router.post("/preferred-model", response_class=HTMLResponse)
+@router.post("/preferred-model", response_model=None)
 def set_preferred_model(
     request: Request,
     roadmaps: CurrentRoadmaps,
     models: ConfiguredModels,
     preferred_model: Annotated[str, Form()] = "",
-) -> HTMLResponse:
+) -> Response:
     """Store the developer's preferred model (empty: the default order), one of the
-    configured models only."""
+    configured models only. HTMX swaps the picker; a plain form post (no JS) is redirected
+    back to it, or gets the whole page with the error."""
+    htmx = bool(request.headers.get("HX-Request"))
     if preferred_model and preferred_model not in (choice.name for choice in models.choices):
-        return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
+        if htmx:
+            return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
+        return render_profile(
+            request, roadmaps, models, status.HTTP_422_UNPROCESSABLE_CONTENT, UNKNOWN_MODEL
+        )
     developer = roadmaps.developer
     developer.preferred_model = preferred_model or None
     roadmaps.session.add(developer)
     roadmaps.session.commit()
-    return render_model_picker(request, roadmaps, models)
+    if htmx:
+        return render_model_picker(request, roadmaps, models)
+    return RedirectResponse("/profile#model-picker", status.HTTP_303_SEE_OTHER)
 
 
-@router.get("", response_class=HTMLResponse)
-def skill_profile(
-    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels
+def render_profile(
+    request: Request,
+    roadmaps: Roadmaps,
+    models: ChatModels,
+    status_code: int = status.HTTP_200_OK,
+    error: str | None = None,
 ) -> HTMLResponse:
+    """The whole skill profile page; `error` shows in the model picker."""
     return templates.TemplateResponse(
         request,
         "profile.html",
         {
             "developer": roadmaps.developer,
             "model_choices": models.choices,
+            "model_error": error,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),
             **goal_panel(request, roadmaps),
             **active_header(roadmaps),
         },
+        status_code=status_code,
     )
+
+
+@router.get("", response_class=HTMLResponse)
+def skill_profile(
+    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels
+) -> HTMLResponse:
+    return render_profile(request, roadmaps, models)
 
 
 @router.get("/skill-options", response_class=HTMLResponse)
