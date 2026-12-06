@@ -17,6 +17,8 @@ from pydantic import (
     ValidationError,
 )
 
+from app.domain.unusable_answer import UnusableAnswer
+
 MIN_TEXT, MAX_TEXT = 20, 10_000
 MAX_HINT = 300  # characters
 
@@ -77,7 +79,7 @@ class Review:
     hint: str | None = None
 
 
-class InvalidReview(ValueError):
+class InvalidReview(UnusableAnswer):
     """The LLM's review breaks the rules: a not-yet without a usable hint."""
 
 

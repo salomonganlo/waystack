@@ -5,8 +5,6 @@ questions) gives no generated questions: only the fixed ones are asked, and the 
 carries the reason for the AI unavailable notice.
 """
 
-import logging
-
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.agent.graph import PlannerContext
@@ -19,9 +17,7 @@ from app.domain.follow_ups import (
 )
 from app.domain.profile import GoalType
 from app.llm.deadline import overall_deadline
-from app.llm.failures import AIOutage, AIResult, failure_reason
-
-logger = logging.getLogger(__name__)
+from app.llm.failures import AIResult
 
 FOLLOW_UP_PROMPT = ChatPromptTemplate.from_messages(
     [
@@ -48,19 +44,11 @@ async def ask_follow_ups(
         overall_deadline(context.deadline_seconds),
         context.chat_models.tracing_scope(),
     ):
-        try:
-            if context.ai_outage:
-                raise AIOutage
-            chain = FOLLOW_UP_PROMPT | context.chat_models.structured(
-                FollowUpQuestions, node="ask_follow_ups"
-            )
-            answer = await chain.ainvoke({"goal_type": goal_type.value, "goal_text": goal_text})
-            questions = validated_questions(answer)
-        except Exception as error:  # every failure has the same fallback: no questions
-            reason = failure_reason(error)
-            # The class name only: a provider's message may quote the request or the key.
-            logger.warning("Follow-up questions skipped (%s): %s", type(error).__name__, reason)
-            await context.chat_models.record_outcome("ask_follow_ups", reason)
-            return AIResult((), ai_available=False, reason=reason)
-        await context.chat_models.record_outcome("ask_follow_ups", None)
-        return AIResult(questions, ai_available=True)
+        return await context.chat_models.ask(
+            "ask_follow_ups",
+            FOLLOW_UP_PROMPT,
+            FollowUpQuestions,
+            {"goal_type": goal_type.value, "goal_text": goal_text},
+            validate=validated_questions,
+            fallback=(),
+        )

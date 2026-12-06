@@ -38,7 +38,7 @@ from app.domain.evidence import (
 from app.domain.profile import Level
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, time_left, within_deadline
 from app.llm.factory import ChatModels
-from app.llm.failures import AIOutage, AIResult, failure_reason
+from app.llm.failures import AIFailure, AIResult
 from app.llm.tavily import ReadLink
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,6 @@ class ReviewerContext:
 
     chat_models: ChatModels
     read_link: ReadLink | None = None  # None without a Tavily key
-    ai_outage: bool = False
     link_timeout_seconds: float = 5.0
     deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
@@ -68,7 +67,7 @@ class ReviewUpdate(TypedDict, total=False):
     page: str | None  # the linked page's text, when read
     link_read: bool | None  # None without a link
     review: Review | None
-    ai_unavailable_reason: str | None
+    failure: AIFailure | None  # why there is no review (None when the AI gave one)
 
 
 class ReviewState(ReviewUpdate):
@@ -109,7 +108,7 @@ async def read_link(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Re
     if link is None:
         return {"page": None, "link_read": None}
     context = runtime.context
-    if context.ai_outage or context.read_link is None:  # switched off, or no Tavily key
+    if context.chat_models.outage or context.read_link is None:  # switched off, or no Tavily key
         return {"page": None, "link_read": False}
     try:
         async with within_deadline(_link_budget(context.link_timeout_seconds)):
@@ -128,28 +127,21 @@ async def review(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Revie
     """The LLM node: a checked review of the evidence, or the reason there is none."""
     context = runtime.context
     checkpoint = state["checkpoint"]
-    try:
-        if context.ai_outage:
-            raise AIOutage
-        chain = REVIEW_PROMPT | context.chat_models.structured(ReviewAnswer, node="review")
-        answer = await chain.ainvoke(
-            {
-                "skill": checkpoint.skill,
-                "target_level": checkpoint.target_level.value,
-                "checkpoint": checkpoint.task,
-                "text": state["text"],
-                "page": untrusted_page(page) if (page := state.get("page")) else NO_PAGE,
-            }
-        )
-        checked = validated_review(answer)
-    except Exception as error:  # every failure has the same fallback: no verdict
-        reason = failure_reason(error)
-        # The class name only: a provider's message may quote the request or the key.
-        logger.warning("Evidence review skipped (%s): %s", type(error).__name__, reason)
-        await context.chat_models.record_outcome("review", reason)
-        return {"review": None, "ai_unavailable_reason": reason}
-    await context.chat_models.record_outcome("review", None)
-    return {"review": checked, "ai_unavailable_reason": None}
+    result = await context.chat_models.ask(
+        "review",
+        REVIEW_PROMPT,
+        ReviewAnswer,
+        {
+            "skill": checkpoint.skill,
+            "target_level": checkpoint.target_level.value,
+            "checkpoint": checkpoint.task,
+            "text": state["text"],
+            "page": untrusted_page(page) if (page := state.get("page")) else NO_PAGE,
+        },
+        validate=validated_review,
+        fallback=None,
+    )
+    return {"review": result.value, "failure": result.failure}
 
 
 _builder = StateGraph(ReviewState, context_schema=ReviewerContext)
@@ -181,9 +173,4 @@ async def review_evidence(
         state = await reviewer.ainvoke(
             {"checkpoint": checkpoint, "text": text, "link": link}, context=context
         )
-    reason = state.get("ai_unavailable_reason")
-    return AIResult(
-        EvidenceReview(state["review"], state["link_read"]),
-        ai_available=reason is None,
-        reason=reason,
-    )
+    return AIResult(EvidenceReview(state["review"], state["link_read"]), state["failure"])

@@ -6,11 +6,8 @@ from dataclasses import dataclass
 from langchain_core.exceptions import OutputParserException
 from pydantic import ValidationError
 
-from app.domain.enrichment import InvalidEnrichment
-from app.domain.evidence import InvalidReview
-from app.domain.follow_ups import InvalidFollowUps
-from app.domain.goal_interpretation import InvalidInterpretation
-from app.llm.factory import NoChatModel
+from app.config import ModelChoice
+from app.domain.unusable_answer import UnusableAnswer
 
 OUTAGE = "AI calls are switched off"
 NOT_CONFIGURED = "no AI provider is configured"
@@ -21,17 +18,53 @@ FAILED = "the AI service failed"
 SEARCH_UNAVAILABLE = "search unavailable"
 
 
-@dataclass(frozen=True, slots=True)
-class AIResult[T]:
-    """The result of an AI-backed operation, from the AI or from its fixed fallback."""
+class NoChatModel(LookupError):
+    """No chat model is configured: no provider has its key and its package."""
 
-    value: T
-    ai_available: bool
-    reason: str | None = None  # set when the fallback was used
+
+class NoStructuredAnswer(OutputParserException):
+    """A model gave no structured answer (it skipped the tool call): unlike a malformed
+    answer, a later attempt may well succeed. Its reason is the same: an unusable answer."""
 
 
 class AIOutage(RuntimeError):
     """The outage switch is on: every LLM and Tavily call fails at once."""
+
+
+@dataclass(frozen=True, slots=True)
+class AIFailure:
+    """Why an AI call gave its fallback."""
+
+    reason: str  # developer-facing, as in the notice
+    final: bool  # kept for good (a malformed answer) rather than retried later
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedModel:
+    """A model that failed before a later one answered (`model` is None when unnamed)."""
+
+    model: ModelChoice | None
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class AIResult[T]:
+    """The result of an AI-backed operation: the AI's answer, or the node's fallback
+    together with the failure that caused it. `answered_by` names the model that
+    answered (None when none did, or the models are unnamed), after the `skipped` ones."""
+
+    value: T
+    failure: AIFailure | None = None
+    answered_by: ModelChoice | None = None
+    skipped: tuple[SkippedModel, ...] = ()
+
+    @property
+    def ai_available(self) -> bool:
+        return self.failure is None
+
+    @property
+    def reason(self) -> str | None:
+        return None if self.failure is None else self.failure.reason
 
 
 def failure_reason(error: Exception) -> str:
@@ -48,14 +81,7 @@ def failure_reason(error: Exception) -> str:
             return NOT_CONFIGURED
         case TimeoutError():
             return TIMED_OUT
-        case (
-            OutputParserException()
-            | ValidationError()
-            | InvalidInterpretation()
-            | InvalidFollowUps()
-            | InvalidReview()
-            | InvalidEnrichment()
-        ):
+        case OutputParserException() | ValidationError() | UnusableAnswer():
             return UNUSABLE_ANSWER
         case _ if _is_timeout_named(type(error).__name__) or _is_deadline_status(error):
             return TIMED_OUT
@@ -65,6 +91,12 @@ def failure_reason(error: Exception) -> str:
             return REFUSED_KEY
         case _:
             return FAILED
+
+
+def is_final(error: Exception) -> bool:
+    """Whether the fallback is kept for good: a malformed answer will not improve, but a
+    skipped tool call (no answer at all) is as transient as a timeout."""
+    return failure_reason(error) == UNUSABLE_ANSWER and not isinstance(error, NoStructuredAnswer)
 
 
 def _is_timeout_named(class_name: str) -> bool:
