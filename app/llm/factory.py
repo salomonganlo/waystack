@@ -71,7 +71,9 @@ class ChatModels:
         """The same models with the `provider:model` `choice` first and the rest in
         configured order. No choice, or one no longer configured, keeps the order."""
         names = [named.name for named in self.choices]
-        first = names.index(choice) if choice in names else 0
+        if choice not in names or names.index(choice) == 0:
+            return replace(self, switches=[])  # the order stands; the request's own switches
+        first = names.index(choice)
         order = sorted(range(len(self.models)), key=lambda index: index != first)  # stable
         return replace(
             self,

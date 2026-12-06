@@ -39,4 +39,4 @@
     </div>
   </form>
 </section>
-{% if ai_notice_oob %}{% include "partials/ai_notice.html" %}{% endif %}
+{% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}

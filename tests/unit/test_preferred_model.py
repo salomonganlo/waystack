@@ -82,3 +82,12 @@ def test_no_switch_when_the_first_model_answers_or_none_does() -> None:
 
     assert first_answers.switches == []
     assert all_fail.switches == []
+
+
+def test_unnamed_models_keep_their_order_and_each_request_gets_its_own_switches() -> None:
+    chat_models = ChatModels((FakeChatModel(), FakeChatModel()))
+
+    request_models = chat_models.preferring("openai:gpt-x")
+
+    assert request_models.models == chat_models.models
+    assert request_models.switches is not chat_models.switches
