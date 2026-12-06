@@ -189,5 +189,5 @@ Check your links before you submit: `git log --grep="Decision: D4" --oneline` li
 - **Choice:** `app/roadmaps.py`: the bound class, provided by a `get_roadmaps` dependency; `can_complete`/`complete` return `Refusal | None` (wording and 409 stay in the routes); each write method (`complete`, `activate`, `replan_active`, `current_path` when it re-plans) is one transaction it commits, and asserts a clean session on entry. Acceptance tests stay; `tests/unit/test_roadmaps.py` tests the interface on real SQLite. `render_gap_view` takes `roadmaps`; a view still re-plans (D5). Goal opening stays in its routers.
 - **Why:** one place for the D15 race rules, testable without HTTP; the route no longer threads three arguments; the module holds no UI copy. Trade-off: callers must commit their own writes first, and the assert fails loudly when they do not.
 - **Agent's role:** the user chose each point in a grilling session: scope without goal opening; bound class over module functions; refusals as values; commit per method with an entry assert; tests kept at acceptance level plus new module tests; `render_gap_view` only re-parameterised, re-plan on view kept per D5. The agent implemented it test-first with no further confirmation.
-- **Commits:** `f449e48`, `104fb1c`
+- **Commits:** `f449e48`, `104fb1c`, `cbca085`
 - **Looking back:** —
