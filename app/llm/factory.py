@@ -12,7 +12,7 @@ An unknown provider fails settings validation.
 import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from langchain.chat_models import init_chat_model
@@ -37,6 +37,7 @@ from app.llm.failures import (
     failure_reason,
     is_final,
 )
+from app.llm.switches import record_switch
 
 logger = logging.getLogger(__name__)
 
@@ -63,23 +64,19 @@ class ChatModels:
     choices: tuple[ModelChoice, ...] = ()  # the provider and model of each of `models`
     tracing: LangSmithTracing | None = None
     outage: bool = False  # the demo switch: every AI call, Tavily's included, fails at once
-    # The request's model switches, filled by `ask`: `preferring` makes a fresh list, so
-    # each request has its own, and none is stored.
-    switches: list[ModelSwitch] = field(default_factory=list[ModelSwitch], compare=False)
 
     def preferring(self, choice: str | None) -> "ChatModels":
         """The same models with the `provider:model` `choice` first and the rest in
         configured order. No choice, or one no longer configured, keeps the order."""
         names = [named.name for named in self.choices]
         if choice not in names or names.index(choice) == 0:
-            return replace(self, switches=[])  # the order stands; the request's own switches
+            return self  # the order stands
         first = names.index(choice)
         order = sorted(range(len(self.models)), key=lambda index: index != first)  # stable
         return replace(
             self,
             models=tuple(self.models[index] for index in order),
             choices=tuple(self.choices[index] for index in order),
-            switches=[],
         )
 
     @asynccontextmanager
@@ -163,7 +160,7 @@ class ChatModels:
         # A failed walk gives the fallback above: no switch, so a deadline that cut a
         # slow first model off never shows one (that model is not in `skipped`).
         if skipped and skipped[0].model and answered_by:
-            self.switches.append(ModelSwitch(skipped[0].model, skipped[0].reason, answered_by))
+            record_switch(ModelSwitch(skipped[0].model, skipped[0].reason, answered_by))
         return AIResult(value, None, answered_by, tuple(skipped))
 
     async def _walk[S: BaseModel](
