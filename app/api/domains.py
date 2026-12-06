@@ -9,7 +9,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
-from sqlmodel import select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlmodel import col
 
 from app.api.profile import domain_rows, render_profile
 from app.domain.domains import checked_domain, domain_key
@@ -61,17 +62,20 @@ def add_domain(
     except ValueError:
         return _answer(request, roadmaps, models, YEARS_ERROR)
     session = roadmaps.session
-    key = domain_key(name)
-    experience = session.exec(
-        select(DomainExperience).where(
-            DomainExperience.developer_id == roadmaps.developer.id,
-            DomainExperience.domain_key == key,
+    # ON CONFLICT DO UPDATE: when another request stored the domain first, the last years win.
+    session.exec(
+        sqlite_insert(DomainExperience)
+        .values(
+            developer_id=roadmaps.developer.id,
+            domain=name,
+            domain_key=domain_key(name),
+            years=whole_years,
         )
-    ).first() or DomainExperience(
-        developer_id=roadmaps.developer.id or 0, domain=name, domain_key=key, years=whole_years
+        .on_conflict_do_update(
+            index_elements=[col(DomainExperience.developer_id), col(DomainExperience.domain_key)],
+            set_={"years": whole_years},
+        )
     )
-    experience.years = whole_years
-    session.add(experience)
     session.commit()
     return _answer(request, roadmaps, models)
 

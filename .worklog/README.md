@@ -189,4 +189,4 @@ Real choices that shaped Waystack, and why. Each decision Dn is logged in or bef
 - **Choice:** a `domain_experience` table (domain, case-insensitive key, whole years 0-50) per developer, shared by all roadmaps, and a nullable `target_domain` column on the roadmap. Ten listed domains (fintech, healthtech, e-commerce, edtech, gaming, logistics, media, energy, telecom, public sector); free text is trimmed, collapsed, limited to 40 characters, and a case-insensitive match with the list or an earlier entry is that entry. Neither changes a step estimate, so changing them re-plans nothing until the market snapshot slice exists.
 - **Why:** the list keeps the market search keys few and the demo quick; free text keeps the rest possible. A column is enough for "at most one". Trade-off: free-text spellings that differ in more than case or spacing stay separate domains.
 - **Agent's role:** the orchestrator gave the issue and left the list and the re-plan rule open; the agent proposed both and built them test-first.
-- **Commits:** `6418c02`
+- **Commits:** `6418c02`, `e9d17bc`

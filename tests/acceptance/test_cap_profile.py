@@ -1,6 +1,8 @@
 """Capability 1 — skill profile, through the HTTP seam (TestClient + temporary SQLite)."""
 
 import re
+import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -1111,3 +1113,35 @@ def test_domain_experience_works_with_plain_form_posts_and_no_javascript(
     assert "<html" in refused.text  # the whole page, with the error
     assert YEARS_ERROR in refused.text
     assert domain_rows(client.get("/profile").text) == {}
+
+
+def test_two_identical_domain_submits_at_once_store_one_row_with_the_last_years(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    engine = cast(Engine, cast(FastAPI, client.app).state.engine)
+    raced: list[bool] = []
+
+    def other_request(conn: Connection, *args: object) -> None:
+        """Just before this request inserts the domain it found missing, another request
+        stores it."""
+        statement = str(args[1])
+        if raced or not statement.startswith("INSERT INTO domain_experience"):
+            return
+        raced.append(True)
+        with closing(sqlite3.connect(str(engine.url.database), timeout=0)) as other:
+            other.execute(
+                "INSERT INTO domain_experience (developer_id, domain, domain_key, years)"
+                " VALUES (1, 'fintech', 'fintech', 1)"
+            )
+            other.commit()
+
+    event.listen(engine, "before_cursor_execute", other_request)
+    try:
+        response = add_domain(client, "fintech", "5", headers=HTMX)
+    finally:
+        event.remove(engine, "before_cursor_execute", other_request)
+
+    assert raced
+    assert response.status_code == 200
+    assert domain_rows(client.get("/profile").text) == {"fintech": "5"}
