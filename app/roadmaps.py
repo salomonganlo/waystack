@@ -1,0 +1,332 @@
+"""The roadmap module: one developer's roadmaps, planned, completed and activated.
+
+`Roadmaps(session, graph, developer)` is bound to one developer. Its reads never write,
+except `current_path`, which re-plans a stale path first (D5: others on their next view).
+Its write methods (`current_path` when it re-plans, `replan_active`, `activate`,
+`complete`) each commit their own transaction and, on a lost race, roll it back (D15).
+
+Callers commit their own pending writes first: a write method asserts on entry that the
+session has nothing new or modified, so it never commits someone else's half-done work.
+"""
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from enum import StrEnum
+
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, col, select
+
+from app.domain.gap import CustomSkillRef, Gap, SkillKey, TargetSkill, compute_gap
+from app.domain.path import StepStatus, plan_path
+from app.domain.profile import Level, SkillSource
+from app.domain.progress import completed, raised_level
+from app.domain.replan import replan
+from app.domain.skill_graph import SkillGraph
+from app.models import (
+    CustomSkill,
+    Developer,
+    EvidenceSubmission,
+    GapAdjustment,
+    PathChange,
+    PathVersion,
+    ProfileSkill,
+    Roadmap,
+    Step,
+)
+
+
+class Refusal(StrEnum):
+    """Why a step cannot be completed now. The words shown for it belong to the routes."""
+
+    ALREADY_DONE = "already_done"  # the skill is done in the latest path version
+    STALE_STEP = "stale_step"  # the step is from an earlier version, or lost a race
+
+
+class Roadmaps:
+    """The roadmap module for one developer."""
+
+    def __init__(self, session: Session, graph: SkillGraph, developer: Developer) -> None:
+        self.session = session
+        self.graph = graph
+        self.developer = developer
+
+    def active(self) -> Roadmap | None:
+        """The developer's one active roadmap, if any."""
+        return self.session.exec(
+            select(Roadmap).where(Roadmap.developer_id == self.developer.id, col(Roadmap.is_active))
+        ).first()
+
+    def activate(self, roadmap: Roadmap) -> None:
+        """Make `roadmap` (new or stored) the developer's one active roadmap. The others
+        stay as they are, only inactive."""
+        self._expect_no_pending()
+        self.session.exec(
+            update(Roadmap)
+            .where(col(Roadmap.developer_id) == roadmap.developer_id, col(Roadmap.is_active))
+            .values(is_active=False)
+        )
+        roadmap.is_active = True
+        self.session.add(roadmap)
+        self.session.commit()
+
+    def replan_active(self) -> None:
+        """Re-plan the active roadmap after a profile change; the others re-plan when next
+        viewed."""
+        self._expect_no_pending()
+        if roadmap := self.active():
+            self.current_path(roadmap)
+
+    def version(self, roadmap: Roadmap, number: int) -> PathVersion | None:
+        return self.session.exec(
+            select(PathVersion).where(
+                PathVersion.roadmap_id == roadmap.id, PathVersion.number == number
+            )
+        ).one_or_none()
+
+    def version_numbers(self, roadmap: Roadmap) -> list[int]:
+        """The numbers of the roadmap's path versions, latest first."""
+        return list(
+            self.session.exec(
+                select(PathVersion.number)
+                .where(PathVersion.roadmap_id == roadmap.id)
+                .order_by(col(PathVersion.number).desc())
+            ).all()
+        )
+
+    def attempts(self, roadmap: Roadmap) -> dict[SkillKey, list[EvidenceSubmission]]:
+        """The roadmap's evidence attempts by skill, newest first."""
+        attempts: dict[SkillKey, list[EvidenceSubmission]] = {}
+        for attempt in self.session.exec(
+            select(EvidenceSubmission)
+            .where(EvidenceSubmission.roadmap_id == roadmap.id)
+            .order_by(col(EvidenceSubmission.created_at).desc(), col(EvidenceSubmission.id).desc())
+        ):
+            attempts.setdefault(attempt.skill, []).append(attempt)
+        return attempts
+
+    def latest_version(self, roadmap: Roadmap) -> PathVersion | None:
+        return self.session.exec(
+            select(PathVersion)
+            .where(PathVersion.roadmap_id == roadmap.id)
+            .order_by(col(PathVersion.number).desc())
+        ).first()
+
+    def adjustments(self, roadmap: Roadmap) -> list[GapAdjustment]:
+        """The roadmap's gap adjustments in creation order."""
+        return list(
+            self.session.exec(
+                select(GapAdjustment)
+                .where(GapAdjustment.roadmap_id == roadmap.id)
+                .order_by(col(GapAdjustment.created_at), col(GapAdjustment.id))
+            ).all()
+        )
+
+    def profile_levels(self) -> dict[SkillKey, Level]:
+        profile_skills = self.session.exec(
+            select(ProfileSkill).where(ProfileSkill.developer_id == self.developer.id)
+        ).all()
+        return {_profile_key(ps): ps.level for ps in profile_skills}
+
+    def gap(self, roadmap: Roadmap, adjustments: Sequence[GapAdjustment] | None = None) -> Gap:
+        """The roadmap's gap now: its targets against the profile, after its adjustments."""
+        if adjustments is None:
+            adjustments = self.adjustments(roadmap)
+        return compute_gap(
+            (TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets),
+            self.profile_levels(),
+            self.graph,
+            [adjustment.as_adjustment() for adjustment in adjustments],
+        )
+
+    def current_path(self, roadmap: Roadmap, gap: Gap | None = None) -> PathVersion:
+        """The roadmap's latest path version, re-planned first against `gap` (default: its
+        gap now)."""
+        self._expect_no_pending()
+        version = self._replanned(roadmap, gap or self.gap(roadmap))
+        if version is None:  # a concurrent request stored the next version first: use theirs
+            version = self.latest_version(roadmap)
+            assert version is not None  # stored by that request
+        return version
+
+    def can_complete(self, step: Step) -> Refusal | None:
+        """Why `step` cannot be completed now, or None when it is a pending step of its
+        roadmap's latest path version."""
+        roadmap = self._roadmap_of(step)
+        return self._refusal(roadmap, step) or (Refusal.ALREADY_DONE if step.is_done else None)
+
+    def complete(self, step: Step, how: StepStatus) -> Refusal | None:
+        """Complete `step` `how` (a "done" review, or self-reported): raise its skill's
+        level and re-plan into the next path version, with the step checked against the
+        latest version inside the write. None once done (or done already); otherwise why
+        not, with nothing changed."""
+        self._expect_no_pending()
+        roadmap = self._roadmap_of(step)
+        latest = self.latest_version(roadmap)
+        if latest is None or step.path_version_id != latest.id:
+            return self._refusal(roadmap, step)
+        if step.is_done or self._complete(roadmap, latest, step, how):
+            return None
+        return self._refusal(roadmap, step) or Refusal.STALE_STEP  # lost a race
+
+    def _expect_no_pending(self) -> None:
+        """A write method commits its own transaction: it must not commit the caller's."""
+        assert not (self.session.new or self.session.dirty), (
+            "commit or roll back pending changes before calling a Roadmaps write method"
+        )
+
+    def _roadmap_of(self, step: Step) -> Roadmap:
+        version = self.session.get_one(PathVersion, step.path_version_id)
+        return self.session.get_one(Roadmap, version.roadmap_id)
+
+    def _refusal(self, roadmap: Roadmap, step: Step) -> Refusal | None:
+        """Why the step is not in the latest path version (done there already, or from an
+        earlier version); None when it is."""
+        latest = self.latest_version(roadmap)
+        if latest is not None and step.path_version_id == latest.id:
+            return None
+        return Refusal.ALREADY_DONE if self._done_in(latest, step) else Refusal.STALE_STEP
+
+    @staticmethod
+    def _done_in(latest: PathVersion | None, step: Step) -> bool:
+        """The latest version has the step's skill done, at its target level or above."""
+        return latest is not None and any(
+            done.is_done
+            and done.skill == step.skill
+            and done.target_level.rank >= step.target_level.rank
+            for done in latest.steps
+        )
+
+    def _complete(self, roadmap: Roadmap, latest: PathVersion, step: Step, how: StepStatus) -> bool:
+        """Raise the step's level and store the next version with the step done `how`;
+        False, with the session rolled back (the level raise too), when a concurrent
+        request wrote a newer version or the same profile skill since `latest` was
+        checked."""
+        try:
+            self._raise_profile_level(step)
+            gap = self.gap(roadmap)  # flushes the raise
+        except IntegrityError:  # a concurrent completion added the skill to the profile first
+            self.session.rollback()
+            return False
+        done = {step.position: completed(step.status, how)}
+        return self._replanned(roadmap, gap, based_on=latest, done=done) is not None
+
+    def _raise_profile_level(self, step: Step) -> None:
+        """Raise the step's skill in the profile to its target level, adding it if
+        missing; a higher level, the years and the source of an existing skill are kept."""
+        assert self.developer.id is not None  # a stored developer
+        same_skill = (
+            col(ProfileSkill.skill_id) == step.skill_id
+            if step.skill_id is not None
+            else col(ProfileSkill.custom_skill_id) == step.custom_skill_id
+        )
+        profile_skill = self.session.exec(
+            select(ProfileSkill).where(ProfileSkill.developer_id == self.developer.id, same_skill)
+        ).first()
+        if profile_skill is None:
+            profile_skill = ProfileSkill(
+                developer_id=self.developer.id,
+                skill_id=step.skill_id,
+                custom_skill_id=step.custom_skill_id,
+                level=step.target_level,
+                years=0,
+                source=SkillSource.PROGRESS,
+            )
+        else:
+            profile_skill.level = raised_level(profile_skill.level, step.target_level)
+        self.session.add(profile_skill)
+
+    def _replanned(
+        self,
+        roadmap: Roadmap,
+        gap: Gap,
+        *,
+        based_on: PathVersion | None = None,
+        done: Mapping[int, StepStatus] | None = None,
+    ) -> PathVersion | None:
+        """Re-plan the roadmap against `gap`, with the latest version's steps at the
+        positions in `done` completed now: the new path version, stored with its path diff,
+        or the latest one when nothing changed. Version 1 is made on first use.
+
+        None, with the session rolled back, when the latest version is no longer
+        `based_on` (the version the caller checked) or a concurrent request stored the
+        next version first: the unique version number is the check, so whichever commits
+        first wins and the other was planned from a stale version.
+        """
+        session = self.session
+        assert roadmap.id is not None  # a stored roadmap
+        planned = plan_path(
+            gap,
+            self.graph,
+            self._custom_names(item.skill for item in gap.items),
+            hours_per_week=roadmap.hours_per_week,
+        )
+        latest = self.latest_version(roadmap)
+        if based_on is not None and (latest is None or latest.id != based_on.id):
+            session.rollback()
+            return None
+        if latest is None:
+            version = PathVersion(
+                roadmap_id=roadmap.id, number=1, steps=[Step.planned(step) for step in planned]
+            )
+        else:
+            previous = [step.as_version_step() for step in latest.steps]
+            result = replan(previous, planned, gap, self.graph, done=done)
+            if result is None:
+                return latest
+            before = {
+                (step.skill, step.current_level, step.target_level): step for step in latest.steps
+            }
+            steps = [Step.planned(step.planned, step.status) for step in result.steps]
+            for step in steps:
+                if carried := before.get((step.skill, step.current_level, step.target_level)):
+                    step.carry_enrichment(carried)
+            version = PathVersion(
+                roadmap_id=roadmap.id,
+                number=latest.number + 1,
+                steps=steps,
+                changes=[
+                    PathChange.storing(position, change)
+                    for position, change in enumerate(result.changes, start=1)
+                ],
+            )
+        session.add(version)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            return None
+        session.refresh(version)
+        return version
+
+    def labeller(self, skills: Iterable[SkillKey]) -> Callable[[SkillKey], str]:
+        """Names `skills`: a graph skill with its parent path, a custom skill by its name."""
+        custom_names = self._custom_names(skills)
+
+        def label(skill: SkillKey) -> str:
+            if isinstance(skill, CustomSkillRef):
+                return custom_names[skill]
+            return self.graph.path_label(skill)
+
+        return label
+
+    def skill_label(self, step: Step) -> str:
+        """The step's skill name: a graph skill with its parent path, or a custom skill."""
+        return self.labeller([step.skill])(step.skill)
+
+    def _custom_names(self, skills: Iterable[SkillKey]) -> dict[CustomSkillRef, str]:
+        """The names of the custom skills among `skills`, read in one query."""
+        custom_ids = {skill.id for skill in skills if isinstance(skill, CustomSkillRef)}
+        return {
+            CustomSkillRef(custom_skill_id): name
+            for custom_skill_id, name in self.session.exec(
+                select(CustomSkill.id, CustomSkill.name).where(col(CustomSkill.id).in_(custom_ids))
+            ).all()
+            if custom_skill_id is not None
+        }
+
+
+def _profile_key(profile_skill: ProfileSkill) -> SkillKey:
+    if profile_skill.skill_id is not None:
+        return profile_skill.skill_id
+    assert profile_skill.custom_skill_id is not None  # a row is a graph or a custom skill
+    return CustomSkillRef(profile_skill.custom_skill_id)

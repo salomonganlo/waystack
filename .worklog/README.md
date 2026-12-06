@@ -1,28 +1,15 @@
 # Work log
 Record the decisions that shaped your solution, and why you made them. Pick real choices you had to weigh, not every small step. Judges and reviewers read this alongside your code, demo and agent files. Keep it short: a few lines per field is enough. Don't put your name or other personal details in this file.
 ## Linking decisions to your git history
-Every decision must be traceable in your commits. Follow these three rules:
+Every decision must be traceable in your commits:
 
 1. **Give each decision an ID**: `D1`, `D2`, `D3`, and so on, in the order you make them.
-2. **Log it when you make it.** Add the entry to this file in the same commit as the first code that carries the decision out, or in an earlier commit. Don't write the log at the end.
-3. **Tag every commit that carries the decision out** with a trailer on the last line of the commit message:
-
-   ```
-   Add retry wrapper for outbound HTTP calls
-
-   Decision: D4
-   ```
-
-   A commit that carries out more than one decision gets one trailer line per decision.
+2. **Log it when you make it**, in the same commit as the first code that carries it out, or in an earlier one. Don't write the log at the end.
+3. **Tag every commit that carries it out** with a trailer on the last line of the message, e.g. `Decision: D4` (one line per decision).
 
 Don't squash, rebase or force-push your history, because that removes the link between this log and your code.
 
-Check your links before you submit:
-```
-git log --grep="Decision: D4" --oneline
-git log --oneline -- .worklog/README.md
-```
-The first command should list the commits for that decision. The second should show this file growing over the five days, not appearing in one commit at the end.
+Check your links before you submit: `git log --grep="Decision: D4" --oneline` lists the commits for a decision; `git log --oneline -- .worklog/README.md` should show this file growing over the five days, not appearing in one commit at the end.
 ## About your build
 |                                 |                                                                                      |
 | ------------------------------- | ------------------------------------------------------------------------------------ |
@@ -193,4 +180,14 @@ The first command should list the commits for that decision. The second should s
 - **Why:** a warning still sends the goal text; one scope needs no startup check. Trade-offs: the setting is read from the env file and the shell, and the shell wins, so `LANGSMITH_TRACING=true` plus a key exported there turns it on; only `LANGCHAIN_TRACING_V2`, a `LANGCHAIN_API_KEY` alone, or the switch without a key are neutralised.
 - **Agent's role:** the orchestrator gave the issue; the agent chose both alone, with no human in the loop.
 - **Commits:** `a7db6ad`, `ae41cd1`, `cdca777`, `e1c3b58`
+- **Looking back:** —
+
+### D20. Roadmap module behind one interface: a bound class, refusals as values, a commit per write method
+- **When:** day 3 · **Area:** architecture, testing
+- **Context:** issue #85: re-plan, completion and activation rules (stale `based_on`, the unique version-number race, rollback) sat in `app/api/roadmaps.py` and `progress.py`, imported by ten modules, and could only be tested over HTTP.
+- **Options considered:** keep router helpers; module functions taking `(session, graph, developer)`; a class `Roadmaps(session, graph, developer)` bound to one developer. Refusals as message strings or exceptions; as a `Refusal` value. Callers commit, or each write method commits itself (with an entry assert on `session.new`/`session.dirty`). Tests only over HTTP; or also against the interface.
+- **Choice:** `app/roadmaps.py`: the bound class, provided by a `get_roadmaps` dependency; `can_complete`/`complete` return `Refusal | None` (wording and 409 stay in the routes); each write method (`complete`, `activate`, `replan_active`, `current_path` when it re-plans) is one transaction it commits, and asserts a clean session on entry. Acceptance tests stay; `tests/unit/test_roadmaps.py` tests the interface on real SQLite. `render_gap_view` takes `roadmaps`; a view still re-plans (D5). Goal opening stays in its routers.
+- **Why:** one place for the D15 race rules, testable without HTTP; the route no longer threads three arguments; the module holds no UI copy. Trade-off: callers must commit their own writes first, and the assert fails loudly when they do not.
+- **Agent's role:** the user chose each point in a grilling session: scope without goal opening; bound class over module functions; refusals as values; commit per method with an entry assert; tests kept at acceptance level plus new module tests; `render_gap_view` only re-parameterised, re-plan on view kept per D5. The agent implemented it test-first with no further confirmation.
+- **Commits:** filled in the next commit
 - **Looking back:** —
