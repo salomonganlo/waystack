@@ -2196,11 +2196,31 @@ def test_when_the_first_model_fails_and_another_answers_a_model_switch_notice_sa
     response = ask_questions(client)
 
     assert follow_up_fields(response.text)  # the AI answered: nothing fell back
-    assert notice(response.text).strip() == (
+    assert notice(response.text).startswith(
         "Your chosen model (Anthropic · claude-haiku-5-5) was unavailable"
         " (the AI service timed out), so OpenAI · gpt-x answered."
     )
     assert NOTICE not in response.text
+
+
+def test_the_model_switch_notice_links_to_the_model_picker_on_the_profile_page(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=QUESTIONS),
+        choices=(ANTHROPIC, OPENAI),
+    )
+
+    response = ask_questions(client)
+
+    assert re.search(
+        r'<a href="/profile#model-picker"[^>]*>Change it in your profile</a>',
+        notice(response.text),
+    )
+    assert 'id="model-picker"' in client.get("/profile").text  # the anchor exists
 
 
 def test_the_developers_preferred_model_is_asked_first_and_its_failure_is_announced(
@@ -2236,6 +2256,7 @@ def test_when_every_model_fails_only_the_ai_unavailable_notice_shows(client: Tes
     assert NOTICE in notice(response.text)
     assert "Reason: the AI service timed out." in notice(response.text)
     assert SWITCH not in response.text
+    assert "Change it in your profile" not in response.text  # only the switch notice links
 
 
 def test_the_model_switch_notice_carries_no_provider_message_and_no_key(
