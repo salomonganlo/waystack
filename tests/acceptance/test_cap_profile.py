@@ -15,6 +15,7 @@ from sqlmodel import Session, create_engine, delete, select
 from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
 from app.domain.github_import import Repo
+from app.domain.profile import YEARS_ERROR
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
 from app.models import CustomSkill, Developer
@@ -941,3 +942,172 @@ def test_an_unknown_preferred_model_is_refused_with_422(client: TestClient, choi
 
     assert refused.status_code == 422
     assert stored_preferred_model(client) is None
+
+
+# --- Domain experience: domains the developer has worked in, with whole years -------------
+
+
+def add_domain(client: TestClient, domain: str = "healthtech", years: str = "3", **kwargs):
+    return client.post("/profile/domains", data={"domain": domain, "years": years}, **kwargs)
+
+
+def domain_rows(page: str) -> dict[str, str]:
+    """The domain experience rows of the profile page: domain -> years."""
+    return {
+        m["domain"]: m["years"]
+        for m in re.finditer(
+            r'data-domain-experience="(?P<domain>[^"]*)" data-years="(?P<years>\d+)"', page
+        )
+    }
+
+
+def domain_experience_id(page: str, domain: str) -> int:
+    row = page.split(f'data-domain-experience="{domain}"')[0].rsplit("<tr", 1)[1]
+    return int(row.split('id="domain-experience-', 1)[1].split('"', 1)[0])
+
+
+def test_adding_domain_experience_lists_it_with_its_years_on_the_profile(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = add_domain(client, "healthtech", "3", headers=HTMX)
+
+    assert response.status_code == 200
+    assert "<html" not in response.text  # an HTMX partial
+    assert domain_rows(response.text) == {"healthtech": "3"}
+    assert domain_rows(client.get("/profile").text) == {"healthtech": "3"}
+
+
+@pytest.mark.parametrize("years", ["-1", "51", "1.5", "three", "", "1e1", "+3"])
+def test_domain_years_are_validated_like_skill_years_and_nothing_is_stored(
+    client: TestClient, years: str
+) -> None:
+    create_developer(client)
+
+    response = add_domain(client, "fintech", years, headers=HTMX)
+
+    assert response.status_code == 422
+    assert YEARS_ERROR in response.text
+    assert domain_rows(client.get("/profile").text) == {}
+
+
+@pytest.mark.parametrize("years", ["0", "50"])
+def test_domain_years_from_0_to_50_are_stored(client: TestClient, years: str) -> None:
+    create_developer(client)
+
+    assert add_domain(client, "fintech", years, headers=HTMX).status_code == 200
+
+    assert domain_rows(client.get("/profile").text) == {"fintech": years}
+
+
+@pytest.mark.parametrize("domain", ["", "   ", "x" * 41])
+def test_a_blank_or_too_long_domain_is_refused_and_nothing_is_stored(
+    client: TestClient, domain: str
+) -> None:
+    create_developer(client)
+
+    response = add_domain(client, domain, "2", headers=HTMX)
+
+    assert response.status_code == 422
+    assert "Enter a domain of 1 to 40 characters." in response.text
+    assert domain_rows(client.get("/profile").text) == {}
+
+
+def test_a_free_text_domain_is_trimmed_and_its_spaces_collapsed(client: TestClient) -> None:
+    create_developer(client)
+
+    add_domain(client, "  Space   Tech ", "2", headers=HTMX)
+
+    assert domain_rows(client.get("/profile").text) == {"Space Tech": "2"}
+
+
+@pytest.mark.parametrize("spelling", ["FinTech", " FINTECH ", "fintech"])
+def test_a_free_text_domain_matching_the_list_ignoring_case_is_the_list_entry(
+    client: TestClient, spelling: str
+) -> None:
+    create_developer(client)
+    add_domain(client, "fintech", "2", headers=HTMX)
+
+    add_domain(client, spelling, "5", headers=HTMX)
+
+    assert domain_rows(client.get("/profile").text) == {"fintech": "5"}
+
+
+def test_free_text_domains_are_deduplicated_ignoring_case(client: TestClient) -> None:
+    create_developer(client)
+    add_domain(client, "Space Tech", "2", headers=HTMX)
+
+    add_domain(client, "space  tech", "4", headers=HTMX)
+
+    assert domain_rows(client.get("/profile").text) == {"Space Tech": "4"}
+
+
+def test_editing_domain_experience_changes_its_years_in_place(client: TestClient) -> None:
+    create_developer(client)
+    page = add_domain(client, "healthtech", "3", headers=HTMX).text
+    row_id = domain_experience_id(page, "healthtech")
+
+    response = client.post(f"/profile/domains/{row_id}", data={"years": "5"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert domain_rows(response.text) == {"healthtech": "5"}
+    assert domain_rows(client.get("/profile").text) == {"healthtech": "5"}
+
+
+def test_editing_domain_experience_with_invalid_years_is_refused(client: TestClient) -> None:
+    create_developer(client)
+    row_id = domain_experience_id(
+        add_domain(client, "healthtech", "3", headers=HTMX).text, "healthtech"
+    )
+
+    response = client.post(f"/profile/domains/{row_id}", data={"years": "51"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert YEARS_ERROR in response.text
+    assert domain_rows(client.get("/profile").text) == {"healthtech": "3"}
+
+
+def test_removing_domain_experience_drops_it_from_the_profile(client: TestClient) -> None:
+    create_developer(client)
+    add_domain(client, "fintech", "1", headers=HTMX)
+    page = add_domain(client, "healthtech", "3", headers=HTMX).text
+
+    response = client.post(
+        f"/profile/domains/{domain_experience_id(page, 'healthtech')}/delete", headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert domain_rows(response.text) == {"fintech": "1"}
+    assert domain_rows(client.get("/profile").text) == {"fintech": "1"}
+
+
+def test_domain_experience_of_another_developer_is_not_found(client: TestClient) -> None:
+    create_developer(client)
+    row_id = domain_experience_id(add_domain(client, "fintech", "2", headers=HTMX).text, "fintech")
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    edit = client.post(f"/profile/domains/{row_id}", data={"years": "9"}, headers=HTMX)
+    remove = client.post(f"/profile/domains/{row_id}/delete", headers=HTMX)
+
+    assert edit.status_code == remove.status_code == 404
+
+
+def test_domain_experience_works_with_plain_form_posts_and_no_javascript(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    added = add_domain(client, "healthtech", "3", follow_redirects=False)
+    row_id = domain_experience_id(client.get("/profile").text, "healthtech")
+    edited = client.post(f"/profile/domains/{row_id}", data={"years": "4"}, follow_redirects=False)
+    refused = add_domain(client, "fintech", "99")
+    removed = client.post(f"/profile/domains/{row_id}/delete", follow_redirects=False)
+
+    assert (added.status_code, edited.status_code, removed.status_code) == (303, 303, 303)
+    assert added.headers["location"].startswith("/profile")
+    assert refused.status_code == 422
+    assert "<html" in refused.text  # the whole page, with the error
+    assert YEARS_ERROR in refused.text
+    assert domain_rows(client.get("/profile").text) == {}
