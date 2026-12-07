@@ -3,7 +3,7 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, Self
 
@@ -14,7 +14,14 @@ from app.domain import gap
 from app.domain.enrichment import MAX_STEP_TEXT, MAX_SUMMARY, TextSource, WrittenText
 from app.domain.evidence import MAX_AI_USE, MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
-from app.domain.market import MarketCheck, Post, SearchScope, decode_skill, encode_skill
+from app.domain.market import (
+    CompanyPosts,
+    MarketCheck,
+    Post,
+    SearchScope,
+    decode_skill,
+    encode_skill,
+)
 from app.domain.path import AI_TIPS, PlannedStep, StepStatus
 from app.domain.profile import (
     MAX_DISPLAY_NAME,
@@ -26,6 +33,7 @@ from app.domain.profile import (
 )
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
+from app.domain.target_companies import MAX_COMPANY_NAME, company_key
 
 DEFAULT_HOURS_PER_WEEK = 5
 
@@ -128,6 +136,20 @@ class Roadmap(SQLModel, table=True):
     )
 
 
+class TargetCompany(SQLModel, table=True):
+    """A company the developer would like to work for, named on a roadmap (at most five).
+    Its `domain`, if the developer gives one, can suggest the roadmap's target domain."""
+
+    __tablename__ = "target_company"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "name_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    name: str = Field(max_length=MAX_COMPANY_NAME)
+    name_key: str  # company_key(name): one row per key and roadmap
+    domain: str | None = None
+
+
 class MarketSnapshot(SQLModel, table=True):
     """What the last market check of a role roadmap found: the kept job posts with the skills
     each names, and the search that gave them. One per roadmap; a refresh replaces it and
@@ -147,6 +169,9 @@ class MarketSnapshot(SQLModel, table=True):
     # keyword-counted: tokens), "nice" (tokens), "candidates" (required names no skill has),
     # "nice_candidates" (nice to have; missing in older rows: their candidates are required)}]
     posts: list[dict[str, Any]] = Field(sa_type=JSON)
+    # The target companies' posts, apart from `posts` (#111): [{"company", "failed" (its
+    # search failed), "posts" (as in `posts`)}]; None in a row taken before #111.
+    company_posts: list[dict[str, Any]] | None = Field(default=None, sa_type=JSON)
 
     @classmethod
     def storing(
@@ -160,37 +185,62 @@ class MarketSnapshot(SQLModel, table=True):
             target_domain=target_domain,
             query=check.query,
             widened=check.widened,
-            posts=[
+            posts=[_post_row(post) for post in check.posts],
+            company_posts=[
                 {
-                    "company": post.company,
-                    "title": post.title,
-                    "site": post.site,
-                    "published": post.published.isoformat() if post.published else None,
-                    "url": post.url,
-                    "skills": sorted(encode_skill(skill) for skill in post.skills),
-                    "nice": sorted(encode_skill(skill) for skill in post.nice),
-                    "candidates": list(post.candidates),
-                    "nice_candidates": list(post.nice_candidates),
+                    "company": group.company,
+                    "failed": group.failed,
+                    "posts": [_post_row(post) for post in group.posts],
                 }
-                for post in check.posts
+                for group in check.companies
             ],
         )
 
     def kept_posts(self) -> list[Post]:
+        return [_post_from_row(row) for row in self.posts]
+
+    def searched_company_groups(self, companies: Iterable["TargetCompany"]) -> list[CompanyPosts]:
+        """The posts of the target `companies` named now, as searched with this snapshot (a
+        failed search has none); a company named since is not among them (none before #111)."""
+        named = {company.name_key for company in companies}
         return [
-            Post(
-                company=row["company"],
-                title=row["title"],
-                site=row["site"],
-                published=date.fromisoformat(row["published"]) if row["published"] else None,
-                url=row["url"],
-                skills=frozenset(decode_skill(token) for token in row["skills"]),
-                nice=frozenset(decode_skill(token) for token in row.get("nice", ())),
-                candidates=tuple(row.get("candidates", ())),
-                nice_candidates=tuple(row.get("nice_candidates", ())),
+            CompanyPosts(
+                group["company"],
+                tuple(_post_from_row(row) for row in group["posts"]),
+                group["failed"],
             )
-            for row in self.posts
+            for group in self.company_posts or ()
+            if company_key(group["company"]) in named
         ]
+
+
+def _post_row(post: Post) -> dict[str, Any]:
+    """A kept post as a snapshot stores it: its text and page are never stored."""
+    return {
+        "company": post.company,
+        "title": post.title,
+        "site": post.site,
+        "published": post.published.isoformat() if post.published else None,
+        "url": post.url,
+        "skills": sorted(encode_skill(skill) for skill in post.skills),
+        "nice": sorted(encode_skill(skill) for skill in post.nice),
+        "candidates": list(post.candidates),
+        "nice_candidates": list(post.nice_candidates),
+    }
+
+
+def _post_from_row(row: Mapping[str, Any]) -> Post:
+    return Post(
+        company=row["company"],
+        title=row["title"],
+        site=row["site"],
+        published=date.fromisoformat(row["published"]) if row["published"] else None,
+        url=row["url"],
+        skills=frozenset(decode_skill(token) for token in row["skills"]),
+        nice=frozenset(decode_skill(token) for token in row.get("nice", ())),
+        candidates=tuple(row.get("candidates", ())),
+        nice_candidates=tuple(row.get("nice_candidates", ())),
+    )
 
 
 class RoadmapFollowUp(SQLModel, table=True):

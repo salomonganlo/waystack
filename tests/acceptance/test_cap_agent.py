@@ -9,6 +9,7 @@ AI unavailable notice; no test needs a key.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import re
@@ -33,6 +34,7 @@ from sqlalchemy import update
 from sqlmodel import Session, col, select
 
 from app.agent.graph import PlannerContext
+from app.agent.market import MarketBrief, MarketContext, check_market
 from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME
 from app.domain.enrichment import ChangeSummary, StepText, StepTexts
@@ -40,7 +42,7 @@ from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.goal_templates import load_goal_templates
-from app.domain.market import ALLOWLIST, PostSearch, PostSkill, PostSkills, Requirement
+from app.domain.market import ALLOWLIST, ATS_HOSTS, PostSearch, PostSkill, PostSkills, Requirement
 from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
@@ -85,6 +87,7 @@ from tests.conftest import (
     demand_readings,
     extracted,
     found,
+    hiring_page_results,
     isolated_settings,
     job_post_results,
     malformed_output,
@@ -2526,6 +2529,30 @@ def test_the_query_holds_only_the_role_the_target_domain_and_remote(
     assert {search.query for search in fake.searches} == {"Python backend fintech remote"}
 
 
+def test_target_company_searches_hold_only_company_names_role_target_domain_and_remote(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    client.post("/profile/runway", data={"duration": "6 months"})
+    client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
+    for name in ("CareLink", "Pulsewise"):
+        client.post(f"{path}/target-companies", data={"name": name, "domain": "healthtech"})
+    fake = use_demand_search(client)
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert {search.query for search in fake.searches} == {
+        "Python backend fintech remote",
+        "CareLink Python backend remote",
+        "Pulsewise Python backend remote",
+    }
+    allowed = {"CareLink", "Pulsewise", "Python", "backend", "fintech", "remote"}
+    assert {word for search in fake.searches for word in search.query.split()} <= allowed
+    on_hiring_pages = [search for search in fake.searches if "CareLink" in search.query]
+    assert [search.include_domains for search in on_hiring_pages] == [ATS_HOSTS]
+
+
 def test_results_below_the_score_setting_are_not_market_data(
     client: TestClient, today: date
 ) -> None:
@@ -2616,6 +2643,52 @@ def test_a_failing_market_search_offers_no_suggestions_and_keeps_the_gap(
     assert rows(client.get(path).text, "data-gap-item")  # the gap is as it was
 
 
+@pytest.mark.parametrize("failure", SEARCH_FAILURES)
+def test_a_failing_target_company_search_says_so_with_the_notice_and_the_rest_works(
+    client: TestClient, today: date, failure: str
+) -> None:
+    path = open_python_backend(client)
+    for name in ("CareLink", "Pulsewise"):
+        client.post(f"{path}/target-companies", data={"name": name}, headers=HTMX)
+    use_demand_search(
+        client,
+        by_query={"Pulsewise": hiring_page_results("Pulsewise", 2, ["Terraform"])},
+        errors_by_query={"CareLink": SEARCH_FAILURES[failure]()},
+    )
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert NOTICE in notice(response.text)
+    assert "target company search unavailable" in notice(response.text)
+    assert "raw provider text" not in response.text
+    page = client.get(path).text
+    listed = {
+        row["target-company"]: row for row in rows_without_skill(page, "data-target-company=")
+    }
+    assert listed["CareLink"]["status"] == "failed"
+    assert "could not search its hiring pages" in page
+    assert listed["Pulsewise"]["status"] == "found"  # the other company stands
+    assert len(rows_without_skill(page, "data-market-post")) == 26  # the market stands
+    assert next(iter(rows(page, "data-step"))) == DOCKER
+
+
+@pytest.mark.parametrize("failure", SEARCH_FAILURES)
+def test_when_the_whole_search_fails_the_answer_says_each_company_could_not_be_searched(
+    client: TestClient, today: date, failure: str
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(client, error=SEARCH_FAILURES[failure]())
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert "search unavailable" in notice(response.text)
+    (carelink,) = rows_without_skill(response.text, "data-target-company=")
+    assert carelink["status"] == "failed"
+    assert "could not search its hiring pages" in response.text
+
+
 def test_an_error_answer_from_the_search_is_a_failure_too(client: TestClient, today: date) -> None:
     path = open_python_backend(client)
 
@@ -2682,6 +2755,73 @@ def test_a_slow_market_search_cannot_keep_the_request_waiting_past_the_deadline(
     assert took < IN_TIME
     assert response.status_code == 200
     assert "search unavailable" in notice(response.text)
+
+
+def test_a_failed_market_search_logs_the_real_error_class(
+    client: TestClient, today: date, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(client, error=ConnectionError("raw provider text"))
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert "Market search fell back (ConnectionError)" in caplog.text
+    assert "ExceptionGroup" not in caplog.text
+    assert "raw provider text" not in caplog.text
+
+
+def test_a_company_search_past_the_deadline_leaves_the_market_answer_intact(
+    deadline_client: TestClient, today: date
+) -> None:
+    path = open_python_backend(deadline_client)
+    deadline_client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(deadline_client, delays_by_query={"CareLink": SLOW})
+
+    response, took = timed(lambda: deadline_client.post(f"{path}/market", headers=HTMX))
+
+    assert took < IN_TIME
+    assert "target company search unavailable" in notice(response.text)
+    page = deadline_client.get(path).text
+    assert len(rows_without_skill(page, "data-market-post")) == 26
+    (carelink,) = rows_without_skill(page, "data-target-company=")
+    assert carelink["status"] == "failed"
+    assert next(iter(rows(page, "data-step"))) == DOCKER
+
+
+def test_a_company_search_slower_than_the_market_but_in_time_is_waited_for(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(
+        client,
+        by_query={"CareLink": hiring_page_results("CareLink", 2, ["Terraform"])},
+        delays_by_query={"CareLink": 0.3},
+    )
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert "target company search unavailable" not in notice(response.text)
+    (carelink,) = rows_without_skill(client.get(path).text, "data-target-company=")
+    assert carelink["status"] == "found"
+
+
+def test_cancelling_a_market_check_leaves_no_company_search_running() -> None:
+    fake = FakeMarketSearch(job_post_results(26, DEMAND), delays_by_query={"CareLink": SLOW})
+    brief = MarketBrief("Python backend", None, None, 20, {}, companies=("CareLink",))
+    context = MarketContext(search=fake)
+
+    async def cancelled_while_a_company_searches() -> set[asyncio.Task[object]]:
+        check = asyncio.create_task(check_market(brief, context, date(2026, 12, 7)))
+        await asyncio.sleep(0.1)  # the market is done: the check waits for CareLink
+        assert len(fake.searches) == 4 and not check.done()
+        check.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await check
+        return asyncio.all_tasks() - {asyncio.current_task()}
+
+    assert asyncio.run(cancelled_while_a_company_searches()) == set()
 
 
 def test_the_page_itself_never_waits_for_the_market_search(
@@ -2853,6 +2993,7 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
     client.post("/profile/runway", data={"duration": "6 months"})
     client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
     client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    client.post(f"{path}/target-companies", data={"name": "CareLink", "domain": "healthtech"})
 
     page = client.get(path).text  # a roadmap page with a runway set
     assert 'data-learning-deadline="2027-04-10"' in page
@@ -2870,6 +3011,7 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
     enrich(client, client.get(role_path).text)
 
     assert market.searches and resources.queries and model.received
+    assert any(search.query.startswith("CareLink ") for search in market.searches)
     assert any("Review" in prompt or "evidence" in prompt.lower() for prompt in model.received)
     assert "Lisbon" not in "".join(repr(search) for search in market.searches)
     outbound = "\n".join(
