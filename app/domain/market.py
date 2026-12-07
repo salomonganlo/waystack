@@ -69,6 +69,7 @@ class Post:
     candidates: tuple[str, ...] = ()  # names the graph does not know: never counted (#109)
     text: str = field(default="", compare=False)  # title and snippet: the keyword fallback
     page: str = field(default="", compare=False)  # Tavily raw content: what the LLM reads
+    score: float = field(default=0.0, compare=False)  # Tavily's relevance score of the result
 
 
 MAX_POST_SKILLS = 60
@@ -212,7 +213,10 @@ def kept_posts(results: Iterable[object], *, min_score: float, today: date) -> l
         raw = found.get("raw_content")
         page = raw if isinstance(raw, str) else ""
         posts.setdefault(
-            key, Post(company, post_title, _site(url), published, url, text=text, page=page)
+            key,
+            Post(
+                company, post_title, _site(url), published, url, text=text, page=page, score=score
+            ),
         )
     return list(posts.values())
 

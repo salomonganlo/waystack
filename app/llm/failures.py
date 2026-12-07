@@ -28,7 +28,8 @@ class NoStructuredAnswer(OutputParserException):
 
 
 class AIOutage(RuntimeError):
-    """The outage switch is on: every LLM and Tavily call fails at once."""
+    """The outage switch is on: every LLM call fails at once (so do Tavily's link and
+    resource calls; the market job post search still runs)."""
 
 
 @dataclass(frozen=True, slots=True)

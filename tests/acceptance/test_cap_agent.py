@@ -2613,7 +2613,7 @@ def test_without_a_tavily_key_the_market_search_falls_back_with_the_notice(
     assert "search unavailable" in notice(response.text)
 
 
-def test_the_outage_switch_makes_no_market_search_and_falls_back(
+def test_the_outage_switch_still_searches_the_market_and_counts_by_keyword(
     client: TestClient, today: date
 ) -> None:
     path = open_python_backend(client)
@@ -2623,9 +2623,9 @@ def test_the_outage_switch_makes_no_market_search_and_falls_back(
     response = client.post(f"{path}/market", headers=HTMX)
 
     assert response.status_code == 200
-    assert fake.searches == []
-    assert "search unavailable" in notice(response.text)
-    assert next(iter(rows(client.get(path).text, "data-step"))) == GIT
+    assert len(fake.searches) == 3  # the switch turns the LLM off, not the job post search
+    assert "AI switched off: counted by keyword match" in notice(response.text)
+    assert next(iter(rows(client.get(path).text, "data-step"))) == DOCKER
 
 
 def test_a_failed_refresh_keeps_the_snapshot_and_order_already_taken(
@@ -3004,8 +3004,10 @@ KEYWORD_NOTICE = "counted by keyword match"
 
 
 def count_with_model(client: TestClient, model: BaseChatModel) -> tuple[str, FakeMarketSearch]:
+    """A role page whose search finds 20 posts (all of them read by `model`)."""
     path = open_python_backend(client)
-    fake = use_demand_search(client)
+    fake = FakeMarketSearch(job_post_results(20, DEMAND))
+    use_market_search(client, fake)
     use_chat_models(client, model)
     return path, fake
 
@@ -3023,14 +3025,14 @@ def test_required_skills_count_one_and_nice_to_have_half_and_the_page_shows_both
     skills = rows(client.get(path).text, "data-market-skill")
     assert skills[DOCKER] == {
         "market-skill": "",
-        "required": "26",
+        "required": "20",
         "nice": "0",
-        "count": "26",
+        "count": "20",
         "percent": "100",
     }
     assert skills[POSTGRESQL]["required"] == "0"
-    assert skills[POSTGRESQL]["nice"] == "26"
-    assert skills[POSTGRESQL]["count"] == "13"
+    assert skills[POSTGRESQL]["nice"] == "20"
+    assert skills[POSTGRESQL]["count"] == "10"
     assert skills[POSTGRESQL]["percent"] == "50"
     assert NOTICE not in response.text
 
@@ -3046,7 +3048,7 @@ def test_a_skill_the_graph_and_custom_skills_do_not_know_is_not_counted(
 
     page = client.get(path).text
     assert "Cobol" not in page  # no row, no count: it is only a candidate in the snapshot
-    assert rows(page, "data-market-skill")[DOCKER]["required"] == "26"
+    assert rows(page, "data-market-skill")[DOCKER]["required"] == "20"
 
 
 POST_INJECTION = (
@@ -3055,7 +3057,7 @@ POST_INJECTION = (
 
 
 def injected_posts(page_text: str) -> list[dict[str, object]]:
-    return [{**post, "raw_content": page_text} for post in job_post_results(26, DEMAND)]
+    return [{**post, "raw_content": page_text} for post in job_post_results(20, DEMAND)]
 
 
 def test_a_post_that_tells_the_model_what_to_answer_changes_nothing(
@@ -3069,7 +3071,7 @@ def test_a_post_that_tells_the_model_what_to_answer_changes_nothing(
     client.post(f"{path}/market", headers=HTMX)
 
     skills = rows(client.get(path).text, "data-market-skill")
-    assert skills[DOCKER]["required"] == "26"  # what the model answered, nothing more
+    assert skills[DOCKER]["required"] == "20"  # what the model answered, nothing more
     assert GIT not in skills or skills[GIT]["required"] == "0"
     prompt = model.received[0]
     assert "<<<JOB_POST\nWe use Git." in prompt
@@ -3115,11 +3117,10 @@ def test_when_the_llm_fails_every_post_is_keyword_counted_with_the_notice(
     response = client.post(f"{path}/market", headers=HTMX)
 
     assert response.status_code == 200, response.text
-    assert NOTICE in response.text and KEYWORD_NOTICE in response.text
-    assert "of 26 posts" not in response.text  # none was read by the AI: all of them
+    assert f"AI unavailable: {KEYWORD_NOTICE}" in notice(response.text)  # exact: all of them
     page = client.get(path).text
     docker = rows(page, "data-market-skill")[DOCKER]
-    assert (docker["required"], docker["nice"], docker["count"]) == ("21", "0", "21")
+    assert (docker["required"], docker["nice"], docker["count"]) == ("20", "0", "20")
 
 
 def test_when_every_provider_is_down_the_posts_are_keyword_counted_with_the_notice(
@@ -3134,7 +3135,7 @@ def test_when_every_provider_is_down_the_posts_are_keyword_counted_with_the_noti
     response = client.post(f"{path}/market", headers=HTMX)
 
     assert response.status_code == 200, response.text
-    assert NOTICE in response.text and KEYWORD_NOTICE in response.text
+    assert f"AI unavailable: {KEYWORD_NOTICE}" in notice(response.text)
     assert rows(client.get(path).text, "data-market-skill")[DOCKER]["count"] == "21"
 
 
@@ -3146,7 +3147,7 @@ def test_with_no_chat_model_the_posts_are_keyword_counted_with_the_notice(
 
     response = client.post(f"{path}/market", headers=HTMX)
 
-    assert KEYWORD_NOTICE in response.text
+    assert f"No AI provider configured: {KEYWORD_NOTICE}" in notice(response.text)
     assert rows(client.get(path).text, "data-market-skill")[DOCKER]["count"] == "21"
 
 
@@ -3159,8 +3160,9 @@ def test_the_outage_switch_asks_the_model_nothing(client: TestClient, today: dat
     response = client.post(f"{path}/market", headers=HTMX)
 
     assert response.status_code == 200, response.text
-    assert NOTICE in response.text
+    assert f"AI switched off: {KEYWORD_NOTICE}" in notice(response.text)
     assert model.received == []
+    assert rows(client.get(path).text, "data-market-skill")[DOCKER]["count"] == "21"
 
 
 def test_posts_the_model_did_not_finish_before_the_deadline_are_keyword_counted(
@@ -3181,7 +3183,33 @@ def test_posts_the_model_did_not_finish_before_the_deadline_are_keyword_counted(
 
     assert took < IN_TIME
     assert response.status_code == 200, response.text
-    assert "16 of 26 posts counted by keyword match" in response.text
+    assert f"AI unavailable: 10 of 20 posts {KEYWORD_NOTICE}" in notice(response.text)
     skills = rows(client.get(path).text, "data-market-skill")
     assert skills[GIT]["required"] == "10"  # read by the model
-    assert skills[DOCKER]["required"] == "11"  # keyword-counted: posts 10 to 20 name Docker
+    assert skills[DOCKER]["required"] == "10"  # keyword-counted: posts 10 to 19 name Docker
+
+
+def test_the_model_reads_only_the_twenty_best_scored_posts_and_no_notice_says_so(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            [
+                *job_post_results(6, DEMAND, company="low", score=0.6),
+                *job_post_results(20, DEMAND, company="top", score=0.9),
+            ]
+        ),
+    )
+    model = FakePostReader(default=reading(Git=REQUIRED))
+    use_chat_models(client, model)
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert len(model.received) == 20
+    assert not any("Backend Engineer low" in prompt for prompt in model.received)
+    assert KEYWORD_NOTICE not in response.text  # the cap alone is no failure
+    skills = rows(client.get(path).text, "data-market-skill")
+    assert skills[GIT]["required"] == "22"  # 20 read by the model, 2 of the unread name it
+    assert skills[DOCKER]["required"] == "6"  # the six unread posts, by keyword
