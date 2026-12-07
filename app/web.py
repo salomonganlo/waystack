@@ -11,6 +11,7 @@ from sqlmodel import Session
 
 from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
+from app.agent.market import MarketContext
 from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT
 from app.csrf import csrf_context
@@ -23,7 +24,7 @@ from app.htmx import is_htmx
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
 from app.llm.switches import recorded_switches
-from app.llm.tavily import ReadLink, SearchResources
+from app.llm.tavily import ReadLink, SearchPosts, SearchResources
 from app.models import Developer
 from app.roadmaps import Roadmaps
 
@@ -109,6 +110,11 @@ def get_link_reader(request: Request) -> ReadLink | None:
 def get_resource_search(request: Request) -> SearchResources | None:
     """Tavily Search for step resources (None without a key): tests replace it."""
     return request.app.state.resource_search
+
+
+def get_market_search(request: Request) -> SearchPosts | None:
+    """Tavily Search of job posts (None without a key): tests replace it."""
+    return request.app.state.market_search
 
 
 def get_today() -> date:
@@ -209,6 +215,22 @@ def get_enricher_context(
     )
 
 
+def get_market_context(
+    request: Request,
+    chat_models: RequestChatModels,
+    search: Annotated[SearchPosts | None, Depends(get_market_search)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
+) -> MarketContext:
+    return MarketContext(
+        search=search,
+        outage=chat_models.outage,
+        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline_seconds,
+        min_score=request.app.state.market_min_score,
+    )
+
+
 Planner = Annotated[PlannerContext, Depends(get_planner_context)]
 Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
 Enricher = Annotated[EnricherContext, Depends(get_enricher_context)]
+Marketer = Annotated[MarketContext, Depends(get_market_context)]

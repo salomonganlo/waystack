@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     # evidence text alone) and steps keep their fallback doc links.
     tavily_api_key: SecretStr | None = None
     tavily_timeout_seconds: float = Field(default=5.0, gt=0)
+    # Job posts below this Tavily relevance score are not market data (D30).
+    market_min_score: float = Field(default=0.5, ge=0, le=1)
 
     # Optional LangSmith tracing: on only with both the switch and a key.
     langsmith_tracing: bool = False

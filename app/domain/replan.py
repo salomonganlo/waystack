@@ -29,6 +29,7 @@ class ChangeReason(StrEnum):
     EXCLUDED = "excluded by you"
     AT_TARGET = "already at target level in your profile"
     NOT_IN_GOAL = "no longer in your goal"
+    MARKET = "market demand changed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +44,18 @@ class StepChange:
     kind: ChangeKind
     reason: ChangeReason
     implied_for: int | None = None
+    # For a MARKET change: the share of posts naming the skill before (None: no earlier
+    # snapshot) and after a market refresh, in whole percent.
+    before_percent: int | None = None
+    after_percent: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MarketShift:
+    """A skill's share of the market snapshot's posts before and after a refresh."""
+
+    before: int | None
+    after: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,9 +85,11 @@ def replan(
     graph: SkillGraph,
     *,
     done: Mapping[int, StepStatus] | None = None,
+    market: Mapping[SkillKey, MarketShift] | None = None,
 ) -> Replan | None:
     """The next path version after `previous`, whose steps at the positions in `done`
-    are done now; None when it would be identical to `previous`.
+    are done now; None when it would be identical to `previous`. A pending step kept
+    across a market refresh (`market`: each skill's shift) says so in its reason.
 
     A done step is kept while its skill is in the goal (in the gap or covered); a
     pending step while its skill is in the gap. The planned steps a kept done step
@@ -98,7 +113,9 @@ def replan(
 
     pending_before = {step.planned.skill for step in marked if not step.is_done}
     items = {item.skill: item for item in gap.items}
-    changes = [_kept_or_added(step, pending_before, items, gap, graph) for step in steps]
+    changes = [
+        _kept_or_added(step, pending_before, items, gap, graph, market or {}) for step in steps
+    ]
     kept_positions = {step.planned.position for step in kept_done}
     to_do_skills = {step.skill for step in to_do}
     changes += [
@@ -115,11 +132,18 @@ def _kept_or_added(
     items: Mapping[SkillKey, GapItem],
     gap: Gap,
     graph: SkillGraph,
+    market: Mapping[SkillKey, MarketShift],
 ) -> StepChange:
     """A step of the new version: a done step kept, a pending one kept, or a new one."""
     if step.is_done:
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.COMPLETED)
     if step.planned.skill in pending_before:
+        if shift := market.get(step.planned.skill):
+            return replace(
+                _change(step.planned, ChangeKind.KEPT, ChangeReason.MARKET),
+                before_percent=shift.before,
+                after_percent=shift.after,
+            )
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.STILL_NEEDED)
     return _added(step.planned, gap, items[step.planned.skill], graph)
 

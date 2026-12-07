@@ -3,16 +3,18 @@ activation as one developer's `Roadmaps` sees them (D5, D15)."""
 
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
 from sqlalchemy import Engine, event
-from sqlmodel import Session, create_engine
+from sqlmodel import Session, create_engine, select
 
 from app.config import PROJECT_ROOT
 from app.db import migrate_to_head
 from app.domain import gap
 from app.domain.gap import CustomSkillRef
+from app.domain.market import MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph, load_skill_graph
@@ -20,6 +22,7 @@ from app.models import (
     CustomSkill,
     Developer,
     GapAdjustment,
+    MarketSnapshot,
     ProfileSkill,
     Roadmap,
     RoadmapTarget,
@@ -326,3 +329,43 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
 
     assert label(git) == graph.path_label(git)
     assert label(CustomSkillRef(rust.id)) == "Rust"
+
+
+def a_check(query: str, *companies: str) -> MarketCheck:
+    posts = tuple(
+        Post(company, "Backend Engineer", "lever.co", None, f"https://jobs.lever.co/{company}/1")
+        for company in companies
+    )
+    return MarketCheck(SearchScope.ROLE_ALONE.at(None), query, False, posts)
+
+
+def snapshot_rows(session: Session) -> list[MarketSnapshot]:
+    session.expire_all()
+    return list(session.exec(select(MarketSnapshot)))
+
+
+def test_a_refresh_that_loses_a_race_with_another_refresh_still_stores_without_an_error(
+    engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    roadmaps.store_market(roadmap, a_check("first", "ana"), date(2026, 12, 7))
+    with Session(engine) as other_session:
+        other = Roadmaps(other_session, graph, roadmaps.developer)
+        other_roadmap = other_session.get_one(Roadmap, roadmap.id)
+        read_snapshot = roadmaps.market_snapshot
+        raced = False
+
+        def read_then_race(target: Roadmap) -> MarketSnapshot | None:
+            nonlocal raced
+            snapshot = read_snapshot(target)  # both refreshes have read the same snapshot
+            if not raced:
+                raced = True
+                other.store_market(other_roadmap, a_check("second", "ben"), date(2026, 12, 8))
+            return snapshot
+
+        monkeypatch.setattr(roadmaps, "market_snapshot", read_then_race)
+
+        roadmaps.store_market(roadmap, a_check("third", "cy"), date(2026, 12, 9))
+
+    (stored,) = snapshot_rows(session)  # one row per roadmap: the last store wins
+    assert stored.query == "third"
