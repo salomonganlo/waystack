@@ -1,7 +1,7 @@
 """add AI pairing tip and AI use, seed baseline skill
 
 Revision ID: f008ca1a5698
-Revises: 42a289cb4bd0
+Revises: 8068047102c9
 Create Date: 2026-12-07 01:32:38.482114
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "f008ca1a5698"
-down_revision: str | Sequence[str] | None = "42a289cb4bd0"
+down_revision: str | Sequence[str] | None = "8068047102c9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

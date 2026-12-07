@@ -8,8 +8,15 @@ from typing import Any
 
 from app.domain.gap import Gap, GapItem, SkillKey
 from app.domain.path import forecast
-from app.domain.profile import GoalSource, Level
+from app.domain.profile import GoalSource, GoalType, Level
 from app.domain.progress import Progress, next_step
+from app.domain.runway import (
+    DeadlineLine,
+    PathStep,
+    deadline_line,
+    default_buffer_weeks,
+    learning_deadline,
+)
 from app.domain.skill_graph import SkillGraph
 from app.models import (
     Developer,
@@ -39,6 +46,8 @@ class StepRow:
     label: str
     is_next: bool
     attempts: Sequence[EvidenceSubmission] = ()  # newest first
+    after_deadline: bool = False  # ends after the learning deadline
+    deadline_line_above: bool = False  # the first late step: the deadline line sits above it
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +84,53 @@ class AdjustmentRow:
 
     adjustment: GapAdjustment
     label: str
+
+
+@dataclass(frozen=True, slots=True)
+class Deadline:
+    """A roadmap's learning deadline, where its path crosses it, and its buffer."""
+
+    date: date | None
+    uses_runway: bool
+    buffer_weeks: int
+    buffer_is_guess: bool
+    buffer_kind: str  # "job-search" (role, new stack) or "launch" (project)
+    line: DeadlineLine
+    late_step_ids: frozenset[int | None]
+
+
+def roadmap_deadline(
+    developer: Developer, roadmap: Roadmap, steps: Sequence[Step], today: date
+) -> Deadline:
+    """The learning deadline (runway end minus the buffer, else the target date) and the
+    steps of the path that end after it. Done steps are never late."""
+    buffer_weeks = (
+        default_buffer_weeks(roadmap.goal_type)
+        if roadmap.buffer_weeks is None
+        else roadmap.buffer_weeks
+    )
+    deadline = learning_deadline(developer.runway_end, buffer_weeks, roadmap.target_date)
+    remaining = [step for step in steps if not step.is_done]
+    line = (
+        deadline_line(
+            [PathStep(s.estimate_hours, s.current_level, s.target_level) for s in remaining],
+            roadmap.hours_per_week,
+            today,
+            deadline,
+        )
+        if deadline is not None and developer.runway_end is not None
+        else DeadlineLine(None, None)
+    )
+    late = remaining[line.first_late :] if line.first_late is not None else []
+    return Deadline(
+        deadline,
+        developer.runway_end is not None,
+        buffer_weeks,
+        roadmap.buffer_weeks is None,
+        "launch" if roadmap.goal_type is GoalType.PROJECT else "job-search",
+        line,
+        frozenset(step.id for step in late),
+    )
 
 
 def change_rows(
@@ -149,6 +205,8 @@ def roadmap_page_context(
     """
     steps = version.steps
     upcoming = next_step(steps)
+    deadline = roadmap_deadline(developer, roadmap, steps, today)
+    first_late = next((step for step in steps if step.id in deadline.late_step_ids), None)
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -166,7 +224,14 @@ def roadmap_page_context(
             AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
         ],
         "step_rows": [
-            StepRow(step, label(step.skill), step is upcoming, attempts.get(step.skill, ()))
+            StepRow(
+                step,
+                label(step.skill),
+                step is upcoming,
+                attempts.get(step.skill, ()),
+                step.id in deadline.late_step_ids,
+                step is first_late,
+            )
             for step in steps
         ],
         "progress": Progress.of(steps),
@@ -187,8 +252,9 @@ def roadmap_page_context(
             sum(step.estimate_hours for step in steps if not step.is_done),
             roadmap.hours_per_week,
             today,
-            roadmap.target_date,
+            deadline.date,
         ),
+        "deadline": deadline,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,

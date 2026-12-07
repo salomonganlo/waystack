@@ -19,8 +19,10 @@ from sqlmodel import Session, col, select
 
 from app.domain.domains import DOMAIN_ERROR, optional_domain
 from app.domain.follow_ups import answered
+from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
+from app.domain.runway import MAX_BUFFER_WEEKS
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     Developer,
@@ -71,7 +73,7 @@ class RoadmapAnswers(BaseModel):
     """The fixed questions asked when a roadmap is made; validate with `{"today": date}`
     as context, since a target date must lie in the future."""
 
-    hours_per_week: Annotated[int, Field(ge=1, le=60)]
+    hours_per_week: Annotated[int, Field(ge=1, le=MAX_HOURS_PER_WEEK)]
     target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
     preferred_format: LearningFormat
     target_domain: str | None = None
@@ -91,7 +93,7 @@ class RoadmapAnswers(BaseModel):
 
 
 ANSWER_ERRORS = {
-    "hours_per_week": "Hours per week must be a whole number from 1 to 60.",
+    "hours_per_week": f"Hours per week must be a whole number from 1 to {MAX_HOURS_PER_WEEK}.",
     "target_date": "The target date must be a date in the future.",
     "preferred_format": "Choose a preferred format: video, reading or hands-on.",
     "target_domain": DOMAIN_ERROR,
@@ -264,6 +266,9 @@ def choose_goal_template(
         return open_roadmap(request, roadmaps, earlier)
 
 
+BUFFER_ERROR = f"The buffer must be a whole number of weeks from 0 to {MAX_BUFFER_WEEKS}."
+
+
 def owned_roadmap(roadmaps: Roadmaps, roadmap_id: int) -> Roadmap:
     """A roadmap of this developer; any other id is "not found", even if it exists."""
     roadmap = roadmaps.session.get(Roadmap, roadmap_id)
@@ -402,6 +407,28 @@ def switch_roadmap(request: Request, roadmaps: CurrentRoadmaps, roadmap_id: RowI
     """Make one of the developer's roadmaps the active one and go to it; its page
     re-plans it against the profile as it is now."""
     return open_roadmap(request, roadmaps, owned_roadmap(roadmaps, roadmap_id))
+
+
+@router.post("/{roadmap_id}/buffer", response_class=HTMLResponse)
+def set_buffer(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    today: Today,
+    roadmap_id: RowId,
+    buffer_weeks: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Set the roadmap's own job-search or launch buffer, in whole weeks (0 to 52)."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    if not (
+        buffer_weeks.isascii()
+        and buffer_weeks.isdecimal()
+        and int(buffer_weeks) <= MAX_BUFFER_WEEKS
+    ):
+        return render_gap_view(request, roadmaps, roadmap, today, error=BUFFER_ERROR)
+    roadmap.buffer_weeks = int(buffer_weeks)
+    roadmaps.session.add(roadmap)
+    roadmaps.session.commit()
+    return render_gap_view(request, roadmaps, roadmap, today)
 
 
 def render_target_domain(
