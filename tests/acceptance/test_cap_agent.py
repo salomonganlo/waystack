@@ -2421,25 +2421,28 @@ def test_a_model_switch_notice_shows_only_on_the_response_of_the_request_that_sw
 def test_a_call_on_the_app_level_models_leaves_no_switch_for_a_later_request(
     client: CsrfTestClient,
 ) -> None:
+    """The later request is served the very instance the call used (#119), and calls it:
+    a switch kept on the instance, not in the request scope, would show on its page."""
     create_developer(client)
-    use_chat_models(
-        client,
-        FakeChatModel(error=timeout_error()),
-        FakeChatModel(answer=QUESTIONS),
-        choices=(ANTHROPIC, OPENAI),
+    first = FakeChatModel(answer=INTERPRETATION)  # no follow-up questions: the call switches
+    app_level = use_chat_models(
+        client, first, FakeChatModel(answer=QUESTIONS), choices=(ANTHROPIC, OPENAI)
     )
-    app_level = cast(FastAPI, client.app).dependency_overrides[get_chat_models]()
+    assert cast(FastAPI, client.app).dependency_overrides[get_chat_models]() is app_level
     prompt = ChatPromptTemplate.from_messages([("human", "Questions")])
-    asyncio.run(
+    called = asyncio.run(
         app_level.ask(
             "questions", prompt, FollowUpQuestions, {}, validate=lambda q: q, fallback=None
         )
     )
+    assert called.answered_by == OPENAI  # the call outside any request did switch
 
-    response = client.get("/profile")
+    response = post_goal(client)  # the first model answers: this request switches nothing
+    page = client.get(response.headers["HX-Redirect"]).text
 
-    assert SWITCH not in response.text
-    assert "Change it in your profile" not in response.text
+    assert GOAL in first.received[-1]  # the later request called the same models
+    assert SWITCH not in page
+    assert "Change it in your profile" not in page
 
 
 # --- The model switch notice survives the free-text goal's redirect (#99) ---------------
