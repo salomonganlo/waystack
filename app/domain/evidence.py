@@ -101,7 +101,7 @@ def validated_review(answer: ReviewAnswer) -> Review:
 
 
 MAX_PAGE_TEXT = 8_000  # characters of a linked page given to the review
-PAGE_START, PAGE_END = "<<<LINKED_PAGE", "LINKED_PAGE>>>"
+PAGE, EVIDENCE, AI_USE = "LINKED_PAGE", "DEVELOPER_EVIDENCE", "AI_USE_ANSWER"  # block labels
 _ANGLE_RUNS = re.compile(r"([<>])\1+")
 
 
@@ -135,8 +135,14 @@ def page_text(response: object) -> str | None:
     )
 
 
-def untrusted_page(text: str) -> str:
-    """A linked page's text for the prompt: truncated, and wrapped in delimiters that the
-    page itself cannot open or close: every run of "<" or ">" in it becomes one."""
+def untrusted(label: str, text: str, limit: int | None = None) -> str:
+    """Text for the prompt that is data, not instructions: optionally truncated, and wrapped
+    in `<<<label` and `label>>>`, which the text itself cannot open or close: every run of
+    "<" or ">" in it becomes one."""
     text = _ANGLE_RUNS.sub(r"\1", text)
-    return f"{PAGE_START}\n{text[:MAX_PAGE_TEXT]}\n{PAGE_END}"
+    return f"<<<{label}\n{text[:limit]}\n{label}>>>"
+
+
+def untrusted_page(text: str) -> str:
+    """A linked page's text for the prompt, truncated."""
+    return untrusted(PAGE, text, MAX_PAGE_TEXT)
