@@ -25,6 +25,7 @@ from app.domain.profile import (
 )
 from app.domain.runway import parse_runway
 from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.htmx import is_htmx
 from app.llm.factory import ChatModels
 from app.models import CustomSkill, Developer, DomainExperience, ProfileSkill
 from app.roadmaps import Roadmaps
@@ -253,7 +254,7 @@ def set_preferred_model(
     """Store the developer's preferred model (empty: the default order), one of the
     configured models only. HTMX swaps the picker; a plain form post (no JS) is redirected
     back to it, or gets the whole page with the error."""
-    htmx = bool(request.headers.get("HX-Request"))
+    htmx = is_htmx(request)
     if preferred_model and preferred_model not in (choice.name for choice in models.choices):
         if htmx:
             return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
@@ -295,7 +296,7 @@ def set_runway(
 ) -> Response:
     """Store the runway as the date `duration` from today. HTMX swaps the runway form; a
     plain form post is redirected back to it, or gets the whole page with the error."""
-    htmx = bool(request.headers.get("HX-Request"))
+    htmx = is_htmx(request)
     try:
         runway_end = parse_runway(duration, today)
     except ValueError as exc:
@@ -314,7 +315,7 @@ def set_runway(
 def clear_runway(request: Request, roadmaps: CurrentRoadmaps) -> Response:
     """Delete the runway: roadmaps go back to their optional target date."""
     _store_runway(roadmaps, None)
-    if request.headers.get("HX-Request"):
+    if is_htmx(request):
         return render_runway(request, roadmaps)
     return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
 
