@@ -2668,6 +2668,120 @@ def test_the_page_itself_never_waits_for_the_market_search(
     assert "data-market-auto" in page.text
 
 
+# --- The market answer swaps only the market panel and the step list (#141) ---------------
+
+MARKET_ORDER = [DOCKER, POSTGRESQL, 221, REST_API, FASTAPI, GIT, "AI-assisted coding"]
+
+
+def swapped_out_of_band(markup: str, element_id: str) -> bool:
+    """Whether the element with this id carries hx-swap-oob in the markup."""
+    return re.search(rf'<[a-z]+ [^>]*id="{element_id}"[^>]*hx-swap-oob="true"', markup) is not None
+
+
+def ai_enriched_role_page(client: TestClient) -> str:
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    path = open_python_backend(client)
+    market_search_failing(client)
+    return path
+
+
+def test_the_market_answer_swaps_only_the_market_panel_and_the_step_list(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    enrich(client, client.get(path).text)
+
+    response = client.post(f"{path}/market", headers=HTMX).text
+
+    assert swapped_out_of_band(response, "market")
+    assert swapped_out_of_band(response, "step-list")
+    assert 'id="gap-view"' not in response and 'id="gap"' not in response
+    for gap_form in ("/additions", "/exclusions", "/adjustments"):
+        assert gap_form not in response
+    assert 'id="ai-notice"' not in response  # no notice to change: the slot stays as it is
+    assert [skill for skill, *_ in levels(response)] == MARKET_ORDER
+
+
+def test_the_requests_that_ask_for_the_market_answer_do_not_swap_the_gap_view(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    market_search_failing(client)
+    page = client.get(path).text
+
+    asking = re.search(r"<p data-market-auto[^>]*>", page)
+    assert asking and 'hx-swap="none"' in asking[0]
+    client.post(f"{path}/market", headers=HTMX)  # now with a snapshot: the buttons
+    after = client.get(path).text
+    buttons = re.findall(r"<button[^>]*data-refresh-market[^>]*>", after)
+    assert buttons
+    for button in buttons:
+        assert 'hx-swap="none"' in button
+
+
+def test_the_market_answer_after_the_ai_enrichment_keeps_the_ai_text_in_the_market_order(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    enrich(client, client.get(path).text)
+
+    answer = client.post(f"{path}/market", headers=HTMX).text
+    page = client.get(path).text
+
+    for markup in (answer, page):
+        assert [skill for skill, *_ in levels(markup)] == MARKET_ORDER
+        assert "AI objective 1" in markup and "AI tip 3" in markup
+    assert 'data-market-search="' in page
+
+
+def test_the_ai_enrichment_after_the_market_answer_keeps_the_market_order_and_panel(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    asked = client.get(path).text  # the page asks for both, then the market answers first
+    client.post(f"{path}/market", headers=HTMX)
+
+    answer = enrich(client, asked).text  # for the version the market has just replaced
+    assert [skill for skill, *_ in levels(answer)] == MARKET_ORDER
+    assert 'data-market-search="' in answer and "data-market-post" in answer
+    assert AUTO_ENRICHMENT.search(answer)  # the new version asks for its own enrichment
+    enrich(client, answer)
+    page = client.get(path).text
+
+    assert [skill for skill, *_ in levels(page)] == MARKET_ORDER
+    assert 'data-market-search="' in page and "data-market-post" in page
+    assert "AI objective 1" in page
+
+
+def test_the_full_page_without_javascript_shows_the_market_panel_and_step_list_in_place(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    client.post(f"{path}/market", headers=HTMX)
+
+    page = client.get(path).text
+
+    assert 'id="market"' in page and 'id="step-list"' in page
+    assert not swapped_out_of_band(page, "market")
+    assert not swapped_out_of_band(page, "step-list")
+    assert [skill for skill, *_ in levels(page)] == MARKET_ORDER
+
+
+def test_a_failing_search_answers_with_its_notice_and_the_market_panel_only(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    market_search_failing(client, error=SEARCH_FAILURES["timeout"]())
+
+    response = client.post(f"{path}/market", headers=HTMX).text
+
+    assert swapped_out_of_band(response, "ai-notice") and NOTICE in notice(response)
+    assert swapped_out_of_band(response, "market")
+    assert "could not be checked yet" in response and "data-retry-market" in response
+    assert 'id="gap-view"' not in response and "/additions" not in response
+
+
 # --- The runway never leaves the app (D28), on every path that sends something out -------
 
 

@@ -1,0 +1,6 @@
+{# The market answer (#141): only what the market check changes, swapped out of band into the
+   page: the market panel and the step order. The gap view's AI text, notices and forms are
+   not in it, so a half-typed form survives. The elements that ask for it use hx-swap="none". #}
+{% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}
+{% with market_oob=True %}{% include "partials/market.html" %}{% endwith %}
+{% with step_list_oob=True %}{% include "partials/step_list.html" %}{% endwith %}
