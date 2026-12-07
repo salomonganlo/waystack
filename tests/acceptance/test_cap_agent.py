@@ -3075,7 +3075,8 @@ def test_a_skill_the_graph_and_custom_skills_do_not_know_is_not_counted(
     client.post(f"{path}/market", headers=HTMX)
 
     page = client.get(path).text
-    assert "Cobol" not in page  # no row, no count: it is only a candidate in the snapshot
+    assert "Cobol" not in rows(page, "data-market-skill")  # no row, no count: a candidate
+    assert "Cobol" in rows(page, "data-market-suggestion")  # offered as a custom skill (#156)
     assert rows(page, "data-market-skill")[DOCKER]["required"] == "20"
 
 

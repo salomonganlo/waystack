@@ -144,7 +144,8 @@ class MarketSnapshot(SQLModel, table=True):
     query: str
     widened: bool  # the first search of the plan gave too few posts
     # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (required, or
-    # keyword-counted: tokens), "nice" (tokens), "candidates" (names the graph does not know)}]
+    # keyword-counted: tokens), "nice" (tokens), "candidates" (required names no skill has),
+    # "nice_candidates" (nice to have; missing in older rows: their candidates are required)}]
     posts: list[dict[str, Any]] = Field(sa_type=JSON)
 
     @classmethod
@@ -169,6 +170,7 @@ class MarketSnapshot(SQLModel, table=True):
                     "skills": sorted(encode_skill(skill) for skill in post.skills),
                     "nice": sorted(encode_skill(skill) for skill in post.nice),
                     "candidates": list(post.candidates),
+                    "nice_candidates": list(post.nice_candidates),
                 }
                 for post in check.posts
             ],
@@ -185,6 +187,7 @@ class MarketSnapshot(SQLModel, table=True):
                 skills=frozenset(decode_skill(token) for token in row["skills"]),
                 nice=frozenset(decode_skill(token) for token in row.get("nice", ())),
                 candidates=tuple(row.get("candidates", ())),
+                nice_candidates=tuple(row.get("nice_candidates", ())),
             )
             for row in self.posts
         ]
