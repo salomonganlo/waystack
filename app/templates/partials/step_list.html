@@ -28,17 +28,21 @@
     </dl>
     {% if not step.is_done %}
     {% set mine = feedback if feedback and feedback.step_id == step.id else none %}
+    {# Typed text outlives a re-plan (the market answer swaps this list, #152): hx-preserve keeps
+       the old field when the new markup has the same id. Step ids change with every path
+       version, so the id is keyed by the step's skill. #}
+    {% set key = "s" ~ step.skill_id if step.skill_id is not none else "c" ~ step.custom_skill_id %}
     <form hx-post="/roadmaps/{{ roadmap.id }}/steps/{{ step.id }}/evidence" data-evidence-for="{{ step.position }}" hx-sync="this:drop" hx-disabled-elt="find button" class="mt-3 space-y-2">
       {% if mine and mine.errors %}<div data-evidence-error="{{ step.position }}" class="{{ ui.error }}" role="alert">{% for message in mine.errors %}<p>{{ message }}</p>{% endfor %}</div>{% endif %}
       <label class="{{ ui.label }}">Your evidence for the checkpoint
-        <textarea name="text" rows="3" required minlength="20" maxlength="10000" class="{{ ui.field }}"
+        <textarea id="evidence-text-{{ key }}" hx-preserve name="text" rows="3" required minlength="20" maxlength="10000" class="{{ ui.field }}"
                   placeholder="What you built or learned, or paste your code">{{ mine.text if mine else "" }}</textarea>
       </label>
       <label class="{{ ui.label }}">Public link (optional)
-        <input name="link" type="url" value="{{ mine.link if mine else '' }}" placeholder="https://…" class="{{ ui.field }}">
+        <input id="evidence-link-{{ key }}" hx-preserve name="link" type="url" value="{{ mine.link if mine else '' }}" placeholder="https://…" class="{{ ui.field }}">
       </label>
       <label class="{{ ui.label }}">How did you use AI, and what did you change? (optional)
-        <textarea name="ai_use" rows="2" maxlength="{{ max_ai_use }}" class="{{ ui.field }}"
+        <textarea id="evidence-ai-use-{{ key }}" hx-preserve name="ai_use" rows="2" maxlength="{{ max_ai_use }}" class="{{ ui.field }}"
                   placeholder="Which tool, what you asked it, what you rewrote or tested yourself">{{ mine.ai_use if mine else "" }}</textarea>
       </label>
       <div class="flex flex-wrap gap-2">

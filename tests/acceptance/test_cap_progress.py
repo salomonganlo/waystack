@@ -5,6 +5,7 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import date
 from html.parser import HTMLParser
 from typing import Any, cast
 
@@ -38,7 +39,9 @@ from tests.acceptance.test_cap_path import (
     header,
     open_python_backend,
     path_version,
+    refresh_market,
     rows_without_skill,
+    search_posts,
     stored_versions,
 )
 from tests.acceptance.test_cap_profile import (
@@ -745,3 +748,55 @@ def test_a_too_long_ai_use_answer_re_renders_the_step_with_the_error_and_stores_
     assert response.status_code == 422
     assert "Write at most 2,000 characters about how you used AI." in response.text
     assert stored_ai_use(client) == []
+
+
+# --- Half-typed evidence survives the market answer's swap (#152, D37) ----------------------
+
+
+def preserved_fields_by_skill(markup: str) -> dict[str, dict[str, str]]:
+    """Each pending step's evidence fields (name -> id), by skill (graph id or custom name)."""
+    found: dict[str, dict[str, str]] = {}
+    for chunk in re.split(r"(?=<li [^>]*\bdata-step\b)", markup)[1:]:
+        skill = re.search(r'data-(?:skill-id|custom-skill)="([^"]+)"', chunk)
+        assert skill
+        fields = {}
+        for tag in re.findall(r"<(?:textarea|input)\b[^>]*>", chunk):
+            name = re.search(r'\bname="(text|link|ai_use)"', tag)
+            if name:
+                assert "hx-preserve" in tag, f"{name[1]} is not preserved"
+                fields[name[1]] = re.search(r'\bid="([^"]+)"', tag)[1]  # type: ignore[index]
+        if fields:
+            found[skill[1]] = fields
+    return found
+
+
+def test_the_market_answer_keeps_each_steps_evidence_fields_keyed_by_its_skill(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    before = preserved_fields_by_skill(client.get(path).text)
+    search_posts(client)  # a re-plan: Docker first, a new path version with new step ids
+
+    answer = refresh_market(client, path).text
+
+    after = preserved_fields_by_skill(answer)
+    assert set(after) == set(before) and len(after) > 1
+    for skill, fields in after.items():
+        assert set(fields) == {"text", "link", "ai_use"}
+        assert fields == before[skill]  # the same ids, whatever the step's new position
+    ids = [i for fields in after.values() for i in fields.values()]
+    assert len(set(ids)) == len(ids)
+
+
+def test_the_market_replan_reorders_the_steps_but_each_field_stays_with_its_own_skill(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    before = preserved_fields_by_skill(client.get(path).text)
+    search_posts(client)
+
+    refresh_market(client, path)
+
+    after = preserved_fields_by_skill(client.get(path).text)  # the page a reload shows
+    assert list(after) != list(before)  # Docker moved up: the order really changed
+    assert after == before
