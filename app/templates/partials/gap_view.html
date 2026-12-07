@@ -88,7 +88,7 @@
     <li data-adjustment {% if adjustment.skill is integer %}data-skill-id="{{ adjustment.skill }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
         data-kind="{{ adjustment.kind }}" data-undo="/roadmaps/{{ roadmap.id }}/adjustments/{{ adjustment.id }}"
         class="flex items-center justify-between gap-4 py-2 text-sm">
-      <span>{% if adjustment.kind == "add" %}Added <strong class="font-medium text-slate-900">{{ row.label }}</strong> at {{ adjustment.level }}{% else %}Excluded <strong class="font-medium text-slate-900">{{ row.label }}</strong>{% endif %}</span>
+      <span>{% if adjustment.kind == "add" %}Added <strong class="font-medium text-slate-900">{{ row.label }}</strong> at {{ adjustment.level }}{% if row.capped %} (counts at Beginner){% endif %}{% else %}Excluded <strong class="font-medium text-slate-900">{{ row.label }}</strong>{% endif %}</span>
       <button hx-delete="/roadmaps/{{ roadmap.id }}/adjustments/{{ adjustment.id }}" class="{{ ui.button_secondary }}">Undo</button>
     </li>
     {% endfor %}

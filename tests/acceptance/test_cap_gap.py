@@ -522,3 +522,29 @@ def test_a_stored_baseline_exclusion_is_ignored_and_the_path_diff_says_why(
     assert rows(page, "data-excluded-item") == {}
     changes = rows(page, "data-change")
     assert changes[AI_CODING] == {"change": "added", "reason": "always part of the path"}
+    assert rows(page, "data-adjustment") == {}  # the ignored exclusion is not listed
+
+
+def test_a_capped_addition_is_listed_as_counting_at_beginner(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+
+    page = add_to_gap(client, roadmap, AI_CODING, "Expert").text
+
+    assert "Added <strong" in page
+    assert "at Expert (counts at Beginner)" in page
+    page = add_to_gap(client, roadmap, "Rust", "Expert").text
+    assert page.count("counts at Beginner") == 1  # not on Rust's line
+
+
+def test_a_plain_form_refusal_to_exclude_the_baseline_is_the_full_page_with_the_error(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": str(baseline_id(client))}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert "always part of the path: it cannot be excluded" in response.text

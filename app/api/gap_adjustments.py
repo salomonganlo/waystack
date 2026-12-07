@@ -15,6 +15,7 @@ from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain import gap
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
+from app.htmx import is_htmx
 from app.models import GapAdjustment
 from app.web import CurrentRoadmaps, RowId, Today
 
@@ -73,7 +74,9 @@ def exclude_skill(
     skill = _posted_skill(skill_id, custom_skill_id)
     current = roadmaps.gap(roadmap)
     if any(item.mandatory and item.skill == skill for item in (*current.items, *current.covered)):
-        return render_gap_view(request, roadmaps, roadmap, today, error=MANDATORY_ERROR)
+        return render_gap_view(
+            request, roadmaps, roadmap, today, page=not is_htmx(request), error=MANDATORY_ERROR
+        )
     if skill is None or skill not in {item.skill for item in current.items}:
         error = "That skill is not in this gap."
         return render_gap_view(request, roadmaps, roadmap, today, error=error)

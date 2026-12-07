@@ -44,8 +44,8 @@ BASELINE_SKILL_NAME = "AI-assisted coding"
 
 def with_baseline(targets: Iterable[TargetSkill], baseline: SkillKey) -> list[TargetSkill]:
     """The goal's targets plus the baseline skill, last, at Beginner whatever the goal
-    template or the AI asked for it. Excluding it is a gap adjustment, so it survives
-    every re-plan."""
+    template or the AI asked for it. `compute_gap` keeps it there too: it ignores an
+    exclusion of the baseline and caps an add of it."""
     others = [target for target in targets if target.skill_id != baseline]
     last = max((target.priority for target in others), default=0)
     return [*others, TargetSkill(baseline, Level.BEGINNER, last + 1)]
