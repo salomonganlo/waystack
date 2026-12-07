@@ -21,7 +21,8 @@ from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
-from app.domain.follow_ups import FollowUpAnswer, answers_context
+from app.domain.evidence import FOLLOW_UP_ANSWERS, GOAL, untrusted, untrusted_note
+from app.domain.follow_ups import FollowUpAnswer, answers_block
 from app.domain.gap import TargetSkill
 from app.domain.goal_interpretation import (
     MAX_TARGETS,
@@ -77,7 +78,9 @@ GOAL_PROMPT = ChatPromptTemplate.from_messages(
             " (Beginner, Intermediate, Advanced or Expert) and a priority (1 = learn"
             " first). Use custom_skill only for a skill that is clearly not in the graph."
             f" Give at most {MAX_TARGETS} skills; leave out their parent skills, they are"
-            " added for you.\nSkill graph (id: name):\n{skills}",
+            " added for you.\n"
+            + untrusted_note(GOAL, FOLLOW_UP_ANSWERS)
+            + "\nSkill graph (id: name):\n{skills}",
         ),
         (
             "human",
@@ -97,8 +100,8 @@ async def interpret_goal(state: GoalState, runtime: Runtime[PlannerContext]) -> 
         {
             "skills": "\n".join(f"{skill.id}: {skill.name}" for skill in context.skill_graph),
             "goal_type": state["goal_type"].value,
-            "goal_text": state["goal_text"],
-            "follow_up_answers": answers_context(state["follow_up_answers"]),
+            "goal_text": untrusted(GOAL, state["goal_text"]),
+            "follow_up_answers": answers_block(state["follow_up_answers"]),
         },
         validate=lambda answer: GoalPlan(validated_targets(answer, context.skill_graph)),
         fallback=None,
