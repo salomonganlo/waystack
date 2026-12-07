@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
+from app.domain.path import AI_HELP_NOTE
 from app.domain.resources import Resource
 from app.domain.unusable_answer import UnusableAnswer
 
@@ -39,6 +40,9 @@ class StepText(BaseModel):
     objective: str = Field(description="What the developer will be able to do afterwards.")
     checkpoint: str = Field(description="A small hands-on task that proves the step is done.")
     why_now: str = Field(description="One short sentence: why this step comes at this point.")
+    ai_tip: str = Field(
+        description="One short tip for using their own AI assistant to learn the step."
+    )
 
 
 class StepTexts(BaseModel):
@@ -60,6 +64,7 @@ class WrittenText:
     objective: str
     checkpoint: str
     why_now: str
+    ai_tip: str
 
 
 class InvalidEnrichment(UnusableAnswer):
@@ -80,10 +85,21 @@ def validated_step_texts(answer: StepTexts, step_ids: Collection[int]) -> dict[i
         raise InvalidEnrichment("the answer must have exactly one entry per step id")
     return {
         text.step_id: WrittenText(
-            _shortened(text.objective), _shortened(text.checkpoint), _shortened(text.why_now)
+            _shortened(text.objective),
+            _checkpoint(text.checkpoint),
+            _shortened(text.why_now),
+            _shortened(text.ai_tip),
         )
         for text in answer.steps
     }
+
+
+def _checkpoint(text: str) -> str:
+    """The checkpoint tidied, and ending with the note that AI help is allowed."""
+    note = f" {AI_HELP_NOTE}"
+    tidy = _shortened(text, MAX_STEP_TEXT - len(note))
+    said = AI_HELP_NOTE.rstrip(".").casefold() in tidy.casefold()  # whatever follows it
+    return tidy if said else tidy + note
 
 
 def validated_summary(answer: ChangeSummary) -> str:

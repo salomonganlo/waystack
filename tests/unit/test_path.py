@@ -137,7 +137,7 @@ def test_a_step_has_its_position_texts_resources_and_estimate() -> None:
         ),
         checkpoint=(
             "Build a small project that uses Next.js to handle a realistic edge case,"
-            " and document the trade-offs."
+            " and document the trade-offs. AI help is allowed."
         ),
         why_now="Highest priority for your goal",
         resources=(Resource("Next.js official documentation", "https://nextjs.org/docs"),),
@@ -165,5 +165,6 @@ def test_why_now_follows_the_ordering_reason() -> None:
     assert steps[GIT].hours == 20  # Beginner → Intermediate only
     assert steps[RUST].checkpoint == (
         "Build a small project that uses Rust to solve one simple task, and explain each part."
+        " AI help is allowed."
     )
     assert steps[RUST].resources[0].title == "Search: Rust documentation"

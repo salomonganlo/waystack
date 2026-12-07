@@ -19,7 +19,7 @@ from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step
 from app.web import get_today
-from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_gap import exclude_baseline, rows
 from tests.acceptance.test_cap_profile import (
     add_custom_skill,
     add_graph_skill,
@@ -254,6 +254,7 @@ def test_a_clashing_template_goal_shows_the_roadmaps_changed_message_with_the_fo
 
 
 GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
+AI_CODING = "AI-assisted coding"  # the baseline skill: last step, a custom skill
 JAVASCRIPT, NODE, NEXT_JS = 7, 33, 113
 
 
@@ -285,8 +286,8 @@ def test_the_roadmap_page_shows_the_ordered_steps_and_highlights_the_next_one(
 
     steps = rows(page, "data-step")
     # Priority 1 Git; priority 2 API before REST API (parent first); priority 3 by name.
-    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
-    assert [step["position"] for step in steps.values()] == ["1", "2", "3", "4", "5", "6"]
+    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER, AI_CODING]
+    assert [step["position"] for step in steps.values()] == ["1", "2", "3", "4", "5", "6", "7"]
     assert steps[GIT] == {
         "position": "1",
         "current": "Beginner",
@@ -311,7 +312,7 @@ def test_the_roadmap_page_shows_the_ordered_steps_and_highlights_the_next_one(
     ("target_date", "on_track", "message"),
     [
         ("2027-03-01", "no", "Behind your target date"),
-        ("2027-03-08", "yes", "On track for your target date"),
+        ("2027-03-15", "yes", "On track for your target date"),
         ("", "unknown", "No target date"),
     ],
 )
@@ -320,10 +321,10 @@ def test_the_roadmap_shows_its_expected_finish_date_and_whether_it_is_on_track(
 ) -> None:
     page = client.get(open_python_backend(client, target_date)).text
 
-    # 130 hours at 10 hours a week: 13 weeks from today.
+    # 140 hours at 10 hours a week: 14 weeks from today.
     (finish,) = rows_without_skill(page, "data-finish")
-    assert finish == {"finish": "2027-03-08", "weeks": "13", "on-track": on_track}
-    assert "8 Mar 2027" in page
+    assert finish == {"finish": "2027-03-15", "weeks": "14", "on-track": on_track}
+    assert "15 Mar 2027" in page
     assert message in page
 
 
@@ -342,7 +343,15 @@ def test_path_version_1_and_its_steps_are_stored(client: TestClient, today: date
             select(Step).where(Step.path_version_id == version.id).order_by(col(Step.position))
         ).all()
 
-    assert [step.skill_id for step in steps] == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert [step.skill_id for step in steps] == [
+        GIT,
+        API,
+        REST_API,
+        FASTAPI,
+        POSTGRESQL,
+        DOCKER,
+        None,
+    ]  # None: the baseline
     assert {step.status for step in steps} == {StepStatus.PENDING}
     git = steps[0]
     assert (git.position, git.current_level, git.target_level) == (1, "Beginner", "Intermediate")
@@ -375,7 +384,17 @@ def stored_versions(client: TestClient, roadmap: str) -> list[list[int | None]]:
         return [[step.skill_id for step in version.steps] for version in versions]
 
 
-V1 = [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+V1 = [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER, None]  # None: the baseline
+WITHOUT_DOCKER = [GIT, API, REST_API, FASTAPI, POSTGRESQL, None]
+V1_ROWS = [
+    GIT,
+    API,
+    REST_API,
+    FASTAPI,
+    POSTGRESQL,
+    DOCKER,
+    AI_CODING,
+]  # the same steps, as the page keys them
 
 
 def diff(page: str) -> dict[int | str, tuple[str, str]]:
@@ -400,10 +419,10 @@ def test_excluding_a_skill_re_plans_into_one_new_version_with_its_diff(
 
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
 
-    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER]
     assert path_version(page) == "2"
     assert diff(page) == {
-        **dict.fromkeys(V1[:-1], STILL_NEEDED),
+        **dict.fromkeys([*V1_ROWS[:5], AI_CODING], STILL_NEEDED),
         DOCKER: ("dropped", "excluded by you"),
     }
 
@@ -422,7 +441,7 @@ def test_adding_a_skill_re_plans_with_the_skill_added_by_you(
     steps = rows(page, "data-step")
     assert steps["Elixir"]["next"] == "false"
     (finish,) = rows_without_skill(page, "data-finish")
-    assert finish["weeks"] == "14"  # 130 + 10 hours at 10 a week
+    assert finish["weeks"] == "15"  # 140 + 10 hours at 10 a week
 
 
 def test_undoing_an_adjustment_re_plans_into_one_new_version(
@@ -434,7 +453,7 @@ def test_undoing_an_adjustment_re_plans_into_one_new_version(
 
     page = client.delete(undo, headers=HTMX).text
 
-    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
+    assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER, V1]
     assert path_version(page) == "3"
     assert diff(page)[DOCKER] == ("added", "needed for your goal")
 
@@ -445,20 +464,20 @@ def test_each_profile_change_re_plans_the_active_roadmap_into_one_new_version(
     roadmap = open_python_backend(client)
 
     page = add_graph_skill(client, DOCKER, "Beginner", "1").text  # Docker at its target
-    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER]
     docker_row = profile_skill_id(page, f'data-skill-id="{DOCKER}"')
 
     client.put(f"/profile/skills/{docker_row}", data={"level": "Expert", "years": "2"})
     assert len(stored_versions(client, roadmap)) == 2  # still at target: no new version
 
     client.delete(f"/profile/skills/{docker_row}", headers=HTMX)  # Docker below target again
-    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1]
+    assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER, V1]
 
     add_custom_skill(client, "Elixir", "Expert", "3")  # not in the goal: no new version
     assert len(stored_versions(client, roadmap)) == 3
 
     confirm_detected(client, "Beginner", "1", skill_id=str(DOCKER))  # from a GitHub import
-    assert stored_versions(client, roadmap) == [V1, V1[:-1], V1, V1[:-1]]
+    assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER, V1, WITHOUT_DOCKER]
 
     page = client.get(roadmap).text
     assert path_version(page) == "4"
@@ -482,7 +501,7 @@ def test_confirming_several_detected_skills_at_once_makes_one_version_with_every
     )
 
     assert response.status_code == 200
-    assert stored_versions(client, roadmap) == [V1, [API, REST_API, FASTAPI, POSTGRESQL]]
+    assert stored_versions(client, roadmap) == [V1, [API, REST_API, FASTAPI, POSTGRESQL, None]]
     page = client.get(roadmap).text
     assert path_version(page) == "2"
     changes = diff(page)
@@ -599,7 +618,7 @@ def test_earlier_versions_stay_viewable_read_only_with_their_steps_and_statuses(
     assert response.status_code == 200
     assert path_version(response.text) == "1"
     steps = rows(response.text, "data-step")
-    assert list(steps) == V1
+    assert list(steps) == V1_ROWS
     assert {step["status"] for step in steps.values()} == {"pending"}
     assert "data-completes" not in response.text  # read-only
     assert "Read-only" in response.text
@@ -697,9 +716,9 @@ def test_a_new_goal_opens_a_second_active_roadmap_and_keeps_the_first_intact(
     assert second != first
     assert "AI engineer" in response.text
     assert active_roadmap(client.get("/profile").text) == second
-    assert stored_versions(client, first) == [V1, V1[:-1], V1[:-1]]
+    assert stored_versions(client, first) == [V1, WITHOUT_DOCKER, WITHOUT_DOCKER]
     after = client.get(first).text
-    assert stored_versions(client, first) == [V1, V1[:-1], V1[:-1]]  # no re-plan
+    assert stored_versions(client, first) == [V1, WITHOUT_DOCKER, WITHOUT_DOCKER]  # no re-plan
     assert rows(after, "data-step") == rows(before, "data-step")  # statuses kept
     assert rows(after, "data-adjustment") == rows(before, "data-adjustment")
     assert DOCKER in rows(after, "data-excluded-item")
@@ -785,7 +804,7 @@ def test_my_roadmaps_lists_each_goal_with_its_progress_last_update_and_the_activ
         assert {k: listed[first][k] for k in ("goal", "done", "total", "active")} == {
             "goal": "Python backend",
             "done": "1",
-            "total": "6",
+            "total": "7",
             "active": "false",
         }
         assert listed[second]["goal"] == "AI engineer"
@@ -822,7 +841,7 @@ def test_switching_back_re_plans_the_earlier_roadmap_against_the_profile_changed
     assert stored_versions(client, first) == [V1]
     page = client.post(f"{first}/activation").text
 
-    assert stored_versions(client, first) == [V1, V1[:-1]]
+    assert stored_versions(client, first) == [V1, WITHOUT_DOCKER]
     assert diff(page)[DOCKER] == ("dropped", "already at target level in your profile")
 
 
@@ -954,7 +973,7 @@ def test_a_path_is_shown_at_once_with_template_text_and_asks_once_for_its_enrich
 
     page = client.get(roadmap).text
 
-    assert list(rows(page, "data-step")) == V1
+    assert list(rows(page, "data-step")) == V1_ROWS
     assert re.findall(r'hx-post="([^"]+/enrichment)" hx-trigger="load"', page) == [
         f"{roadmap}/versions/1/enrichment"
     ]
@@ -971,7 +990,7 @@ def test_a_re_plan_stores_its_version_at_once_and_asks_for_its_own_enrichment(
 
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
 
-    assert stored_versions(client, roadmap) == [V1, V1[:-1]]
+    assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER]
     assert f'hx-post="{roadmap}/versions/2/enrichment"' in page
 
 
@@ -1092,7 +1111,7 @@ def test_a_path_that_fits_the_learning_deadline_has_no_deadline_line_and_no_shor
     client: TestClient, today: date
 ) -> None:
     path = open_python_backend(client)
-    set_runway(client, "6 months")  # 17 weeks to the learning deadline; the path needs 13
+    set_runway(client, "6 months")  # 17 weeks to the learning deadline; the path needs 14
 
     page = client.get(path).text
 
@@ -1111,8 +1130,9 @@ def test_late_steps_stay_in_order_below_a_deadline_line_with_the_hours_that_woul
     page = client.get(path).text
 
     steps = rows(page, "data-step")
-    assert list(steps) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]  # same order
-    assert after_deadline(page) == [POSTGRESQL, DOCKER]  # their weeks 12 and 13 pass week 11
+    assert list(steps) == V1_ROWS  # same order
+    # Weeks 12, 13 and 14 (the baseline step) pass week 11.
+    assert after_deadline(page) == [POSTGRESQL, DOCKER, AI_CODING]
     line = page.index("data-deadline-line")
     assert (
         page.index(f'data-skill-id="{FASTAPI}"')
@@ -1121,9 +1141,27 @@ def test_late_steps_stay_in_order_below_a_deadline_line_with_the_hours_that_woul
     )
     assert "after the deadline" in page
     (shortfall,) = rows_without_skill(page, "data-shortfall")
+    assert shortfall == {"shortfall": "yes", "hours-per-week": "13", "lower-level": "no"}
+    assert "13 hours a week would fit" in page  # ceil(140 / 11)
+    # One level down for the late steps leaves 90 + 10 + 10 + 10 = 120 h, over the 110 h left.
+    assert "lower target level" not in page
+
+
+def test_the_shortfall_offers_a_lower_target_level_when_that_would_fit(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    exclude_baseline(client, path)  # 130 h left: one level down for the late steps is 110 h
+    set_runway(client, "26 weeks")
+    set_buffer(client, path, "15")  # learning deadline after 11 weeks, 110 h at 10 a week
+
+    page = client.get(path).text
+
+    assert after_deadline(page) == [POSTGRESQL, DOCKER]
+    (shortfall,) = rows_without_skill(page, "data-shortfall")
     assert shortfall == {"shortfall": "yes", "hours-per-week": "12", "lower-level": "fits"}
     assert "12 hours a week would fit" in page  # ceil(130 / 11)
-    assert "lower target level" in page
+    assert "A lower target level for the steps after the line would fit too." in page
 
 
 def test_the_shortfall_offers_no_lower_level_when_it_would_not_fit_either(
@@ -1135,10 +1173,10 @@ def test_the_shortfall_offers_no_lower_level_when_it_would_not_fit_either(
 
     page = client.get(path).text
 
-    assert after_deadline(page) == [REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert after_deadline(page) == [REST_API, FASTAPI, POSTGRESQL, DOCKER, AI_CODING]
     (shortfall,) = rows_without_skill(page, "data-shortfall")
-    assert shortfall == {"shortfall": "yes", "hours-per-week": "33", "lower-level": "no"}
-    assert "33 hours a week would fit" in page  # ceil(130 / 4)
+    assert shortfall == {"shortfall": "yes", "hours-per-week": "35", "lower-level": "no"}
+    assert "35 hours a week would fit" in page  # ceil(140 / 4)
     assert "lower target level" not in page
 
 
@@ -1151,7 +1189,7 @@ def test_a_learning_deadline_in_the_past_has_every_step_late_and_no_hours_that_f
 
     page = client.get(path).text
 
-    assert len(after_deadline(page)) == 6
+    assert len(after_deadline(page)) == 7
     (shortfall,) = rows_without_skill(page, "data-shortfall")
     assert shortfall["hours-per-week"] == "none"
     assert "hours a week would fit" not in page
@@ -1374,7 +1412,7 @@ def test_a_role_goal_with_enough_posts_follows_market_demand_parents_first(
     assert refresh_market(client, path).status_code == 200
 
     steps = rows(client.get(path).text, "data-step")
-    assert list(steps) == [DOCKER, POSTGRESQL, API, REST_API, FASTAPI, GIT]
+    assert list(steps) == [DOCKER, POSTGRESQL, API, REST_API, FASTAPI, GIT, AI_CODING]
 
 
 def market_page(client: TestClient, path: str) -> str:
@@ -1414,7 +1452,15 @@ def test_with_fewer_posts_than_the_minimum_the_template_priority_stays_and_a_not
 
     page = market_page(client, path)
 
-    assert list(rows(page, "data-step")) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert list(rows(page, "data-step")) == [
+        GIT,
+        API,
+        REST_API,
+        FASTAPI,
+        POSTGRESQL,
+        DOCKER,
+        AI_CODING,
+    ]
     assert len(rows_without_skill(page, "data-market-post")) == 15  # still listed
     (notice,) = rows_without_skill(page, "data-market-notice")
     assert notice["found"] == "15" and notice["minimum"] == "20"
@@ -1463,7 +1509,15 @@ def test_a_lower_minimum_lets_fewer_posts_order_the_path_with_no_new_search(
     assert response.status_code == 200
     page = market_page(client, path)
     assert minimum_of(page) == "15"
-    assert list(rows(page, "data-step")) == [DOCKER, POSTGRESQL, API, REST_API, FASTAPI, GIT]
+    assert list(rows(page, "data-step")) == [
+        DOCKER,
+        POSTGRESQL,
+        API,
+        REST_API,
+        FASTAPI,
+        GIT,
+        AI_CODING,
+    ]
     assert rows_without_skill(page, "data-market-notice") == []
     assert len(fake.searches) == 3  # the three searches of the one check
 
@@ -1610,7 +1664,7 @@ def test_a_re_plan_reuses_the_stored_snapshot_with_no_new_search(
     page = client.get(path).text
 
     assert len(fake.searches) == searches
-    assert list(rows(page, "data-step")) == [POSTGRESQL, API, REST_API, FASTAPI, GIT]
+    assert list(rows(page, "data-step")) == [POSTGRESQL, API, REST_API, FASTAPI, GIT, AI_CODING]
 
 
 def test_a_refresh_searches_again_and_the_path_diff_says_how_demand_moved(
@@ -1626,7 +1680,15 @@ def test_a_refresh_searches_again_and_the_path_diff_says_how_demand_moved(
     assert response.status_code == 200
     assert len(fake.searches) == 3
     page = client.get(path).text
-    assert list(rows(page, "data-step")) == [GIT, POSTGRESQL, DOCKER, API, REST_API, FASTAPI]
+    assert list(rows(page, "data-step")) == [
+        GIT,
+        POSTGRESQL,
+        DOCKER,
+        API,
+        REST_API,
+        FASTAPI,
+        AI_CODING,
+    ]
     reasons = {skill: change["reason"] for skill, change in rows(page, "data-change").items()}
     assert reasons[DOCKER] == "market demand moved from 81% to 12% of job posts"
     assert reasons[GIT] == "market demand moved from 8% to 100% of job posts"
@@ -1725,3 +1787,40 @@ def test_saving_a_new_target_domain_over_htmx_asks_for_the_refresh_in_its_answer
 
     assert same.status_code == 200
     assert f'hx-post="{path}/market"' not in same.text
+
+
+def ai_tips(page: str) -> list[tuple[str, str]]:
+    """Each step's AI pairing tip as (source, text), in page order."""
+    return re.findall(r'data-ai-tip="(\w+)".*?<dd class="inline">(.*?)</dd>', page, flags=re.DOTALL)
+
+
+def test_every_step_shows_one_ai_pairing_tip_fixed_for_its_target_level(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    tips = ai_tips(page)
+
+    assert len(tips) == 7
+    assert {source for source, _ in tips} == {"fixed"}  # no AI has written them yet
+    assert tips[0][1].startswith("Write your own attempt first")  # Git: Intermediate
+    assert tips[1][1].startswith("Ask your AI assistant to explain")  # API: Beginner
+
+
+def test_every_template_checkpoint_says_ai_help_is_allowed(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    assert page.count("AI help is allowed.") == 7
+
+
+def test_the_baseline_skill_joins_the_market_ranking_but_stays_at_beginner(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client, 26, {**DEMAND, AI_CODING: 26})
+
+    refresh_market(client, path)
+
+    steps = rows(client.get(path).text, "data-step")
+    assert next(iter(steps)) == AI_CODING
+    assert steps[AI_CODING]["target"] == "Beginner"

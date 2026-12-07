@@ -45,7 +45,7 @@ from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
 from app.main import create_app
-from app.models import Developer, PathVersion, Roadmap
+from app.models import Developer, EvidenceSubmission, PathVersion, Roadmap
 from app.web import get_chat_models, get_github_client, get_market_search
 from evals.goal_interpretation import (
     Dataset,
@@ -58,6 +58,7 @@ from evals.goal_interpretation import (
 )
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_path import (
+    AI_CODING,
     API,
     DEMAND,
     open_python_backend,
@@ -840,7 +841,8 @@ def test_instructions_inside_a_linked_page_are_delimited_truncated_and_change_no
 ENRICHMENT_URL = re.compile(r'hx-post="(/roadmaps/\d+/versions/\d+/enrichment)"')
 AUTO_ENRICHMENT = re.compile(r'hx-post="(/roadmaps/\d+/versions/\d+/enrichment)" hx-trigger="load"')
 RETRY = "data-retry-enrichment"
-V1_ORDER = [GIT, 221, REST_API, FASTAPI, POSTGRESQL, DOCKER]  # 221: API
+V1_ORDER = [GIT, 221, REST_API, FASTAPI, POSTGRESQL, DOCKER, "AI-assisted coding"]  # 221: API
+STEPS = len(V1_ORDER)  # the python-backend path: six goal skills and the baseline
 GOOD_RESULTS = [
     ("A guide from the docs", "https://docs.example.com/guide"),
     ("A hands-on tutorial", "https://tutorials.example.com/start"),
@@ -856,6 +858,7 @@ def step_texts(positions: Iterable[int], tag: str = "AI") -> StepTexts:
                 objective=f"{tag} objective {position}",
                 checkpoint=f"{tag} checkpoint {position}",
                 why_now=f"{tag} why now {position}",
+                ai_tip=f"{tag} tip {position}",
             )
             for position in positions
         ]
@@ -885,7 +888,7 @@ def test_an_enriched_path_shows_ai_step_text_in_the_same_order_without_a_new_ver
     roadmap = open_python_backend(client)
     page = client.get(roadmap).text
     before = levels(page)
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
 
     response = enrich(client, page)
@@ -893,7 +896,7 @@ def test_an_enriched_path_shows_ai_step_text_in_the_same_order_without_a_new_ver
     assert levels(response.text) == before
     assert [skill for skill, *_ in before] == V1_ORDER
     assert "AI objective 1" in response.text
-    assert "AI checkpoint 6" in response.text
+    assert f"AI checkpoint {STEPS}" in response.text
     assert "AI why now 3" in response.text
     assert "Build and explain Git features" not in response.text
     assert 'href="https://docs.example.com/guide"' in response.text
@@ -909,15 +912,15 @@ def test_an_enriched_path_shows_ai_step_text_in_the_same_order_without_a_new_ver
 TEMPLATE_TEXT = "Build and explain Git features at Intermediate level"
 UNUSABLE = "the AI gave an unusable answer"
 FINAL_TEXT_FAILURES = {
-    "missing step id": FakeChatModel(answer=step_texts(range(1, 6))),
-    "extra step id": FakeChatModel(answer=step_texts(range(1, 8))),
-    "repeated step id": FakeChatModel(answer=step_texts([1, 1, 2, 3, 4, 5])),
+    "missing step id": FakeChatModel(answer=step_texts(range(1, STEPS))),
+    "extra step id": FakeChatModel(answer=step_texts(range(1, STEPS + 2))),
+    "repeated step id": FakeChatModel(answer=step_texts([1, 1, 2, 3, 4, 5, 6])),
     "empty answer": FakeChatModel(answer=StepTexts(steps=[])),
     "blank text": FakeChatModel(
         answer=StepTexts(
             steps=[
-                *step_texts(range(1, 6)).steps,
-                StepText(step_id=6, objective=" ", checkpoint="c", why_now="w"),
+                *step_texts(range(1, STEPS)).steps,
+                StepText(step_id=STEPS, objective=" ", checkpoint="c", why_now="w", ai_tip="t"),
             ]
         )
     ),
@@ -997,7 +1000,7 @@ def test_after_a_timeout_the_next_attempt_writes_the_ai_text(client: TestClient)
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
     failed = enrich(client, client.get(roadmap).text).text
     search = FakeSearch(found(GOOD_RESULTS))
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, search)
 
     response = enrich(client, failed).text  # the Retry AI button
@@ -1025,7 +1028,7 @@ def test_a_skipped_tool_call_is_retryable_unlike_a_malformed_answer(client: Test
     assert AUTO_ENRICHMENT.search(failed) is None
     assert RETRY in failed and "Retry AI" in failed
     assert AUTO_ENRICHMENT.search(client.get(roadmap).text)  # a later view tries again
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
 
     response = enrich(client, failed).text
 
@@ -1045,7 +1048,7 @@ def test_a_skipped_tool_call_for_the_re_plan_summary_is_retryable(client: TestCl
     failed = enrich(client, page).text
     assert "data-replan-summary" not in failed
     assert RETRY in failed
-    use_chat_models(client, FakeChatModel(answers=[step_texts(range(1, 8)), SUMMARY]))
+    use_chat_models(client, FakeChatModel(answers=[step_texts(range(1, STEPS + 2)), SUMMARY]))
 
     response = enrich(client, failed).text
 
@@ -1057,7 +1060,7 @@ def test_after_the_outage_switch_is_turned_off_the_existing_steps_get_ai_text(
     outage_client: TestClient,
 ) -> None:
     roadmap = open_python_backend(outage_client)
-    model = FakeChatModel(answer=step_texts(range(1, 7)))
+    model = FakeChatModel(answer=step_texts(range(1, STEPS + 1)))
     use_chat_models(outage_client, model)
     enrich(outage_client, outage_client.get(roadmap).text)
     assert model.received == []
@@ -1088,7 +1091,7 @@ def test_ai_text_with_failing_search_keeps_the_official_docs_and_names_only_sear
     client: TestClient, search: FakeSearch | None, final: bool
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, search)
 
     response = enrich(client, page)
@@ -1108,7 +1111,7 @@ def test_found_resources_keep_only_http_links_each_once_and_are_escaped(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     results = [
         ("<script>alert(1)</script> Guide", "https://docs.example.com/guide"),
         ("The same guide again", "https://docs.example.com/guide"),
@@ -1133,7 +1136,7 @@ def test_found_resources_keep_only_http_links_each_once_and_are_escaped(
     assert "<script>alert(1)</script>" not in response
     assert "&lt;script&gt;alert(1)&lt;/script&gt; Guide" in git
     assert "javascript:" not in response
-    assert len(search.queries) == 6  # one search per step
+    assert len(search.queries) == STEPS  # one search per step
     assert "Git" in search.queries[0]
     assert "official documentation" in search.queries[0]  # the preferred format: reading
 
@@ -1154,10 +1157,10 @@ def test_a_re_plan_asks_only_for_its_new_steps_and_carried_steps_keep_their_text
     client: TestClient,
 ) -> None:
     roadmap = open_python_backend(client)
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
     enrich(client, client.get(roadmap).text)
-    model = FakeChatModel(answers=[step_texts([7], tag="New"), SUMMARY])
+    model = FakeChatModel(answers=[step_texts([STEPS + 1], tag="New"), SUMMARY])
     search = FakeSearch(found([("Elixir guide", "https://elixir.example.com/guide")]))
     use_chat_models(client, model)
     use_resource_search(client, search)
@@ -1169,13 +1172,13 @@ def test_a_re_plan_asks_only_for_its_new_steps_and_carried_steps_keep_their_text
     response = enrich(client, page).text
 
     (prompt,) = step_prompts(model)  # one call, for the new step only
-    assert "7: Elixir" in prompt
+    assert f"{STEPS + 1}: Elixir" in prompt
     assert "1: Git" not in prompt
     assert len(search.queries) == 1
     assert "Elixir" in search.queries[0]
-    assert "AI objective 1" in response and "AI why now 6" in response
-    assert "New objective 7" in response
-    assert response.count('href="https://docs.example.com/guide"') == 6  # kept links
+    assert "AI objective 1" in response and f"AI why now {STEPS}" in response
+    assert f"New objective {STEPS + 1}" in response
+    assert response.count('href="https://docs.example.com/guide"') == STEPS  # kept links
     assert 'href="https://elixir.example.com/guide"' in response
     assert path_version(response) == "2"
     assert notice(response) == ""
@@ -1183,7 +1186,7 @@ def test_a_re_plan_asks_only_for_its_new_steps_and_carried_steps_keep_their_text
 
 def test_a_completed_step_keeps_its_text_and_asks_for_no_new_text(client: TestClient) -> None:
     roadmap = open_python_backend(client)
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
     page = enrich(client, client.get(roadmap).text).text
     model = FakeChatModel(answer=SUMMARY)
@@ -1206,7 +1209,7 @@ def test_a_re_plan_summary_appears_above_the_path_diff(client: TestClient) -> No
     page = client.post(
         f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
     ).text
-    model = FakeChatModel(answers=[step_texts(range(1, 8)), SUMMARY])
+    model = FakeChatModel(answers=[step_texts(range(1, STEPS + 2)), SUMMARY])
     use_chat_models(client, model)
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
 
@@ -1255,7 +1258,7 @@ def test_with_the_outage_switch_on_the_path_keeps_its_order_and_template_text_wi
     roadmap = open_python_backend(outage_client)
     page = outage_client.get(roadmap).text
     before = levels(page)
-    model = FakeChatModel(answers=[step_texts(range(1, 7)), SUMMARY])
+    model = FakeChatModel(answers=[step_texts(range(1, STEPS + 1)), SUMMARY])
     search = FakeSearch(found(GOOD_RESULTS))
     use_chat_models(outage_client, model)
     use_resource_search(outage_client, search)
@@ -1278,7 +1281,7 @@ def test_step_text_is_asked_with_the_roadmap_s_follow_up_answers(
     client: TestClient, goal: dict[str, str]
 ) -> None:
     create_developer(client)
-    model = FakeChatModel(answers=[INTERPRETATION, step_texts(range(1, 7))])
+    model = FakeChatModel(answers=[INTERPRETATION, step_texts(range(1, STEPS + 1))])
     use_chat_models(client, model)
 
     enrich(client, build_roadmap(client, goal, **ANSWERED))
@@ -1292,7 +1295,7 @@ def test_without_follow_up_answers_step_text_is_asked_without_an_answers_block(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    model = FakeChatModel(answer=step_texts(range(1, 7)))
+    model = FakeChatModel(answer=step_texts(range(1, STEPS + 1)))
     use_chat_models(client, model)
 
     enrich(client, page)
@@ -1337,7 +1340,7 @@ def enrich_first_version(client: TestClient) -> httpx2.Response:
         (review_first_step, ReviewAnswer(verdict=Verdict.DONE)),
         (ask_free_text_questions, QUESTIONS),
         (plan_free_text_goal, INTERPRETATION),
-        (enrich_first_version, step_texts(range(1, 7))),
+        (enrich_first_version, step_texts(range(1, STEPS + 1))),
     ],
 )
 def test_another_request_can_write_while_the_ai_answers(
@@ -1368,10 +1371,10 @@ def test_another_request_can_write_while_the_ai_answers(
 
 def test_an_enriched_version_is_never_enriched_again(client: TestClient) -> None:
     page = client.get(open_python_backend(client)).text
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
     enrich(client, page)
-    model = FakeChatModel(answer=step_texts(range(1, 7), tag="Again"))
+    model = FakeChatModel(answer=step_texts(range(1, STEPS + 1), tag="Again"))
     search = FakeSearch(found(GOOD_RESULTS))
     use_chat_models(client, model)
     use_resource_search(client, search)
@@ -1387,7 +1390,7 @@ def test_one_overlong_step_text_is_cut_at_a_word_and_the_others_are_kept(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    answer = step_texts(range(1, 7))
+    answer = step_texts(range(1, STEPS + 1))
     answer.steps[2].checkpoint = "Build " + "a very long checkpoint " * 30
     use_chat_models(client, FakeChatModel(answer=answer))
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
@@ -1397,7 +1400,7 @@ def test_one_overlong_step_text_is_cut_at_a_word_and_the_others_are_kept(
     assert text_sources(response) == {"ai"}
     assert "AI objective 1" in response and "AI objective 3" in response
     (cut,) = re.findall(r"Build (?:a very long checkpoint )*a very long[^<]*", response)
-    assert cut.endswith("…")
+    assert cut.endswith("… AI help is allowed.")  # cut at a word, the note kept
     assert len(cut) <= 400
     assert notice(response) == ""
 
@@ -1422,12 +1425,12 @@ class CountingSearch(FakeSearch):
 def test_at_most_four_searches_run_at_once(client: TestClient) -> None:
     page = client.get(open_python_backend(client)).text  # six steps to search
     search = CountingSearch(found(GOOD_RESULTS))
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, search)
 
     enrich(client, page)
 
-    assert len(search.queries) == 6
+    assert len(search.queries) == STEPS
     assert search.most == 4
 
 
@@ -1435,7 +1438,8 @@ def run_while_the_ai_answers(client: TestClient, meanwhile: Callable[[], object]
     """Serve a chat model that writes every step's text after `meanwhile` ran: a concurrent
     request finishing while the enrichment awaits the AI."""
     use_chat_models(
-        client, ReviewWhileAnotherWriteLands(answer=step_texts(range(1, 7)), meanwhile=meanwhile)
+        client,
+        ReviewWhileAnotherWriteLands(answer=step_texts(range(1, STEPS + 1)), meanwhile=meanwhile),
     )
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
 
@@ -1497,7 +1501,7 @@ def test_a_re_plan_during_the_enrichment_leaves_the_ai_text_on_the_old_version_o
             select(PathVersion).order_by(col(PathVersion.number))
         ).all()
         assert [step.objective for step in version_1.steps] == [
-            f"AI objective {position}" for position in range(1, 7)
+            f"AI objective {position}" for position in range(1, STEPS + 1)
         ]
         assert {step.text_source for step in version_2.steps} == {"pending"}
 
@@ -1509,7 +1513,7 @@ def test_a_re_plan_after_a_transient_failure_asks_again_for_the_carried_steps(
     use_chat_models(client, FakeChatModel(error=timeout_error()))
     use_resource_search(client, None)  # no Tavily key: no search
     enrich(client, client.get(roadmap).text)
-    model = FakeChatModel(answers=[step_texts(range(1, 6)), SUMMARY])
+    model = FakeChatModel(answers=[step_texts(range(1, STEPS)), SUMMARY])
     use_chat_models(client, model)
 
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
@@ -1526,7 +1530,7 @@ def test_without_a_tavily_key_the_official_docs_are_kept_and_nothing_is_asked_ag
     client: TestClient,
 ) -> None:
     roadmap = open_python_backend(client)
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))  # no search
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))  # no search
 
     response = enrich(client, client.get(roadmap).text).text
 
@@ -1546,7 +1550,7 @@ def test_a_retry_after_a_failed_search_alone_does_not_blame_the_step_text(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, FakeSearch(error=RuntimeError("raw Tavily text")))
 
     response = enrich(client, page).text
@@ -1564,7 +1568,7 @@ def test_a_retry_after_a_failed_summary_alone_does_not_blame_the_step_text(
     roadmap = open_python_backend(client)
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
-    use_chat_models(client, SummaryTimesOut(answer=step_texts(range(1, 6))))
+    use_chat_models(client, SummaryTimesOut(answer=step_texts(range(1, STEPS))))
 
     response = enrich(client, page).text
 
@@ -1801,7 +1805,7 @@ def test_a_slow_model_cannot_keep_the_path_enrichment_waiting_past_the_deadline(
     deadline_client: TestClient,
 ) -> None:
     page = deadline_client.get(open_python_backend(deadline_client)).text
-    use_chat_models(deadline_client, SlowChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(deadline_client, SlowChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(deadline_client, FakeSearch(found(GOOD_RESULTS)))
 
     response, took = timed(lambda: enrich(deadline_client, page))
@@ -1817,7 +1821,7 @@ def test_a_slow_tavily_search_cannot_keep_the_path_enrichment_waiting_past_the_d
     deadline_client: TestClient,
 ) -> None:
     page = deadline_client.get(open_python_backend(deadline_client)).text
-    use_chat_models(deadline_client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(deadline_client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(deadline_client, SlowSearch(found(GOOD_RESULTS)))
 
     response, took = timed(lambda: enrich(deadline_client, page))
@@ -1892,7 +1896,7 @@ def review_flow(client: TestClient) -> None:
 
 def enrichment_flow(client: TestClient) -> None:
     page = client.get(open_python_backend(client)).text
-    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, 7))))
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
     enrich(client, page)
 
@@ -2317,7 +2321,7 @@ def test_a_request_with_several_ai_calls_shows_one_model_switch_notice(
     page = client.post(
         f"{roadmap}/additions", data={"name": "Elixir", "level": "Beginner"}, headers=HTMX
     ).text
-    answering = FakeChatModel(answers=[step_texts(range(1, 8)), SUMMARY])
+    answering = FakeChatModel(answers=[step_texts(range(1, STEPS + 2)), SUMMARY])
     use_chat_models(
         client, FakeChatModel(error=timeout_error()), answering, choices=(ANTHROPIC, OPENAI)
     )
@@ -2569,7 +2573,15 @@ def test_a_failing_market_search_keeps_the_template_priority_and_shows_the_notic
     assert "search unavailable" in notice(response.text)
     assert NOTICE in notice(response.text)
     page = client.get(path).text
-    assert list(rows(page, "data-step")) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert list(rows(page, "data-step")) == [
+        GIT,
+        API,
+        REST_API,
+        FASTAPI,
+        POSTGRESQL,
+        DOCKER,
+        AI_CODING,
+    ]
     assert "raw provider text" not in response.text
     assert rows_without_skill(page, "data-market-post") == []
 
@@ -2742,3 +2754,69 @@ def test_a_free_text_role_goal_with_no_template_makes_no_market_search(
     assert fake.searches == []
     assert 'id="market"' not in page and "data-market-auto" not in page
     assert "search unavailable" not in response.text
+
+
+def test_an_enriched_step_shows_the_ai_pairing_tip_and_says_ai_help_is_allowed(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert re.findall(r'data-ai-tip="(\w+)"', response) == ["ai"] * STEPS
+    assert "AI tip 1" in response and f"AI tip {STEPS}" in response
+    assert response.count("AI checkpoint 1 AI help is allowed.") == 1  # added to the AI text
+    assert response.count("AI help is allowed.") == STEPS
+    assert notice(response) == ""
+
+
+@pytest.mark.parametrize(
+    "error", [timeout_error(), server_error(), auth_error(), malformed_output()]
+)
+def test_when_the_ai_fails_each_step_keeps_the_fixed_tip_for_its_level_and_the_notice_shows(
+    client: TestClient, error: Exception
+) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(error=error))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert re.findall(r'data-ai-tip="(\w+)"', response) == ["fixed"] * STEPS
+    assert "Write your own attempt first" in response
+    assert "AI help is allowed." in response  # the template checkpoint says so too
+    assert NOTICE in notice(response)
+
+
+def test_the_ai_use_answer_reaches_the_review_which_asks_whether_the_developer_can_explain_it(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    model = FakeChatModel(answer=NOT_YET)
+    use_chat_models(client, model)
+
+    submit_evidence(
+        client, page, 1, ai_use="I let the assistant draft the tests, then rewrote two."
+    )
+
+    prompt = "\n".join(model.received)
+    assert "I let the assistant draft the tests, then rewrote two." in prompt
+    assert "can explain" in prompt
+
+
+def test_when_the_review_fails_the_ai_use_answer_is_kept_and_the_step_can_be_self_reported(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(error=server_error()))
+
+    response = submit_evidence(client, page, 1, ai_use="I asked for a first draft.")
+
+    assert NOTICE in notice(response.text)
+    assert attempts(response.text)[0]["verdict"] == "none"
+    assert "data-completes" in response.text  # self-report is unchanged
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        (attempt,) = session.exec(select(EvidenceSubmission)).all()
+    assert attempt.ai_use == "I asked for a first draft."

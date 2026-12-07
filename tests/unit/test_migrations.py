@@ -181,7 +181,11 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
             text("SELECT id, developer_id, custom_skill_id FROM profileskill ORDER BY id")
         ).all()
 
-    assert sorted(skills) == [(1, "Ärlang", "ärlang"), (2, "Rust", "rust")]
+    assert sorted(skills) == [
+        (1, "Ärlang", "ärlang"),
+        (2, "Rust", "rust"),
+        (3, "AI-assisted coding", "ai-assisted coding"),  # the seeded baseline skill
+    ]
     assert profile == [(1, 1, 1), (3, 2, 1)]
 
 
@@ -201,7 +205,7 @@ def test_a_gap_adjustment_needs_one_skill_and_a_level_exactly_when_it_adds(
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
         connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'a@example.com')"))
-        connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust', 'rust')"))
+        connection.execute(text("INSERT INTO custom_skills VALUES (100, 'Rust', 'rust')"))
         connection.execute(
             text(
                 "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, is_active)"
@@ -231,11 +235,11 @@ def test_roadmaps_made_before_free_text_goals_keep_their_targets_as_template_goa
         command.upgrade(_config(connection), "head")
 
         source = connection.execute(text("SELECT goal_source FROM roadmap")).scalar_one()
-        connection.execute(text("INSERT INTO custom_skills VALUES (1, 'Rust', 'rust')"))
+        connection.execute(text("INSERT INTO custom_skills VALUES (100, 'Rust', 'rust')"))
         connection.execute(
             text(
                 "INSERT INTO roadmaptarget (id, roadmap_id, custom_skill_id, level, priority)"
-                " VALUES (2, 1, 1, 'BEGINNER', 2)"
+                " VALUES (2, 1, 100, 'BEGINNER', 2)"
             )
         )
         command.downgrade(_config(connection), "23eea82aaccf")

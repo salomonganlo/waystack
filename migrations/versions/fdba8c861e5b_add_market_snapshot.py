@@ -1,7 +1,7 @@
 """add market snapshot
 
 Revision ID: fdba8c861e5b
-Revises: 8068047102c9
+Revises: f008ca1a5698
 Create Date: 2026-12-07 07:16:57.422876
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "fdba8c861e5b"
-down_revision: str | Sequence[str] | None = "8068047102c9"
+down_revision: str | Sequence[str] | None = "f008ca1a5698"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

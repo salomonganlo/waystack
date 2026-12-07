@@ -69,6 +69,7 @@ class EvidenceFeedback:
     step_id: int
     text: str = ""
     link: str = ""
+    ai_use: str = ""
     errors: tuple[str, ...] = ()
 
 

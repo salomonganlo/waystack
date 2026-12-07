@@ -24,7 +24,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
-from app.domain.gap import CustomSkillRef, Gap, SkillKey, TargetSkill, compute_gap
+from app.domain.gap import (
+    BASELINE_SKILL_NAME,
+    CustomSkillRef,
+    Gap,
+    SkillKey,
+    TargetSkill,
+    compute_gap,
+    with_baseline,
+)
 from app.domain.goal_templates import GoalTemplate
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
@@ -37,7 +45,7 @@ from app.domain.path import StepStatus, plan_path
 from app.domain.profile import GoalType, Level, SkillSource
 from app.domain.progress import completed, raised_level
 from app.domain.replan import MarketShift, replan
-from app.domain.skill_graph import SkillGraph
+from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import (
     CustomSkill,
     Developer,
@@ -151,6 +159,8 @@ class Roadmaps:
         if adjustments is None:
             adjustments = self.adjustments(roadmap)
         targets = [TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets]
+        if baseline := self._baseline_skill():
+            targets = with_baseline(targets, baseline)  # the baseline joins the demand ranking
         if (demand := self._market_demand(roadmap)) is not None:
             targets = market_ordered(targets, demand)
         return compute_gap(
@@ -232,6 +242,14 @@ class Roadmaps:
             if was != after and not (was is None and after == 0):
                 shifts[item.skill] = MarketShift(was, after)
         return self.current_path(roadmap, market=shifts)
+
+    def _baseline_skill(self) -> CustomSkillRef | None:
+        """The baseline custom skill, stored by a migration; None if its row is missing."""
+        key = skill_name_key(BASELINE_SKILL_NAME)
+        baseline_id = self.session.exec(
+            select(CustomSkill.id).where(CustomSkill.name_key == key)
+        ).first()
+        return None if baseline_id is None else CustomSkillRef(baseline_id)
 
     def _market_demand(self, roadmap: Roadmap) -> dict[SkillKey, int] | None:
         """Posts naming each skill when the market orders this roadmap (a role goal whose
