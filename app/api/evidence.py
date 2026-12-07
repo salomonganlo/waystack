@@ -121,4 +121,13 @@ def _store_review(
     if done and (refusal := roadmaps.complete(step, StepStatus.DONE)):
         return render_conflict(request, roadmaps, roadmap, today, refusal)
     # Without a verdict: the notice, and the step can still be self-reported.
-    return render_gap_view(request, roadmaps, roadmap, today, ai_unavailable_reason=result.reason)
+    # An empty feedback: the step's form comes back blank and unpreserved (#152).
+    assert step.id is not None  # a stored step
+    return render_gap_view(
+        request,
+        roadmaps,
+        roadmap,
+        today,
+        feedback=EvidenceFeedback(step.id),
+        ai_unavailable_reason=result.reason,
+    )
