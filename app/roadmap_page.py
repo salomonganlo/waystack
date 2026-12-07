@@ -11,6 +11,7 @@ from app.domain.gap import Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
     STALE_AFTER_DAYS,
+    MarketSuggestion,
     Post,
     SampleExplanation,
     SearchScope,
@@ -18,6 +19,7 @@ from app.domain.market import (
     percent,
     required_counts,
     sample_explanation,
+    whole,
 )
 from app.domain.path import forecast
 from app.domain.profile import GoalSource, GoalType, Level
@@ -99,6 +101,16 @@ class AdjustmentRow:
     adjustment: GapAdjustment
     label: str
     capped: bool = False  # an add of a mandatory skill above Beginner: it counts at Beginner
+
+
+@dataclass(frozen=True, slots=True)
+class SuggestionRow:
+    """A market suggestion as the panel shows it; `name` is what the add route takes."""
+
+    skill: SkillKey
+    name: str
+    count: int | float  # the demand, whole when it is
+    percent: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,8 +215,7 @@ class SkillShare:
     @property
     def count(self) -> int | float:
         """The demand: required as 1, nice to have as one half."""
-        demand = self.required + NICE_WEIGHT * self.nice
-        return int(demand) if demand.is_integer() else demand
+        return whole(self.required + NICE_WEIGHT * self.nice)
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +366,7 @@ def roadmap_page_context(
     market_snapshot: MarketSnapshot | None = None,
     market_minimum: int = 20,
     market_searchable: bool = False,
+    market_suggestions: Sequence[MarketSuggestion] = (),
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
@@ -421,6 +433,15 @@ def roadmap_page_context(
             today,
             searchable=market_searchable,
         ),
+        "market_suggestions": [
+            SuggestionRow(
+                found.skill,
+                graph[found.skill].name if isinstance(found.skill, int) else label(found.skill),
+                whole(found.count),
+                found.percent,
+            )
+            for found in market_suggestions
+        ],
         "auto_market": page,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),

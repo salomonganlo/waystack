@@ -444,6 +444,29 @@ def test_adding_a_skill_re_plans_with_the_skill_added_by_you(
     assert finish["weeks"] == "15"  # 140 + 10 hours at 10 a week
 
 
+REDIS, SUGGESTION = 19, "data-market-suggestion"
+
+
+def test_adding_a_market_suggestion_re_plans_and_the_diff_says_it_was_added_by_you(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    search_posts(client, mentions={**DEMAND, "Redis": 16})
+    refresh_market(client, roadmap)
+    assert [row["name"] for row in rows_without_skill(client.get(roadmap).text, SUGGESTION)] == [
+        "Redis"
+    ]
+    before = stored_versions(client, roadmap)
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    assert len(stored_versions(client, roadmap)) == len(before) + 1
+    assert diff(page)[REDIS] == ("added", "added by you")
+    assert rows_without_skill(page, SUGGESTION) == []
+
+
 def test_undoing_an_adjustment_re_plans_into_one_new_version(
     client: TestClient, today: date
 ) -> None:

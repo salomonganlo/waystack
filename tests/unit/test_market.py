@@ -4,11 +4,12 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.domain.gap import CustomSkillRef, TargetSkill
+from app.domain.gap import CustomSkillRef, SkillKey, TargetSkill
 from app.domain.market import (
     ALLOWLIST,
     MAX_MINIMUM_SAMPLE,
     MIN_MINIMUM_SAMPLE,
+    MarketSuggestion,
     Post,
     PostReading,
     PostSkill,
@@ -17,6 +18,7 @@ from app.domain.market import (
     SearchScope,
     kept_posts,
     market_ordered,
+    market_suggestions,
     nice_counts,
     percent,
     required_counts,
@@ -293,3 +295,30 @@ def test_the_demand_of_a_skill_orders_the_targets() -> None:
     ordered = market_ordered(targets, {1: 0.5, 2: 1.0})
 
     assert [target.skill_id for target in ordered] == [2, 1]
+
+
+def test_suggestions_are_the_unknown_skills_in_a_fifth_of_the_posts_most_asked_first() -> None:
+    counts: dict[SkillKey, int] = {1: 50, 2: 20, 3: 19, 4: 80, CustomSkillRef(7): 30}
+
+    found = market_suggestions(counts, 100, known={4})
+
+    assert found == [
+        MarketSuggestion(1, 50, 50),
+        MarketSuggestion(CustomSkillRef(7), 30, 30),
+        MarketSuggestion(2, 20, 20),
+    ]  # 19% is too rare, 4 is known
+
+
+def test_suggestions_stop_at_five_and_need_posts() -> None:
+    counts: dict[SkillKey, int] = {skill: 90 - skill for skill in range(1, 9)}
+
+    assert [found.skill for found in market_suggestions(counts, 100, known=())] == [1, 2, 3, 4, 5]
+    assert market_suggestions(counts, 0, known=()) == []
+
+
+def test_suggestions_use_the_demand_where_nice_to_have_counts_half() -> None:
+    demand: dict[SkillKey, float] = {1: 12.5, 2: 9.5, 3: 30.0}  # of 50 posts: 25%, 19%, 60%
+
+    found = market_suggestions(demand, 50, known=())
+
+    assert found == [MarketSuggestion(3, 30.0, 60), MarketSuggestion(1, 12.5, 25)]

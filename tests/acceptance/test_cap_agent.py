@@ -56,7 +56,7 @@ from evals.goal_interpretation import (
     load_dataset,
     main,
 )
-from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_gap import KUBERNETES, REDIS, rows
 from tests.acceptance.test_cap_path import (
     AI_CODING,
     API,
@@ -2588,6 +2588,22 @@ def test_a_failing_market_search_keeps_the_template_priority_and_shows_the_notic
     assert rows_without_skill(page, "data-market-post") == []
 
 
+@pytest.mark.parametrize("failure", SEARCH_FAILURES)
+def test_a_failing_market_search_offers_no_suggestions_and_keeps_the_gap(
+    client: TestClient, today: date, failure: str
+) -> None:
+    path = open_python_backend(client)
+    use_demand_search(client, error=SEARCH_FAILURES[failure]())
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert "search unavailable" in notice(response.text)
+    for page in (response.text, client.get(path).text):
+        assert "data-market-suggestion" not in page
+        assert "Often asked for, outside your goal" not in page
+    assert rows(client.get(path).text, "data-gap-item")  # the gap is as it was
+
+
 def test_an_error_answer_from_the_search_is_a_failure_too(client: TestClient, today: date) -> None:
     path = open_python_backend(client)
 
@@ -3213,3 +3229,18 @@ def test_the_model_reads_only_the_twenty_best_scored_posts_and_no_notice_says_so
     skills = rows(client.get(path).text, "data-market-skill")
     assert skills[GIT]["required"] == "22"  # 20 read by the model, 2 of the unread name it
     assert skills[DOCKER]["required"] == "6"  # the six unread posts, by keyword
+
+
+def test_suggestions_rank_by_the_demand_where_nice_to_have_counts_half(
+    client: TestClient, today: date
+) -> None:
+    path, _ = count_with_model(
+        client, FakePostReader(default=reading(Redis=REQUIRED, Kubernetes=NICE))
+    )
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    found = rows(client.get(path).text, "data-market-suggestion")
+    assert list(found) == [REDIS, KUBERNETES]  # in demand order
+    assert (found[REDIS]["count"], found[REDIS]["percent"]) == ("20", "100")
+    assert (found[KUBERNETES]["count"], found[KUBERNETES]["percent"]) == ("10", "50")

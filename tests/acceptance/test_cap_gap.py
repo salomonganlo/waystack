@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 from typing import cast
 
@@ -18,6 +19,7 @@ from app.domain.skill_graph import skill_name_key
 from app.main import create_app
 from app.models import CustomSkill, GapAdjustment, PathVersion, Roadmap, RoadmapTarget
 from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
+from tests.conftest import FakeMarketSearch, job_post_results, use_market_search
 
 
 def test_the_app_does_not_start_with_an_invalid_goal_template(
@@ -490,6 +492,147 @@ def test_a_re_plan_keeps_the_baseline_capped_after_an_addition_above_beginner(
     page = add_to_gap(client, roadmap, "Rust").text
 
     assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+
+
+# --- Market suggestions: skills the market asks for outside the goal (#110) --------------------
+
+REDIS, KUBERNETES = 19, 88
+MARKET_DEMAND = {"Docker": 21, "Redis": 16, "Kubernetes": 6, "GraphQL": 2}
+
+
+def market_open_roadmap(
+    client: TestClient, today: date, mentions: dict[str, int] | None = None, posts: int = 26
+) -> str:
+    """A Python backend roadmap with a market snapshot of `posts` fake job posts."""
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(posts, mentions or MARKET_DEMAND)))
+    assert client.post(f"{roadmap}/market", headers=HTMX).status_code == 200
+    return roadmap
+
+
+def suggestions(page: str) -> dict[int | str, dict[str, str]]:
+    found = rows(page, "data-market-suggestion")
+    return {
+        skill: {k: v for k, v in row.items() if k != "market-suggestion"}
+        for skill, row in found.items()
+    }
+
+
+def test_a_skill_outside_the_goal_asked_for_in_enough_posts_is_suggested_with_count_and_share(
+    client: TestClient, today: date
+) -> None:
+    roadmap = market_open_roadmap(client, today)
+
+    page = client.get(roadmap).text
+
+    assert suggestions(page) == {
+        REDIS: {"count": "16", "percent": "62", "name": "Redis"},
+        KUBERNETES: {"count": "6", "percent": "23", "name": "Kubernetes"},
+    }  # GraphQL (8%) is too rare; Docker is a target skill already
+
+
+def test_the_htmx_market_answer_carries_the_suggestions_in_its_market_panel(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(26, MARKET_DEMAND)))
+
+    answer = client.post(f"{roadmap}/market", headers=HTMX).text
+
+    (panel,) = re.findall(r'<section id="market".*?</section>', answer, re.S)
+    assert set(suggestions(panel)) == {REDIS, KUBERNETES}
+    assert 'id="market" hx-swap-oob="true"' in answer  # swapped out of band
+
+
+def test_the_mandatory_baseline_is_never_suggested(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today, {**MARKET_DEMAND, AI_CODING: 20})
+
+    page = client.get(roadmap).text
+
+    assert AI_CODING in rows(page, "data-gap-item")
+    assert AI_CODING not in suggestions(page)
+    assert REDIS in suggestions(page)
+
+
+def test_suggesting_a_skill_adds_nothing_to_the_gap(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today)
+
+    page = client.get(roadmap).text
+
+    assert REDIS in suggestions(page)
+    assert REDIS not in rows(page, "data-gap-item")
+    assert REDIS not in rows(page, "data-covered-item")
+    assert not rows(page, "data-adjustment")
+
+
+def test_a_target_skill_with_low_demand_stays_in_the_gap(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today, {"Redis": 16})  # nobody asks for Docker
+
+    gap = rows(client.get(roadmap).text, "data-gap-item")
+
+    assert DOCKER in gap
+    assert FASTAPI in gap
+
+
+def test_the_suggestion_click_adds_the_skill_to_the_gap_at_beginner_and_stops_suggesting_it(
+    client: TestClient, today: date
+) -> None:
+    roadmap = market_open_roadmap(client, today)
+    page = client.get(roadmap).text
+    (form,) = re.findall(r'<form[^>]*data-suggestion-form="Redis"[^>]*>(.*?)</form>', page, re.S)
+    assert 'name="level" value="Beginner"' in form
+    assert 'name="name" value="Redis"' in form
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    assert rows(page, "data-gap-item")[REDIS] == gap_item("missing", "none", "Beginner")
+    assert REDIS not in suggestions(page)
+    assert KUBERNETES in suggestions(page)
+
+
+def test_undoing_an_added_suggestion_offers_it_again(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today)
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    page = client.delete(undo_url(page, "add", REDIS), headers=HTMX).text
+
+    assert REDIS not in rows(page, "data-gap-item")
+    assert REDIS in suggestions(page)
+
+
+def test_an_excluded_skill_is_not_suggested_again(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today)
+    client.post(f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": REDIS}, headers=HTMX).text
+
+    assert REDIS not in suggestions(page)
+    assert REDIS not in suggestions(client.get(roadmap).text)
+    assert KUBERNETES in suggestions(page)
+
+
+def test_a_skill_the_profile_already_has_is_not_suggested(client: TestClient, today: date) -> None:
+    create_developer(client)
+    add_graph_skill(client, REDIS, "Intermediate", "2")
+    roadmap = choose_template(client, "python-backend").url.path
+    use_market_search(client, FakeMarketSearch(job_post_results(26, MARKET_DEMAND)))
+    client.post(f"{roadmap}/market", headers=HTMX)
+
+    assert REDIS not in suggestions(client.get(roadmap).text)
+
+
+def test_suggestions_are_listed_below_the_minimum_sample_with_the_market_data_notice(
+    client: TestClient, today: date
+) -> None:
+    roadmap = market_open_roadmap(client, today, posts=12)  # the minimum is 20
+
+    page = client.get(roadmap).text
+
+    assert "data-market-notice" in page
+    assert suggestions(page)[REDIS] == {"count": "12", "percent": "100", "name": "Redis"}
 
 
 def store_legacy_baseline_exclusion(client: TestClient, roadmap: str) -> None:

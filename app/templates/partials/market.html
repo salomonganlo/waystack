@@ -50,6 +50,7 @@
     </tbody>
   </table>
   </div>
+  {% include "partials/market_suggestions.html" %}
   <details class="mt-4"><summary class="cursor-pointer text-sm font-medium text-indigo-700">The {{ view.posts | length }} posts behind the numbers</summary>
   <ul class="mt-2 divide-y divide-slate-100 text-sm">
     {% for post in view.posts %}

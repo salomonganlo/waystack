@@ -37,7 +37,9 @@ from app.domain.goal_templates import GoalTemplate
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
+    MarketSuggestion,
     market_ordered,
+    market_suggestions,
     percent,
     skill_counts,
 )
@@ -176,6 +178,18 @@ class Roadmaps:
         return self.session.exec(
             select(MarketSnapshot).where(MarketSnapshot.roadmap_id == roadmap.id)
         ).first()
+
+    def market_suggestions(self, roadmap: Roadmap, gap: Gap) -> list[MarketSuggestion]:
+        """Skills outside the goal that its market snapshot's posts often name. Any snapshot
+        counts, even one below the minimum sample (D30); the snapshot's search already
+        widened to the developer's domain experience when the target domain was too thin."""
+        snapshot = self.market_snapshot(roadmap)
+        if snapshot is None:
+            return []
+        posts = snapshot.kept_posts()
+        known = {item.skill for item in (*gap.items, *gap.covered)}
+        known |= {*gap.excluded, *self.profile_levels()}
+        return market_suggestions(skill_counts(posts), len(posts), known)
 
     def market_minimum(self, roadmap: Roadmap) -> int:
         """Fewest kept posts for the market to order the path."""
