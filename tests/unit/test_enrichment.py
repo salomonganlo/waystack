@@ -20,15 +20,17 @@ from app.domain.resources import Resource
 
 
 def text(step_id: int, objective: str = "Objective") -> StepText:
-    return StepText(step_id=step_id, objective=objective, checkpoint="Task", why_now="Now")
+    return StepText(
+        step_id=step_id, objective=objective, checkpoint="Task", why_now="Now", ai_tip="Tip"
+    )
 
 
 def test_step_text_is_kept_by_step_id_with_its_spaces_tidied() -> None:
     answer = StepTexts(steps=[text(2, "  Build\n an API "), text(1)])
 
     assert validated_step_texts(answer, [1, 2]) == {
-        1: WrittenText("Objective", "Task", "Now"),
-        2: WrittenText("Build an API", "Task", "Now"),
+        1: WrittenText("Objective", "Task AI help is allowed.", "Now", "Tip"),
+        2: WrittenText("Build an API", "Task AI help is allowed.", "Now", "Tip"),
     }
 
 
@@ -114,7 +116,7 @@ def test_an_overlong_step_text_is_cut_at_a_word_and_the_other_texts_are_kept() -
     kept = objective.removesuffix("…")
     assert long.startswith(kept)
     assert long[len(kept)] == " "  # cut between two words
-    assert texts[2] == WrittenText("Objective", "Task", "Now")
+    assert texts[2] == WrittenText("Objective", "Task AI help is allowed.", "Now", "Tip")
 
 
 def test_a_single_overlong_word_is_cut_hard() -> None:

@@ -43,7 +43,7 @@ from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
 from app.main import create_app
-from app.models import Developer, PathVersion, Roadmap
+from app.models import Developer, EvidenceSubmission, PathVersion, Roadmap
 from app.web import get_chat_models, get_github_client
 from evals.goal_interpretation import (
     Dataset,
@@ -846,6 +846,7 @@ def step_texts(positions: Iterable[int], tag: str = "AI") -> StepTexts:
                 objective=f"{tag} objective {position}",
                 checkpoint=f"{tag} checkpoint {position}",
                 why_now=f"{tag} why now {position}",
+                ai_tip=f"{tag} tip {position}",
             )
             for position in positions
         ]
@@ -907,7 +908,7 @@ FINAL_TEXT_FAILURES = {
         answer=StepTexts(
             steps=[
                 *step_texts(range(1, STEPS)).steps,
-                StepText(step_id=STEPS, objective=" ", checkpoint="c", why_now="w"),
+                StepText(step_id=STEPS, objective=" ", checkpoint="c", why_now="w", ai_tip="t"),
             ]
         )
     ),
@@ -1387,7 +1388,7 @@ def test_one_overlong_step_text_is_cut_at_a_word_and_the_others_are_kept(
     assert text_sources(response) == {"ai"}
     assert "AI objective 1" in response and "AI objective 3" in response
     (cut,) = re.findall(r"Build (?:a very long checkpoint )*a very long[^<]*", response)
-    assert cut.endswith("…")
+    assert cut.endswith("… AI help is allowed.")  # cut at a word, the note kept
     assert len(cut) <= 400
     assert notice(response) == ""
 
@@ -2454,3 +2455,69 @@ def test_a_free_text_goal_whose_every_model_fails_shows_only_the_ai_unavailable_
     assert NOTICE in notice(page)
     assert SWITCH not in page
     assert SWITCH not in client.get("/profile").text  # nothing is left to show later
+
+
+def test_an_enriched_step_shows_the_ai_pairing_tip_and_says_ai_help_is_allowed(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert re.findall(r'data-ai-tip="(\w+)"', response) == ["ai"] * STEPS
+    assert "AI tip 1" in response and f"AI tip {STEPS}" in response
+    assert response.count("AI checkpoint 1 AI help is allowed.") == 1  # added to the AI text
+    assert response.count("AI help is allowed.") == STEPS
+    assert notice(response) == ""
+
+
+@pytest.mark.parametrize(
+    "error", [timeout_error(), server_error(), auth_error(), malformed_output()]
+)
+def test_when_the_ai_fails_each_step_keeps_the_fixed_tip_for_its_level_and_the_notice_shows(
+    client: TestClient, error: Exception
+) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(error=error))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert re.findall(r'data-ai-tip="(\w+)"', response) == ["fixed"] * STEPS
+    assert "Write your own attempt first" in response
+    assert "AI help is allowed." in response  # the template checkpoint says so too
+    assert NOTICE in notice(response)
+
+
+def test_the_ai_use_answer_reaches_the_review_which_asks_whether_the_developer_can_explain_it(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    model = FakeChatModel(answer=NOT_YET)
+    use_chat_models(client, model)
+
+    submit_evidence(
+        client, page, 1, ai_use="I let the assistant draft the tests, then rewrote two."
+    )
+
+    prompt = "\n".join(model.received)
+    assert "I let the assistant draft the tests, then rewrote two." in prompt
+    assert "can explain" in prompt
+
+
+def test_when_the_review_fails_the_ai_use_answer_is_kept_and_the_step_can_be_self_reported(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(error=server_error()))
+
+    response = submit_evidence(client, page, 1, ai_use="I asked for a first draft.")
+
+    assert NOTICE in notice(response.text)
+    assert attempts(response.text)[0]["verdict"] == "none"
+    assert "data-completes" in response.text  # self-report is unchanged
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        (attempt,) = session.exec(select(EvidenceSubmission)).all()
+    assert attempt.ai_use == "I asked for a first draft."

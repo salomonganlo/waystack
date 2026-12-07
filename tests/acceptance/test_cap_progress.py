@@ -15,14 +15,14 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.runnables import Runnable, RunnableLambda
 from sqlalchemy import Connection, event, text
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.csrf import HEADER_NAME
 from app.domain import gap
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph
-from app.models import Developer, GapAdjustment, Roadmap
+from app.models import Developer, EvidenceSubmission, GapAdjustment, Roadmap
 from app.roadmaps import Roadmaps
 from tests.acceptance.test_cap_gap import PYTHON, rows
 from tests.acceptance.test_cap_path import (
@@ -436,10 +436,17 @@ def evidence_url(page: str, position: int) -> str:
 
 
 def submit_evidence(
-    client: TestClient, page: str, position: int, text: str = EVIDENCE, link: str = ""
+    client: TestClient,
+    page: str,
+    position: int,
+    text: str = EVIDENCE,
+    link: str = "",
+    ai_use: str = "",
 ) -> httpx2.Response:
     return client.post(
-        evidence_url(page, position), data={"text": text, "link": link}, headers=HTMX
+        evidence_url(page, position),
+        data={"text": text, "link": link, "ai_use": ai_use},
+        headers=HTMX,
     )
 
 
@@ -692,3 +699,48 @@ def test_each_completion_button_sits_inside_its_own_steps_evidence_form(
 
     assert len(parser.all_completes) > 1
     assert parser.inside == {position: [position] for position in parser.all_completes}
+
+
+AI_USE = "I asked the assistant for a first draft, then rewrote the error handling myself."
+AI_QUESTION = "How did you use AI, and what did you change?"
+
+
+def stored_ai_use(client: TestClient) -> list[str | None]:
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        return [attempt.ai_use for attempt in session.exec(select(EvidenceSubmission))]
+
+
+def test_every_evidence_form_asks_how_the_developer_used_ai(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    assert page.count(AI_QUESTION) == 7  # one per step
+    assert page.count('name="ai_use"') == 7
+
+
+def test_the_answer_about_ai_use_is_stored_with_the_evidence(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, ai_use=f"  {AI_USE}  ")
+
+    assert response.status_code == 200
+    assert stored_ai_use(client) == [AI_USE]
+
+
+def test_the_ai_use_answer_is_optional(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    submit_evidence(client, page, 1, ai_use="   ")
+
+    assert stored_ai_use(client) == [None]
+
+
+def test_a_too_long_ai_use_answer_re_renders_the_step_with_the_error_and_stores_nothing(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, ai_use="x" * 2_001)
+
+    assert response.status_code == 422
+    assert "Write at most 2,000 characters about how you used AI." in response.text
+    assert stored_ai_use(client) == []

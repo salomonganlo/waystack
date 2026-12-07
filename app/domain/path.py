@@ -81,6 +81,30 @@ CHECKPOINTS = {
 }
 """Checkpoint template text, by target level."""
 
+AI_HELP_NOTE = "AI help is allowed."
+"""Ends every checkpoint, template or AI-written: the developer may use an AI assistant."""
+
+AI_TIPS = {
+    Level.BEGINNER: (
+        "Ask your AI assistant to explain each concept in your own words first, then write"
+        " the code yourself and have it review what you wrote."
+    ),
+    Level.INTERMEDIATE: (
+        "Write your own attempt first, then ask your AI assistant to critique it and suggest"
+        " tests; keep only what you can explain."
+    ),
+    Level.ADVANCED: (
+        "Ask your AI assistant to argue against your design and to find edge cases;"
+        " decide the trade-offs yourself."
+    ),
+    Level.EXPERT: (
+        "Use your AI assistant as a sparring partner: have it challenge your internals and"
+        " performance choices, then verify every claim yourself."
+    ),
+}
+"""The fixed AI pairing tip, by target level: how to learn the step with an AI assistant
+rather than skip it. Shown when the AI wrote no tip."""
+
 
 @dataclass(frozen=True, slots=True)
 class PlannedStep:
@@ -134,7 +158,9 @@ def plan_path(
                 current_level=item.current_level,
                 target_level=item.target_level,
                 objective=OBJECTIVES[item.target_level].format(skill=skill_name),
-                checkpoint=CHECKPOINTS[item.target_level].format(skill=skill_name),
+                checkpoint=f"{CHECKPOINTS[item.target_level]} {AI_HELP_NOTE}".format(
+                    skill=skill_name
+                ),
                 why_now=_why_now(item, gap.items[position:], graph, name, top_priority),
                 resources=fallback_resources(item.skill, skill_name),
                 hours=hours,

@@ -1157,3 +1157,27 @@ def test_changing_domains_does_not_change_the_step_estimates_or_the_path_version
     assert re.findall(r'data-path-version="(\d+)"', after) == re.findall(
         r'data-path-version="(\d+)"', before
     )
+
+
+def ai_tips(page: str) -> list[tuple[str, str]]:
+    """Each step's AI pairing tip as (source, text), in page order."""
+    return re.findall(r'data-ai-tip="(\w+)".*?<dd class="inline">(.*?)</dd>', page, flags=re.DOTALL)
+
+
+def test_every_step_shows_one_ai_pairing_tip_fixed_for_its_target_level(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    tips = ai_tips(page)
+
+    assert len(tips) == 7
+    assert {source for source, _ in tips} == {"fixed"}  # no AI has written them yet
+    assert tips[0][1].startswith("Write your own attempt first")  # Git: Intermediate
+    assert tips[1][1].startswith("Ask your AI assistant to explain")  # API: Beginner
+
+
+def test_every_template_checkpoint_says_ai_help_is_allowed(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    assert page.count("AI help is allowed.") == 7

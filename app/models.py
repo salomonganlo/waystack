@@ -14,7 +14,7 @@ from app.domain import gap
 from app.domain.enrichment import MAX_STEP_TEXT, MAX_SUMMARY, TextSource, WrittenText
 from app.domain.evidence import MAX_AI_USE, MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
-from app.domain.path import PlannedStep, StepStatus
+from app.domain.path import AI_TIPS, PlannedStep, StepStatus
 from app.domain.profile import (
     MAX_DISPLAY_NAME,
     GoalSource,
@@ -331,6 +331,7 @@ class Step(SQLModel, table=True):
         if previous.text_source is TextSource.AI:
             self.objective, self.checkpoint = previous.objective, previous.checkpoint
             self.why_now = previous.why_now
+            self.ai_tip = previous.ai_tip
         if previous.resources_source is TextSource.AI:
             self.resources = list(previous.resources)
 
@@ -344,6 +345,7 @@ class Step(SQLModel, table=True):
             text.checkpoint,
             text.why_now,
         )
+        self.ai_tip = text.ai_tip
         self.text_source = TextSource.AI
 
     def store_resources(self, resources: Sequence[Resource] | None) -> None:
@@ -368,6 +370,12 @@ class Step(SQLModel, table=True):
             hours=self.estimate_hours,
             weeks=self.estimate_weeks,
         )
+
+    @property
+    def pairing_tip(self) -> str:
+        """The AI's tip for learning this step with an AI assistant, or the fixed tip for
+        its target level."""
+        return self.ai_tip or AI_TIPS[self.target_level]
 
     @property
     def skill(self) -> gap.SkillKey:
@@ -486,6 +494,7 @@ class EvidenceSubmission(SQLModel, table=True):
             custom_skill_id=step.custom_skill_id,
             text=evidence.text,
             link=evidence.link,
+            ai_use=evidence.ai_use,
             link_read=link_read,
             verdict=review.verdict if review else None,
             hint=review.hint if review else None,
