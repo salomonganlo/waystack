@@ -30,10 +30,13 @@ from app.domain.evidence import (
     EVIDENCE,
     MAX_HINT,
     PAGE,
+    STEP_CHECKPOINT,
+    STEP_SKILL,
     Review,
     ReviewAnswer,
     page_text,
     untrusted,
+    untrusted_note,
     untrusted_page,
     validated_review,
 )
@@ -96,7 +99,8 @@ REVIEW_PROMPT = ChatPromptTemplate.from_messages(
             " they changed; judge whether they can explain the work: answer not_yet, with a"
             " hint to explain it in their own words, when the evidence reads as AI output"
             " they did not understand or change.\n"
-            "Skill: {skill}\nTarget level: {target_level}\nCheckpoint: {checkpoint}",
+            + untrusted_note(STEP_SKILL, STEP_CHECKPOINT)
+            + "\nSkill: {skill}\nTarget level: {target_level}\nCheckpoint: {checkpoint}",
         ),
         (
             "human",
@@ -146,9 +150,9 @@ async def review(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Revie
         REVIEW_PROMPT,
         ReviewAnswer,
         {
-            "skill": checkpoint.skill,
+            "skill": untrusted(STEP_SKILL, checkpoint.skill),
             "target_level": checkpoint.target_level.value,
-            "checkpoint": checkpoint.task,
+            "checkpoint": untrusted(STEP_CHECKPOINT, checkpoint.task),
             "text": untrusted(EVIDENCE, state["text"]),
             "ai_use": untrusted(AI_USE, ai_use) if (ai_use := state["ai_use"]) else NOT_SAID,
             "page": untrusted_page(page) if (page := state.get("page")) else NO_PAGE,
