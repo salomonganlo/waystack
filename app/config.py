@@ -89,8 +89,9 @@ class Settings(BaseSettings):
     # The most one AI-backed request waits for all its AI calls together (model and
     # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
     llm_deadline_seconds: float = Field(default=DEFAULT_DEADLINE_SECONDS, gt=0, le=120)
-    # Demo and test switch: every LLM call, and Tavily's link and resource ones, fails at
-    # once, so the fallbacks show; the market job post search still runs, keyword-counted.
+    # Demo and test switch: it turns the LLM off, so every LLM call fails at once and the
+    # fallbacks show. Tavily searches (market posts, step resources) still run; the
+    # linked-page read is skipped, as it only feeds the AI review.
     ai_outage: bool = False
 
     anthropic_api_key: SecretStr | None = None
