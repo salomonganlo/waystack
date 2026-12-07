@@ -21,9 +21,11 @@ from app.domain.unusable_answer import UnusableAnswer
 
 MIN_TEXT, MAX_TEXT = 20, 10_000
 MAX_HINT = 300  # characters
+MAX_AI_USE = 2_000  # characters of "how did you use AI"
 
 TEXT_ERROR = f"Write {MIN_TEXT} to {MAX_TEXT:,} characters about your checkpoint."
 LINK_ERROR = "The link must start with http:// or https:// and name a public page."
+AI_USE_ERROR = f"Write at most {MAX_AI_USE:,} characters about how you used AI."
 
 
 _HTTP_URL = TypeAdapter(HttpUrl)
@@ -41,7 +43,8 @@ def _http_url(link: str | None) -> str | None:
 
 
 class Evidence(BaseModel):
-    """A written answer or pasted code, and an optional public http(s) link."""
+    """A written answer or pasted code, an optional public http(s) link, and an optional
+    account of how the developer used AI."""
 
     text: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=MIN_TEXT, max_length=MAX_TEXT)
@@ -49,9 +52,13 @@ class Evidence(BaseModel):
     link: Annotated[
         str | None, BeforeValidator(lambda raw: raw.strip() or None), AfterValidator(_http_url)
     ] = None
+    ai_use: Annotated[
+        Annotated[str, StringConstraints(max_length=MAX_AI_USE)] | None,
+        BeforeValidator(lambda raw: (raw or "").strip() or None),
+    ] = None  # "How did you use AI, and what did you change?", optional
 
 
-EVIDENCE_ERRORS = {"text": TEXT_ERROR, "link": LINK_ERROR}
+EVIDENCE_ERRORS = {"text": TEXT_ERROR, "link": LINK_ERROR, "ai_use": AI_USE_ERROR}
 
 
 class Verdict(StrEnum):

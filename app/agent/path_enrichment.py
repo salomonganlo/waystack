@@ -137,7 +137,9 @@ STEP_TEXT_PROMPT = ChatPromptTemplate.from_messages(
             " their order and their levels are fixed. For each step id given, write a"
             " learning objective (what the developer will be able to do), a checkpoint"
             " (one small hands-on task that proves the step is done) and why now (one"
-            " short sentence on why the step comes at this point of the path). Answer with"
+            " short sentence on why the step comes at this point of the path) and an AI tip"
+            " (one short tip for using their own AI assistant to learn this step rather than"
+            " skip it). Say in each checkpoint that AI help is allowed. Answer with"
             f" exactly one entry per step id, each text at most {MAX_STEP_TEXT} characters."
             " Fit the text to the developer's goal, skills and preferred format.",
         ),
