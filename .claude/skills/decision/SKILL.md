@@ -7,7 +7,7 @@ description: Log a new decision (Dn) in .worklog/README.md using the challenge t
 
 1. Read `.worklog/README.md`. The next ID is the highest `### Dn.` + 1 — no gaps, no reuse.
 2. Check it is a real decision: at least two options were actually weighed. If not, don't log it; say so.
-3. Append the entry at the end of `## Decisions` in the **compact layout**: a heading and four bullets, no blank lines, every field filled, fields on one bullet joined by ` · `. The last entry in the worklog is a filled example; `python3 scripts/check_submission.py` reports any entry that leaves this layout.
+3. Append the entry at the end of `## Decisions` in the **compact layout**: a heading and four bullets, no blank lines, every field filled, fields on one bullet joined by ` · ` except Options considered, which follows Context after a full stop. The last entry in the worklog is a filled example; `python3 scripts/check_submission.py` reports any entry that leaves this layout.
    ```
    ### Dn. <short title of the choice>
    - **When:** day <1-5> (4 Dec = day 1) · **Area:** architecture, data, testing, tooling, interface, agent setup… · **Looking back:** — · **Context:** the problem or question. **Options considered:** option A; option B (≥2, separated by ';')

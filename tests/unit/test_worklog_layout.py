@@ -118,3 +118,14 @@ def test_the_decision_skill_writes_a_compact_entry() -> None:
 
     assert heading.startswith("### Dn. ")
     assert worklog.is_compact("\n".join(line.strip() for line in body.splitlines()))
+
+
+def test_the_worklog_rule_lists_the_fields_in_layout_order() -> None:
+    rule = (PROJECT_ROOT / ".claude" / "rules" / "worklog.md").read_text("utf-8")
+    listed = re.search(r"(?m)^- Compact layout.*?: (When, .*?)\.?$", rule)
+    assert listed, "no compact-layout line in the worklog rule"
+    worklog = load_script("_worklog")
+
+    assert [re.sub(r" \(.*\)", "", f) for f in listed.group(1).split(", ")] == list(
+        worklog.FIELDS
+    )
