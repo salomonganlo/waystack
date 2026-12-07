@@ -110,9 +110,11 @@ STEP_SKILL, STEP_CHECKPOINT = "STEP_SKILL", "STEP_CHECKPOINT"
 _ANGLE_RUNS = re.compile(r"([<>])\1+")
 # Brackets that NFKC leaves alone but that read as "<" or ">" (guillemets, angle quotes).
 _LOOKALIKES = str.maketrans(
-    "\u226a\u2039\u00ab\u3008\u27e8\u27ea\u276e\u29fc\u226b\u203a\u00bb\u3009\u27e9\u27eb\u276f\u29fd",
-    "<<<<<<<<>>>>>>>>",
+    "\u226a\u2039\u00ab\u3008\u27e8\u27ea\u276e\u29fc\u02c2\u226b\u203a\u00bb\u3009\u27e9\u27eb\u276f\u29fd\u02c3",
+    "<<<<<<<<<>>>>>>>>>",
 )
+# Invisible but not category Cf: the combining grapheme joiner and the variation selectors.
+_INVISIBLE = frozenset("\u034f") | {chr(c) for c in range(0xFE00, 0xFE10)}
 
 
 class _ExtractResult(BaseModel):
@@ -150,10 +152,13 @@ def untrusted(label: str, text: str, limit: int | None = None) -> str:
     in `<<<label` and `label>>>`, which the text itself cannot open or close.
 
     The text is NFKC-normalised, its invisible format characters (zero-width space and
-    joiner, BOM, word joiner) are removed and lookalike brackets become `<` and `>`;
-    then every run of "<" or ">" becomes one."""
+    joiner, BOM, word joiner), the combining grapheme joiner and the variation selectors
+    are removed and lookalike brackets become `<` and `>`; then every run of "<" or ">"
+    becomes one."""
     text = unicodedata.normalize("NFKC", text).translate(_LOOKALIKES)
-    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    text = "".join(
+        char for char in text if unicodedata.category(char) != "Cf" and char not in _INVISIBLE
+    )
     text = _ANGLE_RUNS.sub(r"\1", text)
     return f"<<<{label}\n{text[:limit]}\n{label}>>>"
 
