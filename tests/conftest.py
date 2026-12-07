@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from sqlite3 import dbapi2
 from typing import Any, cast
 
 import anthropic
@@ -231,6 +232,25 @@ def write_at_once(engine: Engine) -> None:
     with closing(sqlite3.connect(engine.url.database, timeout=0)) as other:
         other.execute("UPDATE developer SET display_name = display_name")
         other.commit()
+
+
+DEV_DATABASE_NAME = "waystack-dev.db"
+
+
+@pytest.fixture(autouse=True)
+def never_the_dev_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that opens the developer's `waystack-dev.db` fails (D34): tests use a file
+    of their own under `tmp_path`. Raw sqlite3 calls `sqlite3.connect`; SQLAlchemy and Alembic
+    call `dbapi2.connect`: both are guarded."""
+    real_connect = sqlite3.connect
+
+    def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if isinstance(database, str | os.PathLike) and Path(database).name == DEV_DATABASE_NAME:
+            raise AssertionError(f"a test opened the developer's {DEV_DATABASE_NAME}")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    monkeypatch.setattr(dbapi2, "connect", connect)  # SQLAlchemy and Alembic
 
 
 @pytest.fixture(autouse=True)
