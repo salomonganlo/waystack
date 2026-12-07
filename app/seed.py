@@ -32,7 +32,7 @@ from app.roadmaps import Roadmaps
 from app.web import get_chat_models, get_link_reader, get_resource_search
 
 LOCAL_DATABASE_URL: str = Settings.model_fields["database_url"].default
-"""The only database the command resets: the project's own `waystack.db`."""
+"""The only database the command resets: the developer's `waystack-dev.db`."""
 
 PYTHON_DEV = ("Maya Python", "python.dev@example.com")
 FRONTEND_DEV = ("Leo Frontend", "frontend.dev@example.com")
