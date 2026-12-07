@@ -15,14 +15,14 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.runnables import Runnable, RunnableLambda
 from sqlalchemy import Connection, event, text
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.csrf import HEADER_NAME
 from app.domain import gap
-from app.domain.evidence import ReviewAnswer, Verdict
+from app.domain.evidence import MAX_AI_USE, ReviewAnswer, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph
-from app.models import Developer, GapAdjustment, Roadmap
+from app.models import Developer, EvidenceSubmission, GapAdjustment, Roadmap
 from app.roadmaps import Roadmaps
 from tests.acceptance.test_cap_gap import PYTHON, rows
 from tests.acceptance.test_cap_path import (
@@ -33,6 +33,7 @@ from tests.acceptance.test_cap_path import (
     HTMX,
     STILL_NEEDED,
     V1,
+    V1_ROWS,
     diff,
     header,
     open_python_backend,
@@ -75,7 +76,7 @@ def test_completing_the_next_step_marks_it_raises_the_profile_and_moves_next(
     assert steps[API]["next"] == "true"
     assert "self-reported" in response.text
     (progress,) = rows_without_skill(response.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Intermediate"' in git
     assert 'data-years="1"' in git  # years are not changed
@@ -113,7 +114,7 @@ def test_completing_a_step_re_plans_into_one_new_version_that_names_it_completed
 
     assert stored_versions(client, roadmap) == [V1, V1]
     assert path_version(page) == "2"
-    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1[1:], STILL_NEEDED)}
+    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1_ROWS[1:], STILL_NEEDED)}
     assert list(rows(page, "data-next-step")) == [API]  # in the "What changed" panel
 
 
@@ -132,7 +133,7 @@ def test_a_step_of_an_earlier_version_cannot_be_completed_and_the_latest_is_show
     assert STALE in again.text
     assert path_version(again.text) == "2"
     (progress,) = rows_without_skill(again.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     assert f'data-skill-id="{API}"' not in client.get("/profile").text  # not raised
 
 
@@ -175,13 +176,13 @@ def test_progress_counts_up_to_roadmap_complete_with_no_next_step(client: TestCl
     page = client.get(roadmap).text
     assert "Roadmap complete" not in page
 
-    for done in range(1, 7):
+    for done in range(1, 8):
         page = complete(client, page, done).text
         (progress,) = rows_without_skill(page, "data-progress")
-        assert progress == {"done": str(done), "total": "6"}
+        assert progress == {"done": str(done), "total": "7"}
         steps = rows(page, "data-step")
-        assert [step["status"] for step in steps.values()].count("pending") == 6 - done
-        if done < 6:
+        assert [step["status"] for step in steps.values()].count("pending") == 7 - done
+        if done < 7:
             assert list(steps.values())[done]["next"] == "true"  # the first not done
 
     assert "Roadmap complete" in page
@@ -435,10 +436,17 @@ def evidence_url(page: str, position: int) -> str:
 
 
 def submit_evidence(
-    client: TestClient, page: str, position: int, text: str = EVIDENCE, link: str = ""
+    client: TestClient,
+    page: str,
+    position: int,
+    text: str = EVIDENCE,
+    link: str = "",
+    ai_use: str = "",
 ) -> httpx2.Response:
     return client.post(
-        evidence_url(page, position), data={"text": text, "link": link}, headers=HTMX
+        evidence_url(page, position),
+        data={"text": text, "link": link, "ai_use": ai_use},
+        headers=HTMX,
     )
 
 
@@ -523,7 +531,7 @@ def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
         {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
     ]
     (progress,) = rows_without_skill(response.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Intermediate"' in git
 
@@ -691,3 +699,49 @@ def test_each_completion_button_sits_inside_its_own_steps_evidence_form(
 
     assert len(parser.all_completes) > 1
     assert parser.inside == {position: [position] for position in parser.all_completes}
+
+
+AI_USE = "I asked the assistant for a first draft, then rewrote the error handling myself."
+AI_QUESTION = "How did you use AI, and what did you change?"
+
+
+def stored_ai_use(client: TestClient) -> list[str | None]:
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        return [attempt.ai_use for attempt in session.exec(select(EvidenceSubmission))]
+
+
+def test_every_evidence_form_asks_how_the_developer_used_ai(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    assert page.count(AI_QUESTION) == 7  # one per step
+    assert page.count('name="ai_use"') == 7
+    assert page.count(f'maxlength="{MAX_AI_USE}"') >= 7  # the limit the server enforces
+
+
+def test_the_answer_about_ai_use_is_stored_with_the_evidence(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, ai_use=f"  {AI_USE}  ")
+
+    assert response.status_code == 200
+    assert stored_ai_use(client) == [AI_USE]
+
+
+def test_the_ai_use_answer_is_optional(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    submit_evidence(client, page, 1, ai_use="   ")
+
+    assert stored_ai_use(client) == [None]
+
+
+def test_a_too_long_ai_use_answer_re_renders_the_step_with_the_error_and_stores_nothing(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, ai_use="x" * 2_001)
+
+    assert response.status_code == 422
+    assert "Write at most 2,000 characters about how you used AI." in response.text
+    assert stored_ai_use(client) == []

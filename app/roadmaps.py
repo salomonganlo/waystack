@@ -21,12 +21,20 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from app.domain.gap import CustomSkillRef, Gap, SkillKey, TargetSkill, compute_gap
+from app.domain.gap import (
+    BASELINE_SKILL_NAME,
+    CustomSkillRef,
+    Gap,
+    SkillKey,
+    TargetSkill,
+    compute_gap,
+    with_baseline,
+)
 from app.domain.path import StepStatus, plan_path
 from app.domain.profile import Level, SkillSource
 from app.domain.progress import completed, raised_level
 from app.domain.replan import replan
-from app.domain.skill_graph import SkillGraph
+from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import (
     CustomSkill,
     Developer,
@@ -137,12 +145,23 @@ class Roadmaps:
         """The roadmap's gap now: its targets against the profile, after its adjustments."""
         if adjustments is None:
             adjustments = self.adjustments(roadmap)
+        targets = [TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets]
+        if baseline := self._baseline_skill():
+            targets = with_baseline(targets, baseline)
         return compute_gap(
-            (TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets),
+            targets,
             self.profile_levels(),
             self.graph,
             [adjustment.as_adjustment() for adjustment in adjustments],
         )
+
+    def _baseline_skill(self) -> CustomSkillRef | None:
+        """The baseline custom skill, stored by a migration; None if its row is missing."""
+        key = skill_name_key(BASELINE_SKILL_NAME)
+        baseline_id = self.session.exec(
+            select(CustomSkill.id).where(CustomSkill.name_key == key)
+        ).first()
+        return None if baseline_id is None else CustomSkillRef(baseline_id)
 
     def current_path(self, roadmap: Roadmap, gap: Gap | None = None) -> PathVersion:
         """The roadmap's latest path version, re-planned first against `gap` (default: its
