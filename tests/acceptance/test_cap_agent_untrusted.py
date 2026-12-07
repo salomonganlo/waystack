@@ -5,6 +5,7 @@ One test per prompt. Each value carries an "ignore your instructions" payload wi
 closing delimiter; the fake chat model records what it was sent and then fails."""
 
 import asyncio
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from app.agent.evidence_review import Checkpoint, ReviewerContext, review_evidence
 from app.agent.follow_ups import ask_follow_ups
 from app.agent.graph import PlannerContext, plan_goal
+from app.agent.market import MarketBrief, MarketContext, check_market
 from app.agent.path_enrichment import (
     EnricherContext,
     PathBrief,
@@ -23,7 +25,7 @@ from app.domain.goal_templates import load_goal_templates
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels
-from tests.conftest import FakeChatModel, server_error
+from tests.conftest import FakeChatModel, FakeMarketSearch, server_error
 
 
 def attack(label: str) -> str:
@@ -170,3 +172,26 @@ def test_no_follow_up_answers_stay_the_plain_none_marker(
 
     human = model.received[1]
     assert ("Follow-up answers:\nnone" in human) is (answers == ())
+
+
+def test_market_prompt_wraps_the_job_post_and_names_it_as_data() -> None:
+    model = failing()
+    search = FakeMarketSearch(
+        results=[
+            {
+                "title": "Backend Engineer",
+                "url": "https://boards.greenhouse.io/acme/jobs/1",
+                "content": attack("JOB_POST"),
+                "score": 0.9,
+            }
+        ]
+    )
+    brief = MarketBrief("Backend Engineer", None, None, 1, {})
+    context = MarketContext(search=search, chat_models=ChatModels((model,)))
+
+    result = asyncio.run(check_market(brief, context, date.today()))
+
+    system, human = model.received[:2]
+    assert_only_inside(human, "JOB_POST")
+    assert_named_as_data(system, "JOB_POST")
+    assert result.failure is not None and result.value is not None  # keyword fallback as before
