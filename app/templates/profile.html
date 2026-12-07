@@ -24,6 +24,11 @@
   {% include "partials/domain_list.html" %}
 </section>
 <section class="{{ ui.card }}">
+  <h3 class="{{ ui.heading }}">Runway</h3>
+  <p class="mb-4 {{ ui.muted }}">How long you can keep going before you need income from your new path: for example 6 months when you are between jobs, 3 months when you are leaving a job, or 10 weeks when you are launching your own product. Optional; it only sets the learning deadline of your roadmaps and never leaves this app.</p>
+  {% include "partials/runway.html" %}
+</section>
+<section class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Preferred model</h3>
   <p class="mb-4 {{ ui.muted }}">The model that answers first; the others stay as fallbacks.</p>
   {% include "partials/model_picker.html" %}

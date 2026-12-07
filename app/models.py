@@ -35,6 +35,8 @@ class Developer(SQLModel, table=True):
     email: str = Field(unique=True, index=True)
     # The model to ask first, as `provider:model`: only the name, never a key.
     preferred_model: str | None = None
+    # The date the developer needs income from their path by; only ever date math (D28).
+    runway_end: date | None = None
 
 
 class CustomSkill(SQLModel, table=True):
@@ -109,6 +111,8 @@ class Roadmap(SQLModel, table=True):
     ai_unavailable_reason: str | None = None
     hours_per_week: int = DEFAULT_HOURS_PER_WEEK
     target_date: date | None = None
+    # Weeks kept free before the runway's end; None means the default of the goal type.
+    buffer_weeks: int | None = None
     # The one domain this roadmap aims at (a fixed-list entry or free text), if any.
     target_domain: str | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback

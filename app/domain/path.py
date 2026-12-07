@@ -31,6 +31,10 @@ HOURS_PER_LEVEL = {
 """Hours to go from the level below to this one; no level at all counts as below Beginner."""
 
 
+MAX_HOURS_PER_WEEK = 60
+"""The most hours a week a roadmap accepts."""
+
+
 def estimate_hours(current: Level | None, target: Level) -> int:
     """Hours for every level above `current` up to `target`."""
     start = -1 if current is None else current.rank

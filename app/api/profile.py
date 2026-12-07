@@ -5,6 +5,7 @@ change re-renders it with a message and status 422.
 """
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
@@ -22,6 +23,7 @@ from app.domain.profile import (
     SkillSource,
     years_input,
 )
+from app.domain.runway import parse_runway
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.llm.factory import ChatModels
 from app.models import CustomSkill, Developer, DomainExperience, ProfileSkill
@@ -32,6 +34,7 @@ from app.web import (
     CurrentRoadmaps,
     Graph,
     RowId,
+    Today,
     templates,
 )
 
@@ -266,16 +269,67 @@ def set_preferred_model(
     return RedirectResponse("/profile#model-picker", status.HTTP_303_SEE_OTHER)
 
 
+def render_runway(request: Request, roadmaps: Roadmaps, error: str | None = None) -> HTMLResponse:
+    """The runway form with its current value; a refused duration shows `error` with 422."""
+    return templates.TemplateResponse(
+        request,
+        "partials/runway.html",
+        {"developer": roadmaps.developer, "runway_error": error},
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+def _store_runway(roadmaps: Roadmaps, runway_end: date | None) -> None:
+    roadmaps.developer.runway_end = runway_end
+    roadmaps.session.add(roadmaps.developer)
+    roadmaps.session.commit()
+
+
+@router.post("/runway", response_model=None)
+def set_runway(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    models: ConfiguredModels,
+    today: Today,
+    duration: Annotated[str, Form()] = "",
+) -> Response:
+    """Store the runway as the date `duration` from today. HTMX swaps the runway form; a
+    plain form post is redirected back to it, or gets the whole page with the error."""
+    htmx = bool(request.headers.get("HX-Request"))
+    try:
+        runway_end = parse_runway(duration, today)
+    except ValueError as exc:
+        if htmx:
+            return render_runway(request, roadmaps, str(exc))
+        return render_profile(
+            request, roadmaps, models, status.HTTP_422_UNPROCESSABLE_CONTENT, runway_error=str(exc)
+        )
+    _store_runway(roadmaps, runway_end)
+    if htmx:
+        return render_runway(request, roadmaps)
+    return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/runway/clear", response_model=None)
+def clear_runway(request: Request, roadmaps: CurrentRoadmaps) -> Response:
+    """Delete the runway: roadmaps go back to their optional target date."""
+    _store_runway(roadmaps, None)
+    if request.headers.get("HX-Request"):
+        return render_runway(request, roadmaps)
+    return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
+
+
 def render_profile(
     request: Request,
     roadmaps: Roadmaps,
     models: ChatModels,
     status_code: int = status.HTTP_200_OK,
     error: str | None = None,
+    runway_error: str | None = None,
     domain_error: str | None = None,
 ) -> HTMLResponse:
-    """The whole skill profile page; `error` shows in the model picker, `domain_error` in
-    the domain experience form."""
+    """The whole skill profile page; `error` shows in the model picker, `runway_error` in
+    the runway form, `domain_error` in the domain experience form."""
     return templates.TemplateResponse(
         request,
         "profile.html",
@@ -283,6 +337,7 @@ def render_profile(
             "developer": roadmaps.developer,
             "model_choices": models.choices,
             "model_error": error,
+            "runway_error": runway_error,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),
