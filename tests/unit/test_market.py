@@ -11,15 +11,25 @@ from app.domain.market import (
     MIN_MINIMUM_SAMPLE,
     MarketSuggestion,
     Post,
+    PostReading,
+    PostSkill,
+    PostSkills,
+    Requirement,
     SearchScope,
     kept_posts,
     market_ordered,
     market_suggestions,
+    mention_counts,
+    nice_counts,
     percent,
+    required_counts,
     sample_explanation,
     search_plan,
+    skill_counts,
+    validated_reading,
 )
 from app.domain.profile import Level
+from app.domain.skill_matcher import SkillMatcher
 
 TODAY = date(2026, 12, 7)
 
@@ -218,10 +228,80 @@ def test_a_result_that_is_not_an_http_link_is_dropped(url: str) -> None:
     assert kept(result(url, "Backend Engineer at Medora")) == []
 
 
+# --- The LLM's reading of a post (#109) ----------------------------------------------------
+
+NAMES = {1: "Docker", 2: "PostgreSQL", CustomSkillRef(7): "Rust"}
+
+
+def read(**asked: str) -> PostReading:
+    answer = PostSkills(
+        skills=[PostSkill(name=name, requirement=Requirement(kind)) for name, kind in asked.items()]
+    )
+    return validated_reading(answer, SkillMatcher(NAMES))
+
+
+def test_known_skills_are_required_or_nice_and_unknown_names_are_candidates() -> None:
+    reading = read(docker="required", Postgres="nice_to_have", Rust="required", Cobol="required")
+
+    assert reading.required == {1, CustomSkillRef(7)}  # a custom skill counts; an alias too
+    assert reading.nice == {2}
+    assert reading.candidates == ("Cobol",)
+
+
+def test_a_skill_listed_twice_counts_once_and_required_wins() -> None:
+    answer = PostSkills(
+        skills=[
+            PostSkill(name="Docker", requirement=Requirement.NICE_TO_HAVE),
+            PostSkill(name=" docker ", requirement=Requirement.REQUIRED),
+            PostSkill(name="Zig", requirement=Requirement.REQUIRED),
+            PostSkill(name="zig", requirement=Requirement.NICE_TO_HAVE),
+        ]
+    )
+
+    reading = validated_reading(answer, SkillMatcher(NAMES))
+
+    assert (reading.required, reading.nice, reading.candidates) == ({1}, frozenset(), ("Zig",))
+
+
+def test_candidates_are_few_and_short() -> None:
+    names = [f"Skill{i}" for i in range(30)] + ["x" * 61, "  "]
+    answer = PostSkills(
+        skills=[PostSkill(name=name, requirement=Requirement.REQUIRED) for name in names]
+    )
+
+    reading = validated_reading(answer, SkillMatcher(NAMES))
+
+    assert reading.candidates == tuple(f"Skill{i}" for i in range(10))
+
+
+def test_a_skill_name_only_matches_whole_and_exact() -> None:
+    assert read(**{"Docker and more": "required"}).required == frozenset()
+
+
+def post(*, required: tuple[int, ...] = (), nice: tuple[int, ...] = ()) -> Post:
+    return Post("c", "t", "lever.co", None, "https://x", frozenset(required), frozenset(nice))
+
+
+def test_required_counts_one_and_nice_to_have_half_and_a_post_counts_once_per_skill() -> None:
+    posts = [post(required=(1,), nice=(2,)), post(nice=(1, 2)), post(required=(1,), nice=(1,))]
+
+    assert required_counts(posts) == {1: 2}
+    assert nice_counts(posts) == {2: 2, 1: 1}  # required wins in the third post
+    assert skill_counts(posts) == {1: 2.5, 2: 1.0}
+
+
+def test_the_demand_of_a_skill_orders_the_targets() -> None:
+    targets = [TargetSkill(1, Level.INTERMEDIATE, 1), TargetSkill(2, Level.INTERMEDIATE, 2)]
+
+    ordered = market_ordered(targets, {1: 0.5, 2: 1.0})
+
+    assert [target.skill_id for target in ordered] == [2, 1]
+
+
 def test_suggestions_are_the_unknown_skills_in_a_fifth_of_the_posts_most_asked_first() -> None:
     counts: dict[SkillKey, int] = {1: 50, 2: 20, 3: 19, 4: 80, CustomSkillRef(7): 30}
 
-    found = market_suggestions(counts, 100, known={4})
+    found = market_suggestions(counts, counts, 100, known={4})
 
     assert found == [
         MarketSuggestion(1, 50, 50),
@@ -233,5 +313,26 @@ def test_suggestions_are_the_unknown_skills_in_a_fifth_of_the_posts_most_asked_f
 def test_suggestions_stop_at_five_and_need_posts() -> None:
     counts: dict[SkillKey, int] = {skill: 90 - skill for skill in range(1, 9)}
 
-    assert [found.skill for found in market_suggestions(counts, 100, known=())] == [1, 2, 3, 4, 5]
-    assert market_suggestions(counts, 0, known=()) == []
+    assert [found.skill for found in market_suggestions(counts, counts, 100, known=())] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
+    assert market_suggestions(counts, counts, 0, known=()) == []
+
+
+def test_suggestions_rank_by_demand_and_say_how_many_posts_mention_the_skill() -> None:
+    demand: dict[SkillKey, float] = {1: 12.5, 2: 9.5, 3: 30.0}  # of 50 posts: 25%, 19%, 60%
+    mentions: dict[SkillKey, int] = {1: 25, 2: 19, 3: 30}
+
+    found = market_suggestions(demand, mentions, 50, known=())
+
+    assert found == [MarketSuggestion(3, 30, 60), MarketSuggestion(1, 25, 25)]
+
+
+def test_mention_counts_are_the_posts_listing_a_skill_as_required_or_nice() -> None:
+    posts = [post(required=(1,), nice=(2,)), post(nice=(1, 2)), post(required=(1,), nice=(1,))]
+
+    assert mention_counts(posts) == {1: 3, 2: 2}

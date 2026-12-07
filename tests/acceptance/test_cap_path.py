@@ -1463,8 +1463,15 @@ def test_the_page_lists_the_posts_behind_the_numbers_and_each_skills_count_and_s
         "published": "",
     }
     assert 'href="https://boards.greenhouse.io/company0/jobs/0"' in page
+    assert "Demand: required counts 1, nice to have ½. Share = demand ÷ posts." in page
     skills = rows(page, "data-market-skill")
-    assert skills[DOCKER] == {"market-skill": "", "count": "21", "percent": "81"}
+    assert skills[DOCKER] == {
+        "market-skill": "",
+        "required": "21",
+        "nice": "0",
+        "count": "21",
+        "percent": "81",
+    }
     assert skills[GIT]["count"] == "2" and skills[GIT]["percent"] == "8"
 
 

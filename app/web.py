@@ -223,7 +223,7 @@ def get_market_context(
 ) -> MarketContext:
     return MarketContext(
         search=search,
-        outage=chat_models.outage,
+        chat_models=chat_models,
         search_timeout_seconds=request.app.state.tavily_timeout_seconds,
         deadline_seconds=deadline_seconds,
         min_score=request.app.state.market_min_score,

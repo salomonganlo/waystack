@@ -15,8 +15,11 @@ from enum import StrEnum
 from typing import cast
 from urllib.parse import urlsplit
 
+from pydantic import BaseModel, Field
+
 from app.domain.domains import domain_key
 from app.domain.gap import CustomSkillRef, SkillKey, TargetSkill
+from app.domain.skill_matcher import SkillMatcher
 
 SEARCH_GROUPS: tuple[tuple[str, ...], ...] = (
     ("greenhouse.io", "lever.co", "ashbyhq.com"),  # applicant tracking systems
@@ -49,6 +52,7 @@ class PostSearch:
     filter_by_published_date: bool = True  # drop results outside the month, or with no date
     max_results: int = MAX_RESULTS
     search_depth: str = "basic"
+    include_raw_content: str | None = "text"  # the page text the LLM reads (#109)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,8 +64,35 @@ class Post:
     site: str
     published: date | None
     url: str
-    skills: frozenset[SkillKey] = frozenset()
-    text: str = field(default="", compare=False)
+    skills: frozenset[SkillKey] = frozenset()  # asked for: required (or found by keyword)
+    nice: frozenset[SkillKey] = frozenset()  # asked for as nice to have (LLM reading only)
+    candidates: tuple[str, ...] = ()  # names the graph does not know: never counted (#109)
+    text: str = field(default="", compare=False)  # title and snippet: the keyword fallback
+    page: str = field(default="", compare=False)  # Tavily raw content: what the LLM reads
+    score: float = field(default=0.0, compare=False)  # Tavily's relevance score of the result
+
+
+MAX_POST_SKILLS = 60
+
+
+class Requirement(StrEnum):
+    REQUIRED = "required"
+    NICE_TO_HAVE = "nice_to_have"
+
+
+class PostSkill(BaseModel):
+    """One skill a job post asks for, as the post names it."""
+
+    name: str = Field(max_length=100, description="The skill's name, as the post words it.")
+    requirement: Requirement = Field(
+        description="required when the post asks for it as a must; else nice_to_have."
+    )
+
+
+class PostSkills(BaseModel):
+    """The LLM's reading of one job post: the skills it asks for."""
+
+    skills: list[PostSkill] = Field(max_length=MAX_POST_SKILLS)
 
 
 def encode_skill(skill: SkillKey) -> str:
@@ -73,18 +104,83 @@ def decode_skill(token: str) -> SkillKey:
     return CustomSkillRef(int(token[1:])) if token.startswith("c") else int(token)
 
 
-def percent(count: int, posts: int) -> int:
+def percent(count: float, posts: int) -> int:
     """The share of `posts` that `count` is, in whole percent (0 without posts)."""
     return round(100 * count / posts) if posts else 0
 
 
-def skill_counts(posts: Iterable[Post]) -> dict[SkillKey, int]:
-    """How many posts name each skill: a post counts once per skill."""
+NICE_WEIGHT = 0.5
+
+
+def required_counts(posts: Iterable[Post]) -> dict[SkillKey, int]:
+    """How many posts ask for each skill as a must (or name it, counted by keyword)."""
     counts: dict[SkillKey, int] = {}
     for post in posts:
         for skill in post.skills:
             counts[skill] = counts.get(skill, 0) + 1
     return counts
+
+
+def nice_counts(posts: Iterable[Post]) -> dict[SkillKey, int]:
+    """How many posts ask for each skill as nice to have."""
+    counts: dict[SkillKey, int] = {}
+    for post in posts:
+        for skill in post.nice - post.skills:  # required wins
+            counts[skill] = counts.get(skill, 0) + 1
+    return counts
+
+
+def mention_counts(posts: Iterable[Post]) -> dict[SkillKey, int]:
+    """How many posts list each skill, required or nice to have: a real number of posts."""
+    counts: dict[SkillKey, int] = {}
+    for post in posts:
+        for skill in post.skills | post.nice:
+            counts[skill] = counts.get(skill, 0) + 1
+    return counts
+
+
+def skill_counts(posts: Iterable[Post]) -> dict[SkillKey, float]:
+    """The demand for each skill: a post counts once per skill, required as 1, nice to have
+    as one half."""
+    posts = list(posts)
+    demand = {skill: float(count) for skill, count in required_counts(posts).items()}
+    for skill, count in nice_counts(posts).items():
+        demand[skill] = demand.get(skill, 0.0) + NICE_WEIGHT * count
+    return demand
+
+
+@dataclass(frozen=True, slots=True)
+class PostReading:
+    """A checked reading of one post: the skills of the graph it asks for, and the other
+    names (candidates for market suggestions, never counted)."""
+
+    required: frozenset[SkillKey]
+    nice: frozenset[SkillKey]
+    candidates: tuple[str, ...]
+
+
+MAX_CANDIDATES = 10
+MAX_CANDIDATE_LENGTH = 60
+
+
+def validated_reading(answer: PostSkills, matcher: SkillMatcher) -> PostReading:
+    """`answer` checked against the skills `matcher` knows. A skill listed twice counts
+    once, as required if either says so. A name no skill answers to is a candidate, once
+    per spelling, short and few: it is LLM output from a web page."""
+    required: set[SkillKey] = set()
+    nice: set[SkillKey] = set()
+    candidates: dict[str, str] = {}
+    for item in answer.skills:
+        name = " ".join(item.name.split())
+        if keys := matcher.resolve(name):
+            (required if item.requirement is Requirement.REQUIRED else nice).update(keys)
+        elif name and len(name) <= MAX_CANDIDATE_LENGTH:
+            candidates.setdefault(name.casefold(), name)
+    return PostReading(
+        frozenset(required),
+        frozenset(nice - required),
+        tuple(candidates.values())[:MAX_CANDIDATES],
+    )
 
 
 # --- Which results are posts ---------------------------------------------------------------
@@ -123,7 +219,14 @@ def kept_posts(results: Iterable[object], *, min_score: float, today: date) -> l
         key = (company.casefold(), " ".join(post_title.split()).casefold())
         content = found.get("content")
         text = f"{title} {content if isinstance(content, str) else ''}"
-        posts.setdefault(key, Post(company, post_title, _site(url), published, url, text=text))
+        raw = found.get("raw_content")
+        page = raw if isinstance(raw, str) else ""
+        posts.setdefault(
+            key,
+            Post(
+                company, post_title, _site(url), published, url, text=text, page=page, score=score
+            ),
+        )
     return list(posts.values())
 
 
@@ -243,7 +346,7 @@ def search_query(role: str, domain: str | None) -> str:
 
 
 def market_ordered(
-    targets: Sequence[TargetSkill], counts: Mapping[SkillKey, int]
+    targets: Sequence[TargetSkill], counts: Mapping[SkillKey, float]
 ) -> list[TargetSkill]:
     """The targets by market demand, most asked for first; equal demand keeps the template's
     order. Priorities are renumbered from 1, so parents still come first in the gap."""
@@ -262,21 +365,30 @@ class MarketSuggestion:
     """A skill outside the goal that the market's posts often name, with how often."""
 
     skill: SkillKey
-    count: int
-    percent: int
+    count: int  # posts that list the skill, required or nice to have
+    percent: int  # its demand (`skill_counts`) as a share of the posts
+
+
+def whole(demand: float) -> int | float:
+    """A demand as the page writes it: a whole number without its ".0"."""
+    return int(demand) if demand.is_integer() else demand
 
 
 def market_suggestions(
-    counts: Mapping[SkillKey, int], posts: int, known: Collection[SkillKey]
+    demand: Mapping[SkillKey, float],
+    mentions: Mapping[SkillKey, int],
+    posts: int,
+    known: Collection[SkillKey],
 ) -> list[MarketSuggestion]:
-    """The skills in at least `SUGGESTION_MIN_PERCENT` of `posts`, most asked for first (at
+    """The skills whose demand (`skill_counts`) is at least `SUGGESTION_MIN_PERCENT` of `posts`,
+    ranked by it, most asked for first, with the number of posts that list each (at
     most `MAX_SUGGESTIONS`), leaving out the `known` ones: the goal's skills, the ones the
     developer excluded, and the ones already in their profile. Only an offer: nothing here
     changes the gap or the order, and low demand never removes a target skill."""
     offered = [
-        MarketSuggestion(skill, count, percent(count, posts))
-        for skill, count in counts.items()
-        if skill not in known and percent(count, posts) >= SUGGESTION_MIN_PERCENT
+        (MarketSuggestion(skill, mentions.get(skill, 0), percent(weight, posts)), weight)
+        for skill, weight in demand.items()
+        if skill not in known and percent(weight, posts) >= SUGGESTION_MIN_PERCENT
     ]
-    offered.sort(key=lambda found: (-found.count, encode_skill(found.skill)))
-    return offered[:MAX_SUGGESTIONS]
+    offered.sort(key=lambda item: (-item[1], encode_skill(item[0].skill)))
+    return [found for found, _ in offered][:MAX_SUGGESTIONS]
