@@ -57,6 +57,7 @@ class SkillSource(StrEnum):
 MAX_YEARS = 50
 YEARS_ERROR = f"Years of experience must be a whole number from 0 to {MAX_YEARS}."
 MAX_CUSTOM_NAME = 60  # characters in a custom skill's name
+MAX_GOAL_TEXT = 300  # characters of a free-text goal, and of a project description
 
 
 def whole_years(value: float) -> int:

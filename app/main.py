@@ -20,6 +20,7 @@ from app.api import (
     gap_adjustments,
     github_import,
     market,
+    product_needs,
     profile,
     progress,
     roadmaps,
@@ -104,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(evidence.router)
     app.include_router(enrichment.router)
     app.include_router(market.router)
+    app.include_router(product_needs.router)
     app.include_router(target_companies.router)
     return app
 

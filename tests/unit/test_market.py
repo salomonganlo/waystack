@@ -18,7 +18,6 @@ from app.domain.market import (
     Requirement,
     SearchScope,
     kept_posts,
-    market_ordered,
     market_suggestions,
     mention_counts,
     new_skill_demand,
@@ -29,6 +28,7 @@ from app.domain.market import (
     search_plan,
     skill_counts,
     validated_reading,
+    weighted_order,
     with_candidates_resolved,
 )
 from app.domain.profile import Level
@@ -199,7 +199,7 @@ def test_targets_follow_market_demand_and_ties_keep_template_priority() -> None:
         TargetSkill(CustomSkillRef(3), Level.BEGINNER, 3),
         TargetSkill(4, Level.BEGINNER, 4),
     ]
-    ordered = market_ordered(targets, {4: 5, 2: 5, CustomSkillRef(3): 9})
+    ordered = weighted_order(targets, {4: 5, 2: 5, CustomSkillRef(3): 9})
     assert [(t.skill_id, t.priority) for t in ordered] == [
         (CustomSkillRef(3), 1),
         (2, 2),
@@ -302,7 +302,7 @@ def test_required_counts_one_and_nice_to_have_half_and_a_post_counts_once_per_sk
 def test_the_demand_of_a_skill_orders_the_targets() -> None:
     targets = [TargetSkill(1, Level.INTERMEDIATE, 1), TargetSkill(2, Level.INTERMEDIATE, 2)]
 
-    ordered = market_ordered(targets, {1: 0.5, 2: 1.0})
+    ordered = weighted_order(targets, {1: 0.5, 2: 1.0})
 
     assert [target.skill_id for target in ordered] == [2, 1]
 

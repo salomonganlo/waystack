@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from app.domain.path import MAX_HOURS_PER_WEEK, estimate_hours, weeks_for
-from app.domain.profile import GoalType, Level
+from app.domain.product_needs import PrioritySource
+from app.domain.profile import Level
 
 MAX_RUNWAY_MONTHS = 60
 DAYS_PER_MONTH = 30
-DEFAULT_BUFFER_WEEKS = {GoalType.ROLE: 8, GoalType.PROJECT: 4, GoalType.NEW_STACK: 8}
-"""Job-search buffer (role) or launch buffer (project). A new stack counts as job-seeking
-until its own "job, or build?" question exists."""
+DEFAULT_BUFFER_WEEKS = {PrioritySource.MARKET_DEMAND: 8, PrioritySource.PRODUCT_NEEDS: 4}
+"""Job-search buffer (a job: market demand) or launch buffer (building: product needs)."""
 MAX_BUFFER_WEEKS = 52
 
 _DURATION = re.compile(r"(\d+)\s*(week|month)s?")
@@ -36,8 +36,8 @@ def parse_runway(text: str, today: date) -> date:
     return today + timedelta(days=days)
 
 
-def default_buffer_weeks(goal_type: GoalType) -> int:
-    return DEFAULT_BUFFER_WEEKS[goal_type]
+def default_buffer_weeks(source: PrioritySource) -> int:
+    return DEFAULT_BUFFER_WEEKS[source]
 
 
 def learning_deadline(

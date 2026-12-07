@@ -1,0 +1,7 @@
+{# The product needs answer (#112): like the market answer (#141), what the ranking changes,
+   swapped out of band into the page: the product needs panel, and the path with its "What
+   changed" header. The elements that ask for it use hx-swap="none". #}
+{% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}
+{% with needs_oob=True %}{% include "partials/product_needs.html" %}{% endwith %}
+{% with changed_oob=True %}{% include "partials/what_changed.html" %}{% endwith %}
+{% with path_oob=True %}{% include "partials/path_section.html" %}{% endwith %}

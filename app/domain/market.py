@@ -374,12 +374,13 @@ def search_query(role: str, domain: str | None) -> str:
 # --- Order ---------------------------------------------------------------------------------
 
 
-def market_ordered(
-    targets: Sequence[TargetSkill], counts: Mapping[SkillKey, float]
+def weighted_order(
+    targets: Sequence[TargetSkill], weights: Mapping[SkillKey, float]
 ) -> list[TargetSkill]:
-    """The targets by market demand, most asked for first; equal demand keeps the template's
-    order. Priorities are renumbered from 1, so parents still come first in the gap."""
-    ranked = sorted(targets, key=lambda target: (-counts.get(target.skill_id, 0), target.priority))
+    """The targets by weight (market demand, or a product needs rank), heaviest first; equal
+    weight keeps the template's order. Priorities are renumbered from 1, so parents still
+    come first in the gap."""
+    ranked = sorted(targets, key=lambda target: (-weights.get(target.skill_id, 0), target.priority))
     return [replace(target, priority=rank) for rank, target in enumerate(ranked, start=1)]
 
 

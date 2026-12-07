@@ -21,6 +21,7 @@ from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
 from app.domain.follow_ups import answered
 from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
 from app.domain.path import MAX_HOURS_PER_WEEK
+from app.domain.product_needs import Purpose
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
 from app.domain.runway import MAX_BUFFER_WEEKS
@@ -79,6 +80,7 @@ class RoadmapAnswers(BaseModel):
     target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
     preferred_format: LearningFormat
     target_domain: str | None = None
+    purpose: Annotated[Purpose | None, BeforeValidator(lambda raw: raw or None)] = None
 
     @field_validator("target_domain", mode="before")
     @classmethod
@@ -99,6 +101,7 @@ ANSWER_ERRORS = {
     "target_date": "The target date must be a date in the future.",
     "preferred_format": "Choose a preferred format: video, reading or hands-on.",
     "target_domain": DOMAIN_ERROR,
+    "purpose": "Choose whether this new stack is for a job or to build something.",
 }
 
 ROADMAPS_CHANGED = "Your roadmaps changed meanwhile. Choose your goal again."
@@ -324,6 +327,8 @@ def render_gap_view(
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
     market_only: bool = False,
+    needs_only: bool = False,
+    auto_needs: bool = False,
     ask_market: bool = False,
     companies_searched: bool = True,
     error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -337,10 +342,13 @@ def render_gap_view(
     `enrichment_notice`, the notice of the goal and the path version is, even if empty.
 
     With `market_only`, the answer holds just the market panel and the step list, swapped
-    out of band (the market check changes nothing else, #141). With `ask_market`, a market
-    panel whose snapshot is missing or out of date asks for a new one by itself, as on the
-    page (a change of the target companies, #111). Without `companies_searched` (this
-    request's market search failed), every target company says it could not be searched.
+    out of band (the market check changes nothing else, #141); with `needs_only`, the
+    product needs panel and the step list, the same way. With `auto_needs`, the product
+    needs panel asks for a new ranking by itself when it needs one (as a full page does).
+    With `ask_market`, a market panel whose snapshot is missing or out of date asks for a
+    new one by itself, as on the page (a change of the target companies, #111). Without
+    `companies_searched` (this request's market search failed), every target company says
+    it could not be searched.
 
     A version with enrichment still to do asks for it by itself on a full page, or
     before its first attempt; otherwise it offers a retry, so a failure never loops.
@@ -351,10 +359,12 @@ def render_gap_view(
     companies = roadmaps.target_companies(roadmap)
     suggestions = roadmaps.market_suggestions(roadmap, gap, companies)
     snapshot = roadmaps.market_snapshot(roadmap)
+    needs = roadmaps.product_needs_view(roadmap, gap)
     company_groups = snapshot.searched_company_groups(companies) if snapshot else []
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
         + [found.skill for found in suggestions if not isinstance(found.skill, NewSkill)]
+        + (needs.skills if needs else [])
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]
@@ -389,6 +399,8 @@ def render_gap_view(
         market_minimum=roadmaps.market_minimum(roadmap),
         market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
         market_suggestions=suggestions,
+        product_needs=needs,
+        auto_needs=page or auto_needs,
         target_companies=companies,
         company_groups=company_groups,
         ask_market=ask_market,
@@ -400,6 +412,8 @@ def render_gap_view(
         if page
         else "partials/market_update.html"
         if market_only
+        else "partials/needs_update.html"
+        if needs_only
         else "partials/gap_view.html",
         {
             **context,

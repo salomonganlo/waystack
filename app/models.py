@@ -23,6 +23,14 @@ from app.domain.market import (
     encode_skill,
 )
 from app.domain.path import AI_TIPS, PlannedStep, StepStatus
+from app.domain.product_needs import (
+    Need,
+    PrioritySource,
+    Purpose,
+    decode_need,
+    encode_need,
+    priority_source,
+)
 from app.domain.profile import (
     MAX_DISPLAY_NAME,
     GoalSource,
@@ -126,6 +134,11 @@ class Roadmap(SQLModel, table=True):
     target_domain: str | None = None
     # Fewest kept job posts for the market to order the path (10 to 50); None means 20.
     market_min_posts: int | None = None
+    # A new-stack goal's "for a job, or to build something?" answer; None: not asked (role,
+    # project) or not answered (a job).
+    purpose: Purpose | None = None
+    # What a building roadmap's product needs are asked about; None means the goal text.
+    project_description: str | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
     # resources (doc links) are the same for every format.
     preferred_format: LearningFormat = LearningFormat.HANDS_ON
@@ -134,6 +147,45 @@ class Roadmap(SQLModel, table=True):
     follow_ups: list["RoadmapFollowUp"] = Relationship(
         back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapFollowUp.position"}
     )
+
+    @property
+    def priority_source(self) -> PrioritySource:
+        return priority_source(self.goal_type, self.purpose)
+
+    @property
+    def description(self) -> str:
+        """The project a building roadmap's product needs are asked about."""
+        return self.project_description or self.goal_text
+
+
+class ProductNeeds(SQLModel, table=True):
+    """What the last product needs ranking of a building roadmap found: the skills its first
+    working version cannot ship without, most needed first, and the project description it
+    was asked about. One per roadmap; a refresh replaces it and every re-plan reads it
+    instead of asking again (#112)."""
+
+    __tablename__ = "product_needs"  # pyright: ignore[reportAssignmentType]
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", unique=True)
+    taken_on: date
+    description: str  # the roadmap's project description when ranked
+    # [{"skill": token} for a known skill, or {"name": ...} for a new one], most needed first
+    needs: list[dict[str, str]] = Field(sa_type=JSON)
+
+    @classmethod
+    def storing(
+        cls, roadmap_id: int, taken_on: date, description: str, needs: Iterable[Need]
+    ) -> Self:
+        return cls(
+            roadmap_id=roadmap_id,
+            taken_on=taken_on,
+            description=description,
+            needs=[encode_need(need) for need in needs],
+        )
+
+    def ranked(self) -> list[Need]:
+        return [decode_need(stored) for stored in self.needs]
 
 
 class TargetCompany(SQLModel, table=True):
@@ -545,6 +597,9 @@ class PathChange(SQLModel, table=True):
     # For a market change: the skill's share of posts before and after a refresh, in percent.
     before_percent: int | None = None
     after_percent: int | None = None
+    # For a product needs change: the skill's rank before and after a refresh (None: unranked).
+    before_rank: int | None = None
+    after_rank: int | None = None
 
     @classmethod
     def storing(cls, position: int, change: StepChange) -> Self:
@@ -554,7 +609,7 @@ class PathChange(SQLModel, table=True):
                 skill_id = None
             case skill_id:
                 custom_skill_id = None
-        return cls(
+        row = cls(
             position=position,
             skill_id=skill_id,
             custom_skill_id=custom_skill_id,
@@ -562,9 +617,13 @@ class PathChange(SQLModel, table=True):
             kind=change.kind,
             reason=change.reason,
             implied_for=change.implied_for,
-            before_percent=change.before_percent,
-            after_percent=change.after_percent,
         )
+        if (shift := change.shift) is not None:  # a market share, or a product needs rank
+            if change.reason is ChangeReason.MARKET:
+                row.before_percent, row.after_percent = shift.before, shift.after
+            else:
+                row.before_rank, row.after_rank = shift.before, shift.after
+        return row
 
     @property
     def skill(self) -> gap.SkillKey:

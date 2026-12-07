@@ -5,6 +5,7 @@ from datetime import date, timedelta
 
 import pytest
 
+from app.domain.product_needs import Purpose, priority_source
 from app.domain.profile import GoalType, Level
 from app.domain.runway import (
     DeadlineLine,
@@ -37,10 +38,21 @@ def test_an_unusable_duration_is_refused(text: str) -> None:
         parse_runway(text, TODAY)
 
 
-def test_buffer_defaults_follow_the_priority_source() -> None:
-    assert default_buffer_weeks(GoalType.ROLE) == 8
-    assert default_buffer_weeks(GoalType.PROJECT) == 4
-    assert default_buffer_weeks(GoalType.NEW_STACK) == 8  # job-seeking until #112 asks
+@pytest.mark.parametrize(
+    ("goal_type", "purpose", "weeks"),
+    [
+        (GoalType.ROLE, None, 8),
+        (GoalType.PROJECT, None, 4),
+        (GoalType.NEW_STACK, None, 8),  # not answered: a job, as before the question
+        (GoalType.NEW_STACK, Purpose.JOB, 8),
+        (GoalType.NEW_STACK, Purpose.BUILD, 4),
+        (GoalType.ROLE, Purpose.BUILD, 8),  # only a new stack asks
+    ],
+)
+def test_buffer_defaults_follow_the_priority_source(
+    goal_type: GoalType, purpose: Purpose | None, weeks: int
+) -> None:
+    assert default_buffer_weeks(priority_source(goal_type, purpose)) == weeks
 
 
 def test_the_learning_deadline_is_the_runway_end_minus_the_buffer() -> None:
