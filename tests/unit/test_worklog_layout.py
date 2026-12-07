@@ -126,6 +126,4 @@ def test_the_worklog_rule_lists_the_fields_in_layout_order() -> None:
     assert listed, "no compact-layout line in the worklog rule"
     worklog = load_script("_worklog")
 
-    assert [re.sub(r" \(.*\)", "", f) for f in listed.group(1).split(", ")] == list(
-        worklog.FIELDS
-    )
+    assert [re.sub(r" \(.*\)", "", f) for f in listed.group(1).split(", ")] == list(worklog.FIELDS)
