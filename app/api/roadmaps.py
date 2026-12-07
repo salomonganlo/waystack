@@ -329,6 +329,8 @@ def render_gap_view(
     market_only: bool = False,
     needs_only: bool = False,
     auto_needs: bool = False,
+    ask_market: bool = False,
+    companies_searched: bool = True,
     error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
@@ -343,6 +345,10 @@ def render_gap_view(
     out of band (the market check changes nothing else, #141); with `needs_only`, the
     product needs panel and the step list, the same way. With `auto_needs`, the product
     needs panel asks for a new ranking by itself when it needs one (as a full page does).
+    With `ask_market`, a market panel whose snapshot is missing or out of date asks for a
+    new one by itself, as on the page (a change of the target companies, #111). Without
+    `companies_searched` (this request's market search failed), every target company says
+    it could not be searched.
 
     A version with enrichment still to do asks for it by itself on a full page, or
     before its first attempt; otherwise it offers a retry, so a failure never loops.
@@ -350,9 +356,11 @@ def render_gap_view(
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
     version = roadmaps.current_path(roadmap, gap)
-    suggestions = roadmaps.market_suggestions(roadmap, gap)
+    companies = roadmaps.target_companies(roadmap)
+    suggestions = roadmaps.market_suggestions(roadmap, gap, companies)
     snapshot = roadmaps.market_snapshot(roadmap)
     needs = roadmaps.product_needs_view(roadmap, gap)
+    company_groups = snapshot.searched_company_groups(companies) if snapshot else []
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
         + [found.skill for found in suggestions if not isinstance(found.skill, NewSkill)]
@@ -360,7 +368,13 @@ def render_gap_view(
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]
-        + [target.skill for target in roadmap.targets],
+        + [target.skill for target in roadmap.targets]
+        + [
+            skill
+            for group in company_groups
+            for post in group.posts
+            for skill in post.skills | post.nice
+        ],
     )
     template = get_goal_templates(request).get(roadmap.template_id or "")
     context = roadmap_page_context(
@@ -387,6 +401,10 @@ def render_gap_view(
         market_suggestions=suggestions,
         product_needs=needs,
         auto_needs=page or auto_needs,
+        target_companies=companies,
+        company_groups=company_groups,
+        ask_market=ask_market,
+        companies_searched=companies_searched,
     )
     return templates.TemplateResponse(
         request,

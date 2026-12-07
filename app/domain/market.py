@@ -273,13 +273,23 @@ def _company_and_title(url: str, title: str) -> tuple[str, str] | None:
         company = segments[0].replace("-", " ").replace("_", " ").title()
         if title.startswith(_ATS_PREFIX):
             title = title.removeprefix(_ATS_PREFIX).rpartition(" at ")[0] or title
-        return company, title
+        return company, _capped(title)
     if " hiring " in title:
         company, _, post_title = title.partition(" hiring ")
     else:
         post_title, _, company = title.rpartition(" at ")
     company, post_title = company.strip(), post_title.strip()
-    return (company, post_title) if company and post_title else None
+    return (company, _capped(post_title)) if company and post_title else None
+
+
+MAX_POST_TITLE = 120  # characters: a title is web text, shown and stored as it is cut
+
+
+def _capped(title: str) -> str:
+    """`title`, cut to `MAX_POST_TITLE` characters with an ellipsis when longer."""
+    if len(title) <= MAX_POST_TITLE:
+        return title
+    return title[: MAX_POST_TITLE - 1].rstrip() + "…"
 
 
 # --- Minimum sample ------------------------------------------------------------------------
@@ -334,14 +344,26 @@ def search_plan(target_domain: str | None, experience_domain: str | None) -> lis
 
 
 @dataclass(frozen=True, slots=True)
+class CompanyPosts:
+    """A target company's current posts on its own hiring pages (#111); `failed` when its
+    search failed. Shown apart from the market's posts: they never set the order."""
+
+    company: str
+    posts: tuple[Post, ...] = ()
+    failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class MarketCheck:
     """What one market check found: the search it settled on (`widened` when it is not the
-    first of the plan), the query it ran, and the kept posts with their skills."""
+    first of the plan), the query it ran, and the kept posts with their skills; apart, the
+    target companies' posts."""
 
     step: SearchStep
     query: str
     widened: bool
     posts: tuple[Post, ...]
+    companies: tuple[CompanyPosts, ...] = ()
 
 
 def search_query(role: str, domain: str | None) -> str:
@@ -383,6 +405,7 @@ class MarketSuggestion:
     skill: SkillKey | NewSkill
     count: int  # posts that list the skill, required or nice to have
     percent: int  # its demand (`skill_counts`) as a share of the posts
+    companies: tuple[str, ...] = ()  # the target companies whose posts ask for it (#111)
 
 
 def whole(demand: float) -> int | float:
@@ -477,3 +500,33 @@ def market_suggestions[Skill: SkillKey | NewSkill](
     ]
     offered.sort(key=lambda item: (-item[1], _rank_key(item[0].skill)))
     return [found for found, _ in offered][:MAX_SUGGESTIONS]
+
+
+def with_company_suggestions(
+    suggestions: Sequence[MarketSuggestion],
+    groups: Iterable[CompanyPosts],
+    demand: Mapping[SkillKey | NewSkill, float],
+    mentions: Mapping[SkillKey | NewSkill, int],
+    posts: int,
+    known: Collection[SkillKey],
+) -> list[MarketSuggestion]:
+    """`suggestions` marked with the target companies whose posts ask for each, then the
+    other skills those posts ask for (most companies first, at most `MAX_SUGGESTIONS`), with
+    the market's count and share. The `known` ones are left out, as in `market_suggestions`.
+    Only an offer: target companies never set the order (#111)."""
+    askers: dict[SkillKey | NewSkill, list[str]] = {}
+    for group in groups:
+        for skill in mention_counts(group.posts):
+            if skill not in known:
+                askers.setdefault(skill, []).append(group.company)
+    marked = [replace(found, companies=tuple(askers.pop(found.skill, ()))) for found in suggestions]
+    others = sorted(askers.items(), key=lambda item: (-len(item[1]), _rank_key(item[0])))
+    return marked + [
+        MarketSuggestion(
+            skill,
+            mentions.get(skill, 0),
+            percent(demand.get(skill, 0), posts),
+            tuple(companies),
+        )
+        for skill, companies in others[:MAX_SUGGESTIONS]
+    ]

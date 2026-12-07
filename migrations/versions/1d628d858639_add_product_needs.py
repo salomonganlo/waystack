@@ -1,7 +1,7 @@
 """add product needs
 
 Revision ID: 1d628d858639
-Revises: fdba8c861e5b
+Revises: eb6199cee021
 Create Date: 2026-12-07 21:14:29.908450
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "1d628d858639"
-down_revision: str | Sequence[str] | None = "fdba8c861e5b"
+down_revision: str | Sequence[str] | None = "eb6199cee021"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

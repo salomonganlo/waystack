@@ -24,6 +24,7 @@ from app.api import (
     profile,
     progress,
     roadmaps,
+    target_companies,
 )
 from app.config import PROJECT_ROOT, Settings
 from app.csrf import verify_csrf
@@ -105,6 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(enrichment.router)
     app.include_router(market.router)
     app.include_router(product_needs.router)
+    app.include_router(target_companies.router)
     return app
 
 
