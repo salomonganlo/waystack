@@ -11,7 +11,7 @@ Given a GitHub issue number and base branch:
 
 1. Run `gh issue view <number>` to read the exact requirements and acceptance criteria.
 2. Run `git diff <base>...HEAD` and `git status` to inspect every changed and untracked file.
-3. Run the project's test, typecheck, and lint commands independently via Bash.
+3. Run the project's test, typecheck, and lint commands independently via Bash. Run any alembic, seed or app command with `DATABASE_URL=sqlite:///<repo>/waystack-agent.db`: the developer's `waystack-dev.db` is theirs (pytest needs none).
 4. Audit the changes strictly for:
    - Missing or misunderstood acceptance criteria from the GitHub issue
    - Bugs, security flaws, broken edge cases, or regressions

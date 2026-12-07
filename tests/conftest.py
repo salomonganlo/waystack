@@ -233,6 +233,23 @@ def write_at_once(engine: Engine) -> None:
         other.commit()
 
 
+DEV_DATABASE_NAME = "waystack-dev.db"
+
+
+@pytest.fixture(autouse=True)
+def never_the_dev_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that opens the developer's `waystack-dev.db` fails (D34): tests use a file
+    of their own under `tmp_path`. Every SQLite connection goes through `sqlite3.connect`."""
+    real_connect = sqlite3.connect
+
+    def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if isinstance(database, str | os.PathLike) and Path(database).name == DEV_DATABASE_NAME:
+            raise AssertionError(f"a test opened the developer's {DEV_DATABASE_NAME}")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+
 @pytest.fixture(autouse=True)
 def langsmith_isolation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Every test starts with no LangSmith or LangChain variable of the developer's shell
