@@ -521,7 +521,7 @@ def test_with_the_outage_switch_on_no_question_is_generated_and_the_model_is_not
     assert follow_up_fields(response.text) == []
     for field in FIXED_FIELDS:
         assert field in response.text
-    assert "Reason: AI calls are switched off." in notice(response.text)
+    assert "Reason: AI switched off." in notice(response.text)
     assert model.received == []
 
 
@@ -737,7 +737,7 @@ def test_with_the_outage_switch_on_evidence_is_not_reviewed_and_the_model_is_not
 
     response = submit_evidence(outage_client, page, 1)
 
-    assert "Reason: AI calls are switched off." in notice(response.text)
+    assert "Reason: AI switched off." in notice(response.text)
     assert attempts(response.text)[0]["verdict"] == "none"
     assert rows(response.text, "data-step")[GIT]["status"] == "pending"
     assert model.received == []
@@ -802,11 +802,17 @@ def test_with_the_outage_switch_on_the_link_is_not_read(outage_client: TestClien
     page = outage_client.get(open_python_backend(outage_client)).text
     reader = FakeLinkReader(extracted(LINK, "a page"))
     use_link_reader(outage_client, reader)
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE))
+    use_chat_models(outage_client, model)
 
     response = submit_evidence(outage_client, page, 1, link=LINK)
 
-    assert reader.urls == []
-    assert attempts(response.text)[0]["link-read"] == "false"
+    assert reader.urls == []  # the page only feeds the AI review, which is off
+    assert model.received == []
+    assert attempts(response.text)[0]["link-read"] == "false"  # the attempt is kept
+    assert "Reason: AI switched off." in notice(response.text)
+    done = complete(outage_client, response.text, 1)  # self-report still works
+    assert rows(done.text, "data-step")[GIT]["status"] == "done_self_reported"
 
 
 def test_instructions_inside_a_linked_page_are_delimited_truncated_and_change_nothing(
@@ -1254,7 +1260,7 @@ def diff_rows(page: str) -> dict[int | str, str]:
     return {skill: row["change"] for skill, row in rows(page, "data-change").items()}
 
 
-def test_with_the_outage_switch_on_the_path_keeps_its_order_and_template_text_without_calls(
+def test_with_the_outage_switch_on_the_path_keeps_template_text_and_shows_found_resources(
     outage_client: TestClient,
 ) -> None:
     roadmap = open_python_backend(outage_client)
@@ -1270,11 +1276,12 @@ def test_with_the_outage_switch_on_the_path_keeps_its_order_and_template_text_wi
     assert levels(response) == before
     assert [skill for skill, *_ in levels(response)] == V1_ORDER
     assert TEMPLATE_TEXT in response
-    assert 'href="https://git-scm.com/doc"' in response
+    assert 'href="https://docs.example.com/guide"' in response  # the search still runs
     assert model.received == []
-    assert search.queries == []
-    assert "Reason: AI calls are switched off; search unavailable." in notice(response)
-    assert text_sources(response) == resource_sources(response) == {"pending"}
+    assert search.queries != []
+    assert "Reason: AI switched off." in notice(response)
+    assert text_sources(response) == {"pending"}
+    assert resource_sources(response) == {"ai"}
     assert AUTO_ENRICHMENT.search(response) is None
 
 
