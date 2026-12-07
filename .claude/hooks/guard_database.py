@@ -5,10 +5,13 @@ Blocks an alembic (upgrade, downgrade, stamp, revision, merge), seed, migrate or
 command whose effective DATABASE_URL is unset or names `waystack-dev.db` (or the old
 `waystack.db`). The URL is the inline `VAR=x` / `env VAR=x` of the command, else an
 earlier `export` in the same command, else the session's environment; `uv run --env-file`
-counts as unset unless the URL is inline. Only real command words are inspected: quoted
-text and heredoc bodies (commit messages, PR bodies) are data, while `bash -c "..."` and
-`eval` are read as commands. Read-only commands, pytest (its tests use temporary files)
-and `make -n` pass.
+counts as unset unless the URL is inline, and `env -i` drops the session's. Only real
+command words are inspected: quoted text and heredoc bodies (commit messages, PR bodies)
+are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`…), `eval`,
+`$(...)` and backticks outside single quotes, an `echo`/`printf` piped into a shell, and
+the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`, `caffeinate`, `xargs`,
+`env`). Read-only commands, pytest (its tests use temporary files) and `make -n` (also
+bundled, `-nB`) pass.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import os
 import re
 import shlex
 import sys
+from dataclasses import dataclass, field
 
 VAR = "DATABASE_URL"
 FORBIDDEN = ("waystack-dev.db", "waystack.db")
@@ -28,10 +32,26 @@ UV_VALUE_OPTIONS = {
     "--directory", "--project", "--group", "--extra", "--package", "--no-group",
 }  # fmt: skip
 MAKE_TARGETS = {"dev", "run", "seed", "setup", "migrate"}
-DRY_RUN = {"-n", "--dry-run", "--just-print", "--recon"}
+DRY_RUN = {"--dry-run", "--just-print", "--recon"}
+MAKE_VALUE_FLAGS = set("CEfIjlOoW")  # in a bundle, the rest of the word is their value
 SHELLS = {"bash", "sh", "zsh", "dash"}
+SHELL_VALUE_OPTIONS = {"-o", "-O"}
+PRINTERS = {"echo", "printf"}
+# Commands that run the command after them: (options that take a value, operands before it).
+WRAPPERS: dict[str, tuple[set[str], int]] = {
+    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+    "nohup": (set(), 0),
+    "nice": ({"-n", "--adjustment"}, 0),
+    "time": (set(), 0),
+    "caffeinate": ({"-t", "-w"}, 0),
+    "xargs": ({"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, 0),
+}
 SEPARATORS = set(";&|\n()")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
+PLACEHOLDER_MARK = "\x00"  # never in a command typed in a terminal
+PLACEHOLDER = re.compile(rf"{PLACEHOLDER_MARK}(\d+){PLACEHOLDER_MARK}")
+SHELL_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
@@ -61,9 +81,69 @@ def strip_heredocs(cmd: str) -> str:
     return "\n".join(kept)
 
 
-def segments(cmd: str) -> list[list[str]]:
-    """The simple commands of `cmd`; operators outside quotes separate them."""
-    text = strip_heredocs(cmd)
+def substitution_end(text: str, start: int) -> int:
+    """Index of the `)` or backtick that closes the substitution opened at `start`."""
+    if text[start] == "`":
+        end = start + 1
+        while end < len(text) and text[end] != "`":
+            end += 2 if text[end] == "\\" else 1
+        return end
+    depth, quote, end = 1, None, start + 2
+    while end < len(text):
+        char = text[end]
+        if char == "\\" and quote != "'":
+            end += 1
+        elif quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+            if depth == 0:
+                return end
+        end += 1
+    return end
+
+
+def substitutions(text: str) -> tuple[str, list[str]]:
+    """`text` with each `$(...)` and backtick substitution outside single quotes replaced by a
+    placeholder, and the commands they run."""
+    out: list[str] = []
+    inner: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'":
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote == "'":
+            quote = None if char == "'" else quote
+        elif char == "'" and quote is None:
+            quote = "'"
+        elif char == '"':
+            quote = None if quote else '"'
+        elif char == "#" and quote is None and (i == 0 or text[i - 1] in " \t\n;&|("):
+            stop = text.find("\n", i)
+            stop = len(text) if stop < 0 else stop
+            out.append(text[i:stop])
+            i = stop
+            continue
+        elif char == "`" or text.startswith("$(", i):
+            end = substitution_end(text, i)
+            inner.append(text[i + (1 if char == "`" else 2) : end])
+            out.append(f"{PLACEHOLDER_MARK}{len(inner) - 1}{PLACEHOLDER_MARK}")
+            i = end + 1
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out), inner
+
+
+def segments(text: str) -> list[tuple[str, list[str]]]:
+    """The simple commands of `text`, each with the operator before it (`|`, `&&`, or "" for
+    the first); operators outside quotes separate them."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|\n()<>")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -71,27 +151,50 @@ def segments(cmd: str) -> list[list[str]]:
         tokens = list(lexer)
     except ValueError:
         tokens = text.split()
-    out: list[list[str]] = [[]]
+    out: list[tuple[str, list[str]]] = [("", [])]
     for token in tokens:
         if set(token) <= SEPARATORS:
-            out.append([])
+            out.append((token, []))
         else:
-            out[-1].append(token)
-    return [toks for toks in out if toks]
+            out[-1][1].append(token)
+    return [(operator, toks) for operator, toks in out if toks]
 
 
-def split_prefix(toks: list[str]) -> tuple[dict[str, str], list[str], bool]:
-    """Leading assignments, `export` and `env` words off; returns (assignments, rest, exported)."""
-    assigned: dict[str, str] = {}
-    exported = bool(toks) and toks[0] == "export"
+@dataclass
+class Prefix:
+    """What comes before the real command: assignments, `export`, wrappers like `timeout`."""
+
+    assigned: dict[str, str] = field(default_factory=dict[str, str])
+    exported: bool = False
+    cleared: bool = False  # `env -i`: the session's environment is not inherited
+
+    def url(self, session: str) -> str:
+        return self.assigned.get(VAR, "" if self.cleared else session)
+
+
+def unwrap(toks: list[str]) -> tuple[Prefix, list[str]]:
+    """Leading assignments, `export` and wrapper commands off; returns (prefix, command)."""
+    prefix = Prefix(exported=bool(toks) and toks[0] == "export")
+    toks = toks[1:] if prefix.exported else toks
     while toks:
         match = ASSIGNMENT.match(toks[0])
         if match:
-            assigned[match.group(1)] = match.group(2)
-        elif toks[0] not in {"export", "env"}:
+            prefix.assigned[match.group(1)] = match.group(2)
+            toks = toks[1:]
+            continue
+        head = toks[0].rsplit("/", 1)[-1]
+        if head not in WRAPPERS:
             break
-        toks = toks[1:]
-    return assigned, toks, exported
+        value_options, operands = WRAPPERS[head]
+        args, i = toks[1:], 0
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] == "--":
+                i += 1
+                break
+            prefix.cleared |= head == "env" and args[i] in {"-", "-i", "--ignore-environment"}
+            i += 2 if args[i] in value_options else 1
+        toks = args[i + operands :]
+    return prefix, toks
 
 
 def positional(args: list[str], value_options: set[str]) -> list[str]:
@@ -132,6 +235,20 @@ def python_target(args: list[str]) -> tuple[str, list[str], bool] | None:
     return (args[i], args[i + 1 :], False) if i < len(args) else None
 
 
+def dry_run(make_args: list[str]) -> bool:
+    """Whether make only prints: `-n` alone or bundled (`-nB`), or a long dry-run option."""
+    for arg in make_args:
+        if arg in DRY_RUN:
+            return True
+        if arg.startswith("-") and not arg.startswith("--"):
+            for flag in arg[1:]:
+                if flag == "n":
+                    return True
+                if flag in MAKE_VALUE_FLAGS:
+                    break
+    return False
+
+
 def touches_database(toks: list[str]) -> tuple[str, bool] | None:
     """(what the command is, whether `uv run --env-file` was given) when it writes a database."""
     toks, env_file = strip_uv_run(toks)
@@ -155,32 +272,52 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
         return (f"fastapi {words[0]}", env_file) if words and words[0] in {"dev", "run"} else None
     if head == "uvicorn":
         return "uvicorn", env_file
-    if head == "make" and not DRY_RUN & set(rest):
+    if head == "make" and not dry_run(rest):
         hit = [word for word in positional(rest, set()) if word in MAKE_TARGETS]
         return (f"make {hit[0]}", env_file) if hit else None
     return None
 
 
+def shell_script(args: list[str], piped: list[str]) -> str | None:
+    """The command string a shell runs: the first operand after a `-c` flag (`-lc`, `-ec`…),
+    else, when it reads its standard input, what an `echo` or `printf` piped into it prints."""
+    for i, arg in enumerate(args):
+        if SHELL_C.fullmatch(arg):
+            operands = [word for word in args[i + 1 :] if not word.startswith("-")]
+            return operands[0] if operands else None
+    if positional(args, SHELL_VALUE_OPTIONS) or not piped or piped[0] not in PRINTERS:
+        return None  # a script file, or input the hook cannot see
+    return " ".join(positional(piped[1:], set())).replace("\\n", "\n")
+
+
 def check(cmd: str, url: str) -> None:
-    for toks in segments(cmd):
-        assigned, rest, exported = split_prefix(toks)
-        if exported and not rest:
-            url = assigned.get(VAR, url)
+    text, inner = substitutions(strip_heredocs(cmd))
+    producer: list[str] = []
+    for operator, toks in segments(text):
+        for token in toks:
+            for index in PLACEHOLDER.findall(token):
+                check(inner[int(index)], url)
+        prefix, rest = unwrap(toks)
+        piped, producer = (producer if operator in {"|", "|&"} else []), rest
+        if prefix.exported and not rest:
+            url = prefix.assigned.get(VAR, url)
             continue
         if not rest:
             continue
         head = rest[0].rsplit("/", 1)[-1]
-        if head in SHELLS and "-c" in rest[1:-1]:
-            check(rest[rest.index("-c") + 1], assigned.get(VAR, url))
+        if head in SHELLS:
+            script = shell_script(rest[1:], piped)
+            if script is not None:
+                check(script, prefix.url(url))
             continue
         if head == "eval":
-            check(" ".join(rest[1:]), assigned.get(VAR, url))
+            check(" ".join(rest[1:]), prefix.url(url))
             continue
         found = touches_database(rest)
         if found is None:
             continue
         what, env_file = found
-        effective = assigned.get(VAR, "" if env_file else url)
+        effective = prefix.url("" if env_file else url)
         if not effective:
             block(f"`{what}` with {VAR} unset would use the developer's database")
         if any(name in effective for name in FORBIDDEN):
