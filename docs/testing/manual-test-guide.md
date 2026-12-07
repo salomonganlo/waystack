@@ -33,9 +33,10 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 
 | Option | Reset the demo data | Start the app | URL |
 | --- | --- | --- | --- |
-| **A. Docker test app** (recommended: its own volume `waystack-test`, never your dev data) | `make seed-docker-test` | `docker compose --profile test up` (foreground; use a second terminal for the seed) | <http://127.0.0.1:8001> |
+| **A. Docker test app** (recommended: its own volume `waystack-test`, never your dev data) | then, in a second terminal, `make seed-docker-test` | first `docker compose --profile test up --build app-test` (foreground; rebuilds the image and starts only the test app) | <http://127.0.0.1:8001> |
 | **B. Local** (resets **your own** `waystack-dev.db`) | `make seed` (= `uv run python scripts/seed_demo.py --yes`) | `uv run fastapi dev app/main.py` (or `make dev`: prepare, seed, start) | <http://127.0.0.1:8000> |
 
+- Order for option A: start the test app first, then seed it from a second terminal (the seed restarts the test app so it opens the new database).
 - Expected: the seed prints "Seeded 3 demo developers". Without `--yes` it prints "Refusing: this deletes the local database. Run again with --yes." and changes nothing.
 - Never point `DATABASE_URL` at someone else's file to "save time": the seed deletes the database it resets. `waystack-agent.db` is for agents only.
 - Set `SESSION_SECRET` in your own env file first, or every server restart signs you out and htmx actions reload the page.
@@ -44,7 +45,7 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 
 | Picker button | Email | State after the seed |
 | --- | --- | --- |
-| Maya Python | `python.dev@example.com` | Python Intermediate, Git Beginner, SQL Beginner; "Python backend" roadmap at version 3, step 1 "Reviewed: done", step 2 "Done · self-reported", next step SQL |
+| Maya Python | `python.dev@example.com` | Python Intermediate, Git Intermediate, SQL Beginner, API Beginner (Source `progress`); "Python backend" roadmap at version 3, step 1 "Reviewed: done", step 2 "Done · self-reported", next step SQL |
 | Leo Frontend | `frontend.dev@example.com` | HTML/CSS/JavaScript Advanced, React.js Intermediate, TypeScript Beginner; active "AI engineer" roadmap (version 1, 5 h/week); older "React frontend" roadmap with Docker excluded and Rust added |
 | Sam Newcomer | `new.dev@example.com` | empty profile, no roadmap: for onboarding |
 
@@ -137,7 +138,7 @@ Capability 2. Issues #4, #5, #106, #136; decisions D4, D29 + D35.
 
 1. As Sam Newcomer (add Python at Intermediate first), on the profile under "Choose a goal", set "Hours per week" `6` and click the "Python backend" button.
 2. Expected: "A few questions about your goal" (follow-up questions, see 5.2), then click "Build my roadmap".
-3. Expected on the roadmap page: "Goal · role", "Matched to the goal template Python backend. Target skills:" with the target skills and levels; a "Gap · N skills to learn" table with Current level, Target level and Gap (`missing` or `level up`); each row badged "target skill", "implied skill" (a graph parent needed at Beginner) or "always part of the path · capped at Beginner".
+3. Expected on the roadmap page: "Goal · role" (shown in capitals by the page style), "Matched to the goal template Python backend. Target skills:" with the target skills and levels; a "Gap · N skills to learn" table with Current level, Target level and Gap (`missing` or `level up`); each row badged "target skill", "implied skill" (a graph parent needed at Beginner) or "always part of the path · capped at Beginner".
 4. Expected: "Already covered" lists Python at Intermediate.
 
 - [ ] 2.1 passes · checks #4, D4
@@ -267,8 +268,9 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 3. **[AI] [Tavily]** Expected: resources found by search for new steps.
 4. **AI off, no Tavily key** expected: template text, official docs links, "Some AI additions could not be made." with "Retry AI", and "Reason: AI switched off; search unavailable.".
 5. **AI off with [Tavily]** expected: template text but found resources, "Reason: AI switched off." (the switch turns off the LLM only).
-6. Turn the AI back on and click "Retry AI" (or reload). Expected: AI text appears on the existing steps; resources are not searched again.
-7. Click "Retry AI" twice fast. Expected: one request.
+6. With the AI still off, click "Retry AI". Expected: the notice again, template text, and resources are not searched again.
+7. Turn the AI back on and click "Retry AI" (or reload). Expected: AI text appears on the existing steps; resources are not searched again.
+8. Click "Retry AI" twice fast. Expected: one request.
 
 - [ ] 5.3 passes · checks #12, #155, #36, D6, D16, D17
 
@@ -357,14 +359,14 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 2. "Searched … (…) on …: N posts kept." and either "Your path follows how often each skill is asked for." or "Your path keeps the template's priority."
 3. A table Skill / Required / Nice to have / Demand / Share with "Demand: required counts 1, nice to have ½. Share = demand ÷ posts."; "The N posts behind the numbers" lists company, title, site and date.
 4. "At a minimum of 20 posts, a skill seen in half of them has a margin of about ±… points (95% interval). … posts found: the highest minimum they reach is …."
-5. Below the minimum, the market data notice (not amber, not the AI notice): "Only N posts were found, below your minimum of M, so the path keeps the template's priority."
+5. Below the minimum, an amber market data notice (without the "AI is unavailable" heading): "Only N posts were found, below your minimum of M, so the path keeps the template's priority."
 6. With a target domain that finds few posts: "Too few posts for …, so the search widened to your domain experience (…)." or "…to the role alone…".
 7. Set "Minimum posts (10 to 50)" to `10`, "Change it". Expected: the label loses "· our default"; values outside 10–50 are refused.
 8. When the order changes: "What changed" lists "market demand: in N% of job posts" or "market demand moved from X% to Y% of job posts".
 9. Click "Refresh market data". Expected: a new search; a reload reuses the snapshot without searching.
 
 - AI off variant (Tavily key set): the search runs; the answer shows "AI is unavailable right now — showing a standard result. Reason: AI switched off: counted by keyword match.".
-- No LLM key: "Reason: No AI provider configured: counted by keyword match.". A slow model: "Reason: AI unavailable: N of 20 posts counted by keyword match.".
+- No LLM key: "Reason: No AI provider configured: counted by keyword match.". A slow model: "Reason: AI unavailable: N of M posts counted by keyword match." (M = the posts the model was asked to read, at most 20).
 - No Tavily key: "Reason: search unavailable." and "The job market could not be checked yet." with "Retry market search"; the template order stays.
 
 - [ ] 8.1 passes · checks #108, #109, #155, D30
@@ -423,7 +425,7 @@ Issue #112; decision D40.
 
 ### 10.2 "For a job, or to build something?"
 
-1. Free-text goal `Learn Elixir`, "It is a" `new stack`. Expected on the questions page: "For a job, or to build something?" with "For a job" checked and "To build something".
+1. Free-text goal `Learn Flutter and Dart`, "It is a" `new stack` (with the AI off it falls back to the Flutter mobile template; a goal that matches no template, such as `Learn Elixir`, needs **[AI]**, or you are sent back to the goal form). Expected on the questions page: "For a job, or to build something?" with "For a job" checked and "To build something".
 2. "For a job": expected a market panel and a job-search buffer of 8 weeks (with a runway).
 3. "To build something": expected a product needs panel and a launch buffer of 4 weeks.
 4. A role or project goal never shows the question.
@@ -452,7 +454,7 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144; decisions D11, D22, D31
 
 ### 11.3 Run path
 
-1. `make` lists the targets. `make dev` on a fresh clone: prepares, seeds, starts.
+1. `make` lists the targets. `make dev` prepares, seeds and starts (this resets your own `waystack-dev.db`, like option B in 0.1; skip it, or run it only in a fresh clone).
 2. `make check-env` with `LLM_PROVIDER=nope` in your env file. Expected: exits non-zero naming the variable; no value printed. Revert.
 3. Agent and dev databases are separate files (`waystack-agent.db`, `waystack-dev.db`); the Docker test app has its own volume.
 
