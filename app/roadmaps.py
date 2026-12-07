@@ -38,11 +38,14 @@ from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
     MarketSuggestion,
+    Post,
     market_ordered,
     market_suggestions,
     mention_counts,
+    new_skill_demand,
     percent,
     skill_counts,
+    with_candidates_resolved,
 )
 from app.domain.path import StepStatus, plan_path
 from app.domain.profile import GoalType, Level, SkillSource
@@ -187,10 +190,44 @@ class Roadmaps:
         snapshot = self.market_snapshot(roadmap)
         if snapshot is None:
             return []
-        posts = snapshot.kept_posts()
+        posts = self.market_posts(snapshot)
+        new = new_skill_demand(posts)
         known = {item.skill for item in (*gap.items, *gap.covered)}
         known |= {*gap.excluded, *self.profile_levels()}
-        return market_suggestions(skill_counts(posts), mention_counts(posts), len(posts), known)
+        return market_suggestions(
+            {**skill_counts(posts), **new.demand},
+            {**mention_counts(posts), **new.mentions},
+            len(posts),
+            known,
+        )
+
+    def market_posts(self, snapshot: MarketSnapshot) -> list[Post]:
+        """The snapshot's kept posts as every demand reads them: order, shares, shifts and
+        suggestions (#156)."""
+        return self._resolved(snapshot.kept_posts())
+
+    def _resolved(self, posts: Iterable[Post]) -> list[Post]:
+        """`posts` with each candidate that names a stored skill counted as that skill."""
+        posts = list(posts)
+        return with_candidates_resolved(posts, self._skills_by_name_key(posts))
+
+    def _skills_by_name_key(self, posts: Iterable[Post]) -> dict[str, SkillKey]:
+        """The graph and custom skills the posts' candidates name, by `skill_name_key`. A
+        graph skill wins a clash: a custom skill never takes a graph skill's name (D14)."""
+        keys = {
+            skill_name_key(name)
+            for post in posts
+            for name in (*post.candidates, *post.nice_candidates)
+        }
+        found: dict[str, SkillKey] = {
+            key: skill.id for key in keys if (skill := self.graph.find_by_name(key))
+        }
+        for custom_id, key in self.session.exec(
+            select(CustomSkill.id, CustomSkill.name_key).where(col(CustomSkill.name_key).in_(keys))
+        ):
+            if custom_id is not None:
+                found.setdefault(key, CustomSkillRef(custom_id))
+        return found
 
     def market_minimum(self, roadmap: Roadmap) -> int:
         """Fewest kept posts for the market to order the path."""
@@ -238,7 +275,7 @@ class Roadmaps:
         self._expect_no_pending()
         assert roadmap.id is not None  # a stored roadmap
         before = self.market_snapshot(roadmap)
-        earlier = skill_counts(before.kept_posts()) if before else None
+        earlier = skill_counts(self.market_posts(before)) if before else None
         earlier_posts = len(before.posts) if before else 0
         row = MarketSnapshot.storing(roadmap.id, today, roadmap.target_domain, check)
         values = row.model_dump(exclude={"id"})
@@ -250,7 +287,7 @@ class Roadmaps:
             .on_conflict_do_update(index_elements=[col(MarketSnapshot.roadmap_id)], set_=values)
         )
         self.session.commit()
-        counts = skill_counts(check.posts)
+        counts = skill_counts(self._resolved(check.posts))
         shifts: dict[SkillKey, MarketShift] = {}
         for item in self.gap(roadmap).items:
             after = percent(counts.get(item.skill, 0), len(check.posts))
@@ -275,7 +312,7 @@ class Roadmaps:
         snapshot = self.market_snapshot(roadmap)
         if snapshot is None or len(snapshot.posts) < self.market_minimum(roadmap):
             return None
-        return skill_counts(snapshot.kept_posts())
+        return skill_counts(self.market_posts(snapshot))
 
     def current_path(
         self,
