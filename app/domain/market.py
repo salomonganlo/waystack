@@ -7,7 +7,7 @@ The runway never reaches this module (D28): a query holds only a role, a domain 
 
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from email.utils import parsedate_to_datetime
@@ -249,3 +249,34 @@ def market_ordered(
     order. Priorities are renumbered from 1, so parents still come first in the gap."""
     ranked = sorted(targets, key=lambda target: (-counts.get(target.skill_id, 0), target.priority))
     return [replace(target, priority=rank) for rank, target in enumerate(ranked, start=1)]
+
+
+# --- Suggestions ---------------------------------------------------------------------------
+
+SUGGESTION_MIN_PERCENT = 20  # a skill is "often asked for" in at least a fifth of the posts
+MAX_SUGGESTIONS = 5
+
+
+@dataclass(frozen=True, slots=True)
+class MarketSuggestion:
+    """A skill outside the goal that the market's posts often name, with how often."""
+
+    skill: SkillKey
+    count: int
+    percent: int
+
+
+def market_suggestions(
+    counts: Mapping[SkillKey, int], posts: int, known: Collection[SkillKey]
+) -> list[MarketSuggestion]:
+    """The skills in at least `SUGGESTION_MIN_PERCENT` of `posts`, most asked for first (at
+    most `MAX_SUGGESTIONS`), leaving out the `known` ones: the goal's skills, the ones the
+    developer excluded, and the ones already in their profile. Only an offer: nothing here
+    changes the gap or the order, and low demand never removes a target skill."""
+    offered = [
+        MarketSuggestion(skill, count, percent(count, posts))
+        for skill, count in counts.items()
+        if skill not in known and percent(count, posts) >= SUGGESTION_MIN_PERCENT
+    ]
+    offered.sort(key=lambda found: (-found.count, encode_skill(found.skill)))
+    return offered[:MAX_SUGGESTIONS]

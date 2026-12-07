@@ -339,8 +339,10 @@ def render_gap_view(
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
     version = roadmaps.current_path(roadmap, gap)
+    suggestions = roadmaps.market_suggestions(roadmap, gap)
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
+        + [found.skill for found in suggestions]
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]
@@ -367,6 +369,7 @@ def render_gap_view(
         market_snapshot=roadmaps.market_snapshot(roadmap),
         market_minimum=roadmaps.market_minimum(roadmap),
         market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
+        market_suggestions=suggestions,
     )
     return templates.TemplateResponse(
         request,

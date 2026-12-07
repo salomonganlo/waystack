@@ -2586,6 +2586,22 @@ def test_a_failing_market_search_keeps_the_template_priority_and_shows_the_notic
     assert rows_without_skill(page, "data-market-post") == []
 
 
+@pytest.mark.parametrize("failure", SEARCH_FAILURES)
+def test_a_failing_market_search_offers_no_suggestions_and_keeps_the_gap(
+    client: TestClient, today: date, failure: str
+) -> None:
+    path = open_python_backend(client)
+    market_search_failing(client, error=SEARCH_FAILURES[failure]())
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert "search unavailable" in notice(response.text)
+    for page in (response.text, client.get(path).text):
+        assert "data-market-suggestion" not in page
+        assert "Often asked for, outside your goal" not in page
+    assert rows(client.get(path).text, "data-gap-item")  # the gap is as it was
+
+
 def test_an_error_answer_from_the_search_is_a_failure_too(client: TestClient, today: date) -> None:
     path = open_python_backend(client)
 

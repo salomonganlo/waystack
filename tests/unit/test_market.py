@@ -4,15 +4,17 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.domain.gap import CustomSkillRef, TargetSkill
+from app.domain.gap import CustomSkillRef, SkillKey, TargetSkill
 from app.domain.market import (
     ALLOWLIST,
     MAX_MINIMUM_SAMPLE,
     MIN_MINIMUM_SAMPLE,
+    MarketSuggestion,
     Post,
     SearchScope,
     kept_posts,
     market_ordered,
+    market_suggestions,
     percent,
     sample_explanation,
     search_plan,
@@ -214,3 +216,22 @@ def test_a_subdomain_of_an_allowed_host_is_that_site() -> None:
 )
 def test_a_result_that_is_not_an_http_link_is_dropped(url: str) -> None:
     assert kept(result(url, "Backend Engineer at Medora")) == []
+
+
+def test_suggestions_are_the_unknown_skills_in_a_fifth_of_the_posts_most_asked_first() -> None:
+    counts: dict[SkillKey, int] = {1: 50, 2: 20, 3: 19, 4: 80, CustomSkillRef(7): 30}
+
+    found = market_suggestions(counts, 100, known={4})
+
+    assert found == [
+        MarketSuggestion(1, 50, 50),
+        MarketSuggestion(CustomSkillRef(7), 30, 30),
+        MarketSuggestion(2, 20, 20),
+    ]  # 19% is too rare, 4 is known
+
+
+def test_suggestions_stop_at_five_and_need_posts() -> None:
+    counts: dict[SkillKey, int] = {skill: 90 - skill for skill in range(1, 9)}
+
+    assert [found.skill for found in market_suggestions(counts, 100, known=())] == [1, 2, 3, 4, 5]
+    assert market_suggestions(counts, 0, known=()) == []
