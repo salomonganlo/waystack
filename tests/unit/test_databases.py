@@ -3,9 +3,11 @@
 
 import sqlite3
 from pathlib import Path
+from sqlite3 import dbapi2
 
 import pytest
 import yaml
+from sqlalchemy import create_engine
 
 from app.config import PROJECT_ROOT, Settings
 from tests.conftest import isolated_settings
@@ -43,12 +45,23 @@ def test_the_developer_targets_set_no_database_of_their_own(target: str) -> None
     assert "waystack.db" not in text
 
 
-def test_the_guard_stops_a_test_that_opens_the_dev_database() -> None:
+def test_the_guard_stops_a_test_that_opens_a_dev_database_file(tmp_path: Path) -> None:
+    dev_file = tmp_path / "waystack-dev.db"  # the guard goes by the file name
+
     with pytest.raises(AssertionError, match=r"waystack-dev\.db"):
-        sqlite3.connect(DEV_DATABASE)
+        sqlite3.connect(dev_file)
     with pytest.raises(AssertionError, match=r"waystack-dev\.db"):
-        sqlite3.connect(str(DEV_DATABASE))
-    assert not DEV_DATABASE.exists()
+        sqlite3.connect(str(dev_file))
+    with pytest.raises(AssertionError, match=r"waystack-dev\.db"):
+        dbapi2.connect(dev_file)  # what SQLAlchemy's pysqlite dialect calls
+    assert not dev_file.exists()
+
+
+def test_the_guard_stops_a_sqlalchemy_engine_on_a_dev_database_file(tmp_path: Path) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'waystack-dev.db'}")
+
+    with pytest.raises(AssertionError, match=r"waystack-dev\.db"):
+        engine.connect()
 
 
 def test_the_guard_lets_a_temporary_database_through(tmp_path: Path) -> None:

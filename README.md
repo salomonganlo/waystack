@@ -55,11 +55,11 @@ SQLite stays, but each use gets its own file or Docker volume, so agent work nev
 | Use | Database | How it is chosen |
 | --- | --- | --- |
 | You, locally (`make dev`, `make setup`, `make migrate`, `make seed`) | `waystack-dev.db` | the default of `DATABASE_URL` |
-| Agents (alembic, seeds, a running app) | `waystack-agent.db` | `DATABASE_URL=sqlite:///<repo>/waystack-agent.db` in the agent's brief; a hook blocks these commands when it is unset or names a dev file; seed with `--configured-database` |
+| Agents (alembic, seeds, a running app) | `waystack-agent.db` | `DATABASE_URL=sqlite:///<checkout>/waystack-agent.db` in the agent's brief; a hook blocks these commands when it is unset or names a dev file; seed with `--configured-database` |
 | Docker: dev app (`make up`, port 8000) | volume `waystack-dev` | `compose.yaml` |
 | Docker: manual testing (`docker compose --profile test up`, app on port 8001) | volume `waystack-test` | `compose.yaml`; `make seed-docker-test` resets it to the demo data |
 
-The tests use a temporary file each; a guard fails any test that opens `waystack-dev.db`. An older `waystack.db` is no longer used: copy it to `waystack-dev.db` to keep its data, or delete it.
+The tests use a temporary file each; a guard fails any test that opens `waystack-dev.db`. An older `waystack.db` is no longer used: copy it to `waystack-dev.db` to keep its data, or delete it. The Docker volume `waystack-data` (the dev volume before D34) is no longer used either: to keep its data, copy `/data/waystack.db` out with `docker run --rm -v waystack_waystack-data:/from -v waystack_waystack-dev:/to alpine cp /from/waystack.db /to/` (volume names carry the Compose project prefix, shown by `docker volume ls`), or remove it yourself with `docker volume rm` once you do not need it.
 
 ### Styles (Tailwind CSS, no Node)
 

@@ -44,6 +44,16 @@ def run_hook(command: str, env_url: str | None = None) -> subprocess.CompletedPr
         "DATABASE_URL=sqlite:////abs/waystack.db uv run alembic upgrade head",
         'DATABASE_URL="" uv run alembic upgrade head',
         "export DATABASE_URL=sqlite:///waystack-dev.db; uv run fastapi dev app/main.py",
+        "uv run --with y --python 3.12 --directory . alembic upgrade head",
+        "uv run --env-file vars.txt alembic upgrade head",
+        "uv run alembic -c alembic.ini upgrade head",
+        "uv run alembic -x data=1 -n main upgrade head",
+        "uv run python -m scripts.seed_demo --yes",
+        "uv run python -m scripts.migrate",
+        "uv run python -u scripts/seed_demo.py --yes",
+        'bash -c "uv run alembic upgrade head"',
+        "sh -c 'make dev'",
+        "echo ok\nuv run alembic upgrade head",
     ],
 )
 def test_a_command_on_the_dev_database_or_none_is_blocked(command: str) -> None:
@@ -75,6 +85,13 @@ def test_a_command_on_the_dev_database_or_none_is_blocked(command: str) -> None:
         "uv run ruff check",
         "grep -rn alembic app",
         "ls migrations",
+        f"{AGENT} uv run --env-file vars.txt --directory . alembic -c alembic.ini upgrade head",
+        f'bash -c "{AGENT} uv run alembic upgrade head"',
+        'git commit -m "Run make dev, then uv run alembic upgrade head"',
+        "git commit -F - <<'MSG'\nDocument it\n\nmake dev; uv run alembic upgrade head\nMSG",
+        "git commit -m \"$(cat <<'EOF'\nSubject\n\nmake dev && make seed\nEOF\n)\"",
+        'gh pr create --body "Run uv run alembic upgrade head\nand make seed"',
+        "cat <<EOF\nmake dev\nuv run alembic upgrade head\nEOF",
     ],
 )
 def test_other_commands_pass(command: str) -> None:
