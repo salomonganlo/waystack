@@ -19,7 +19,7 @@ from sqlmodel import Session, col, select
 
 from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
 from app.domain.follow_ups import answered
-from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR
+from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
@@ -344,9 +344,10 @@ def render_gap_view(
     gap = roadmaps.gap(roadmap, adjustments)
     version = roadmaps.current_path(roadmap, gap)
     suggestions = roadmaps.market_suggestions(roadmap, gap)
+    snapshot = roadmaps.market_snapshot(roadmap)
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
-        + [found.skill for found in suggestions]
+        + [found.skill for found in suggestions if not isinstance(found.skill, NewSkill)]
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]
@@ -370,7 +371,8 @@ def render_gap_view(
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
         enrichment_notice=enrichment_notice,
-        market_snapshot=roadmaps.market_snapshot(roadmap),
+        market_snapshot=snapshot,
+        market_posts=roadmaps.market_posts(snapshot) if snapshot else (),
         market_minimum=roadmaps.market_minimum(roadmap),
         market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
         market_suggestions=suggestions,
