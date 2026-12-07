@@ -4,16 +4,46 @@
 <div id="target-companies" class="mt-6">
   <h4 class="text-sm font-semibold text-slate-900">Your target companies ask for</h4>
   <ul class="mt-2 divide-y divide-slate-100 text-sm">
-    {% for company in target_companies %}
-    <li data-target-company="{{ company.name }}" data-company-id="{{ company.id }}" data-domain="{{ company.domain or '' }}" class="flex flex-wrap items-center justify-between gap-2 py-2">
-      <span class="font-medium text-slate-900">{{ company.name }}{% if company.domain %} <span class="{{ ui.muted }}">· {{ company.domain }}</span>{% endif %}</span>
-      <form method="post" action="/roadmaps/{{ roadmap.id }}/target-companies/{{ company.id }}/delete" hx-post="/roadmaps/{{ roadmap.id }}/target-companies/{{ company.id }}/delete">
-        <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
-        <button type="submit" class="{{ ui.button_secondary }}">Remove</button>
-      </form>
+    {% for row in target_companies %}
+    {% set company = row.company %}
+    <li data-target-company="{{ company.name }}" data-company-id="{{ company.id }}" data-domain="{{ company.domain or '' }}" data-status="{{ row.status.value }}" data-posts="{{ row.posts | length }}" class="py-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span><span class="font-medium text-slate-900">{{ company.name }}</span>{% if company.domain %} <span class="{{ ui.muted }}">· {{ company.domain }}</span>{% endif %}
+          <span class="{{ ui.muted }}">·
+          {%- if row.status.value == "found" %} {{ row.posts | length }} current post{{ "s" if row.posts | length != 1 }}
+          {%- elif row.status.value == "none" %} no current posts found
+          {%- elif row.status.value == "failed" %} could not search its hiring pages
+          {%- else %} not searched yet{% endif %}</span></span>
+        <form method="post" action="/roadmaps/{{ roadmap.id }}/target-companies/{{ company.id }}/delete" hx-post="/roadmaps/{{ roadmap.id }}/target-companies/{{ company.id }}/delete">
+          <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+          <button type="submit" class="{{ ui.button_secondary }}">Remove</button>
+        </form>
+      </div>
+      {% if row.skills %}
+      <p class="mt-1 text-slate-700">Asks for:
+        {% for asked in row.skills %}<span data-company-skill="{{ company.name }}" {% if asked.skill is integer %}data-skill-id="{{ asked.skill }}"{% else %}data-custom-skill="{{ asked.label }}"{% endif %} data-posts="{{ asked.posts }}">{{ asked.label }} ({{ asked.posts }})</span>{{ ", " if not loop.last }}{% endfor %}</p>
+      {% endif %}
+      {% if row.posts %}
+      <ul class="mt-1 space-y-1">
+        {% for post in row.posts %}
+        <li data-company-post="" data-company="{{ company.name }}" data-title="{{ post.title }}" data-site="{{ post.site }}" data-published="{{ post.published.isoformat() if post.published else '' }}">
+          <a href="{{ post.url }}" rel="noopener noreferrer" class="text-indigo-700 hover:text-indigo-900">{{ post.title }}</a>
+          <span class="text-slate-500">· {{ post.site }}{% if post.published %} · {{ post.published.isoformat() }}{% endif %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>
+  {% if shared_domain %}
+  <form method="post" action="/roadmaps/{{ roadmap.id }}/target-domain" hx-post="/roadmaps/{{ roadmap.id }}/target-domain" hx-target="#target-domain" hx-swap="outerHTML" data-domain-suggestion="{{ shared_domain }}" class="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <input type="hidden" name="domain" value="{{ shared_domain }}">
+    <span>Your target companies share {{ shared_domain }}. Aim this roadmap at it?</span>
+    <button type="submit" class="{{ ui.button_secondary }}">Use {{ shared_domain }} as target domain</button>
+  </form>
+  {% endif %}
   {% if target_companies | length < 5 %}
   <form method="post" action="/roadmaps/{{ roadmap.id }}/target-companies" hx-post="/roadmaps/{{ roadmap.id }}/target-companies" class="mt-3 flex flex-wrap items-end gap-3">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">

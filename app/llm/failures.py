@@ -16,6 +16,7 @@ REFUSED_KEY = "the AI service refused its key"
 UNUSABLE_ANSWER = "the AI gave an unusable answer"
 FAILED = "the AI service failed"
 SEARCH_UNAVAILABLE = "search unavailable"
+COMPANY_SEARCH_UNAVAILABLE = "target company search unavailable"
 
 
 class NoChatModel(LookupError):

@@ -10,7 +10,7 @@
   {% if auto_market %}
   <p data-market-auto hx-post="{{ market_url }}" hx-trigger="load" hx-swap="none" class="mb-4 text-sm text-slate-500">Checking the job market…</p>
   {% else %}
-  <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">{% if view %}This snapshot is for another target domain.{% else %}The job market could not be checked yet.{% endif %}
+  <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">{% if view and market.new_companies %}This snapshot does not cover your new target company yet.{% elif view %}This snapshot is for another target domain.{% else %}The job market could not be checked yet.{% endif %}
     <button type="button" data-retry-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }}">{% if view %}Refresh market data{% else %}Retry market search{% endif %}</button></p>
   {% endif %}
   {% endif %}

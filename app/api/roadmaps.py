@@ -348,13 +348,20 @@ def render_gap_view(
     version = roadmaps.current_path(roadmap, gap)
     suggestions = roadmaps.market_suggestions(roadmap, gap)
     snapshot = roadmaps.market_snapshot(roadmap)
+    company_groups = snapshot.company_groups() if snapshot else []
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
         + [found.skill for found in suggestions if not isinstance(found.skill, NewSkill)]
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]
-        + [target.skill for target in roadmap.targets],
+        + [target.skill for target in roadmap.targets]
+        + [
+            skill
+            for group in company_groups
+            for post in group.posts
+            for skill in post.skills | post.nice
+        ],
     )
     template = get_goal_templates(request).get(roadmap.template_id or "")
     context = roadmap_page_context(
@@ -380,6 +387,7 @@ def render_gap_view(
         market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
         market_suggestions=suggestions,
         target_companies=roadmaps.target_companies(roadmap),
+        company_groups=company_groups,
         ask_market=ask_market,
     )
     return templates.TemplateResponse(

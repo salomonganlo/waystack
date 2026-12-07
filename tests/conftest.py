@@ -404,7 +404,8 @@ def use_resource_search(client: TestClient, search: FakeSearch | None) -> None:
 class FakeMarketSearch:
     """Stands in for the Tavily search of job posts: answers each search with the `results`
     whose host is among its `include_domains` (the fake's results are all on Greenhouse),
-    or raises `error`, after `delay` seconds. It keeps every `PostSearch` it was asked."""
+    or raises `error` (or the one of `errors_by_query`), after `delay` seconds. It keeps
+    every `PostSearch` it was asked."""
 
     results: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
     # Results for the searches whose query holds a key, in place of `results` (a domain).
@@ -412,6 +413,8 @@ class FakeMarketSearch:
         default_factory=dict[str, list[dict[str, object]]]
     )
     error: Exception | None = None
+    # The error raised for the searches whose query holds a key (a target company).
+    errors_by_query: dict[str, Exception] = field(default_factory=dict[str, Exception])
     delay: float = 0.0
     searches: list[PostSearch] = field(default_factory=list[PostSearch])
 
@@ -421,6 +424,9 @@ class FakeMarketSearch:
             await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
+        for key, error in self.errors_by_query.items():
+            if key in search.query:
+                raise error
         return {
             "query": search.query,
             "results": [
@@ -448,6 +454,22 @@ def job_post_results(
             "title": f"Backend Engineer {company}{i}",
             "url": f"https://boards.greenhouse.io/{company}{i}/jobs/{i}",
             "content": "We use " + ", ".join(skill for skill, n in mentions.items() if i < n),
+            "score": score,
+        }
+        for i in range(count)
+    ]
+
+
+def hiring_page_results(
+    company: str, count: int, skills: Sequence[str], *, score: float = 0.9
+) -> list[dict[str, object]]:
+    """`count` posts of `company` on its own Greenhouse hiring page, each asking for
+    `skills`."""
+    return [
+        {
+            "title": f"Job Application for Backend Engineer {i} at {company}",
+            "url": f"https://job-boards.greenhouse.io/{company.casefold()}/jobs/{i}",
+            "content": "We use " + ", ".join(skills),
             "score": score,
         }
         for i in range(count)

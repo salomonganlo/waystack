@@ -36,6 +36,7 @@ from app.domain.gap import (
 from app.domain.goal_templates import GoalTemplate
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
+    CompanyPosts,
     MarketCheck,
     MarketSuggestion,
     Post,
@@ -46,12 +47,14 @@ from app.domain.market import (
     percent,
     skill_counts,
     with_candidates_resolved,
+    with_company_suggestions,
 )
 from app.domain.path import StepStatus, plan_path
 from app.domain.profile import GoalType, Level, SkillSource
 from app.domain.progress import completed, raised_level
 from app.domain.replan import MarketShift, replan
 from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.domain.target_companies import company_key
 from app.models import (
     CustomSkill,
     Developer,
@@ -195,12 +198,26 @@ class Roadmaps:
         new = new_skill_demand(posts)
         known = {item.skill for item in (*gap.items, *gap.covered)}
         known |= {*gap.excluded, *self.profile_levels()}
-        return market_suggestions(
-            {**skill_counts(posts), **new.demand},
-            {**mention_counts(posts), **new.mentions},
+        demand = {**skill_counts(posts), **new.demand}
+        mentions = {**mention_counts(posts), **new.mentions}
+        return with_company_suggestions(
+            market_suggestions(demand, mentions, len(posts), known),
+            self.company_groups(roadmap, snapshot),
+            demand,
+            mentions,
             len(posts),
             known,
         )
+
+    def company_groups(self, roadmap: Roadmap, snapshot: MarketSnapshot) -> list[CompanyPosts]:
+        """The snapshot's posts of the roadmap's target companies now (a removed company's
+        are left out), each searched: a failed search found nothing to show."""
+        named = {company.name_key for company in self.target_companies(roadmap)}
+        return [
+            group
+            for group in snapshot.company_groups()
+            if company_key(group.company) in named and not group.failed
+        ]
 
     def market_posts(self, snapshot: MarketSnapshot) -> list[Post]:
         """The snapshot's kept posts as every demand reads them: order, shares, shifts and
@@ -277,6 +294,7 @@ class Roadmaps:
             experience_domain=experience,
             minimum=self.market_minimum(roadmap),
             skill_names=names,
+            companies=tuple(company.name for company in self.target_companies(roadmap)),
         )
 
     def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:

@@ -31,6 +31,7 @@ from tests.conftest import (
     TODAY,
     FakeChatModel,
     FakeMarketSearch,
+    hiring_page_results,
     job_post_results,
     timeout_error,
     use_chat_models,
@@ -1906,3 +1907,119 @@ def test_up_to_five_target_companies_can_be_added_and_removed_and_a_sixth_is_ref
         "Shipfast",
         "Sixth Co",
     ]
+
+
+TERRAFORM, KUBERNETES = 152, 88
+
+
+def search_companies(client: TestClient) -> FakeMarketSearch:
+    """The market's 26 posts; CareLink has 3 posts on its hiring page asking for FastAPI and
+    Terraform; any other company has none (the market's posts are not theirs)."""
+    fake = FakeMarketSearch(
+        job_post_results(26, DEMAND),
+        by_query={"CareLink": hiring_page_results("CareLink", 3, ["FastAPI", "Terraform"])},
+    )
+    use_market_search(client, fake)
+    return fake
+
+
+def test_each_target_company_s_posts_and_skills_are_listed_apart_and_none_found_says_so(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink", "healthtech")
+    add_company(client, path, "Pulsewise", "healthtech")
+    search_companies(client)
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    listed = companies(page)
+    assert listed["CareLink"]["status"] == "found" and listed["CareLink"]["posts"] == "3"
+    assert listed["Pulsewise"]["status"] == "none" and listed["Pulsewise"]["posts"] == "0"
+    assert "no current posts found" in page
+    posts = rows_without_skill(page, "data-company-post")
+    assert [post["company"] for post in posts] == ["CareLink"] * 3
+    assert posts[0]["title"] == "Backend Engineer 0"
+    assert 'href="https://job-boards.greenhouse.io/carelink/jobs/0"' in page
+    asked = rows(page, "data-company-skill")
+    assert set(asked) == {FASTAPI, TERRAFORM}
+    assert asked[TERRAFORM] == {"company-skill": "CareLink", "posts": "3"}
+    assert len(rows_without_skill(page, "data-market-post")) == 26  # a separate group
+
+
+def test_target_company_posts_never_change_the_step_order(client: TestClient, today: date) -> None:
+    path = open_python_backend(client)
+    fake = search_companies(client)
+    fake.by_query["CareLink"] = hiring_page_results("CareLink", 20, ["Git", "Kubernetes"])
+    refresh_market(client, path)
+    order_without = list(rows(client.get(path).text, "data-step"))
+    add_company(client, path, "CareLink")
+
+    refresh_market(client, path)
+
+    page = client.get(path).text
+    assert companies(page)["CareLink"]["posts"] == "20"
+    assert list(rows(page, "data-step")) == order_without
+    assert order_without[0] == DOCKER
+
+
+def test_skills_target_companies_ask_for_are_market_suggestions_marked_with_their_names(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    add_company(client, path, "Pulsewise")
+    fake = search_companies(client)
+    fake.by_query["Pulsewise"] = hiring_page_results("Pulsewise", 1, ["Terraform", "Kubernetes"])
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    suggestions = rows(page, "data-market-suggestion")
+    assert suggestions[TERRAFORM]["companies"] == "CareLink, Pulsewise"
+    assert suggestions[KUBERNETES]["companies"] == "Pulsewise"
+    assert "asked for by CareLink, Pulsewise" in page
+    assert FASTAPI not in suggestions  # a target skill: never suggested
+    assert next(iter(rows(page, "data-step"))) == DOCKER  # nothing added by itself
+
+
+def domain_suggestion(page: str) -> str | None:
+    found = re.search(r'data-domain-suggestion="([^"]*)"', page)
+    return found[1] if found else None
+
+
+def test_a_domain_shared_by_target_companies_is_suggested_as_the_target_domain_never_set(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink", "healthtech")
+    assert domain_suggestion(client.get(path).text) is None  # one company shares nothing
+    add_company(client, path, "Nordbank", "fintech")
+    add_company(client, path, "Pulsewise", "HealthTech")
+
+    page = client.get(path).text
+
+    assert domain_suggestion(page) == "healthtech"
+    assert "Your target companies share healthtech" in page
+    assert target_domain(page) == ""  # suggested, never set
+    set_target_domain(client, path, "healthtech")
+    assert domain_suggestion(client.get(path).text) is None
+
+
+def test_a_new_target_company_asks_for_a_new_snapshot_and_a_removed_one_does_not(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    fake = search_companies(client)
+    refresh_market(client, path)
+
+    answer = add_company(client, path, "CareLink")
+
+    assert f'hx-post="{path}/market" hx-trigger="load"' in answer.text
+    assert companies(answer.text)["CareLink"]["status"] == "pending"
+    assert "data-market-auto" in client.get(path).text
+    refresh_market(client, path)
+    assert "CareLink Python backend remote" in fake.queries
+    assert "data-market-auto" not in client.get(path).text
+    assert "data-market-auto" not in remove_company(client, path, "CareLink").text

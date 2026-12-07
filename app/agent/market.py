@@ -8,6 +8,11 @@ role alone. Any failure (no key, timeout, error) is the "search unavailable"
 fallback: the caller keeps the template priority. Query text is only role, domain and
 "remote": nothing about the developer's runway ever reaches a search (D28).
 
+Alongside, each target company (#111) is searched on its own hiring pages (the ATS hosts,
+"company role remote"), keyword-counted and kept apart: it never sets the order. A company
+whose search fails is marked failed with "target company search unavailable"; the market
+and the other companies stand.
+
 The LLM reads one post per call (D21: every call goes through `ChatModels.ask`), at most
 `MAX_PARALLEL_READS` at a time, all under the request's overall deadline (D17): a post whose
 reading fails or is still waiting at the deadline is keyword-counted, and the AI unavailable
@@ -29,6 +34,7 @@ from app.domain.evidence import untrusted, untrusted_note
 from app.domain.gap import SkillKey
 from app.domain.market import (
     SEARCH_GROUPS,
+    CompanyPosts,
     MarketCheck,
     Post,
     PostSearch,
@@ -40,9 +46,16 @@ from app.domain.market import (
     validated_reading,
 )
 from app.domain.skill_matcher import SkillMatcher
+from app.domain.target_companies import company_search, own_posts
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
 from app.llm.factory import ChatModels
-from app.llm.failures import SEARCH_UNAVAILABLE, SWITCHED_OFF, AIFailure, AIResult
+from app.llm.failures import (
+    COMPANY_SEARCH_UNAVAILABLE,
+    SEARCH_UNAVAILABLE,
+    SWITCHED_OFF,
+    AIFailure,
+    AIResult,
+)
 from app.llm.tavily import SearchPosts
 
 logger = logging.getLogger(__name__)
@@ -71,23 +84,44 @@ class MarketBrief:
     experience_domain: str | None
     minimum: int
     skill_names: Mapping[SkillKey, str]
+    companies: tuple[str, ...] = ()  # the roadmap's target companies, as named (#111)
 
 
 async def check_market(
     brief: MarketBrief, context: MarketContext, today: date
 ) -> AIResult[MarketCheck | None]:
-    """The market check, or the fallback (None) with "search unavailable"."""
+    """The market check with the target companies' posts, or the fallback (None) with
+    "search unavailable"."""
     unavailable = AIResult(None, AIFailure(SEARCH_UNAVAILABLE, final=False))
     if context.search is None:  # the outage switch turns the LLM off, not this search
         return unavailable
     try:
         async with overall_deadline(context.deadline_seconds), context.chat_models.tracing_scope():
-            check = await _widening_search(brief, context, context.search, today)
-            return await _counted(check, SkillMatcher(brief.skill_names), context.chat_models)
+            matcher = SkillMatcher(brief.skill_names)
+            async with asyncio.TaskGroup() as group:
+                companies = group.create_task(
+                    _company_posts(brief, context, context.search, matcher, today)
+                )
+                check = await _widening_search(brief, context, context.search, today)
+                result = await _counted(check, matcher, context.chat_models)
+            return _with_companies(result, companies.result())
     except Exception as error:  # failed this time: the template priority, for now
         # The class name only: Tavily's message may quote the request.
         logger.warning("Market search fell back (%s)", type(error).__name__)
         return unavailable
+
+
+def _with_companies(
+    result: AIResult[MarketCheck], companies: tuple[CompanyPosts, ...]
+) -> AIResult[MarketCheck | None]:
+    """The counted check with the target companies' posts; a company whose search failed
+    adds "target company search unavailable" to the notice."""
+    check = replace(result.value, companies=companies)
+    if not any(group.failed for group in companies):
+        return replace(result, value=check)
+    reasons = [result.failure.reason] if result.failure else []
+    failure = AIFailure("; ".join([*reasons, COMPANY_SEARCH_UNAVAILABLE]), final=False)
+    return replace(result, value=check, failure=failure)
 
 
 async def _widening_search(
@@ -124,6 +158,34 @@ async def _posts_for(
     results = [result for task in tasks for result in task.result()]
     posts = kept_posts(results, min_score=context.min_score, today=today)
     return [replace(post, skills=matcher.find(post.text)) for post in posts]  # keyword counts
+
+
+async def _company_posts(
+    brief: MarketBrief,
+    context: MarketContext,
+    search: SearchPosts,
+    matcher: SkillMatcher,
+    today: date,
+) -> tuple[CompanyPosts, ...]:
+    """Each target company's posts on its own hiring pages, searched in parallel and counted
+    by keyword. A company whose search fails is marked `failed`; the others stand."""
+
+    async def one(company: str) -> CompanyPosts:
+        try:
+            async with within_deadline(context.search_timeout_seconds):
+                results = _results(await search(company_search(company, brief.role)))
+        except Exception as error:  # this company only: the market and the others stand
+            logger.warning("Target company search fell back (%s)", type(error).__name__)
+            return CompanyPosts(company, failed=True)
+        posts = own_posts(kept_posts(results, min_score=context.min_score, today=today), company)
+        return CompanyPosts(
+            company,
+            tuple(
+                replace(post, skills=matcher.find(post.text), text="", page="") for post in posts
+            ),
+        )
+
+    return tuple(await asyncio.gather(*(one(company) for company in brief.companies)))
 
 
 def _results(response: object) -> list[object]:

@@ -4,6 +4,7 @@ template context. Pure: no request, no session (D20 loads, this builds)."""
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
+from enum import StrEnum
 from typing import Any
 
 from app.domain.domains import domain_key
@@ -11,11 +12,13 @@ from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
     STALE_AFTER_DAYS,
+    CompanyPosts,
     MarketSuggestion,
     NewSkill,
     Post,
     SampleExplanation,
     SearchScope,
+    mention_counts,
     nice_counts,
     percent,
     required_counts,
@@ -34,6 +37,7 @@ from app.domain.runway import (
     learning_deadline,
 )
 from app.domain.skill_graph import SkillGraph
+from app.domain.target_companies import company_key, shared_domain
 from app.models import (
     Developer,
     EvidenceSubmission,
@@ -113,11 +117,64 @@ class SuggestionRow:
     name: str
     count: int  # posts that list the skill
     percent: int  # its demand as a share of the posts
+    companies: tuple[str, ...] = ()  # the target companies whose posts ask for it
 
     @property
     def is_custom(self) -> bool:
         """A custom skill, stored or new: not in the skill graph."""
         return isinstance(self.skill, CustomSkillRef | NewSkill)
+
+
+class CompanyStatus(StrEnum):
+    """What the last market check found for a target company."""
+
+    PENDING = "pending"  # named since the snapshot was taken: not searched yet
+    FAILED = "failed"  # its search failed
+    FOUND = "found"
+    NONE = "none"  # searched: no current posts found
+
+
+@dataclass(frozen=True, slots=True)
+class CompanySkill:
+    """A skill a target company's posts ask for, and in how many of them."""
+
+    skill: SkillKey
+    label: str
+    posts: int
+
+
+@dataclass(frozen=True, slots=True)
+class CompanyRow:
+    """A target company as the panel shows it: its posts and the skills they ask for."""
+
+    company: TargetCompany
+    status: CompanyStatus
+    posts: tuple[Post, ...]
+    skills: list[CompanySkill]
+
+
+def company_rows(
+    companies: Sequence[TargetCompany],
+    groups: Sequence[CompanyPosts],
+    label: Callable[[SkillKey], str],
+) -> list[CompanyRow]:
+    """Each target company with what the snapshot's search found for it, if anything."""
+    searched = {company_key(group.company): group for group in groups}
+    found: list[CompanyRow] = []
+    for company in companies:
+        group = searched.get(company.name_key)
+        if group is None or group.failed:
+            status = CompanyStatus.PENDING if group is None else CompanyStatus.FAILED
+            found.append(CompanyRow(company, status, (), []))
+            continue
+        skills = [
+            CompanySkill(skill, label(skill), count)
+            for skill, count in mention_counts(group.posts).items()
+        ]
+        skills.sort(key=lambda asked: (-asked.posts, asked.label.casefold()))
+        status = CompanyStatus.FOUND if group.posts else CompanyStatus.NONE
+        found.append(CompanyRow(company, status, group.posts, skills))
+    return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,12 +302,14 @@ class MarketView:
 @dataclass(frozen=True, slots=True)
 class MarketPanel:
     """The market panel of a role roadmap: its snapshot (None before the first one), the
-    minimum sample, and whether the snapshot is missing or for another target domain."""
+    minimum sample, and whether the snapshot is missing, for another target domain, or
+    without a target company named since (`new_companies`)."""
 
     view: MarketView | None
     minimum: int
     minimum_is_default: bool
     needs_refresh: bool
+    new_companies: bool = False
 
 
 def _widening_words(snapshot: MarketSnapshot) -> str:
@@ -270,6 +329,7 @@ def market_panel(
     today: date,
     *,
     searchable: bool,
+    new_companies: bool = False,
 ) -> MarketPanel | None:
     """The market panel, or None for a goal that is not searched: not a role, or a role
     with no template to name it. `posts` are the snapshot's, as `Roadmaps.market_posts`
@@ -321,7 +381,9 @@ def market_panel(
     other_domain = domain_key(snapshot.target_domain or "") != domain_key(
         roadmap.target_domain or ""
     )
-    return MarketPanel(view, minimum, default, needs_refresh=other_domain)
+    return MarketPanel(
+        view, minimum, default, other_domain or new_companies, new_companies=new_companies
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -377,6 +439,7 @@ def roadmap_page_context(
     market_searchable: bool = False,
     market_suggestions: Sequence[MarketSuggestion] = (),
     target_companies: Sequence[TargetCompany] = (),
+    company_groups: Sequence[CompanyPosts] = (),
     ask_market: bool = False,
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
@@ -405,6 +468,7 @@ def roadmap_page_context(
     notice = ai_notice(
         roadmap, version if page or enrichment_notice else None, ai_unavailable_reason
     )
+    companies = company_rows(target_companies, company_groups, label)
     return {
         "developer": developer,
         "roadmap": roadmap,
@@ -453,12 +517,22 @@ def roadmap_page_context(
             label,
             today,
             searchable=market_searchable,
+            new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
         ),
         "market_suggestions": [
-            SuggestionRow(found.skill, suggestion_name(found.skill), found.count, found.percent)
+            SuggestionRow(
+                found.skill,
+                suggestion_name(found.skill),
+                found.count,
+                found.percent,
+                found.companies,
+            )
             for found in market_suggestions
         ],
-        "target_companies": list(target_companies),
+        "target_companies": companies,
+        "shared_domain": shared_domain(
+            (company.domain for company in target_companies), roadmap.target_domain
+        ),
         "auto_market": page or ask_market,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),

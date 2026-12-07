@@ -40,7 +40,7 @@ from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.goal_templates import load_goal_templates
-from app.domain.market import ALLOWLIST, PostSearch, PostSkill, PostSkills, Requirement
+from app.domain.market import ALLOWLIST, ATS_HOSTS, PostSearch, PostSkill, PostSkills, Requirement
 from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
@@ -85,6 +85,7 @@ from tests.conftest import (
     demand_readings,
     extracted,
     found,
+    hiring_page_results,
     isolated_settings,
     job_post_results,
     malformed_output,
@@ -2526,6 +2527,30 @@ def test_the_query_holds_only_the_role_the_target_domain_and_remote(
     assert {search.query for search in fake.searches} == {"Python backend fintech remote"}
 
 
+def test_target_company_searches_hold_only_company_names_role_target_domain_and_remote(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    client.post("/profile/runway", data={"duration": "6 months"})
+    client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
+    for name in ("CareLink", "Pulsewise"):
+        client.post(f"{path}/target-companies", data={"name": name, "domain": "healthtech"})
+    fake = use_demand_search(client)
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert {search.query for search in fake.searches} == {
+        "Python backend fintech remote",
+        "CareLink Python backend remote",
+        "Pulsewise Python backend remote",
+    }
+    allowed = {"CareLink", "Pulsewise", "Python", "backend", "fintech", "remote"}
+    assert {word for search in fake.searches for word in search.query.split()} <= allowed
+    on_hiring_pages = [search for search in fake.searches if "CareLink" in search.query]
+    assert [search.include_domains for search in on_hiring_pages] == [ATS_HOSTS]
+
+
 def test_results_below_the_score_setting_are_not_market_data(
     client: TestClient, today: date
 ) -> None:
@@ -2614,6 +2639,36 @@ def test_a_failing_market_search_offers_no_suggestions_and_keeps_the_gap(
         assert "data-market-suggestion" not in page
         assert "Often asked for, outside your goal" not in page
     assert rows(client.get(path).text, "data-gap-item")  # the gap is as it was
+
+
+@pytest.mark.parametrize("failure", SEARCH_FAILURES)
+def test_a_failing_target_company_search_says_so_with_the_notice_and_the_rest_works(
+    client: TestClient, today: date, failure: str
+) -> None:
+    path = open_python_backend(client)
+    for name in ("CareLink", "Pulsewise"):
+        client.post(f"{path}/target-companies", data={"name": name}, headers=HTMX)
+    use_demand_search(
+        client,
+        by_query={"Pulsewise": hiring_page_results("Pulsewise", 2, ["Terraform"])},
+        errors_by_query={"CareLink": SEARCH_FAILURES[failure]()},
+    )
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert NOTICE in notice(response.text)
+    assert "target company search unavailable" in notice(response.text)
+    assert "raw provider text" not in response.text
+    page = client.get(path).text
+    listed = {
+        row["target-company"]: row for row in rows_without_skill(page, "data-target-company=")
+    }
+    assert listed["CareLink"]["status"] == "failed"
+    assert "could not search its hiring pages" in page
+    assert listed["Pulsewise"]["status"] == "found"  # the other company stands
+    assert len(rows_without_skill(page, "data-market-post")) == 26  # the market stands
+    assert next(iter(rows(page, "data-step"))) == DOCKER
 
 
 def test_an_error_answer_from_the_search_is_a_failure_too(client: TestClient, today: date) -> None:
@@ -2853,6 +2908,7 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
     client.post("/profile/runway", data={"duration": "6 months"})
     client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
     client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    client.post(f"{path}/target-companies", data={"name": "CareLink", "domain": "healthtech"})
 
     page = client.get(path).text  # a roadmap page with a runway set
     assert 'data-learning-deadline="2027-04-10"' in page
@@ -2870,6 +2926,7 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
     enrich(client, client.get(role_path).text)
 
     assert market.searches and resources.queries and model.received
+    assert any(search.query.startswith("CareLink ") for search in market.searches)
     assert any("Review" in prompt or "evidence" in prompt.lower() for prompt in model.received)
     assert "Lisbon" not in "".join(repr(search) for search in market.searches)
     outbound = "\n".join(

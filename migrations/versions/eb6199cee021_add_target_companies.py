@@ -44,7 +44,6 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("company_posts", sa.JSON(), nullable=True))
 
 
-
 def downgrade() -> None:
     """Downgrade schema."""
     with op.batch_alter_table("market_snapshot", schema=None) as batch_op:

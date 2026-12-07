@@ -3,7 +3,7 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, Self
 
@@ -14,7 +14,14 @@ from app.domain import gap
 from app.domain.enrichment import MAX_STEP_TEXT, MAX_SUMMARY, TextSource, WrittenText
 from app.domain.evidence import MAX_AI_USE, MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
-from app.domain.market import MarketCheck, Post, SearchScope, decode_skill, encode_skill
+from app.domain.market import (
+    CompanyPosts,
+    MarketCheck,
+    Post,
+    SearchScope,
+    decode_skill,
+    encode_skill,
+)
 from app.domain.path import AI_TIPS, PlannedStep, StepStatus
 from app.domain.profile import (
     MAX_DISPLAY_NAME,
@@ -178,37 +185,59 @@ class MarketSnapshot(SQLModel, table=True):
             target_domain=target_domain,
             query=check.query,
             widened=check.widened,
-            posts=[
+            posts=[_post_row(post) for post in check.posts],
+            company_posts=[
                 {
-                    "company": post.company,
-                    "title": post.title,
-                    "site": post.site,
-                    "published": post.published.isoformat() if post.published else None,
-                    "url": post.url,
-                    "skills": sorted(encode_skill(skill) for skill in post.skills),
-                    "nice": sorted(encode_skill(skill) for skill in post.nice),
-                    "candidates": list(post.candidates),
-                    "nice_candidates": list(post.nice_candidates),
+                    "company": group.company,
+                    "failed": group.failed,
+                    "posts": [_post_row(post) for post in group.posts],
                 }
-                for post in check.posts
+                for group in check.companies
             ],
         )
 
     def kept_posts(self) -> list[Post]:
+        return [_post_from_row(row) for row in self.posts]
+
+    def company_groups(self) -> list[CompanyPosts]:
+        """The target companies' posts, as searched with this snapshot (none before #111)."""
         return [
-            Post(
-                company=row["company"],
-                title=row["title"],
-                site=row["site"],
-                published=date.fromisoformat(row["published"]) if row["published"] else None,
-                url=row["url"],
-                skills=frozenset(decode_skill(token) for token in row["skills"]),
-                nice=frozenset(decode_skill(token) for token in row.get("nice", ())),
-                candidates=tuple(row.get("candidates", ())),
-                nice_candidates=tuple(row.get("nice_candidates", ())),
+            CompanyPosts(
+                group["company"],
+                tuple(_post_from_row(row) for row in group["posts"]),
+                group["failed"],
             )
-            for row in self.posts
+            for group in self.company_posts or ()
         ]
+
+
+def _post_row(post: Post) -> dict[str, Any]:
+    """A kept post as a snapshot stores it: its text and page are never stored."""
+    return {
+        "company": post.company,
+        "title": post.title,
+        "site": post.site,
+        "published": post.published.isoformat() if post.published else None,
+        "url": post.url,
+        "skills": sorted(encode_skill(skill) for skill in post.skills),
+        "nice": sorted(encode_skill(skill) for skill in post.nice),
+        "candidates": list(post.candidates),
+        "nice_candidates": list(post.nice_candidates),
+    }
+
+
+def _post_from_row(row: Mapping[str, Any]) -> Post:
+    return Post(
+        company=row["company"],
+        title=row["title"],
+        site=row["site"],
+        published=date.fromisoformat(row["published"]) if row["published"] else None,
+        url=row["url"],
+        skills=frozenset(decode_skill(token) for token in row["skills"]),
+        nice=frozenset(decode_skill(token) for token in row.get("nice", ())),
+        candidates=tuple(row.get("candidates", ())),
+        nice_candidates=tuple(row.get("nice_candidates", ())),
+    )
 
 
 class RoadmapFollowUp(SQLModel, table=True):
