@@ -40,6 +40,7 @@ from app.domain.market import (
     MarketSuggestion,
     market_ordered,
     market_suggestions,
+    mention_counts,
     percent,
     skill_counts,
 )
@@ -189,7 +190,7 @@ class Roadmaps:
         posts = snapshot.kept_posts()
         known = {item.skill for item in (*gap.items, *gap.covered)}
         known |= {*gap.excluded, *self.profile_levels()}
-        return market_suggestions(skill_counts(posts), len(posts), known)
+        return market_suggestions(skill_counts(posts), mention_counts(posts), len(posts), known)
 
     def market_minimum(self, roadmap: Roadmap) -> int:
         """Fewest kept posts for the market to order the path."""

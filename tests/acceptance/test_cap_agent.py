@@ -3240,7 +3240,10 @@ def test_suggestions_rank_by_the_demand_where_nice_to_have_counts_half(
 
     client.post(f"{path}/market", headers=HTMX)
 
-    found = rows(client.get(path).text, "data-market-suggestion")
+    page = client.get(path).text
+    found = rows(page, "data-market-suggestion")
     assert list(found) == [REDIS, KUBERNETES]  # in demand order
     assert (found[REDIS]["count"], found[REDIS]["percent"]) == ("20", "100")
-    assert (found[KUBERNETES]["count"], found[KUBERNETES]["percent"]) == ("10", "50")
+    assert (found[KUBERNETES]["count"], found[KUBERNETES]["percent"]) == ("20", "50")
+    assert "in 20 posts · demand 100%" in page
+    assert "in 20 posts · demand 50%" in page

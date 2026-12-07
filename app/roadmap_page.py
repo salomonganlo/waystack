@@ -109,8 +109,8 @@ class SuggestionRow:
 
     skill: SkillKey
     name: str
-    count: int | float  # the demand, whole when it is
-    percent: int
+    count: int  # posts that list the skill
+    percent: int  # its demand as a share of the posts
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,7 +437,7 @@ def roadmap_page_context(
             SuggestionRow(
                 found.skill,
                 graph[found.skill].name if isinstance(found.skill, int) else label(found.skill),
-                whole(found.count),
+                found.count,
                 found.percent,
             )
             for found in market_suggestions

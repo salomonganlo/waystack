@@ -525,6 +525,7 @@ def test_a_skill_outside_the_goal_asked_for_in_enough_posts_is_suggested_with_co
 
     page = client.get(roadmap).text
 
+    assert "in 16 posts · demand 62%" in page  # keyword-counted: whole numbers
     assert suggestions(page) == {
         REDIS: {"count": "16", "percent": "62", "name": "Redis"},
         KUBERNETES: {"count": "6", "percent": "23", "name": "Kubernetes"},

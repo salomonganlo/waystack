@@ -19,6 +19,7 @@ from app.domain.market import (
     kept_posts,
     market_ordered,
     market_suggestions,
+    mention_counts,
     nice_counts,
     percent,
     required_counts,
@@ -300,7 +301,7 @@ def test_the_demand_of_a_skill_orders_the_targets() -> None:
 def test_suggestions_are_the_unknown_skills_in_a_fifth_of_the_posts_most_asked_first() -> None:
     counts: dict[SkillKey, int] = {1: 50, 2: 20, 3: 19, 4: 80, CustomSkillRef(7): 30}
 
-    found = market_suggestions(counts, 100, known={4})
+    found = market_suggestions(counts, counts, 100, known={4})
 
     assert found == [
         MarketSuggestion(1, 50, 50),
@@ -312,13 +313,26 @@ def test_suggestions_are_the_unknown_skills_in_a_fifth_of_the_posts_most_asked_f
 def test_suggestions_stop_at_five_and_need_posts() -> None:
     counts: dict[SkillKey, int] = {skill: 90 - skill for skill in range(1, 9)}
 
-    assert [found.skill for found in market_suggestions(counts, 100, known=())] == [1, 2, 3, 4, 5]
-    assert market_suggestions(counts, 0, known=()) == []
+    assert [found.skill for found in market_suggestions(counts, counts, 100, known=())] == [
+        1,
+        2,
+        3,
+        4,
+        5,
+    ]
+    assert market_suggestions(counts, counts, 0, known=()) == []
 
 
-def test_suggestions_use_the_demand_where_nice_to_have_counts_half() -> None:
+def test_suggestions_rank_by_demand_and_say_how_many_posts_mention_the_skill() -> None:
     demand: dict[SkillKey, float] = {1: 12.5, 2: 9.5, 3: 30.0}  # of 50 posts: 25%, 19%, 60%
+    mentions: dict[SkillKey, int] = {1: 25, 2: 19, 3: 30}
 
-    found = market_suggestions(demand, 50, known=())
+    found = market_suggestions(demand, mentions, 50, known=())
 
-    assert found == [MarketSuggestion(3, 30.0, 60), MarketSuggestion(1, 12.5, 25)]
+    assert found == [MarketSuggestion(3, 30, 60), MarketSuggestion(1, 25, 25)]
+
+
+def test_mention_counts_are_the_posts_listing_a_skill_as_required_or_nice() -> None:
+    posts = [post(required=(1,), nice=(2,)), post(nice=(1, 2)), post(required=(1,), nice=(1,))]
+
+    assert mention_counts(posts) == {1: 3, 2: 2}

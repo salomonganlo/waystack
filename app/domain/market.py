@@ -130,6 +130,15 @@ def nice_counts(posts: Iterable[Post]) -> dict[SkillKey, int]:
     return counts
 
 
+def mention_counts(posts: Iterable[Post]) -> dict[SkillKey, int]:
+    """How many posts list each skill, required or nice to have: a real number of posts."""
+    counts: dict[SkillKey, int] = {}
+    for post in posts:
+        for skill in post.skills | post.nice:
+            counts[skill] = counts.get(skill, 0) + 1
+    return counts
+
+
 def skill_counts(posts: Iterable[Post]) -> dict[SkillKey, float]:
     """The demand for each skill: a post counts once per skill, required as 1, nice to have
     as one half."""
@@ -356,8 +365,8 @@ class MarketSuggestion:
     """A skill outside the goal that the market's posts often name, with how often."""
 
     skill: SkillKey
-    count: float  # the demand: required as 1, nice to have as one half
-    percent: int
+    count: int  # posts that list the skill, required or nice to have
+    percent: int  # its demand (`skill_counts`) as a share of the posts
 
 
 def whole(demand: float) -> int | float:
@@ -366,17 +375,20 @@ def whole(demand: float) -> int | float:
 
 
 def market_suggestions(
-    counts: Mapping[SkillKey, float], posts: int, known: Collection[SkillKey]
+    demand: Mapping[SkillKey, float],
+    mentions: Mapping[SkillKey, int],
+    posts: int,
+    known: Collection[SkillKey],
 ) -> list[MarketSuggestion]:
     """The skills whose demand (`skill_counts`) is at least `SUGGESTION_MIN_PERCENT` of `posts`,
-    ranked by it, most asked for first (at
+    ranked by it, most asked for first, with the number of posts that list each (at
     most `MAX_SUGGESTIONS`), leaving out the `known` ones: the goal's skills, the ones the
     developer excluded, and the ones already in their profile. Only an offer: nothing here
     changes the gap or the order, and low demand never removes a target skill."""
     offered = [
-        MarketSuggestion(skill, count, percent(count, posts))
-        for skill, count in counts.items()
-        if skill not in known and percent(count, posts) >= SUGGESTION_MIN_PERCENT
+        (MarketSuggestion(skill, mentions.get(skill, 0), percent(weight, posts)), weight)
+        for skill, weight in demand.items()
+        if skill not in known and percent(weight, posts) >= SUGGESTION_MIN_PERCENT
     ]
-    offered.sort(key=lambda found: (-found.count, encode_skill(found.skill)))
-    return offered[:MAX_SUGGESTIONS]
+    offered.sort(key=lambda item: (-item[1], encode_skill(item[0].skill)))
+    return [found for found, _ in offered][:MAX_SUGGESTIONS]
