@@ -2,9 +2,10 @@
 
 The search runs in its own request after the page, like the AI enrichment (D16), under the
 overall deadline (D17): the page opens with the template priority and the market snapshot
-arrives as the refreshed gap view. The DB work runs in the threadpool before and after the
-search, so no connection is held while it is awaited (D15). A search that fails leaves the
-page as it was and shows the AI unavailable notice.
+arrives as the market panel and the step order only, swapped out of band (#141). The DB
+work runs in the threadpool before and after the search, so no connection is held while it
+is awaited (D15). A search that fails leaves the page as it was and shows the AI
+unavailable notice.
 """
 
 from collections.abc import Mapping
@@ -65,4 +66,5 @@ def _store_market(
         roadmap,
         today,
         ai_unavailable_reason=result.reason if result else None,
+        market_only=True,
     )

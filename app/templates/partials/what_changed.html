@@ -1,0 +1,10 @@
+{% import "_ui.html" as ui %}
+{# The re-plan header, in a slot that is always there so an answer can swap it in (#141). #}
+<div id="what-changed-slot"{% if changed_oob %} hx-swap-oob="true"{% endif %} class="empty:hidden">{%- if change_rows %}
+<section id="what-changed" class="{{ ui.card }}">
+  <h3 class="{{ ui.heading }}">What changed <span class="{{ ui.muted }}">· version {{ version.number - 1 }} → {{ version.number }}</span></h3>
+  {% if version.summary %}<p id="replan-summary" data-replan-summary class="mb-3 rounded-md bg-indigo-50 px-3 py-2 text-sm text-indigo-900"><span class="mr-1 rounded bg-indigo-600 px-1.5 py-0.5 text-xs font-semibold text-white">AI summary</span>{{ version.summary }}</p>{% endif %}
+  {% include "partials/path_diff.html" %}
+  <p class="mt-4 text-sm text-slate-700">{% if next_label %}Next step: <strong data-next-step="true" {% if upcoming_step.skill_id is not none %}data-skill-id="{{ upcoming_step.skill_id }}"{% else %}data-custom-skill="{{ next_label }}"{% endif %} class="font-semibold text-slate-900">{{ next_label }}</strong>{% else %}No next step: every step is done.{% endif %}</p>
+</section>
+{% endif -%}</div>

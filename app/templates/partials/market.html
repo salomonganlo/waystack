@@ -3,15 +3,15 @@
    market data notice. The search itself runs as its own request after the page (D16). #}
 {% if market %}
 {% set market_url = "/roadmaps/" ~ roadmap.id ~ "/market" %}
-<section id="market" class="{{ ui.card }}">
+<section id="market"{% if market_oob %} hx-swap-oob="true"{% endif %} class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Market demand <span class="{{ ui.muted }}">· recent remote job posts for {{ roadmap.goal_text }}{% if roadmap.target_domain %} in {{ roadmap.target_domain }}{% endif %}</span></h3>
   {% set view = market.view %}
   {% if market.needs_refresh %}
   {% if auto_market %}
-  <p data-market-auto hx-post="{{ market_url }}" hx-trigger="load" class="mb-4 text-sm text-slate-500">Checking the job market…</p>
+  <p data-market-auto hx-post="{{ market_url }}" hx-trigger="load" hx-swap="none" class="mb-4 text-sm text-slate-500">Checking the job market…</p>
   {% else %}
   <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">{% if view %}This snapshot is for another target domain.{% else %}The job market could not be checked yet.{% endif %}
-    <button type="button" data-retry-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" class="{{ ui.button_secondary }}">{% if view %}Refresh market data{% else %}Retry market search{% endif %}</button></p>
+    <button type="button" data-retry-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }}">{% if view %}Refresh market data{% else %}Retry market search{% endif %}</button></p>
   {% endif %}
   {% endif %}
   {% if view %}
@@ -31,7 +31,7 @@
     <button type="submit" class="{{ ui.button_secondary }}">Change it</button>
   </form>
   {% if view %}
-  <button type="button" data-refresh-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" class="{{ ui.button_secondary }} mt-3">Refresh market data</button>
+  <button type="button" data-refresh-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }} mt-3">Refresh market data</button>
   <div class="mt-4 overflow-x-auto">
   <table class="w-full text-left text-sm">
     <thead class="border-b border-slate-200 text-xs tracking-wide text-slate-500 uppercase">

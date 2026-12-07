@@ -1,0 +1,9 @@
+{# The market answer (#141): what the market check changes, swapped out of band into the page:
+   the market panel, and the path (new version, step order, progress, history, the enrichment
+   request of the new version) with its "What changed" header (the market-demand reasons).
+   The gap adjustment forms and the notice slot stay as they are unless the search failed.
+   The elements that ask for it use hx-swap="none". #}
+{% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}
+{% with market_oob=True %}{% include "partials/market.html" %}{% endwith %}
+{% with changed_oob=True %}{% include "partials/what_changed.html" %}{% endwith %}
+{% with path_oob=True %}{% include "partials/path_section.html" %}{% endwith %}

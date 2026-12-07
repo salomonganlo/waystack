@@ -489,6 +489,19 @@ def test_a_skill_outside_the_goal_asked_for_in_enough_posts_is_suggested_with_co
     }  # GraphQL (8%) is too rare; Docker is a target skill already
 
 
+def test_the_htmx_market_answer_carries_the_suggestions_in_its_market_panel(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(26, MARKET_DEMAND)))
+
+    answer = client.post(f"{roadmap}/market", headers=HTMX).text
+
+    (panel,) = re.findall(r'<section id="market".*?</section>', answer, re.S)
+    assert set(suggestions(panel)) == {REDIS, KUBERNETES}
+    assert 'id="market" hx-swap-oob="true"' in answer  # swapped out of band
+
+
 def test_suggesting_a_skill_adds_nothing_to_the_gap(client: TestClient, today: date) -> None:
     roadmap = market_open_roadmap(client, today)
 

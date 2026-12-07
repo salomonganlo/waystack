@@ -2472,7 +2472,7 @@ def test_a_free_text_goal_whose_every_model_fails_shows_only_the_ai_unavailable_
 # --- Market snapshot: job post search, its fallback and the runway's privacy (D30) ---------
 
 
-def market_search_failing(client: TestClient, **kwargs: Any) -> FakeMarketSearch:
+def use_demand_search(client: TestClient, **kwargs: Any) -> FakeMarketSearch:
     fake = FakeMarketSearch(job_post_results(26, DEMAND), **kwargs)
     use_market_search(client, fake)
     return fake
@@ -2482,7 +2482,7 @@ def test_the_market_search_asks_the_allowlist_for_the_last_month_with_a_plain_qu
     client: TestClient, today: date
 ) -> None:
     path = open_python_backend(client)
-    fake = market_search_failing(client)
+    fake = use_demand_search(client)
 
     client.post(f"{path}/market", headers=HTMX)
 
@@ -2505,7 +2505,7 @@ def test_the_query_holds_only_the_role_the_target_domain_and_remote(
     path = open_python_backend(client)
     client.post(f"{path}/target-domain", data={"domain": "fintech"})
     client.post("/profile/runway", data={"duration": "6 months"})
-    fake = market_search_failing(client)
+    fake = use_demand_search(client)
 
     client.post(f"{path}/market", headers=HTMX)
 
@@ -2565,7 +2565,7 @@ def test_a_failing_market_search_keeps_the_template_priority_and_shows_the_notic
     client: TestClient, today: date, failure: str
 ) -> None:
     path = open_python_backend(client)
-    market_search_failing(client, error=SEARCH_FAILURES[failure]())
+    use_demand_search(client, error=SEARCH_FAILURES[failure]())
 
     response = client.post(f"{path}/market", headers=HTMX)
 
@@ -2591,7 +2591,7 @@ def test_a_failing_market_search_offers_no_suggestions_and_keeps_the_gap(
     client: TestClient, today: date, failure: str
 ) -> None:
     path = open_python_backend(client)
-    market_search_failing(client, error=SEARCH_FAILURES[failure]())
+    use_demand_search(client, error=SEARCH_FAILURES[failure]())
 
     response = client.post(f"{path}/market", headers=HTMX)
 
@@ -2631,7 +2631,7 @@ def test_the_outage_switch_makes_no_market_search_and_falls_back(
     client: TestClient, today: date
 ) -> None:
     path = open_python_backend(client)
-    fake = market_search_failing(client)
+    fake = use_demand_search(client)
     use_chat_models(client, outage=True)
 
     response = client.post(f"{path}/market", headers=HTMX)
@@ -2646,9 +2646,9 @@ def test_a_failed_refresh_keeps_the_snapshot_and_order_already_taken(
     client: TestClient, today: date
 ) -> None:
     path = open_python_backend(client)
-    market_search_failing(client)
+    use_demand_search(client)
     client.post(f"{path}/market", headers=HTMX)
-    market_search_failing(client, error=timeout_error())
+    use_demand_search(client, error=timeout_error())
 
     response = client.post(f"{path}/market", headers=HTMX)
 
@@ -2682,6 +2682,137 @@ def test_the_page_itself_never_waits_for_the_market_search(
     assert took < IN_TIME
     assert fake.searches == []  # the page only asks for the search; the request makes it
     assert "data-market-auto" in page.text
+
+
+# --- The market answer swaps only the market panel and the step list (#141) ---------------
+
+MARKET_ORDER = [DOCKER, POSTGRESQL, 221, REST_API, FASTAPI, GIT, "AI-assisted coding"]
+
+
+def swapped_out_of_band(markup: str, element_id: str) -> bool:
+    """Whether the element with this id carries hx-swap-oob in the markup."""
+    return re.search(rf'<[a-z]+ [^>]*id="{element_id}"[^>]*hx-swap-oob="true"', markup) is not None
+
+
+def ai_enriched_role_page(client: TestClient) -> str:
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+    path = open_python_backend(client)
+    use_demand_search(client)
+    return path
+
+
+def test_the_market_answer_swaps_only_the_market_panel_and_the_step_list(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    enrich(client, client.get(path).text)
+
+    response = client.post(f"{path}/market", headers=HTMX).text
+
+    assert swapped_out_of_band(response, "market")
+    assert swapped_out_of_band(response, "path")
+    assert swapped_out_of_band(response, "what-changed-slot")
+    assert 'id="gap-view"' not in response and 'id="gap"' not in response
+    for gap_form in ("/additions", "/exclusions", "/adjustments"):
+        assert gap_form not in response
+    assert 'id="ai-notice"' not in response  # no notice to change: the slot stays as it is
+    assert [skill for skill, *_ in levels(response)] == MARKET_ORDER
+
+
+def test_the_market_answer_brings_the_re_plan_header_the_new_version_and_its_enrichment_request(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    enrich(client, client.get(path).text)
+
+    response = client.post(f"{path}/market", headers=HTMX).text
+
+    assert 'id="what-changed"' in response and "market demand" in response.lower()
+    assert 'data-path-version="2"' in response and 'data-path-version="1"' not in response
+    assert "/versions/2/enrichment" in response and 'hx-trigger="load"' in response
+    assert 'data-next-step="true"' in response and "data-progress" in response
+
+
+def test_the_requests_that_ask_for_the_market_answer_do_not_swap_the_gap_view(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    use_demand_search(client)
+    page = client.get(path).text
+
+    asking = re.search(r"<p data-market-auto[^>]*>", page)
+    assert asking and 'hx-swap="none"' in asking[0]
+    client.post(f"{path}/market", headers=HTMX)  # now with a snapshot: the buttons
+    after = client.get(path).text
+    buttons = re.findall(r"<button[^>]*data-refresh-market[^>]*>", after)
+    assert buttons
+    for button in buttons:
+        assert 'hx-swap="none"' in button
+
+
+def test_the_market_answer_after_the_ai_enrichment_keeps_the_ai_text_in_the_market_order(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    enrich(client, client.get(path).text)
+
+    answer = client.post(f"{path}/market", headers=HTMX).text
+    page = client.get(path).text
+
+    for markup in (answer, page):
+        assert [skill for skill, *_ in levels(markup)] == MARKET_ORDER
+        assert "AI objective 1" in markup and "AI tip 3" in markup
+    assert 'data-market-search="' in page
+
+
+def test_the_ai_enrichment_after_the_market_answer_keeps_the_market_order_and_panel(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    asked = client.get(path).text  # the page asks for both, then the market answers first
+    client.post(f"{path}/market", headers=HTMX)
+
+    answer = enrich(client, asked).text  # for the version the market has just replaced
+    assert [skill for skill, *_ in levels(answer)] == MARKET_ORDER
+    assert 'data-market-search="' in answer and "data-market-post" in answer
+    assert AUTO_ENRICHMENT.search(answer)  # the new version asks for its own enrichment
+    enrich(client, answer)
+    page = client.get(path).text
+
+    assert [skill for skill, *_ in levels(page)] == MARKET_ORDER
+    assert 'data-market-search="' in page and "data-market-post" in page
+    assert "AI objective 1" in page
+
+
+def test_the_full_page_without_javascript_shows_the_market_panel_and_step_list_in_place(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    client.post(f"{path}/market", headers=HTMX)
+
+    page = client.get(path).text
+
+    assert 'id="market"' in page and 'id="step-list"' in page
+    for element in ("market", "path", "what-changed-slot", "step-list"):
+        assert not swapped_out_of_band(page, element)
+    assert [skill for skill, *_ in levels(page)] == MARKET_ORDER
+
+
+def test_a_failing_search_answers_with_its_notice_and_the_market_panel_only(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    use_demand_search(client, error=SEARCH_FAILURES["timeout"]())
+
+    response = client.post(f"{path}/market", headers=HTMX).text
+
+    assert swapped_out_of_band(response, "ai-notice") and NOTICE in notice(response)
+    assert swapped_out_of_band(response, "market")
+    assert "could not be checked yet" in response
+    retry = re.findall(r"<button[^>]*data-retry-market[^>]*>", response)
+    assert retry and all('hx-swap="none"' in button for button in retry)
+    assert 'id="gap-view"' not in response and "/additions" not in response
 
 
 # --- The runway never leaves the app (D28), on every path that sends something out -------
@@ -2745,7 +2876,7 @@ def test_a_free_text_role_goal_matched_to_a_template_searches_the_templates_role
     client: TestClient, today: date
 ) -> None:
     create_developer(client)
-    fake = market_search_failing(client)
+    fake = use_demand_search(client)
     response = post_goal(client, SENTENCE, "role")
     path = response.headers["HX-Redirect"]
 
@@ -2759,7 +2890,7 @@ def test_a_free_text_role_goal_with_no_template_makes_no_market_search(
     client: TestClient, today: date
 ) -> None:
     create_developer(client)
-    fake = market_search_failing(client)
+    fake = use_demand_search(client)
     use_chat_models(client, FakeChatModel(answer=INTERPRETATION))
     path = post_goal(client, "Weld submarines, I live in Lisbon", "role").headers["HX-Redirect"]
 
