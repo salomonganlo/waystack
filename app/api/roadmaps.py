@@ -325,6 +325,7 @@ def render_gap_view(
     enrichment_notice: bool = False,
     market_only: bool = False,
     ask_market: bool = False,
+    companies_searched: bool = True,
     error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
@@ -338,7 +339,8 @@ def render_gap_view(
     With `market_only`, the answer holds just the market panel and the step list, swapped
     out of band (the market check changes nothing else, #141). With `ask_market`, a market
     panel whose snapshot is missing or out of date asks for a new one by itself, as on the
-    page (a change of the target companies, #111).
+    page (a change of the target companies, #111). Without `companies_searched` (this
+    request's market search failed), every target company says it could not be searched.
 
     A version with enrichment still to do asks for it by itself on a full page, or
     before its first attempt; otherwise it offers a retry, so a failure never loops.
@@ -390,6 +392,7 @@ def render_gap_view(
         target_companies=companies,
         company_groups=company_groups,
         ask_market=ask_market,
+        companies_searched=companies_searched,
     )
     return templates.TemplateResponse(
         request,

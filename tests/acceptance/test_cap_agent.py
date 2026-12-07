@@ -9,6 +9,7 @@ AI unavailable notice; no test needs a key.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import re
@@ -33,6 +34,7 @@ from sqlalchemy import update
 from sqlmodel import Session, col, select
 
 from app.agent.graph import PlannerContext
+from app.agent.market import MarketBrief, MarketContext, check_market
 from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME
 from app.domain.enrichment import ChangeSummary, StepText, StepTexts
@@ -2671,6 +2673,22 @@ def test_a_failing_target_company_search_says_so_with_the_notice_and_the_rest_wo
     assert next(iter(rows(page, "data-step"))) == DOCKER
 
 
+@pytest.mark.parametrize("failure", SEARCH_FAILURES)
+def test_when_the_whole_search_fails_the_answer_says_each_company_could_not_be_searched(
+    client: TestClient, today: date, failure: str
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(client, error=SEARCH_FAILURES[failure]())
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert "search unavailable" in notice(response.text)
+    (carelink,) = rows_without_skill(response.text, "data-target-company=")
+    assert carelink["status"] == "failed"
+    assert "could not search its hiring pages" in response.text
+
+
 def test_an_error_answer_from_the_search_is_a_failure_too(client: TestClient, today: date) -> None:
     path = open_python_backend(client)
 
@@ -2787,6 +2805,23 @@ def test_a_company_search_slower_than_the_market_but_in_time_is_waited_for(
     assert "target company search unavailable" not in notice(response.text)
     (carelink,) = rows_without_skill(client.get(path).text, "data-target-company=")
     assert carelink["status"] == "found"
+
+
+def test_cancelling_a_market_check_leaves_no_company_search_running() -> None:
+    fake = FakeMarketSearch(job_post_results(26, DEMAND), delays_by_query={"CareLink": SLOW})
+    brief = MarketBrief("Python backend", None, None, 20, {}, companies=("CareLink",))
+    context = MarketContext(search=fake)
+
+    async def cancelled_while_a_company_searches() -> set[asyncio.Task[object]]:
+        check = asyncio.create_task(check_market(brief, context, date(2026, 12, 7)))
+        await asyncio.sleep(0.1)  # the market is done: the check waits for CareLink
+        assert len(fake.searches) == 4 and not check.done()
+        check.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await check
+        return asyncio.all_tasks() - {asyncio.current_task()}
+
+    assert asyncio.run(cancelled_while_a_company_searches()) == set()
 
 
 def test_the_page_itself_never_waits_for_the_market_search(

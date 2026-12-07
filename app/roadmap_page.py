@@ -155,13 +155,17 @@ class CompanyRow:
 
 def company_rows(
     companies: Sequence[TargetCompany],
-    groups: Sequence[CompanyPosts],
+    groups: Sequence[CompanyPosts] | None,
     label: Callable[[SkillKey], str],
 ) -> list[CompanyRow]:
-    """Each target company with what the snapshot's search found for it, if anything."""
-    searched = {company_key(group.company): group for group in groups}
+    """Each target company with what the snapshot's search found for it, if anything;
+    `groups` None: this request's search failed, so none could be searched."""
+    searched = {company_key(group.company): group for group in groups or ()}
     found: list[CompanyRow] = []
     for company in companies:
+        if groups is None:
+            found.append(CompanyRow(company, CompanyStatus.FAILED, (), []))
+            continue
         match searched.get(company.name_key):
             case None:
                 found.append(CompanyRow(company, CompanyStatus.PENDING, (), []))
@@ -443,6 +447,7 @@ def roadmap_page_context(
     target_companies: Sequence[TargetCompany] = (),
     company_groups: Sequence[CompanyPosts] = (),
     ask_market: bool = False,
+    companies_searched: bool = True,
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
@@ -470,7 +475,9 @@ def roadmap_page_context(
     notice = ai_notice(
         roadmap, version if page or enrichment_notice else None, ai_unavailable_reason
     )
-    companies = company_rows(target_companies, company_groups, label)
+    companies = company_rows(
+        target_companies, company_groups if companies_searched else None, label
+    )
     return {
         "developer": developer,
         "roadmap": roadmap,

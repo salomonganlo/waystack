@@ -110,11 +110,11 @@ async def check_market(
             try:
                 check = await _widening_search(brief, context, context.search, today)
                 result = await _counted(check, matcher, context.chat_models)
-            except BaseException:  # a failed market search leaves no company search running
+                return _with_companies(result, await _finished(companies, brief.companies))
+            finally:  # failed, late or cancelled from outside: no company search outlives it
                 for task in companies:
                     task.cancel()
-                raise
-            return _with_companies(result, await _finished(companies, brief.companies))
+                await asyncio.gather(*companies, return_exceptions=True)
     except Exception as error:  # failed this time: the template priority, for now
         # The class name only: Tavily's message may quote the request.
         logger.warning("Market search fell back (%s)", _cause_name(error))
@@ -133,18 +133,17 @@ async def _finished(
     tasks: Sequence[asyncio.Task[CompanyPosts]], companies: Sequence[str]
 ) -> tuple[CompanyPosts, ...]:
     """Each company's posts, waiting for them no longer than the time left (the market
-    answer never waits past the deadline); one still searching then is marked `failed`."""
+    answer never waits past the deadline); one still searching then is marked `failed`
+    (the caller cancels it)."""
     if tasks:
         left = time_left()
         await asyncio.wait(tasks, timeout=None if left is None else max(left, 0.0))
-    found: list[CompanyPosts] = []
-    for task, company in zip(tasks, companies, strict=True):
-        if task.done() and not task.cancelled():
-            found.append(task.result())
-        else:
-            task.cancel()
-            found.append(CompanyPosts(company, failed=True))
-    return tuple(found)
+    return tuple(
+        task.result()
+        if task.done() and not task.cancelled()
+        else CompanyPosts(company, failed=True)
+        for task, company in zip(tasks, companies, strict=True)
+    )
 
 
 def _with_companies(
