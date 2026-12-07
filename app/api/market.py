@@ -7,6 +7,7 @@ search, so no connection is held while it is awaited (D15). A search that fails 
 page as it was and shows the AI unavailable notice.
 """
 
+from collections.abc import Mapping
 from datetime import date
 
 from fastapi import APIRouter, Request
@@ -15,10 +16,11 @@ from fastapi.responses import HTMLResponse
 
 from app.agent.market import MarketBrief, check_market
 from app.api.roadmaps import owned_roadmap, render_gap_view
+from app.domain.goal_templates import GoalTemplate
 from app.domain.market import MarketCheck
 from app.llm.failures import AIResult
 from app.roadmaps import Roadmaps
-from app.web import CurrentRoadmaps, Marketer, RowId, Today, release_connection
+from app.web import CurrentRoadmaps, GoalTemplates, Marketer, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
 
@@ -29,17 +31,20 @@ async def refresh_market(
     roadmaps: CurrentRoadmaps,
     today: Today,
     market: Marketer,
+    templates: GoalTemplates,
     roadmap_id: RowId,
 ) -> HTMLResponse:
     """Take a new market snapshot of a role roadmap and re-plan against it; answer with the
     gap view. Any other goal is not searched (its path is not ordered by the market)."""
-    brief = await run_in_threadpool(_market_brief, roadmaps, roadmap_id)
+    brief = await run_in_threadpool(_market_brief, roadmaps, templates, roadmap_id)
     result = await check_market(brief, market, today) if brief else None
     return await run_in_threadpool(_store_market, request, roadmaps, today, roadmap_id, result)
 
 
-def _market_brief(roadmaps: Roadmaps, roadmap_id: int) -> MarketBrief | None:
-    brief = roadmaps.market_brief(owned_roadmap(roadmaps, roadmap_id))
+def _market_brief(
+    roadmaps: Roadmaps, templates: Mapping[str, GoalTemplate], roadmap_id: int
+) -> MarketBrief | None:
+    brief = roadmaps.market_brief(owned_roadmap(roadmaps, roadmap_id), templates)
     release_connection(roadmaps.session)
     return brief
 

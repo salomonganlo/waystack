@@ -115,6 +115,8 @@ def kept_posts(results: Iterable[object], *, min_score: float, today: date) -> l
         url, title = found.get("url"), found.get("title")
         if not (isinstance(url, str) and isinstance(title, str)):
             continue
+        if urlsplit(url).scheme not in ("http", "https"):  # it becomes a link on the page
+            continue
         if (parsed := _company_and_title(url, title)) is None:
             continue
         company, post_title = parsed
@@ -144,7 +146,9 @@ def _host(url: str) -> str:
 
 def _site(url: str) -> str:
     host = _host(url)
-    return next((allowed for allowed in ALLOWLIST if host.endswith(allowed)), host)
+    return next(
+        (allowed for allowed in ALLOWLIST if host == allowed or host.endswith("." + allowed)), host
+    )
 
 
 def _company_and_title(url: str, title: str) -> tuple[str, str] | None:

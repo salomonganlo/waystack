@@ -219,9 +219,12 @@ def market_panel(
     rows: Sequence[GapItem],
     label: Callable[[SkillKey], str],
     today: date,
+    *,
+    searchable: bool,
 ) -> MarketPanel | None:
-    """The market panel, or None for a goal that is not a role (not searched)."""
-    if roadmap.goal_type is not GoalType.ROLE:
+    """The market panel, or None for a goal that is not searched: not a role, or a role
+    with no template to name it."""
+    if not searchable:
         return None
     default = roadmap.market_min_posts is None
     if snapshot is None:
@@ -312,6 +315,7 @@ def roadmap_page_context(
     enrichment_notice: bool = False,
     market_snapshot: MarketSnapshot | None = None,
     market_minimum: int = 20,
+    market_searchable: bool = False,
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
@@ -378,6 +382,7 @@ def roadmap_page_context(
             [*gap.items, *gap.covered],
             label,
             today,
+            searchable=market_searchable,
         ),
         "auto_market": page,
         "levels": list(Level),

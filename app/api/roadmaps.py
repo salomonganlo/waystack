@@ -365,6 +365,7 @@ def render_gap_view(
         enrichment_notice=enrichment_notice,
         market_snapshot=roadmaps.market_snapshot(roadmap),
         market_minimum=roadmaps.market_minimum(roadmap),
+        market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
     )
     return templates.TemplateResponse(
         request,
@@ -477,6 +478,7 @@ def render_target_domain(
 def set_target_domain(
     request: Request,
     roadmaps: CurrentRoadmaps,
+    goal_templates: GoalTemplates,
     today: Today,
     roadmap_id: RowId,
     domain: Annotated[str, Form()] = "",
@@ -500,7 +502,7 @@ def set_target_domain(
         return render_target_domain(
             request,
             roadmap,
-            refresh_market=roadmaps.market_brief(roadmap) is not None
+            refresh_market=roadmaps.market_role(roadmap, goal_templates) is not None
             and domain_key(snapshot.target_domain or "" if snapshot else "")
             != domain_key(roadmap.target_domain or ""),
         )

@@ -191,3 +191,26 @@ def test_targets_follow_market_demand_and_ties_keep_template_priority() -> None:
         (4, 3),
         (1, 4),
     ]
+
+
+def test_a_host_that_only_ends_like_an_allowed_one_is_not_an_ats() -> None:
+    assert kept(result("https://notgreenhouse.io/medora/jobs/1", "Backend Engineer")) == []
+    assert kept(result("https://evil-lever.co/medora/1", "Backend Engineer")) == []
+
+
+def test_a_subdomain_of_an_allowed_host_is_that_site() -> None:
+    (post,) = kept(result("https://boards.greenhouse.io/medora/jobs/1", "Backend Engineer"))
+    assert post.site == "greenhouse.io"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)//jobs.lever.co/medora/1",
+        "ftp://jobs.lever.co/medora/1",
+        "//jobs.lever.co/medora/1",
+        "data:text/html,jobs.lever.co",
+    ],
+)
+def test_a_result_that_is_not_an_http_link_is_dropped(url: str) -> None:
+    assert kept(result(url, "Backend Engineer at Medora")) == []

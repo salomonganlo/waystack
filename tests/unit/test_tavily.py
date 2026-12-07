@@ -1,5 +1,11 @@
+import asyncio
+from typing import Any
+
+import pytest
+from langchain_tavily._utilities import TavilySearchAPIWrapper
 from pydantic import SecretStr
 
+from app.domain.market import PostSearch
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
 from tests.conftest import isolated_settings
 
@@ -28,3 +34,29 @@ def test_without_a_tavily_key_no_job_posts_are_searched() -> None:
 def test_with_a_tavily_key_job_posts_are_searched_through_tavily_search() -> None:
     settings = isolated_settings(tavily_api_key=SecretStr("test-key"))
     assert callable(build_market_search(settings))
+
+
+def test_a_market_search_sends_the_allowlist_the_month_and_the_published_date_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: dict[str, Any] = {}
+
+    async def raw_results_async(self: object, **kwargs: Any) -> dict[str, object]:
+        sent.update(kwargs)
+        return {"results": []}
+
+    monkeypatch.setattr(TavilySearchAPIWrapper, "raw_results_async", raw_results_async)
+    search = build_market_search(isolated_settings(tavily_api_key=SecretStr("test-key")))
+    assert search is not None
+
+    async def ask() -> object:
+        return await search(PostSearch("Python backend remote", ("lever.co", "greenhouse.io")))
+
+    response = asyncio.run(ask())
+
+    assert response == {"results": []}
+    assert sent["query"] == "Python backend remote"
+    assert sent["include_domains"] == ["lever.co", "greenhouse.io"]
+    assert (sent["time_range"], sent["max_results"], sent["search_depth"]) == ("month", 20, "basic")
+    assert sent["filter_by_published_date"] is True
+    assert sent["include_published_date"] is True  # the date filter does not return the date

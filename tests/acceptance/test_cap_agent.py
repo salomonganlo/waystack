@@ -956,7 +956,7 @@ def test_an_unusable_step_text_answer_keeps_the_template_text_for_good_in_the_sa
     assert text_sources(response.text) == {"fallback"}
     assert NOTICE in notice(response.text)
     assert UNUSABLE in notice(response.text)
-    assert "search unavailable" not in notice(response.text)  # the search worked
+    assert "search unavailable" not in response.text  # the search worked
     assert 'href="https://docs.example.com/guide"' in response.text
     assert "raw provider text" not in response.text
     page = client.get(roadmap).text
@@ -2663,7 +2663,9 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
     client: TestClient, today: date, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    model = FakeChatModel(answers=[INTERPRETATION, step_texts(range(1, 7))])
+    model = FakeChatModel(
+        answers=[INTERPRETATION, step_texts(range(1, 7)), ReviewAnswer(verdict=Verdict.DONE)]
+    )
     use_chat_models(client, model)
     resources = FakeSearch(response=found([("A tutorial", "https://example.com/a")]))
     use_resource_search(client, resources)
@@ -2679,12 +2681,19 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
     client.post(f"{path}/buffer", data={"buffer_weeks": "6"})
     client.post(f"{path}/market", headers=HTMX)
     enrich(client, client.get(path).text)
+    reviewed = submit_evidence(client, client.get(path).text, 1)  # the evidence review prompt
+    assert reviewed.status_code == 200
     client.post(
         "/roadmaps/free-text",
         data={"goal_text": GOAL, "goal_type": "project", "hours_per_week": "5"},
     )
+    role_path = post_goal(client, SENTENCE, "role").headers["HX-Redirect"]  # a typed role goal
+    client.post(f"{role_path}/market", headers=HTMX)
+    enrich(client, client.get(role_path).text)
 
     assert market.searches and resources.queries and model.received
+    assert any("Review" in prompt or "evidence" in prompt.lower() for prompt in model.received)
+    assert "Lisbon" not in "".join(repr(search) for search in market.searches)
     outbound = "\n".join(
         [*model.received, *resources.queries, *map(repr, market.searches), caplog.text]
     )
@@ -2697,3 +2706,39 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
         "6 months",
     ):
         assert secret not in outbound
+
+
+# --- The market query never holds what the developer typed (D30) ---------------------------
+
+SENTENCE = "I want a job as a Python backend developer, my partner Ana and I live in Lisbon"
+
+
+def test_a_free_text_role_goal_matched_to_a_template_searches_the_templates_role_name(
+    client: TestClient, today: date
+) -> None:
+    create_developer(client)
+    fake = market_search_failing(client)
+    response = post_goal(client, SENTENCE, "role")
+    path = response.headers["HX-Redirect"]
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert {search.query for search in fake.searches} == {"Python backend remote"}
+    assert "Lisbon" not in "".join(repr(search) for search in fake.searches)
+
+
+def test_a_free_text_role_goal_with_no_template_makes_no_market_search(
+    client: TestClient, today: date
+) -> None:
+    create_developer(client)
+    fake = market_search_failing(client)
+    use_chat_models(client, FakeChatModel(answer=INTERPRETATION))
+    path = post_goal(client, "Weld submarines, I live in Lisbon", "role").headers["HX-Redirect"]
+
+    page = client.get(path).text
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert fake.searches == []
+    assert 'id="market"' not in page and "data-market-auto" not in page
+    assert "search unavailable" not in response.text

@@ -1719,5 +1719,9 @@ def test_saving_a_new_target_domain_over_htmx_asks_for_the_refresh_in_its_answer
     answer = client.post(f"{path}/target-domain", data={"domain": "fintech"}, headers=HTMX)
 
     assert f'hx-post="{path}/market"' in answer.text
-    same = client.post(f"{path}/target-domain", data={"domain": "fintech"}, headers=HTMX)
+    refresh_market(client, path)  # the snapshot now is for fintech
+
+    same = client.post(f"{path}/target-domain", data={"domain": " FinTech "}, headers=HTMX)
+
     assert same.status_code == 200
+    assert f'hx-post="{path}/market"' not in same.text

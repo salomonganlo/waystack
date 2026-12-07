@@ -19,11 +19,13 @@ from datetime import date
 from enum import StrEnum
 
 from sqlalchemy import update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
 from app.domain.gap import CustomSkillRef, Gap, SkillKey, TargetSkill, compute_gap
+from app.domain.goal_templates import GoalTemplate
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
@@ -168,10 +170,21 @@ class Roadmaps:
         """Fewest kept posts for the market to order the path."""
         return roadmap.market_min_posts or DEFAULT_MINIMUM_SAMPLE
 
-    def market_brief(self, roadmap: Roadmap) -> MarketBrief | None:
-        """What a market check asks about, or None when the goal is not a role: only a role
-        goal is ordered by market demand."""
-        if roadmap.goal_type is not GoalType.ROLE:
+    def market_role(self, roadmap: Roadmap, templates: Mapping[str, GoalTemplate]) -> str | None:
+        """The role a market check searches: the name of the roadmap's goal template, never
+        the developer's own typed sentence. None when the goal is not a role, or a role with
+        no template (it is then not searched, and keeps the template-free order)."""
+        template = templates.get(roadmap.template_id or "")
+        if roadmap.goal_type is not GoalType.ROLE or template is None:
+            return None
+        return template.name
+
+    def market_brief(
+        self, roadmap: Roadmap, templates: Mapping[str, GoalTemplate]
+    ) -> MarketBrief | None:
+        """What a market check asks about, or None when the goal has no role to search."""
+        role = self.market_role(roadmap, templates)
+        if role is None:
             return None
         experience = self.session.exec(
             select(DomainExperience.domain)
@@ -185,7 +198,7 @@ class Roadmaps:
             if custom_id is not None
         }
         return MarketBrief(
-            role=roadmap.goal_text,
+            role=role,
             target_domain=roadmap.target_domain,
             experience_domain=experience,
             minimum=self.market_minimum(roadmap),
@@ -194,22 +207,23 @@ class Roadmaps:
 
     def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:
         """Replace the roadmap's market snapshot with `check` and re-plan against it: the new
-        path version says, for each step kept, how its share of posts moved. A concurrent
-        refresh that stored first wins; the path is then planned from its snapshot."""
+        path version says, for each step kept, how its share of posts moved. Concurrent
+        refreshes both store: the last write stands."""
         self._expect_no_pending()
         assert roadmap.id is not None  # a stored roadmap
         before = self.market_snapshot(roadmap)
         earlier = skill_counts(before.kept_posts()) if before else None
         earlier_posts = len(before.posts) if before else 0
-        if before is not None:
-            self.session.delete(before)
-            self.session.flush()
-        self.session.add(MarketSnapshot.storing(roadmap.id, today, roadmap.target_domain, check))
-        try:
-            self.session.commit()
-        except IntegrityError:
-            self.session.rollback()
-            return self.current_path(roadmap)
+        row = MarketSnapshot.storing(roadmap.id, today, roadmap.target_domain, check)
+        values = row.model_dump(exclude={"id"})
+        # ON CONFLICT DO UPDATE on the roadmap's one row: of two refreshes at once, the last
+        # to write stands, and neither fails.
+        self.session.exec(
+            sqlite_insert(MarketSnapshot)
+            .values(**values)
+            .on_conflict_do_update(index_elements=[col(MarketSnapshot.roadmap_id)], set_=values)
+        )
+        self.session.commit()
         counts = skill_counts(check.posts)
         shifts: dict[SkillKey, MarketShift] = {}
         for item in self.gap(roadmap).items:
