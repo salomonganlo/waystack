@@ -1296,7 +1296,10 @@ def test_step_text_is_asked_with_the_roadmap_s_follow_up_answers(
     enrich(client, build_roadmap(client, goal, **ANSWERED))
 
     (prompt,) = step_prompts(model)
-    assert "Follow-up answers:\n- Which kind of service? Public REST API" in prompt
+    assert (
+        "Follow-up answers:\n<<<FOLLOW_UP_ANSWERS\n- Which kind of service? Public REST API"
+        in prompt
+    )
     assert "- Which database do you use today? SQLite" in prompt
 
 
@@ -1312,12 +1315,14 @@ def test_without_follow_up_answers_step_text_is_asked_without_an_answers_block(
     (prompt,) = step_prompts(model)
     assert "Follow-up answers" not in prompt
     assert prompt.startswith(
-        "Goal type: role\nGoal: Python backend\nPreferred format: reading\n"
-        "Current skills:\n- Python: Advanced\n"
+        "Goal type: role\nGoal: <<<DEVELOPER_GOAL\nPython backend\nDEVELOPER_GOAL>>>\n"
+        "Preferred format: reading\nCurrent skills:\n<<<CURRENT_SKILLS\n- Python: Advanced\n"
     )
     skills, steps = prompt.split("Steps (id: skill, current level → target level):\n")
-    assert skills.endswith("- Rust: Expert\n")  # the skills, then the steps at once
-    assert steps.startswith("1: Git, Beginner → Intermediate\n")
+    assert skills.endswith(
+        "- Rust: Expert\nCURRENT_SKILLS>>>\n"
+    )  # the skills, then the steps at once
+    assert steps.startswith("<<<PATH_STEPS\n1: Git, Beginner → Intermediate\n")
 
 
 # No write transaction, nor even a pooled connection, is held while an AI call is awaited
@@ -1529,7 +1534,7 @@ def test_a_re_plan_after_a_transient_failure_asks_again_for_the_carried_steps(
     response = enrich(client, page).text
 
     (prompt,) = step_prompts(model)
-    assert "1: Git" in prompt and "5: SQL › PostgreSQL" in prompt
+    assert "1: Git" in prompt and "5: SQL > PostgreSQL" in prompt  # "›" reads as ">" in a block
     assert text_sources(response) == {"ai"}
     assert resource_sources(response) == {"fallback"}  # no key: official docs, for good
     assert "Reason: search unavailable." in notice(response)

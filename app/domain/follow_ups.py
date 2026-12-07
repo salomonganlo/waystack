@@ -8,6 +8,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
+from app.domain.evidence import FOLLOW_UP_ANSWERS, untrusted
 from app.domain.unusable_answer import UnusableAnswer
 
 MAX_QUESTIONS = 3
@@ -116,6 +117,11 @@ def answered(questions: Sequence[str], answers: Sequence[str]) -> tuple[FollowUp
 def answers_context(answers: Iterable[FollowUpAnswer]) -> str:
     """The answers as prompt lines for later LLM calls on the roadmap; "none" if none."""
     return "\n".join(f"- {a.question} {a.answer}" for a in answers) or "none"
+
+
+def answers_block(answers: Sequence[FollowUpAnswer]) -> str:
+    """The answers as an untrusted block for a prompt; the plain "none" if none."""
+    return untrusted(FOLLOW_UP_ANSWERS, answers_context(answers)) if answers else "none"
 
 
 def _cut(text: str) -> str:
