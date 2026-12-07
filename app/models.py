@@ -26,6 +26,7 @@ from app.domain.profile import (
 )
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
+from app.domain.target_companies import MAX_COMPANY_NAME
 
 DEFAULT_HOURS_PER_WEEK = 5
 
@@ -128,6 +129,20 @@ class Roadmap(SQLModel, table=True):
     )
 
 
+class TargetCompany(SQLModel, table=True):
+    """A company the developer would like to work for, named on a roadmap (at most five).
+    Its `domain`, if the developer gives one, can suggest the roadmap's target domain."""
+
+    __tablename__ = "target_company"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "name_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    name: str = Field(max_length=MAX_COMPANY_NAME)
+    name_key: str  # company_key(name): one row per key and roadmap
+    domain: str | None = None
+
+
 class MarketSnapshot(SQLModel, table=True):
     """What the last market check of a role roadmap found: the kept job posts with the skills
     each names, and the search that gave them. One per roadmap; a refresh replaces it and
@@ -147,6 +162,9 @@ class MarketSnapshot(SQLModel, table=True):
     # keyword-counted: tokens), "nice" (tokens), "candidates" (required names no skill has),
     # "nice_candidates" (nice to have; missing in older rows: their candidates are required)}]
     posts: list[dict[str, Any]] = Field(sa_type=JSON)
+    # The target companies' posts, apart from `posts` (#111): [{"company", "failed" (its
+    # search failed), "posts" (as in `posts`)}]; None in a row taken before #111.
+    company_posts: list[dict[str, Any]] | None = Field(default=None, sa_type=JSON)
 
     @classmethod
     def storing(

@@ -44,6 +44,7 @@ from app.models import (
     Roadmap,
     RoadmapTarget,
     Step,
+    TargetCompany,
 )
 
 
@@ -375,6 +376,8 @@ def roadmap_page_context(
     market_minimum: int = 20,
     market_searchable: bool = False,
     market_suggestions: Sequence[MarketSuggestion] = (),
+    target_companies: Sequence[TargetCompany] = (),
+    ask_market: bool = False,
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
@@ -455,7 +458,8 @@ def roadmap_page_context(
             SuggestionRow(found.skill, suggestion_name(found.skill), found.count, found.percent)
             for found in market_suggestions
         ],
-        "auto_market": page,
+        "target_companies": list(target_companies),
+        "auto_market": page or ask_market,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,

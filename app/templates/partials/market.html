@@ -30,6 +30,7 @@
     </label>
     <button type="submit" class="{{ ui.button_secondary }}">Change it</button>
   </form>
+  {% include "partials/target_companies.html" %}
   {% if view %}
   <button type="button" data-refresh-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }} mt-3">Refresh market data</button>
   <div class="mt-4 overflow-x-auto">

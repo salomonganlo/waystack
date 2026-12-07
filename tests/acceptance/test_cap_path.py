@@ -1856,3 +1856,53 @@ def test_the_baseline_skill_joins_the_market_ranking_but_stays_at_beginner(
     steps = rows(client.get(path).text, "data-step")
     assert next(iter(steps)) == AI_CODING
     assert steps[AI_CODING]["target"] == "Beginner"
+
+
+# --- Target companies: up to 5 per roadmap, searched on their own hiring pages (#111) -------
+
+
+def add_company(client: TestClient, path: str, name: str, domain: str = "") -> httpx2.Response:
+    return client.post(
+        f"{path}/target-companies", data={"name": name, "domain": domain}, headers=HTMX
+    )
+
+
+def companies(page: str) -> dict[str, dict[str, str]]:
+    """The target companies the market panel lists, by name, with their data attributes."""
+    return {
+        row.pop("target-company"): row for row in rows_without_skill(page, "data-target-company=")
+    }
+
+
+def remove_company(client: TestClient, path: str, name: str) -> httpx2.Response:
+    company_id = companies(client.get(path).text)[name]["company-id"]
+    return client.post(f"{path}/target-companies/{company_id}/delete", headers=HTMX)
+
+
+def test_up_to_five_target_companies_can_be_added_and_removed_and_a_sixth_is_refused(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    for name in ("CareLink", "Pulsewise", "Medly", "Nordbank", "Shipfast"):
+        assert add_company(client, path, name).status_code == 200
+
+    refused = add_company(client, path, "Sixth Co")
+
+    assert refused.status_code == 422
+    assert "Up to 5 target companies" in refused.text
+    assert list(companies(client.get(path).text)) == [
+        "CareLink",
+        "Pulsewise",
+        "Medly",
+        "Nordbank",
+        "Shipfast",
+    ]
+    assert remove_company(client, path, "Medly").status_code == 200
+    assert add_company(client, path, "Sixth Co").status_code == 200
+    assert list(companies(client.get(path).text)) == [
+        "CareLink",
+        "Pulsewise",
+        "Nordbank",
+        "Shipfast",
+        "Sixth Co",
+    ]

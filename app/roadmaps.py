@@ -64,6 +64,7 @@ from app.models import (
     ProfileSkill,
     Roadmap,
     Step,
+    TargetCompany,
 )
 
 
@@ -228,6 +229,16 @@ class Roadmaps:
             if custom_id is not None:
                 found.setdefault(key, CustomSkillRef(custom_id))
         return found
+
+    def target_companies(self, roadmap: Roadmap) -> list[TargetCompany]:
+        """The roadmap's target companies, in the order they were added."""
+        return list(
+            self.session.exec(
+                select(TargetCompany)
+                .where(TargetCompany.roadmap_id == roadmap.id)
+                .order_by(col(TargetCompany.id))
+            )
+        )
 
     def market_minimum(self, roadmap: Roadmap) -> int:
         """Fewest kept posts for the market to order the path."""
