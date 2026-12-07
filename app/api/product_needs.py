@@ -18,9 +18,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 
 from app.agent.product_needs import NeedsBrief, rank_product_needs
-from app.api.free_text_goals import MAX_GOAL_TEXT
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.product_needs import Need, PrioritySource
+from app.domain.profile import MAX_GOAL_TEXT
 from app.llm.failures import AIResult
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, Planner, RowId, Today, release_connection
@@ -82,7 +82,7 @@ def set_project_description(
     roadmap_id: RowId,
     description: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
-    """Change what a building roadmap's project is (1 to 300 characters). Its product
+    """Change what a building roadmap's project is (1 to `MAX_GOAL_TEXT` characters). Its product
     needs no longer match it, so the answer asks for a new ranking by itself."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     text = " ".join(description.split())

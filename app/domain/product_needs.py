@@ -12,13 +12,13 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from app.domain.gap import SkillKey, TargetSkill
+from app.domain.gap import SkillKey
 from app.domain.market import (
     MAX_CANDIDATE_LENGTH,
+    MAX_SUGGESTIONS,
     NewSkill,
     decode_skill,
     encode_skill,
-    market_ordered,
 )
 from app.domain.profile import GoalType
 from app.domain.skill_matcher import SkillMatcher
@@ -55,8 +55,8 @@ class ProductNeedsAnswer(BaseModel):
 
     needs: list[str] = Field(
         description="Skill names, most needed first: the listed target skills the first"
-        " working version cannot ship without, by their listed name, then at most 5 other"
-        " skills it needs too."
+        " working version cannot ship without, by their listed name, then at most"
+        f" {MAX_SUGGESTIONS} other skills it needs too."
     )
 
 
@@ -106,21 +106,15 @@ def needs_ranking(needs: Iterable[Need], targets: Iterable[SkillKey]) -> list[Sk
     return [need for need in needs if not isinstance(need, NewSkill) and need in wanted]
 
 
-def needs_ordered(targets: Sequence[TargetSkill], ranking: Sequence[SkillKey]) -> list[TargetSkill]:
-    """The targets with the ranked ones first, in rank order, then the others in the
-    template's order. Priorities are renumbered from 1, so parents still come first: the
-    rank is weighed as market demand is, one renumbering rule for both sources."""
-    weights = {skill: float(len(ranking) - rank) for rank, skill in enumerate(ranking)}
-    return market_ordered(targets, weights)
+def rank_weights(ranking: Sequence[SkillKey]) -> dict[SkillKey, float]:
+    """The ranked skills as weights for `weighted_order`, the first the heaviest: the
+    ranked targets come first, in rank order, then the others in the template's order."""
+    return {skill: float(len(ranking) - rank) for rank, skill in enumerate(ranking)}
 
 
-@dataclass(frozen=True, slots=True)
-class NeedsShift:
-    """A target skill's rank in the product needs before and after a refresh (None: not
-    ranked, or no earlier ranking)."""
-
-    before: int | None
-    after: int | None
+def ranks(ranking: Sequence[SkillKey]) -> dict[SkillKey, int]:
+    """Each ranked skill's rank, from 1."""
+    return {skill: rank for rank, skill in enumerate(ranking, start=1)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,9 +140,6 @@ class NeedsView:
         return [*self.ranking, *(s for s in self.suggestions if not isinstance(s, NewSkill))]
 
 
-MAX_NEEDS_SUGGESTIONS = 5
-
-
 def needs_view(
     description: str,
     ranked_for: str | None,
@@ -158,7 +149,7 @@ def needs_view(
 ) -> NeedsView:
     """The view of `needs` (as stored, new names already resolved where a skill has their
     name) for a roadmap with these `targets` and `known` skills. Suggestions are only an
-    offer: at most `MAX_NEEDS_SUGGESTIONS`, in the model's order."""
+    offer: at most `MAX_SUGGESTIONS` (as many as the market offers), in the model's order."""
     targets, known = set(targets), set(known)
     suggestions = [
         need
@@ -169,5 +160,5 @@ def needs_view(
         description,
         ranked_for,
         needs_ranking(needs, targets),
-        suggestions[:MAX_NEEDS_SUGGESTIONS],
+        suggestions[:MAX_SUGGESTIONS],
     )

@@ -25,7 +25,7 @@ from app.api.roadmaps import (
 )
 from app.domain.follow_ups import FollowUpAnswer, answered
 from app.domain.goal_interpretation import GoalTarget
-from app.domain.profile import GoalSource, GoalType
+from app.domain.profile import MAX_GOAL_TEXT, GoalSource, GoalType
 from app.domain.skill_graph import SkillGraph
 from app.llm.failures import AIResult
 from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
@@ -34,7 +34,6 @@ from app.web import CurrentRoadmaps, Planner, Today, flash_model_switch, release
 
 router = APIRouter(prefix="/roadmaps")
 
-MAX_GOAL_TEXT = 300
 GOAL_TEXT_ERROR = f"Describe your goal in 1 to {MAX_GOAL_TEXT} characters."
 GOAL_TYPE_ERROR = "Choose a goal type: role, project or new stack."
 PICK_A_TEMPLATE = "We could not turn your goal into skills: pick one of the goal templates."

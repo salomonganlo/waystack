@@ -609,7 +609,7 @@ class PathChange(SQLModel, table=True):
                 skill_id = None
             case skill_id:
                 custom_skill_id = None
-        return cls(
+        row = cls(
             position=position,
             skill_id=skill_id,
             custom_skill_id=custom_skill_id,
@@ -617,11 +617,13 @@ class PathChange(SQLModel, table=True):
             kind=change.kind,
             reason=change.reason,
             implied_for=change.implied_for,
-            before_percent=change.before_percent,
-            after_percent=change.after_percent,
-            before_rank=change.before_rank,
-            after_rank=change.after_rank,
         )
+        if (shift := change.shift) is not None:  # a market share, or a product needs rank
+            if change.reason is ChangeReason.MARKET:
+                row.before_percent, row.after_percent = shift.before, shift.after
+            else:
+                row.before_rank, row.after_rank = shift.before, shift.after
+        return row
 
     @property
     def skill(self) -> gap.SkillKey:

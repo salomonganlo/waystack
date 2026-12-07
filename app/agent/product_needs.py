@@ -9,7 +9,7 @@ skill) gives no ranking: the caller keeps the template priority and shows the AI
 unavailable notice.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -18,13 +18,14 @@ from app.agent.graph import PlannerContext
 from app.domain.evidence import FOLLOW_UP_ANSWERS, untrusted, untrusted_note
 from app.domain.follow_ups import FollowUpAnswer, answers_block
 from app.domain.gap import SkillKey
+from app.domain.market import MAX_SUGGESTIONS
 from app.domain.product_needs import Need, ProductNeedsAnswer, validated_needs
+from app.domain.profile import MAX_GOAL_TEXT
 from app.domain.skill_matcher import SkillMatcher
 from app.llm.deadline import overall_deadline
 from app.llm.failures import AIResult
 
 PROJECT, TARGET_SKILLS = "PROJECT_DESCRIPTION", "TARGET_SKILLS"
-MAX_DESCRIPTION = 300  # characters of the project description given to the model
 
 NEEDS_PROMPT = ChatPromptTemplate.from_messages(
     [
@@ -34,9 +35,9 @@ NEEDS_PROMPT = ChatPromptTemplate.from_messages(
             " skills listed, rank the ones that first version cannot ship without, most"
             " needed first, and leave out the ones it can ship without; e.g. for a booking"
             " app: a web framework, authentication and a database first, payments later."
-            " Name each target skill exactly as listed. You may add at most 5 other skills"
-            " the first version needs too, after the ranked ones.\n"
-            + untrusted_note(PROJECT, FOLLOW_UP_ANSWERS, TARGET_SKILLS),
+            " Name each target skill exactly as listed. You may add at most"
+            f" {MAX_SUGGESTIONS} other skills the first version needs too, after the ranked"
+            " ones.\n" + untrusted_note(PROJECT, FOLLOW_UP_ANSWERS, TARGET_SKILLS),
         ),
         (
             "human",
@@ -54,7 +55,7 @@ class NeedsBrief:
 
     description: str
     follow_ups: tuple[FollowUpAnswer, ...]
-    targets: Sequence[SkillKey]
+    targets: tuple[SkillKey, ...]
     skill_names: Mapping[SkillKey, str]
 
 
@@ -73,7 +74,7 @@ async def rank_product_needs(
             NEEDS_PROMPT,
             ProductNeedsAnswer,
             {
-                "project": untrusted(PROJECT, brief.description, MAX_DESCRIPTION),
+                "project": untrusted(PROJECT, brief.description, MAX_GOAL_TEXT),
                 "follow_up_answers": answers_block(brief.follow_ups),
                 "target_skills": untrusted(TARGET_SKILLS, target_names),
             },

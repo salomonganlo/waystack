@@ -10,7 +10,6 @@ from enum import StrEnum
 
 from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.path import PlannedStep, StepStatus
-from app.domain.product_needs import NeedsShift
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 
@@ -37,6 +36,16 @@ class ChangeReason(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class Shift:
+    """How a priority refresh moved a skill: its share of the market's posts in whole
+    percent, or its rank in the product needs; None before: no earlier snapshot (or not
+    ranked), None after: not ranked."""
+
+    before: int | None
+    after: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class StepChange:
     """One line of a path diff: what happened to a step's skill, and why.
 
@@ -48,22 +57,16 @@ class StepChange:
     kind: ChangeKind
     reason: ChangeReason
     implied_for: int | None = None
-    # For a MARKET change: the share of posts naming the skill before (None: no earlier
-    # snapshot) and after a market refresh, in whole percent.
-    before_percent: int | None = None
-    after_percent: int | None = None
-    # For a NEEDS or DESCRIPTION change: the skill's rank in the product needs before and
-    # after a refresh (None: not ranked).
-    before_rank: int | None = None
-    after_rank: int | None = None
+    # For a change of priority (MARKET, NEEDS, DESCRIPTION): how the refresh moved the skill.
+    shift: Shift | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class MarketShift:
-    """A skill's share of the market snapshot's posts before and after a refresh."""
+class Shifts:
+    """What a priority refresh moved, and why: each kept skill's shift, and the reason."""
 
-    before: int | None
-    after: int
+    reason: ChangeReason
+    moved: Mapping[SkillKey, Shift]
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,14 +96,12 @@ def replan(
     graph: SkillGraph,
     *,
     done: Mapping[int, StepStatus] | None = None,
-    market: Mapping[SkillKey, MarketShift] | None = None,
-    needs: Mapping[SkillKey, NeedsShift] | None = None,
-    needs_reason: ChangeReason = ChangeReason.NEEDS,
+    shifts: Shifts | None = None,
 ) -> Replan | None:
     """The next path version after `previous`, whose steps at the positions in `done`
     are done now; None when it would be identical to `previous`. A pending step kept
-    across a market refresh (`market`: each skill's shift) or a product needs refresh
-    (`needs`, for `needs_reason`) says so in its reason.
+    across a priority refresh (`shifts`: market demand or product needs) says how it moved,
+    with the refresh's reason.
 
     A done step is kept while its skill is in the goal (in the gap or covered); a
     pending step while its skill is in the gap. The planned steps a kept done step
@@ -124,7 +125,6 @@ def replan(
 
     pending_before = {step.planned.skill for step in marked if not step.is_done}
     items = {item.skill: item for item in gap.items}
-    shifts = _Shifts(market or {}, needs or {}, needs_reason)
     changes = [_kept_or_added(step, pending_before, items, gap, graph, shifts) for step in steps]
     kept_positions = {step.planned.position for step in kept_done}
     to_do_skills = {step.skill for step in to_do}
@@ -136,39 +136,21 @@ def replan(
     return Replan(steps, tuple(changes))
 
 
-@dataclass(frozen=True, slots=True)
-class _Shifts:
-    """How a refresh moved each skill: market shares, or product needs ranks."""
-
-    market: Mapping[SkillKey, MarketShift]
-    needs: Mapping[SkillKey, NeedsShift]
-    needs_reason: ChangeReason
-
-
 def _kept_or_added(
     step: VersionStep,
     pending_before: Set[SkillKey],
     items: Mapping[SkillKey, GapItem],
     gap: Gap,
     graph: SkillGraph,
-    shifts: _Shifts,
+    shifts: Shifts | None,
 ) -> StepChange:
     """A step of the new version: a done step kept, a pending one kept, or a new one."""
     if step.is_done:
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.COMPLETED)
     if step.planned.skill in pending_before:
-        if shift := shifts.market.get(step.planned.skill):
-            return replace(
-                _change(step.planned, ChangeKind.KEPT, ChangeReason.MARKET),
-                before_percent=shift.before,
-                after_percent=shift.after,
-            )
-        if moved := shifts.needs.get(step.planned.skill):
-            return replace(
-                _change(step.planned, ChangeKind.KEPT, shifts.needs_reason),
-                before_rank=moved.before,
-                after_rank=moved.after,
-            )
+        if shifts and (shift := shifts.moved.get(step.planned.skill)):
+            kept = _change(step.planned, ChangeKind.KEPT, shifts.reason)
+            return replace(kept, shift=shift)
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.STILL_NEEDED)
     return _added(step.planned, gap, items[step.planned.skill], graph)
 

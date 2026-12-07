@@ -204,7 +204,7 @@ def test_product_needs_prompt_wraps_the_project_its_answers_and_the_target_names
     brief = NeedsBrief(
         description=attack("PROJECT_DESCRIPTION"),
         follow_ups=(FollowUpAnswer("Which kind?", attack("FOLLOW_UP_ANSWERS")),),
-        targets=[430, CustomSkillRef(1)],
+        targets=(430, CustomSkillRef(1)),
         skill_names={430: "FastAPI", CustomSkillRef(1): attack("TARGET_SKILLS")},
     )
 
