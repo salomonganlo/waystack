@@ -24,6 +24,7 @@ from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
 from app.domain.runway import MAX_BUFFER_WEEKS
+from app.htmx import is_htmx
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     Developer,
@@ -161,7 +162,7 @@ def render_goal_panel(
     """The goal panel alone for HTMX, with an `ai_unavailable_reason` the AI unavailable
     notice too, swapped out of band into the page's notice slot; a plain form post gets the
     whole new-goal page, which shows the notice in its own slot."""
-    htmx = bool(request.headers.get("HX-Request"))
+    htmx = is_htmx(request)
     context = {
         **goal_panel(request, roadmaps, **context),
         "ai_unavailable": ai_unavailable_reason is not None,
@@ -190,7 +191,7 @@ def open_roadmap(request: Request, roadmaps: Roadmaps, roadmap: Roadmap) -> Resp
     redirect, as HTMX or a browser wants. The others stay as they are, only inactive."""
     roadmaps.activate(roadmap)
     location = f"/roadmaps/{roadmap.id}"
-    if request.headers.get("HX-Request"):
+    if is_htmx(request):
         return Response(headers={"HX-Redirect": location})
     return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
 
@@ -488,7 +489,7 @@ def set_target_domain(
     refreshed by the page's own request (D30). HTMX swaps the form; a plain form post is
     redirected back to the roadmap, or gets the whole page with the error (422)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    htmx = bool(request.headers.get("HX-Request"))
+    htmx = is_htmx(request)
     try:
         roadmap.target_domain = optional_domain(domain)
     except ValueError:
