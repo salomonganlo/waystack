@@ -30,6 +30,7 @@ class ChangeReason(StrEnum):
     AT_TARGET = "already at target level in your profile"
     NOT_IN_GOAL = "no longer in your goal"
     MARKET = "market demand changed"
+    MANDATORY = "always part of the path"  # a stored exclusion of a mandatory skill is ignored
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +173,8 @@ def _change(
 
 def _added(step: PlannedStep, gap: Gap, item: GapItem, graph: SkillGraph) -> StepChange:
     """A new step: added by the developer, implied by a child in the gap, or needed."""
+    if item.skill in gap.restored:
+        return _change(step, ChangeKind.ADDED, ChangeReason.MANDATORY)
     if item.added:
         return _change(step, ChangeKind.ADDED, ChangeReason.ADDED_BY_YOU)
     if item.implied:
