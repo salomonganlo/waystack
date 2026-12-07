@@ -98,12 +98,11 @@ REVIEW_PROMPT = ChatPromptTemplate.from_messages(
             "The developer may use an AI assistant. They also say how they used AI and what"
             " they changed; judge whether they can explain the work: answer not_yet, with a"
             " hint to explain it in their own words, when the evidence reads as AI output"
-            " they did not understand or change.\n"
-            + untrusted_note(STEP_SKILL, STEP_CHECKPOINT)
-            + "\nSkill: {skill}\nTarget level: {target_level}\nCheckpoint: {checkpoint}",
+            " they did not understand or change.\n" + untrusted_note(STEP_SKILL, STEP_CHECKPOINT),
         ),
         (
             "human",
+            "Skill: {skill}\nTarget level: {target_level}\nCheckpoint: {checkpoint}\n\n"
             "My evidence:\n{text}\n\nHow I used AI, and what I changed:\n{ai_use}\n\n"
             "My linked page:\n{page}",
         ),

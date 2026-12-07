@@ -140,7 +140,7 @@ def test_summary_prompt_wraps_the_goal_and_the_path_diff() -> None:
     assert_named_as_data(system, "DEVELOPER_GOAL", "PATH_CHANGES")
 
 
-def test_review_prompt_wraps_the_skill_and_the_checkpoint_beside_the_evidence() -> None:
+def test_review_prompt_keeps_the_typed_skill_and_checkpoint_out_of_the_system_message() -> None:
     model = failing()
     checkpoint = Checkpoint(attack("STEP_SKILL"), attack("STEP_CHECKPOINT"), Level.ADVANCED)
 
@@ -154,11 +154,11 @@ def test_review_prompt_wraps_the_skill_and_the_checkpoint_beside_the_evidence() 
     )
 
     system, human = model.received
-    assert_only_inside(system, "STEP_SKILL")
-    assert_only_inside(system, "STEP_CHECKPOINT")
+    assert "[STEP" not in system
     assert_named_as_data(system, "STEP_SKILL", "STEP_CHECKPOINT")
-    assert "Target level: Advanced\n" in system  # not developer-typed: as before
-    assert "[STEP" not in human
+    assert_only_inside(human, "STEP_SKILL")
+    assert_only_inside(human, "STEP_CHECKPOINT")
+    assert "Target level: Advanced" in human  # not developer-typed
     assert result.failure is not None and result.value.review is None
 
 
