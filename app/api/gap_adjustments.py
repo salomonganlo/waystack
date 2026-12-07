@@ -23,6 +23,9 @@ router = APIRouter(prefix="/roadmaps/{roadmap_id}")
 LEVEL_ERROR = "Choose a target level: Beginner, Intermediate, Advanced or Expert."
 
 
+MANDATORY_ERROR = "AI-assisted coding is always part of the path: it cannot be excluded."
+
+
 def _target_level(raw: str) -> Level:
     try:
         return Level(raw)
@@ -68,8 +71,10 @@ def exclude_skill(
     session = roadmaps.session
     assert roadmap.id is not None  # a stored roadmap
     skill = _posted_skill(skill_id, custom_skill_id)
-    in_gap = {item.skill for item in roadmaps.gap(roadmap).items}
-    if skill is None or skill not in in_gap:
+    current = roadmaps.gap(roadmap)
+    if any(item.mandatory and item.skill == skill for item in (*current.items, *current.covered)):
+        return render_gap_view(request, roadmaps, roadmap, today, error=MANDATORY_ERROR)
+    if skill is None or skill not in {item.skill for item in current.items}:
         error = "That skill is not in this gap."
         return render_gap_view(request, roadmaps, roadmap, today, error=error)
     session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill)))

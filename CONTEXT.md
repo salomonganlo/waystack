@@ -85,8 +85,8 @@ A developer's own change to a roadmap's gap: a skill added with a target level, 
 _Avoid_: Override, gap edit
 
 **Baseline skill**:
-A skill Waystack adds to every goal's target skills, whatever the goal (e.g. AI-assisted coding at Beginner). The developer can exclude it like any other.
-_Avoid_: Default skill, mandatory skill, core skill
+A skill Waystack adds to every goal's target skills, whatever the goal (e.g. AI-assisted coding at Beginner). It is mandatory: the developer cannot exclude it (a stored exclusion is ignored), and nothing raises its level above Beginner, a developer's own add included.
+_Avoid_: Default skill, core skill
 
 **Runway**:
 The date by which a developer needs income from their new path, whatever their current situation; shared by all their roadmaps.
