@@ -4,6 +4,7 @@ import re
 from datetime import date, timedelta
 from typing import cast
 
+import httpx2
 import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
@@ -26,7 +27,15 @@ from tests.acceptance.test_cap_profile import (
     create_developer,
     profile_skill_id,
 )
-from tests.conftest import FakeChatModel, timeout_error, use_chat_models
+from tests.conftest import (
+    TODAY,
+    FakeChatModel,
+    FakeMarketSearch,
+    job_post_results,
+    timeout_error,
+    use_chat_models,
+    use_market_search,
+)
 
 HTMX = {"HX-Request": "true"}
 
@@ -244,15 +253,8 @@ def test_a_clashing_template_goal_shows_the_roadmaps_changed_message_with_the_fo
     assert ("<html" in response.text) is (not headers)
 
 
-TODAY = date(2026, 12, 7)
 GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
 JAVASCRIPT, NODE, NEXT_JS = 7, 33, 113
-
-
-@pytest.fixture
-def today(client: TestClient) -> date:
-    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY
-    return TODAY
 
 
 def open_python_backend(client: TestClient, target_date: str = "") -> str:
@@ -1342,3 +1344,380 @@ def test_changing_domains_does_not_change_the_step_estimates_or_the_path_version
     assert re.findall(r'data-path-version="(\d+)"', after) == re.findall(
         r'data-path-version="(\d+)"', before
     )
+
+
+# --- Market snapshot: a role goal follows market demand (D30) ------------------------------
+# Python backend at 10 h/week. Docker is asked for by 21 of 26 posts, PostgreSQL by 11,
+# REST API by 5, FastAPI by 3, Git by 2; the template puts Git first.
+
+DEMAND = {"Docker": 21, "PostgreSQL": 11, "REST API": 5, "FastAPI": 3, "Git": 2}
+
+
+def search_posts(
+    client: TestClient, count: int = 26, mentions: dict[str, int] | None = None
+) -> FakeMarketSearch:
+    fake = FakeMarketSearch(job_post_results(count, DEMAND if mentions is None else mentions))
+    use_market_search(client, fake)
+    return fake
+
+
+def refresh_market(client: TestClient, path: str) -> httpx2.Response:
+    return client.post(f"{path}/market", headers=HTMX)
+
+
+def test_a_role_goal_with_enough_posts_follows_market_demand_parents_first(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+
+    assert refresh_market(client, path).status_code == 200
+
+    steps = rows(client.get(path).text, "data-step")
+    assert list(steps) == [DOCKER, POSTGRESQL, API, REST_API, FASTAPI, GIT]
+
+
+def market_page(client: TestClient, path: str) -> str:
+    return client.get(path).text
+
+
+def test_the_page_lists_the_posts_behind_the_numbers_and_each_skills_count_and_share(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+
+    posts = rows_without_skill(page, "data-market-post")
+    assert len(posts) == 26
+    assert posts[0] == {
+        "market-post": "",
+        "company": "Company0",
+        "title": "Backend Engineer company0",
+        "site": "greenhouse.io",
+        "published": "",
+    }
+    assert 'href="https://boards.greenhouse.io/company0/jobs/0"' in page
+    skills = rows(page, "data-market-skill")
+    assert skills[DOCKER] == {"market-skill": "", "count": "21", "percent": "81"}
+    assert skills[GIT]["count"] == "2" and skills[GIT]["percent"] == "8"
+
+
+def test_with_fewer_posts_than_the_minimum_the_template_priority_stays_and_a_notice_says_so(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client, 15)
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+
+    assert list(rows(page, "data-step")) == [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER]
+    assert len(rows_without_skill(page, "data-market-post")) == 15  # still listed
+    (notice,) = rows_without_skill(page, "data-market-notice")
+    assert notice["found"] == "15" and notice["minimum"] == "20"
+    assert "15 posts" in page and "minimum of 20" in page
+    (explanation,) = rows_without_skill(page, "data-market-explanation")
+    assert (explanation["margin"], explanation["found"], explanation["recommended"]) == (
+        "22",
+        "15",
+        "15",
+    )
+
+
+def test_enough_posts_show_the_explanation_without_a_notice(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+
+    assert rows_without_skill(page, "data-market-notice") == []
+    (explanation,) = rows_without_skill(page, "data-market-explanation")
+    assert explanation["recommended"] == "26"
+
+
+def set_minimum(client: TestClient, path: str, value: str) -> httpx2.Response:
+    return client.post(f"{path}/market-minimum", data={"minimum": value}, headers=HTMX)
+
+
+def minimum_of(page: str) -> str:
+    (summary,) = rows_without_skill(page, "data-market-minimum")
+    return summary["market-minimum"]
+
+
+def test_a_lower_minimum_lets_fewer_posts_order_the_path_with_no_new_search(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    fake = search_posts(client, 15)
+    refresh_market(client, path)
+    assert minimum_of(market_page(client, path)) == "20"
+
+    response = set_minimum(client, path, "15")
+
+    assert response.status_code == 200
+    page = market_page(client, path)
+    assert minimum_of(page) == "15"
+    assert list(rows(page, "data-step")) == [DOCKER, POSTGRESQL, API, REST_API, FASTAPI, GIT]
+    assert rows_without_skill(page, "data-market-notice") == []
+    assert len(fake.searches) == 3  # the three searches of the one check
+
+
+@pytest.mark.parametrize("value", ["9", "51", "abc", "", "-10", "20.5"])
+def test_a_minimum_outside_10_to_50_is_refused_and_nothing_changes(
+    client: TestClient, today: date, value: str
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+
+    response = set_minimum(client, path, value)
+
+    assert response.status_code == 422
+    assert "from 10 to 50" in response.text
+    assert minimum_of(market_page(client, path)) == "20"
+
+
+@pytest.mark.parametrize("value", ["10", "50"])
+def test_the_ends_of_the_minimum_range_are_accepted(
+    client: TestClient, today: date, value: str
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+
+    assert set_minimum(client, path, value).status_code == 200
+    assert minimum_of(market_page(client, path)) == value
+
+
+def thin_fintech(client: TestClient) -> FakeMarketSearch:
+    """Fintech gives 4 posts, Space Tech 12, the role alone 26."""
+    fake = FakeMarketSearch(
+        job_post_results(26, DEMAND),
+        by_query={
+            "fintech": job_post_results(4, DEMAND, company="fin"),
+            "Space Tech": job_post_results(12, DEMAND, company="space"),
+        },
+    )
+    use_market_search(client, fake)
+    return fake
+
+
+def searched(page: str) -> dict[str, str]:
+    (summary,) = rows_without_skill(page, "data-market-search")
+    return summary
+
+
+def test_too_few_posts_for_the_target_domain_widen_to_domain_experience_then_the_role_alone(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    fake = thin_fintech(client)
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    assert searched(page)["market-search"] == "role alone"
+    assert len(rows_without_skill(page, "data-market-post")) == 26
+    assert fake.queries[::3] == [
+        "Python backend fintech remote",
+        "Python backend Space Tech remote",
+        "Python backend remote",
+    ]
+    (notice,) = rows_without_skill(page, "data-market-notice")
+    assert notice["widened"] == "yes"
+    assert "the role alone" in page and "fintech" in page
+
+
+def test_enough_posts_for_the_domain_experience_stop_the_widening_there(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    fake = thin_fintech(client)
+    fake.by_query["Space Tech"] = job_post_results(22, DEMAND, company="space")
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    assert searched(page)["market-search"] == "domain experience"
+    assert len(fake.searches) == 6
+    (notice,) = rows_without_skill(page, "data-market-notice")
+    assert notice["widened"] == "yes"
+
+
+def test_a_domain_experience_that_is_the_target_domain_in_other_case_is_not_searched_twice(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
+    client.post(f"{path}/target-domain", data={"domain": "space  tech"})
+    fake = thin_fintech(client)
+    fake.by_query = {"space tech": job_post_results(4, DEMAND, company="space")}
+
+    refresh_market(client, path)
+
+    assert fake.queries[::3] == ["Python backend space tech remote", "Python backend remote"]
+
+
+def test_a_search_that_needed_no_widening_has_no_notice(client: TestClient, today: date) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    fake = thin_fintech(client)
+    fake.by_query["fintech"] = job_post_results(24, DEMAND, company="fin")
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    assert searched(page)["market-search"] == "target domain"
+    assert rows_without_skill(page, "data-market-notice") == []
+
+
+def test_the_page_asks_for_the_market_snapshot_by_itself_until_there_is_one(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+
+    assert f'hx-post="{path}/market" hx-trigger="load"' in client.get(path).text
+    refresh_market(client, path)
+
+    assert (
+        'hx-trigger="load" class="mb-4 text-sm text-slate-500">Checking'
+        not in client.get(path).text
+    )
+
+
+def test_a_re_plan_reuses_the_stored_snapshot_with_no_new_search(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    fake = search_posts(client)
+    refresh_market(client, path)
+    searches = len(fake.searches)
+
+    client.post(
+        "/profile/skills", data={"skill_id": str(DOCKER), "level": "Beginner", "years": "1"}
+    )
+    page = client.get(path).text
+
+    assert len(fake.searches) == searches
+    assert list(rows(page, "data-step")) == [POSTGRESQL, API, REST_API, FASTAPI, GIT]
+
+
+def test_a_refresh_searches_again_and_the_path_diff_says_how_demand_moved(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+    fake = search_posts(client, 26, {"Docker": 3, "PostgreSQL": 13, "Git": 26})
+
+    response = refresh_market(client, path)
+
+    assert response.status_code == 200
+    assert len(fake.searches) == 3
+    page = client.get(path).text
+    assert list(rows(page, "data-step")) == [GIT, POSTGRESQL, DOCKER, API, REST_API, FASTAPI]
+    reasons = {skill: change["reason"] for skill, change in rows(page, "data-change").items()}
+    assert reasons[DOCKER] == "market demand moved from 81% to 12% of job posts"
+    assert reasons[GIT] == "market demand moved from 8% to 100% of job posts"
+    assert reasons[POSTGRESQL] == "market demand moved from 42% to 50% of job posts"
+
+
+def test_the_first_snapshot_re_plan_says_how_often_the_market_asks_for_a_skill(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.get(path)
+    search_posts(client)
+
+    refresh_market(client, path)
+
+    reasons = {
+        skill: change["reason"]
+        for skill, change in rows(client.get(path).text, "data-change").items()
+    }
+    assert reasons[DOCKER] == "market demand: in 81% of job posts"
+
+
+def test_a_snapshot_older_than_30_days_offers_a_refresh_and_a_fresh_one_does_not(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+    assert rows_without_skill(client.get(path).text, "data-market-offer") == []
+
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_today] = lambda: TODAY + timedelta(days=30)
+    assert rows_without_skill(client.get(path).text, "data-market-offer") == []
+    app.dependency_overrides[get_today] = lambda: TODAY + timedelta(days=31)
+    (offer,) = rows_without_skill(client.get(path).text, "data-market-offer")
+
+    assert offer["market-offer"] == "31"
+
+
+def test_a_project_goal_is_not_searched(client: TestClient, today: date) -> None:
+    create_developer(client)
+    fake = search_posts(client)
+    response = client.post(
+        "/roadmaps/free-text",
+        data={
+            "goal_text": "Build a FastAPI service for my own product",
+            "goal_type": "project",
+            "hours_per_week": "10",
+            "target_date": "",
+            "preferred_format": "video",
+        },
+        headers=HTMX,
+    )
+    path = response.headers["HX-Redirect"]
+
+    answer = refresh_market(client, path)
+
+    assert answer.status_code == 200
+    assert fake.searches == []
+    page = client.get(path).text
+    assert 'id="market"' not in page and "data-market-auto" not in page
+
+
+def test_changing_the_target_domain_makes_the_page_ask_for_a_new_snapshot(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    fake = search_posts(client)
+    refresh_market(client, path)
+    assert "data-market-auto" not in client.get(path).text
+
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+
+    page = client.get(path).text
+    assert "data-market-auto" in page
+    refresh_market(client, path)
+    assert fake.queries[-1] == "Python backend fintech remote"
+    page = client.get(path).text
+    assert "data-market-auto" not in page
+    assert searched(page)["query"] == "Python backend fintech remote"
+
+
+def test_saving_a_new_target_domain_over_htmx_asks_for_the_refresh_in_its_answer(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+
+    answer = client.post(f"{path}/target-domain", data={"domain": "fintech"}, headers=HTMX)
+
+    assert f'hx-post="{path}/market"' in answer.text
+    same = client.post(f"{path}/target-domain", data={"domain": "fintech"}, headers=HTMX)
+    assert same.status_code == 200

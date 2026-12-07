@@ -15,23 +15,34 @@ the whole session.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import date
 from enum import StrEnum
 
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
+from app.agent.market import MarketBrief
 from app.domain.gap import CustomSkillRef, Gap, SkillKey, TargetSkill, compute_gap
+from app.domain.market import (
+    DEFAULT_MINIMUM_SAMPLE,
+    MarketCheck,
+    market_ordered,
+    percent,
+    skill_counts,
+)
 from app.domain.path import StepStatus, plan_path
-from app.domain.profile import Level, SkillSource
+from app.domain.profile import GoalType, Level, SkillSource
 from app.domain.progress import completed, raised_level
-from app.domain.replan import replan
+from app.domain.replan import MarketShift, replan
 from app.domain.skill_graph import SkillGraph
 from app.models import (
     CustomSkill,
     Developer,
+    DomainExperience,
     EvidenceSubmission,
     GapAdjustment,
+    MarketSnapshot,
     PathChange,
     PathVersion,
     ProfileSkill,
@@ -137,18 +148,98 @@ class Roadmaps:
         """The roadmap's gap now: its targets against the profile, after its adjustments."""
         if adjustments is None:
             adjustments = self.adjustments(roadmap)
+        targets = [TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets]
+        if (demand := self._market_demand(roadmap)) is not None:
+            targets = market_ordered(targets, demand)
         return compute_gap(
-            (TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets),
+            targets,
             self.profile_levels(),
             self.graph,
             [adjustment.as_adjustment() for adjustment in adjustments],
         )
 
-    def current_path(self, roadmap: Roadmap, gap: Gap | None = None) -> PathVersion:
-        """The roadmap's latest path version, re-planned first against `gap` (default: its
-        gap now)."""
+    def market_snapshot(self, roadmap: Roadmap) -> MarketSnapshot | None:
+        """The roadmap's market snapshot, if one was taken: what every re-plan reads."""
+        return self.session.exec(
+            select(MarketSnapshot).where(MarketSnapshot.roadmap_id == roadmap.id)
+        ).first()
+
+    def market_minimum(self, roadmap: Roadmap) -> int:
+        """Fewest kept posts for the market to order the path."""
+        return roadmap.market_min_posts or DEFAULT_MINIMUM_SAMPLE
+
+    def market_brief(self, roadmap: Roadmap) -> MarketBrief | None:
+        """What a market check asks about, or None when the goal is not a role: only a role
+        goal is ordered by market demand."""
+        if roadmap.goal_type is not GoalType.ROLE:
+            return None
+        experience = self.session.exec(
+            select(DomainExperience.domain)
+            .where(DomainExperience.developer_id == self.developer.id)
+            .order_by(col(DomainExperience.years).desc(), col(DomainExperience.domain_key))
+        ).first()
+        names: dict[SkillKey, str] = {skill.id: skill.name for skill in self.graph}
+        names |= {
+            CustomSkillRef(custom_id): name
+            for custom_id, name in self.session.exec(select(CustomSkill.id, CustomSkill.name))
+            if custom_id is not None
+        }
+        return MarketBrief(
+            role=roadmap.goal_text,
+            target_domain=roadmap.target_domain,
+            experience_domain=experience,
+            minimum=self.market_minimum(roadmap),
+            skill_names=names,
+        )
+
+    def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:
+        """Replace the roadmap's market snapshot with `check` and re-plan against it: the new
+        path version says, for each step kept, how its share of posts moved. A concurrent
+        refresh that stored first wins; the path is then planned from its snapshot."""
         self._expect_no_pending()
-        version = self._replanned(roadmap, gap or self.gap(roadmap))
+        assert roadmap.id is not None  # a stored roadmap
+        before = self.market_snapshot(roadmap)
+        earlier = skill_counts(before.kept_posts()) if before else None
+        earlier_posts = len(before.posts) if before else 0
+        if before is not None:
+            self.session.delete(before)
+            self.session.flush()
+        self.session.add(MarketSnapshot.storing(roadmap.id, today, roadmap.target_domain, check))
+        try:
+            self.session.commit()
+        except IntegrityError:
+            self.session.rollback()
+            return self.current_path(roadmap)
+        counts = skill_counts(check.posts)
+        shifts: dict[SkillKey, MarketShift] = {}
+        for item in self.gap(roadmap).items:
+            after = percent(counts.get(item.skill, 0), len(check.posts))
+            was = None if earlier is None else percent(earlier.get(item.skill, 0), earlier_posts)
+            if was != after and not (was is None and after == 0):
+                shifts[item.skill] = MarketShift(was, after)
+        return self.current_path(roadmap, market=shifts)
+
+    def _market_demand(self, roadmap: Roadmap) -> dict[SkillKey, int] | None:
+        """Posts naming each skill when the market orders this roadmap (a role goal whose
+        snapshot kept at least the minimum), else None: the template's priority."""
+        if roadmap.goal_type is not GoalType.ROLE:
+            return None
+        snapshot = self.market_snapshot(roadmap)
+        if snapshot is None or len(snapshot.posts) < self.market_minimum(roadmap):
+            return None
+        return skill_counts(snapshot.kept_posts())
+
+    def current_path(
+        self,
+        roadmap: Roadmap,
+        gap: Gap | None = None,
+        *,
+        market: Mapping[SkillKey, MarketShift] | None = None,
+    ) -> PathVersion:
+        """The roadmap's latest path version, re-planned first against `gap` (default: its
+        gap now); `market` is how a market refresh moved each skill's share of posts."""
+        self._expect_no_pending()
+        version = self._replanned(roadmap, gap or self.gap(roadmap), market=market)
         if version is None:  # a concurrent request stored the next version first: use theirs
             version = self.latest_version(roadmap)
             assert version is not None  # stored by that request
@@ -248,6 +339,7 @@ class Roadmaps:
         *,
         based_on: PathVersion | None = None,
         done: Mapping[int, StepStatus] | None = None,
+        market: Mapping[SkillKey, MarketShift] | None = None,
     ) -> PathVersion | None:
         """Re-plan the roadmap against `gap`, with the latest version's steps at the
         positions in `done` completed now: the new path version, stored with its path diff,
@@ -276,7 +368,7 @@ class Roadmaps:
             )
         else:
             previous = [step.as_version_step() for step in latest.steps]
-            result = replan(previous, planned, gap, self.graph, done=done)
+            result = replan(previous, planned, gap, self.graph, done=done, market=market)
             if result is None:
                 return latest
             before = {

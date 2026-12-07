@@ -5,7 +5,7 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
-from typing import Self
+from typing import Any, Self
 
 from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
@@ -14,6 +14,7 @@ from app.domain import gap
 from app.domain.enrichment import MAX_SUMMARY, TextSource, WrittenText
 from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
+from app.domain.market import MarketCheck, Post, SearchScope, decode_skill, encode_skill
 from app.domain.path import PlannedStep, StepStatus
 from app.domain.profile import (
     MAX_DISPLAY_NAME,
@@ -115,6 +116,8 @@ class Roadmap(SQLModel, table=True):
     buffer_weeks: int | None = None
     # The one domain this roadmap aims at (a fixed-list entry or free text), if any.
     target_domain: str | None = None
+    # Fewest kept job posts for the market to order the path (10 to 50); None means 20.
+    market_min_posts: int | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
     # resources (doc links) are the same for every format.
     preferred_format: LearningFormat = LearningFormat.HANDS_ON
@@ -123,6 +126,63 @@ class Roadmap(SQLModel, table=True):
     follow_ups: list["RoadmapFollowUp"] = Relationship(
         back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapFollowUp.position"}
     )
+
+
+class MarketSnapshot(SQLModel, table=True):
+    """What the last market check of a role roadmap found: the kept job posts with the skills
+    each names, and the search that gave them. One per roadmap; a refresh replaces it and
+    every re-plan reads it instead of searching again (D30)."""
+
+    __tablename__ = "market_snapshot"  # pyright: ignore[reportAssignmentType]
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", unique=True)
+    taken_on: date
+    scope: SearchScope  # the search the posts came from
+    domain: str | None = None  # the domain that search named, if any
+    target_domain: str | None = None  # the roadmap's target domain when taken
+    query: str
+    widened: bool  # the first search of the plan gave too few posts
+    # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (tokens)}]
+    posts: list[dict[str, Any]] = Field(sa_type=JSON)
+
+    @classmethod
+    def storing(
+        cls, roadmap_id: int, taken_on: date, target_domain: str | None, check: MarketCheck
+    ) -> Self:
+        return cls(
+            roadmap_id=roadmap_id,
+            taken_on=taken_on,
+            scope=check.step.scope,
+            domain=check.step.domain,
+            target_domain=target_domain,
+            query=check.query,
+            widened=check.widened,
+            posts=[
+                {
+                    "company": post.company,
+                    "title": post.title,
+                    "site": post.site,
+                    "published": post.published.isoformat() if post.published else None,
+                    "url": post.url,
+                    "skills": sorted(encode_skill(skill) for skill in post.skills),
+                }
+                for post in check.posts
+            ],
+        )
+
+    def kept_posts(self) -> list[Post]:
+        return [
+            Post(
+                company=row["company"],
+                title=row["title"],
+                site=row["site"],
+                published=date.fromisoformat(row["published"]) if row["published"] else None,
+                url=row["url"],
+                skills=frozenset(decode_skill(token) for token in row["skills"]),
+            )
+            for row in self.posts
+        ]
 
 
 class RoadmapFollowUp(SQLModel, table=True):
@@ -415,6 +475,9 @@ class PathChange(SQLModel, table=True):
     kind: ChangeKind
     reason: ChangeReason
     implied_for: int | None = None  # id in the skill graph
+    # For a market change: the skill's share of posts before and after a refresh, in percent.
+    before_percent: int | None = None
+    after_percent: int | None = None
 
     @classmethod
     def storing(cls, position: int, change: StepChange) -> Self:
@@ -432,6 +495,8 @@ class PathChange(SQLModel, table=True):
             kind=change.kind,
             reason=change.reason,
             implied_for=change.implied_for,
+            before_percent=change.before_percent,
+            after_percent=change.after_percent,
         )
 
     @property

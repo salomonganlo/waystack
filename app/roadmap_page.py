@@ -2,14 +2,25 @@
 template context. Pure: no request, no session (D20 loads, this builds)."""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
+from app.domain.domains import domain_key
 from app.domain.gap import Gap, GapItem, SkillKey
+from app.domain.market import (
+    STALE_AFTER_DAYS,
+    Post,
+    SampleExplanation,
+    SearchScope,
+    percent,
+    sample_explanation,
+    skill_counts,
+)
 from app.domain.path import forecast
 from app.domain.profile import GoalSource, GoalType, Level
 from app.domain.progress import Progress, next_step
+from app.domain.replan import ChangeReason
 from app.domain.runway import (
     DeadlineLine,
     PathStep,
@@ -22,6 +33,7 @@ from app.models import (
     Developer,
     EvidenceSubmission,
     GapAdjustment,
+    MarketSnapshot,
     PathChange,
     PathVersion,
     Roadmap,
@@ -132,20 +144,123 @@ def roadmap_deadline(
     )
 
 
+def _reason(change: PathChange, graph: SkillGraph) -> str:
+    """The reason of a path diff line in words."""
+    if change.reason is ChangeReason.MARKET:
+        if change.before_percent is None:
+            return f"market demand: in {change.after_percent}% of job posts"
+        return (
+            f"market demand moved from {change.before_percent}% to"
+            f" {change.after_percent}% of job posts"
+        )
+    if change.implied_for is None:
+        return change.reason
+    return f"{change.reason} {graph[change.implied_for].name}"
+
+
 def change_rows(
     version: PathVersion, graph: SkillGraph, label: Callable[[SkillKey], str]
 ) -> list[ChangeRow]:
     """The version's path diff, each line with its skill's label and its reason in words."""
     return [
-        ChangeRow(
-            change,
-            label(change.skill),
-            change.reason
-            if change.implied_for is None
-            else f"{change.reason} {graph[change.implied_for].name}",
-        )
-        for change in version.changes
+        ChangeRow(change, label(change.skill), _reason(change, graph)) for change in version.changes
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class SkillShare:
+    """How many of the snapshot's posts name a skill of the gap, and their share."""
+
+    skill: SkillKey
+    label: str
+    count: int
+    percent: int
+
+
+@dataclass(frozen=True, slots=True)
+class MarketView:
+    """A role roadmap's market snapshot as the page shows it. `notice` is the market data
+    notice (too few posts, or the search widened): nothing failed, so it is not the AI
+    unavailable notice. `refresh_offered`: older than 30 days."""
+
+    snapshot: MarketSnapshot
+    posts: list[Post]
+    shares: list[SkillShare]
+    orders: bool  # enough posts: the path follows market demand
+    explanation: SampleExplanation
+    notice: str | None
+    too_few: bool
+    age_days: int
+    refresh_offered: bool
+
+
+@dataclass(frozen=True, slots=True)
+class MarketPanel:
+    """The market panel of a role roadmap: its snapshot (None before the first one), the
+    minimum sample, and whether the snapshot is missing or for another target domain."""
+
+    view: MarketView | None
+    minimum: int
+    minimum_is_default: bool
+    needs_refresh: bool
+
+
+def _widening_words(snapshot: MarketSnapshot) -> str:
+    target = snapshot.target_domain
+    if snapshot.scope is SearchScope.DOMAIN_EXPERIENCE:
+        return f"your domain experience ({snapshot.domain})"
+    return f"the role alone ({target} gave too few posts)" if target else "the role alone"
+
+
+def market_panel(
+    roadmap: Roadmap,
+    snapshot: MarketSnapshot | None,
+    minimum: int,
+    rows: Sequence[GapItem],
+    label: Callable[[SkillKey], str],
+    today: date,
+) -> MarketPanel | None:
+    """The market panel, or None for a goal that is not a role (not searched)."""
+    if roadmap.goal_type is not GoalType.ROLE:
+        return None
+    default = roadmap.market_min_posts is None
+    if snapshot is None:
+        return MarketPanel(None, minimum, default, needs_refresh=True)
+    posts = snapshot.kept_posts()
+    counts = skill_counts(posts)
+    shares = sorted(
+        (SkillShare(item.skill, label(item.skill), counts.get(item.skill, 0), 0) for item in rows),
+        key=lambda share: (-share.count, share.label.casefold()),
+    )
+    shares = [replace(share, percent=percent(share.count, len(posts))) for share in shares]
+    too_few = len(posts) < minimum
+    notices: list[str] = []
+    if too_few:
+        notices.append(
+            f"Only {len(posts)} posts were found, below your minimum of {minimum}, so the path"
+            " keeps the template's priority."
+        )
+    if snapshot.widened:
+        notices.append(
+            f"Too few posts for {snapshot.target_domain}, so the search widened to"
+            f" {_widening_words(snapshot)}."
+        )
+    age = (today - snapshot.taken_on).days
+    view = MarketView(
+        snapshot,
+        posts,
+        shares,
+        not too_few,
+        sample_explanation(len(posts), minimum),
+        " ".join(notices) or None,
+        too_few,
+        age,
+        age > STALE_AFTER_DAYS,
+    )
+    other_domain = domain_key(snapshot.target_domain or "") != domain_key(
+        roadmap.target_domain or ""
+    )
+    return MarketPanel(view, minimum, default, needs_refresh=other_domain)
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +310,8 @@ def roadmap_page_context(
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
+    market_snapshot: MarketSnapshot | None = None,
+    market_minimum: int = 20,
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
@@ -254,6 +371,15 @@ def roadmap_page_context(
             deadline.date,
         ),
         "deadline": deadline,
+        "market": market_panel(
+            roadmap,
+            market_snapshot,
+            market_minimum,
+            [*gap.items, *gap.covered],
+            label,
+            today,
+        ),
+        "auto_market": page,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,
