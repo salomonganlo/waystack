@@ -902,7 +902,7 @@ UNUSABLE = "the AI gave an unusable answer"
 FINAL_TEXT_FAILURES = {
     "missing step id": FakeChatModel(answer=step_texts(range(1, STEPS))),
     "extra step id": FakeChatModel(answer=step_texts(range(1, STEPS + 2))),
-    "repeated step id": FakeChatModel(answer=step_texts([1, 1, 2, 3, 4, 5])),
+    "repeated step id": FakeChatModel(answer=step_texts([1, 1, 2, 3, 4, 5, 6])),
     "empty answer": FakeChatModel(answer=StepTexts(steps=[])),
     "blank text": FakeChatModel(
         answer=StepTexts(

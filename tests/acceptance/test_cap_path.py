@@ -18,7 +18,7 @@ from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step
 from app.web import get_today
-from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_gap import exclude_baseline, rows
 from tests.acceptance.test_cap_profile import (
     add_custom_skill,
     add_graph_skill,
@@ -1109,7 +1109,7 @@ def test_a_path_that_fits_the_learning_deadline_has_no_deadline_line_and_no_shor
     client: TestClient, today: date
 ) -> None:
     path = open_python_backend(client)
-    set_runway(client, "6 months")  # 17 weeks to the learning deadline; the path needs 13
+    set_runway(client, "6 months")  # 17 weeks to the learning deadline; the path needs 14
 
     page = client.get(path).text
 
@@ -1141,8 +1141,25 @@ def test_late_steps_stay_in_order_below_a_deadline_line_with_the_hours_that_woul
     (shortfall,) = rows_without_skill(page, "data-shortfall")
     assert shortfall == {"shortfall": "yes", "hours-per-week": "13", "lower-level": "no"}
     assert "13 hours a week would fit" in page  # ceil(140 / 11)
-    # One level down for the late steps still leaves 130 h, over the 110 h left.
+    # One level down for the late steps leaves 90 + 10 + 10 + 10 = 120 h, over the 110 h left.
     assert "lower target level" not in page
+
+
+def test_the_shortfall_offers_a_lower_target_level_when_that_would_fit(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    exclude_baseline(client, path)  # 130 h left: one level down for the late steps is 110 h
+    set_runway(client, "26 weeks")
+    set_buffer(client, path, "15")  # learning deadline after 11 weeks, 110 h at 10 a week
+
+    page = client.get(path).text
+
+    assert after_deadline(page) == [POSTGRESQL, DOCKER]
+    (shortfall,) = rows_without_skill(page, "data-shortfall")
+    assert shortfall == {"shortfall": "yes", "hours-per-week": "12", "lower-level": "fits"}
+    assert "12 hours a week would fit" in page  # ceil(130 / 11)
+    assert "A lower target level for the steps after the line would fit too." in page
 
 
 def test_the_shortfall_offers_no_lower_level_when_it_would_not_fit_either(
