@@ -1,16 +1,33 @@
+# Two databases, two volumes (D34): `app` is the developer's own; `app-test` (profile `test`) is
+# for manual testing. Start both with `docker compose --profile test up`.
+x-app: &app
+  build: .
+  image: waystack
+  env_file:
+    - path: .env # your own file, never baked into the image; optional (fallback mode)
+      required: false
+
 services:
   app:
-    build: .
+    <<: *app
     ports:
       - "127.0.0.1:8000:8000"
-    env_file:
-      - path: .env # your own file, never baked into the image; optional (fallback mode)
-        required: false
     environment:
       # Wins over env_file (a copied .env.example has `DATABASE_URL=` empty).
       DATABASE_URL: sqlite:////data/waystack.db
     volumes:
-      - waystack-data:/data # the SQLite database survives a restart
+      - waystack-dev:/data # the SQLite database survives a restart
+
+  app-test:
+    <<: *app
+    profiles: [test]
+    ports:
+      - "127.0.0.1:8001:8000"
+    environment:
+      DATABASE_URL: sqlite:////data/waystack.db
+    volumes:
+      - waystack-test:/data
 
 volumes:
-  waystack-data:
+  waystack-dev:
+  waystack-test:
