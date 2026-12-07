@@ -1,20 +1,22 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup migrate dev run check-env seed test lint css up down seed-docker
+.PHONY: help prepare setup migrate dev run check-env seed test lint css up down seed-docker
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
-setup: ## Install, set git hooks, check env, migrate the database, build the CSS (safe to repeat)
+prepare: ## Install, set git hooks, check env, build the CSS (no database; safe to repeat)
 	uv sync
 	git config core.hooksPath .githooks
 	git config pull.rebase false
 	git config pull.ff only
-	$(MAKE) check-env migrate css
+	$(MAKE) check-env css
+
+setup: prepare migrate ## prepare, then migrate the local database (safe to repeat)
 
 migrate: ## Upgrade the local database to the latest revision
 	uv run python scripts/migrate.py
 
-dev: setup seed ## Run setup, seed the demo data, start the dev server
+dev: prepare seed ## prepare, seed the demo data (rebuilds the database), start the dev server
 	uv run fastapi dev app/main.py
 
 run: dev ## Alias of dev

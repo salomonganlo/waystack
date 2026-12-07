@@ -4,10 +4,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlmodel import create_engine
 
 from app.config import PROJECT_ROOT
+from app.db import ALEMBIC_INI
 from tests.scratch_repo import load_script
 
 migrate_script = load_script("migrate")
@@ -27,6 +31,18 @@ def stamped_revision(path: Path) -> str | None:
 
 def test_a_new_database_is_migrated_to_head(database: Path) -> None:
     assert migrate_script.main() == 0
+    assert stamped_revision(database) == migrate_script.head_revision()
+
+
+def test_a_database_that_is_behind_is_upgraded_to_head(database: Path) -> None:
+    config = Config(ALEMBIC_INI)
+    previous = ScriptDirectory.from_config(config).get_revision("head").down_revision
+    assert isinstance(previous, str)
+    command.upgrade(config, previous)
+    assert stamped_revision(database) == previous
+
+    assert migrate_script.main() == 0
+
     assert stamped_revision(database) == migrate_script.head_revision()
 
 
@@ -71,8 +87,8 @@ def test_setup_runs_the_steps_in_order() -> None:
             "uv sync",
             "git config core.hooksPath .githooks",
             "scripts/check_env.py",
-            "scripts/migrate.py",
             "scripts/build_css.py",
+            "scripts/migrate.py",
         ],
     )
 
@@ -89,13 +105,21 @@ def test_setup_sets_the_three_git_settings_locally_only() -> None:
     ]
 
 
-def test_dev_runs_setup_then_seed_then_the_server() -> None:
-    positions = order_of(
-        run_make("dev"),
-        ["uv sync", "scripts/migrate.py", "scripts/seed_demo.py", "fastapi dev"],
-    )
+def test_dev_prepares_then_seeds_then_serves_without_migrating() -> None:
+    lines = run_make("dev")
 
+    positions = order_of(
+        lines, ["uv sync", "scripts/build_css.py", "scripts/seed_demo.py", "fastapi dev"]
+    )
     assert positions == sorted(positions)
+    assert not any("scripts/migrate.py" in line for line in lines)
+
+
+def test_setup_is_the_dev_preparation_then_migrate() -> None:
+    prepare, setup = run_make("prepare"), run_make("setup")
+
+    assert setup[: len(prepare)] == prepare
+    assert "scripts/migrate.py" in setup[-1]
 
 
 def test_run_is_an_alias_of_dev() -> None:
