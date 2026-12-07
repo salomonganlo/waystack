@@ -122,7 +122,9 @@ async def read_link(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Re
     if link is None:
         return {"page": None, "link_read": None}
     context = runtime.context
-    if context.chat_models.outage or context.read_link is None:  # switched off, or no Tavily key
+    # The outage switch skips the read: the page only feeds the AI review, which is off,
+    # so fetching would cost a call and change nothing. No Tavily key skips it too.
+    if context.chat_models.outage or context.read_link is None:
         return {"page": None, "link_read": False}
     try:
         async with within_deadline(_link_budget(context.link_timeout_seconds)):

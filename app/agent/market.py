@@ -42,7 +42,7 @@ from app.domain.market import (
 from app.domain.skill_matcher import SkillMatcher
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
 from app.llm.factory import ChatModels
-from app.llm.failures import SEARCH_UNAVAILABLE, AIFailure, AIResult
+from app.llm.failures import SEARCH_UNAVAILABLE, SWITCHED_OFF, AIFailure, AIResult
 from app.llm.tavily import SearchPosts
 
 logger = logging.getLogger(__name__)
@@ -142,7 +142,6 @@ MAX_PARALLEL_READS = 10
 MAX_READS = 20  # posts the LLM reads per check: the best scored; the rest are keyword-counted
 JOB_POST = "JOB_POST"
 KEYWORD_COUNTED = "counted by keyword match"
-SWITCHED_OFF = "AI switched off"
 NOT_CONFIGURED_PREFIX = "No AI provider configured"
 UNAVAILABLE = "AI unavailable"
 

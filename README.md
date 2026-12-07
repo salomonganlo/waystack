@@ -32,7 +32,7 @@ The stack is Python only: FastAPI, SQLModel on SQLite with Alembic, LangChain + 
 
 **Local only, no sign-in.** By design (D3) the app has no accounts or passwords: anyone who can reach it can pick any profile, read it and change it. It is a single-user tool for your own machine, so publish its port on `127.0.0.1` only, as `compose.yaml` does (`127.0.0.1:8000:8000`) and as `fastapi dev` does by default; never bind it to `0.0.0.0` or expose it on a network. Behind HTTPS, set `SESSION_HTTPS_ONLY=true` so the session cookie is marked `Secure`. htmx is served from `app/static/`, so the pages load no third-party script and work offline.
 
-**Outage switch.** Set `AI_OUTAGE=true` (in the env file, or `AI_OUTAGE=true uv run fastapi dev app/main.py`) and every LLM call (and Tavily's link and resource calls) fails at once, while the job market search still runs and counts posts by keyword: each AI-backed screen shows the "AI is unavailable" notice and the fixed fallback. Unset it to turn the AI back on.
+**Outage switch.** Set `AI_OUTAGE=true` (in the env file, or `AI_OUTAGE=true uv run fastapi dev app/main.py`) and every LLM call fails at once and each AI-backed screen shows the "AI switched off" notice and the fixed fallback. The switch turns the LLM off only: Tavily searches (the job market posts, which are counted by keyword, and the step resources) still run; the linked-page read for the evidence review is skipped, since it only feeds the AI review. Unset it to turn the AI back on.
 
 **LLM providers:** `anthropic` (default), `openai`, `google_genai`, `ollama` and `openrouter`, chosen with `LLM_PROVIDER` and `LLM_MODEL`; [LLM providers](#llm-providers) below lists the keys and fallbacks. Timeouts: LLM 4 s per call, Tavily 5 s per call, and 15 s for all the AI calls of one request.
 
@@ -78,7 +78,7 @@ The default is Anthropic Claude (`claude-haiku-5-5`): set `ANTHROPIC_API_KEY` in
 
 - `LLM_FALLBACKS`: `provider:model` pairs tried in order when the main model fails, e.g. `ollama:llama3.1`. A provider without its key is skipped.
 - `LLM_TIMEOUT_SECONDS` (default 4) and `LLM_MAX_RETRIES` (0–2, default 2) apply to every model. `LLM_DEADLINE_SECONDS` (default 15) is the most one AI-backed request waits for all its AI calls together, and `TAVILY_TIMEOUT_SECONDS` (default 5) limits one Tavily call. The app refuses to start unless `(LLM_MAX_RETRIES + 1) × LLM_TIMEOUT_SECONDS` and `TAVILY_TIMEOUT_SECONDS` are both shorter than the deadline, so a fallback model still gets a turn.
-- `AI_OUTAGE=true` makes every LLM call fail at once (the job market search still runs), to show the fallbacks in a demo.
+- `AI_OUTAGE=true` makes every LLM call fail at once (Tavily searches still run; the linked-page read is skipped), to show the fallbacks in a demo.
 - `LANGSMITH_TRACING=true` with `LANGSMITH_API_KEY` sends traces to LangSmith; off otherwise. See [LangSmith tracing](#langsmith-tracing).
 
 With no working provider the app still works: a free-text goal is matched to the closest goal template by keyword, and the page shows "AI is unavailable right now — showing a standard result" with a short reason.
@@ -108,7 +108,7 @@ Tracing is optional and **off by default**. The app's `LANGSMITH_TRACING` settin
 1. **Set `SESSION_SECRET`** in your own env file (any long random string; see `.env.example`). Without it the app uses a random key per server start, so after each restart the old session and its CSRF token are invalid and htmx actions reload the page.
 2. **Seed the demo data:** `uv run python scripts/seed_demo.py --yes`. It resets the local `waystack-dev.db` to three invented developers (`@example.com`), so the screens start from a known state.
 3. **Do one run with real keys:** an LLM provider key, plus `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` (optionally `LANGSMITH_PROJECT`) in your env file. In LangSmith, check that the trace shows the project, the node, provider and model tags and the `ai` or `fallback` outcome, and that no run appears twice. Then turn tracing off as [LangSmith tracing](#langsmith-tracing) says, in your shell too, so the recording does not send your input.
-4. **Show the AI failure path:** start the app with `AI_OUTAGE=true uv run fastapi dev app/main.py` (or set it in your env file). Every AI-backed screen then shows the "AI is unavailable" notice and the fixed fallback. Unset it afterwards to show the AI again.
+4. **Show the AI failure path:** start the app with `AI_OUTAGE=true uv run fastapi dev app/main.py` (or set it in your env file). Every AI-backed screen then shows the "AI switched off" notice and the fixed fallback, and the path keeps its found resources. Unset it afterwards to show the AI again.
 5. **Try the GitHub import in a browser:** import, then click "Confirm selected" once, also after rejecting one row. No test drives the real htmx form path, so only a browser run proves it.
 6. **Check the resource links:** `uv run pytest -m network`. The hand-written resource links are checked over the internet; the normal `uv run pytest` skips these tests.
 

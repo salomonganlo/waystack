@@ -14,7 +14,7 @@ fallback doc link. `summarize_changes` asks for a 1 to 3 sentence "what changed 
 for a re-plan; on failure the plain diff shows alone.
 
 Only an unusable answer, or no Tavily key, is final: asking again would give the same.
-Any other failure (outage switch, no model, timeout, provider error, bad key) leaves the
+Any other failure (no model, timeout, provider error, bad key) leaves the
 part to a later attempt.
 
 Order, membership and levels are not the enricher's to change: it only ever answers with
@@ -231,8 +231,6 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     path, context = state["path"], runtime.context
     if not path.to_search:
         return {"resources": {}, "search_failure": None}
-    if context.chat_models.outage:  # switched off for now: no call
-        return {"resources": {}, "search_failure": SEARCH_UNAVAILABLE}
     search = context.search
     if search is None:  # no Tavily key: configuration, so the fallback doc links for good
         return {
