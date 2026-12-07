@@ -323,6 +323,7 @@ def render_gap_view(
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
+    market_only: bool = False,
     error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
@@ -332,6 +333,9 @@ def render_gap_view(
     `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
     unavailable notice is swapped out of band into the page's notice slot; with
     `enrichment_notice`, the notice of the goal and the path version is, even if empty.
+
+    With `market_only`, the answer holds just the market panel and the step list, swapped
+    out of band (the market check changes nothing else, #141).
 
     A version with enrichment still to do asks for it by itself on a full page, or
     before its first attempt; otherwise it offers a retry, so a failure never loops.
@@ -370,7 +374,11 @@ def render_gap_view(
     )
     return templates.TemplateResponse(
         request,
-        "roadmap.html" if page else "partials/gap_view.html",
+        "roadmap.html"
+        if page
+        else "partials/market_update.html"
+        if market_only
+        else "partials/gap_view.html",
         {
             **context,
             **({"roadmap_rows": roadmap_rows(roadmaps)} if page else {}),
