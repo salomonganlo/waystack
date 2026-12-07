@@ -9,14 +9,17 @@ from typing import Any
 from app.domain.domains import domain_key
 from app.domain.gap import Gap, GapItem, SkillKey
 from app.domain.market import (
+    NICE_WEIGHT,
     STALE_AFTER_DAYS,
     MarketSuggestion,
     Post,
     SampleExplanation,
     SearchScope,
+    nice_counts,
     percent,
+    required_counts,
     sample_explanation,
-    skill_counts,
+    whole,
 )
 from app.domain.path import forecast
 from app.domain.profile import GoalSource, GoalType, Level
@@ -106,8 +109,8 @@ class SuggestionRow:
 
     skill: SkillKey
     name: str
-    count: int
-    percent: int
+    count: int  # posts that list the skill
+    percent: int  # its demand as a share of the posts
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,8 +208,14 @@ class SkillShare:
 
     skill: SkillKey
     label: str
-    count: int
+    required: int  # posts asking for it as a must
+    nice: int  # posts asking for it as nice to have
     percent: int
+
+    @property
+    def count(self) -> int | float:
+        """The demand: required as 1, nice to have as one half."""
+        return whole(self.required + NICE_WEIGHT * self.nice)
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,9 +271,18 @@ def market_panel(
     if snapshot is None:
         return MarketPanel(None, minimum, default, needs_refresh=True)
     posts = snapshot.kept_posts()
-    counts = skill_counts(posts)
+    required, nice = required_counts(posts), nice_counts(posts)
     shares = sorted(
-        (SkillShare(item.skill, label(item.skill), counts.get(item.skill, 0), 0) for item in rows),
+        (
+            SkillShare(
+                item.skill,
+                label(item.skill),
+                required.get(item.skill, 0),
+                nice.get(item.skill, 0),
+                0,
+            )
+            for item in rows
+        ),
         key=lambda share: (-share.count, share.label.casefold()),
     )
     shares = [replace(share, percent=percent(share.count, len(posts))) for share in shares]

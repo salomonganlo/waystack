@@ -369,3 +369,25 @@ def test_a_refresh_that_loses_a_race_with_another_refresh_still_stores_without_a
 
     (stored,) = snapshot_rows(session)  # one row per roadmap: the last store wins
     assert stored.query == "third"
+
+
+def test_a_snapshot_keeps_nice_to_have_skills_and_candidates_of_each_post(
+    session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    post = Post(
+        "ana",
+        "Backend Engineer",
+        "lever.co",
+        None,
+        "https://jobs.lever.co/ana/1",
+        skills=frozenset({1}),
+        nice=frozenset({CustomSkillRef(3)}),
+        candidates=("Zig",),
+    )
+    check = MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,))
+
+    roadmaps.store_market(roadmap, check, date(2026, 12, 7))
+
+    (stored,) = snapshot_rows(session)[0].kept_posts()
+    assert (stored.skills, stored.nice, stored.candidates) == (post.skills, post.nice, ("Zig",))

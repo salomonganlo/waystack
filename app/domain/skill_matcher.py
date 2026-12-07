@@ -38,6 +38,7 @@ class SkillMatcher:
         for alias, name in aliases.items():
             if keys := by_name.get(name.casefold()):
                 terms.setdefault(alias.casefold(), []).extend(keys)
+        self._terms = terms
         self._patterns = [
             (re.compile(rf"(?<![\w.]){re.escape(term)}(?!\w)", re.IGNORECASE), keys)
             for term, keys in terms.items()
@@ -47,3 +48,8 @@ class SkillMatcher:
         return frozenset(
             key for pattern, keys in self._patterns if pattern.search(text) for key in keys
         )
+
+    def resolve(self, name: str) -> frozenset[SkillKey]:
+        """The skills a name stands for exactly (a skill's name or alias, ignoring case and
+        surrounding space); none when it is not one of `names`."""
+        return frozenset(self._terms.get(" ".join(name.split()).casefold(), ()))

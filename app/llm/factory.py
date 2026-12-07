@@ -57,13 +57,16 @@ class LangSmithTracing:
 class ChatModels:
     """The configured chat models, primary first; the LangSmith tracing, if switched on;
     extra callbacks (tests record runs with them); and the demo outage switch, the only
-    one: `ask` and the Tavily calls all read it."""
+    one: `ask` and the Tavily link and resource calls read it (the market job post
+    search does not: the switch turns the LLM off, and posts are keyword-counted)."""
 
     models: tuple[BaseChatModel, ...]
     callbacks: tuple[BaseCallbackHandler, ...] = ()
     choices: tuple[ModelChoice, ...] = ()  # the provider and model of each of `models`
     tracing: LangSmithTracing | None = None
-    outage: bool = False  # the demo switch: every AI call, Tavily's included, fails at once
+    outage: bool = (
+        False  # the demo switch: every LLM call, and Tavily's link and resource ones, fails
+    )
 
     def preferring(self, choice: str | None) -> "ChatModels":
         """The same models with the `provider:model` `choice` first and the rest in
