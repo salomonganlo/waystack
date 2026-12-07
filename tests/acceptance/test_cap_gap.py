@@ -52,6 +52,7 @@ def test_without_a_roadmap_the_profile_offers_every_goal_template(client: TestCl
     assert "Python backend" in page
 
 
+AI_CODING = "AI-assisted coding"  # the baseline skill, a custom skill in every gap
 GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
 
 
@@ -97,6 +98,7 @@ def test_choosing_a_template_shows_the_gap_and_the_already_covered_skills(
         FASTAPI: gap_item("missing", "none", "Intermediate"),
         POSTGRESQL: gap_item("missing", "none", "Intermediate"),
         DOCKER: gap_item("missing", "none", "Beginner"),
+        AI_CODING: gap_item("missing", "none", "Beginner"),
     }
     assert rows(page, "data-covered-item") == {
         PYTHON: {"current": "Advanced", "target": "Intermediate", "role": "target"},
@@ -193,7 +195,7 @@ def test_adding_a_name_from_the_skill_graph_adds_that_skill_with_its_implied_par
     assert gap[NEXT_JS] == gap_item("missing", "none", "Advanced")
     assert gap[NODE_JS] == gap_item("missing", "none", "Beginner", role="implied")
     assert gap[JAVASCRIPT] == gap_item("missing", "none", "Beginner", role="implied")
-    assert not any(isinstance(key, str) for key in gap)  # no custom skill was made
+    assert not any(isinstance(key, str) and key != AI_CODING for key in gap)  # none made
 
 
 @pytest.mark.parametrize(
@@ -250,7 +252,8 @@ def test_undoing_adjustments_restores_the_previous_gap_and_persists(client: Test
 def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
     roadmap = open_roadmap(client)
     page = add_to_gap(client, roadmap, "Rust").text
-    (custom_skill_id,) = re.findall(r"""hx-vals='\{"custom_skill_id": (\d+)\}'""", page)
+    # The baseline's button comes first; Rust, added after it, is the last custom skill.
+    custom_skill_id = re.findall(r"""hx-vals='\{"custom_skill_id": (\d+)\}'""", page)[-1]
 
     page = client.post(
         f"{roadmap}/exclusions", data={"custom_skill_id": custom_skill_id}, headers=HTMX
@@ -384,6 +387,64 @@ def test_adding_the_same_custom_skill_in_another_case_reuses_it(client: TestClie
     page = add_to_gap(client, roadmap, "ärlang", "Advanced").text
 
     custom = {
-        key: item for key, item in rows(page, "data-gap-item").items() if isinstance(key, str)
+        key: item
+        for key, item in rows(page, "data-gap-item").items()
+        if isinstance(key, str) and key != AI_CODING
     }
     assert custom == {"Ärlang": gap_item("missing", "none", "Advanced")}
+
+
+def exclude_baseline(client: TestClient, roadmap: str) -> str:
+    """Exclude the baseline skill, found by its Exclude button; the page after."""
+    page = client.get(roadmap).text
+    (custom_skill_id,) = re.findall(r'"custom_skill_id": (\d+)', page)
+    return client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": custom_skill_id}, headers=HTMX
+    ).text
+
+
+def baseline_in(page: str) -> dict[str, str] | None:
+    return rows(page, "data-gap-item").get(AI_CODING)
+
+
+def test_every_new_roadmap_gap_has_the_ai_assisted_coding_baseline_at_beginner(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    assert baseline_in(client.get(roadmap).text) == gap_item("missing", "none", "Beginner")
+
+
+@pytest.mark.parametrize("level", ["Beginner", "Advanced"])
+def test_a_profile_at_beginner_or_above_in_ai_assisted_coding_covers_the_baseline(
+    client: TestClient, level: str
+) -> None:
+    create_developer(client)
+    add_custom_skill(client, AI_CODING, level, "1")
+
+    page = choose_template(client).text
+
+    assert baseline_in(page) is None
+    assert rows(page, "data-covered-item")[AI_CODING]["target"] == "Beginner"
+
+
+def test_excluding_the_baseline_removes_it_and_it_stays_out_on_re_plan(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    exclude_baseline(client, roadmap)
+
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)  # a re-plan
+    page = client.get(roadmap).text
+
+    assert baseline_in(page) is None
+    assert AI_CODING in rows(page, "data-excluded-item")
+
+
+def test_undoing_the_baseline_exclusion_brings_it_back(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    page = exclude_baseline(client, roadmap)
+
+    page = client.delete(undo_url(page, "exclude", AI_CODING), headers=HTMX).text
+
+    assert baseline_in(page) == gap_item("missing", "none", "Beginner")
