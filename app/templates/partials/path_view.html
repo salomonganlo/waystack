@@ -79,7 +79,7 @@
           <input name="link" type="url" value="{{ mine.link if mine else '' }}" placeholder="https://…" class="{{ ui.field }}">
         </label>
         <label class="{{ ui.label }}">How did you use AI, and what did you change? (optional)
-          <textarea name="ai_use" rows="2" maxlength="2000" class="{{ ui.field }}"
+          <textarea name="ai_use" rows="2" maxlength="{{ max_ai_use }}" class="{{ ui.field }}"
                     placeholder="Which tool, what you asked it, what you rewrote or tested yourself">{{ mine.ai_use if mine else "" }}</textarea>
         </label>
         <div class="flex flex-wrap gap-2">

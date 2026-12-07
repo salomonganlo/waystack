@@ -98,7 +98,8 @@ def _checkpoint(text: str) -> str:
     """The checkpoint tidied, and ending with the note that AI help is allowed."""
     note = f" {AI_HELP_NOTE}"
     tidy = _shortened(text, MAX_STEP_TEXT - len(note))
-    return tidy if AI_HELP_NOTE.casefold() in tidy.casefold() else tidy + note
+    said = AI_HELP_NOTE.rstrip(".").casefold() in tidy.casefold()  # whatever follows it
+    return tidy if said else tidy + note
 
 
 def validated_summary(answer: ChangeSummary) -> str:

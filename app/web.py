@@ -15,6 +15,7 @@ from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT
 from app.csrf import csrf_context
 from app.domain.domains import DOMAINS
+from app.domain.evidence import MAX_AI_USE
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
@@ -51,8 +52,9 @@ def model_switch_context(request: Request) -> dict[str, object]:
 
 
 def domain_context(request: Request) -> dict[str, object]:
-    """The fixed domain list, which every domain field offers."""
-    return {"domain_choices": DOMAINS}
+    """The fixed domain list, which every domain field offers, and the evidence form's
+    limit on the AI-use answer."""
+    return {"domain_choices": DOMAINS, "max_ai_use": MAX_AI_USE}
 
 
 templates = Jinja2Templates(

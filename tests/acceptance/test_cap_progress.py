@@ -19,7 +19,7 @@ from sqlmodel import Session, select
 
 from app.csrf import HEADER_NAME
 from app.domain import gap
-from app.domain.evidence import ReviewAnswer, Verdict
+from app.domain.evidence import MAX_AI_USE, ReviewAnswer, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph
 from app.models import Developer, EvidenceSubmission, GapAdjustment, Roadmap
@@ -715,6 +715,7 @@ def test_every_evidence_form_asks_how_the_developer_used_ai(client: TestClient) 
 
     assert page.count(AI_QUESTION) == 7  # one per step
     assert page.count('name="ai_use"') == 7
+    assert page.count(f'maxlength="{MAX_AI_USE}"') >= 7  # the limit the server enforces
 
 
 def test_the_answer_about_ai_use_is_stored_with_the_evidence(client: TestClient) -> None:

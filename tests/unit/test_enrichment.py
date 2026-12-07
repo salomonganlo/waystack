@@ -123,3 +123,22 @@ def test_a_single_overlong_word_is_cut_hard() -> None:
     texts = validated_step_texts(StepTexts(steps=[text(1, "x" * 1000)]), [1])
 
     assert texts[1].objective == "x" * (MAX_STEP_TEXT - 1) + "…"
+
+
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        "Build it. AI help is allowed",
+        "Build it. AI help is allowed!",
+        "Build it. ai HELP is allowed.",
+        "Build it (AI help is allowed) and explain it.",
+    ],
+)
+def test_a_checkpoint_that_already_says_ai_help_is_allowed_gets_no_second_note(
+    checkpoint: str,
+) -> None:
+    answer = StepTexts(steps=[text(1).model_copy(update={"checkpoint": checkpoint})])
+
+    (written,) = validated_step_texts(answer, [1]).values()
+
+    assert written.checkpoint.casefold().count("ai help is allowed") == 1
