@@ -45,7 +45,7 @@ Before each pick, re-check the blockers of waiting issues with `gh issue view <x
 
 GitHub auto-closes `Closes #N` only on merges into the default branch (`main`). So for each of this run's PRs that the user has merged into `develop` (`gh pr view <PR> --json state,mergedAt`), close its issue yourself: `gh issue close N --comment "Done in #PR (merged into develop)."`.
 
-A merge into `develop` makes every other open PR of the run **stale**. Before the next pick, tell the user which PRs must not be merged yet, then bring each one up to date (below). Its implementer merges and commits via SendMessage; if that agent is gone, a fresh `general-purpose` agent (`model: "sonnet"`) does. When the merge changed code, re-run 2c on the PR. Then you push it (2d checks).
+A merge into `develop` makes every other open PR of the run **stale**. Before the next pick, tell the user which PRs must not be merged yet, then bring each one up to date (below). Its implementer merges and commits via SendMessage; if that agent is gone, a fresh `general-purpose` agent (no `model` override: it inherits Opus 5.5) does. When the merge changed code, re-run 2c on the PR. Then you push it (2d checks).
 
 ## Up to date with develop
 
@@ -68,7 +68,7 @@ Take the next issue by the pick order. Let `N` be its number and `slug` a 3–5 
 
 ### 2b. Implement (subagent)
 
-Dispatch a `general-purpose` agent (foreground, `model: "sonnet"`) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack-dev.db`).
+Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits Opus 5.5) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack-dev.db`).
 
 > Implement GitHub issue #N on the already checked-out branch `feature/N-slug`, in /path/to/repo. Read it with `gh issue view N --comments`, then `CONTEXT.md` and the relevant `.worklog/README.md` decisions.
 >
