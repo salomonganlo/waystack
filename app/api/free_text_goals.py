@@ -52,6 +52,7 @@ async def choose_free_text_goal(
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
     target_domain: Annotated[str, Form()] = DEFAULT_ANSWERS["target_domain"],
+    purpose: Annotated[str, Form()] = "",
     follow_up_question: Annotated[list[str] | None, Form()] = None,
     follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
@@ -63,13 +64,17 @@ async def choose_free_text_goal(
         "target_date": target_date,
         "preferred_format": preferred_format,
         "target_domain": target_domain,
+        "purpose": purpose,
     }
     text = " ".join(goal_text.split())
     answers = await run_in_threadpool(_checked_answers, request, roadmaps, today, text, form)
     if isinstance(answers, HTMLResponse):
         return answers
     follow_ups = answered(follow_up_question or [], follow_up_answer or [])
-    goal = _FreeTextGoal(text, GoalType(goal_type), answers, follow_ups)  # checked above
+    kind = GoalType(goal_type)  # checked above
+    if kind is not GoalType.NEW_STACK:  # only a new stack asks "for a job, or to build?"
+        answers = answers.model_copy(update={"purpose": None})
+    goal = _FreeTextGoal(text, kind, answers, follow_ups)
     result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
     return await run_in_threadpool(_open_planned_roadmap, request, roadmaps, form, goal, result)
 

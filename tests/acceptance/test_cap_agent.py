@@ -41,6 +41,7 @@ from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQues
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.goal_templates import load_goal_templates
 from app.domain.market import ALLOWLIST, PostSearch, PostSkill, PostSkills, Requirement
+from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
@@ -61,6 +62,7 @@ from tests.acceptance.test_cap_path import (
     AI_CODING,
     API,
     DEMAND,
+    open_clinic_project,
     open_python_backend,
     path_version,
     rows_without_skill,
@@ -2842,7 +2844,12 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
 ) -> None:
     caplog.set_level(logging.DEBUG)
     model = FakeChatModel(
-        answers=[INTERPRETATION, step_texts(range(1, 7)), ReviewAnswer(verdict=Verdict.DONE)]
+        answers=[
+            INTERPRETATION,
+            step_texts(range(1, 7)),
+            ReviewAnswer(verdict=Verdict.DONE),
+            ProductNeedsAnswer(needs=["FastAPI"]),
+        ]
     )
     use_chat_models(client, model)
     resources = FakeSearch(response=found([("A tutorial", "https://example.com/a")]))
@@ -2861,16 +2868,18 @@ def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_d
     enrich(client, client.get(path).text)
     reviewed = submit_evidence(client, client.get(path).text, 1)  # the evidence review prompt
     assert reviewed.status_code == 200
-    client.post(
+    project = client.post(
         "/roadmaps/free-text",
         data={"goal_text": GOAL, "goal_type": "project", "hours_per_week": "5"},
     )
+    client.post(f"{project.url.path}/product-needs", headers=HTMX)  # the product needs prompt
     role_path = post_goal(client, SENTENCE, "role").headers["HX-Redirect"]  # a typed role goal
     client.post(f"{role_path}/market", headers=HTMX)
     enrich(client, client.get(role_path).text)
 
     assert market.searches and resources.queries and model.received
     assert any("Review" in prompt or "evidence" in prompt.lower() for prompt in model.received)
+    assert any("<<<PROJECT_DESCRIPTION" in prompt for prompt in model.received)
     assert "Lisbon" not in "".join(repr(search) for search in market.searches)
     outbound = "\n".join(
         [*model.received, *resources.queries, *map(repr, market.searches), caplog.text]
@@ -3260,3 +3269,111 @@ def test_suggestions_rank_by_the_demand_where_nice_to_have_counts_half(
     assert (found[KUBERNETES]["count"], found[KUBERNETES]["percent"]) == ("20", "50")
     assert "in 20 posts · demand 100%" in page
     assert "in 20 posts · demand 50%" in page
+
+
+# --- Product needs: the AI ranks a project's needs; every failure keeps the priority (#112) --
+
+TEMPLATE_ORDER = [GIT, API, REST_API, FASTAPI, POSTGRESQL, DOCKER, AI_CODING]
+NEEDS_FAILURES = {
+    **{name: failure for name, failure in FAILURES.items() if name != "no valid skill"},
+    "no target skill ranked": (
+        FakeChatModel(answer=ProductNeedsAnswer(needs=["Stripe", "Not a skill at all"])),
+        "the AI gave an unusable answer",
+    ),
+}
+
+
+@pytest.mark.parametrize(("model", "reason"), NEEDS_FAILURES.values(), ids=NEEDS_FAILURES.keys())
+def test_each_failure_mode_of_the_product_needs_keeps_the_template_priority_with_the_notice(
+    client: TestClient, today: date, model: FakeChatModel, reason: str
+) -> None:
+    path = open_clinic_project(client)
+    use_chat_models(client, model)
+
+    response = client.post(f"{path}/product-needs", headers=HTMX)
+
+    assert response.status_code == 200
+    assert NOTICE in notice(response.text) and reason in notice(response.text)
+    assert "raw provider text" not in response.text
+    page = client.get(path)
+    assert page.status_code == 200
+    assert list(rows(page.text, "data-step")) == TEMPLATE_ORDER
+    assert rows(page.text, "data-product-need") == {}
+
+
+@pytest.mark.parametrize(
+    ("outage", "reason"), [(True, "AI switched off"), (False, "no AI provider is configured")]
+)
+def test_the_outage_switch_or_no_model_keeps_the_template_priority_with_the_notice(
+    client: TestClient, today: date, outage: bool, reason: str
+) -> None:
+    path = open_clinic_project(client)
+    model = FakeChatModel(answer=ProductNeedsAnswer(needs=["FastAPI"]))
+    if outage:
+        use_chat_models(client, model, outage=True)
+    else:
+        use_chat_models(client)
+
+    response = client.post(f"{path}/product-needs", headers=HTMX)
+
+    assert response.status_code == 200
+    assert reason in notice(response.text)
+    assert model.received == []
+    assert list(rows(client.get(path).text, "data-step")) == TEMPLATE_ORDER
+
+
+def test_product_needs_rank_only_target_skills_and_offer_the_other_names_as_suggestions(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    client.post("/profile/custom-skills", data={"name": "Rust", "level": "Beginner", "years": "1"})
+    use_chat_models(
+        client,
+        FakeChatModel(
+            answer=ProductNeedsAnswer(
+                needs=[
+                    "AI-assisted coding",  # the baseline skill: a target, ranked
+                    "Stripe",  # in no graph: only a suggestion
+                    "postgres",  # an alias of a target
+                    "Redis",  # a graph skill outside the goal: only a suggestion
+                    "Rust",  # a custom skill already in the profile: neither
+                    "<b>Pay</b>",  # untrusted output: shown escaped
+                    "x" * 61,  # too long: dropped
+                    "  ",
+                ]
+            )
+        ),
+    )
+
+    client.post(f"{path}/product-needs", headers=HTMX)
+
+    page = client.get(path).text
+    assert list(rows(page, "data-step")) == [
+        AI_CODING,
+        POSTGRESQL,
+        GIT,
+        API,
+        REST_API,
+        FASTAPI,
+        DOCKER,
+    ]
+    assert list(rows(page, "data-product-need")) == [AI_CODING, POSTGRESQL]
+    suggestions = rows(page, "data-needs-suggestion")
+    assert list(suggestions) == ["Stripe", REDIS, "&lt;b&gt;Pay&lt;/b&gt;"]
+    assert "<b>Pay</b>" not in page and "x" * 61 not in page
+
+
+def test_the_product_needs_answer_swaps_only_its_panel_and_the_step_list(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["Docker"])))
+
+    response = client.post(f"{path}/product-needs", headers=HTMX).text
+
+    assert swapped_out_of_band(response, "product-needs")
+    assert swapped_out_of_band(response, "path")
+    assert swapped_out_of_band(response, "what-changed-slot")
+    assert 'id="gap-view"' not in response and 'id="gap"' not in response
+    assert 'id="ai-notice"' not in response
+    assert "data-needs-auto" not in response  # never asks again by itself: no loop

@@ -23,7 +23,8 @@ from app.domain.market import (
     whole,
 )
 from app.domain.path import forecast
-from app.domain.profile import GoalSource, GoalType, Level
+from app.domain.product_needs import Need, NeedsView, PrioritySource
+from app.domain.profile import GoalSource, Level
 from app.domain.progress import Progress, next_step
 from app.domain.replan import ChangeReason
 from app.domain.runway import (
@@ -120,6 +121,30 @@ class SuggestionRow:
 
 
 @dataclass(frozen=True, slots=True)
+class NeedRow:
+    """A product need as the panel shows it: a ranked target skill (`rank` from 1) or a
+    suggestion (no rank); `name` is what the add route takes."""
+
+    skill: Need
+    name: str
+    rank: int | None = None
+
+    @property
+    def is_custom(self) -> bool:
+        """A custom skill, stored or new: not in the skill graph."""
+        return isinstance(self.skill, CustomSkillRef | NewSkill)
+
+
+@dataclass(frozen=True, slots=True)
+class NeedsPanel:
+    """The product needs panel of a building roadmap."""
+
+    view: NeedsView
+    ranked: list[NeedRow]
+    suggestions: list[NeedRow]
+
+
+@dataclass(frozen=True, slots=True)
 class Deadline:
     """A roadmap's learning deadline, where its path crosses it, and its buffer."""
 
@@ -127,7 +152,7 @@ class Deadline:
     uses_runway: bool
     buffer_weeks: int
     buffer_is_guess: bool
-    buffer_kind: str  # "job-search" (role, new stack) or "launch" (project)
+    buffer_kind: str  # "job-search" (market demand) or "launch" (product needs)
     line: DeadlineLine
     late_step_ids: frozenset[int | None]
 
@@ -138,7 +163,7 @@ def roadmap_deadline(
     """The learning deadline (runway end minus the buffer, else the target date) and the
     steps of the path that end after it. Done steps are never late."""
     buffer_weeks = (
-        default_buffer_weeks(roadmap.goal_type)
+        default_buffer_weeks(roadmap.priority_source)
         if roadmap.buffer_weeks is None
         else roadmap.buffer_weeks
     )
@@ -160,7 +185,7 @@ def roadmap_deadline(
         developer.runway_end is not None,
         buffer_weeks,
         roadmap.buffer_weeks is None,
-        "launch" if roadmap.goal_type is GoalType.PROJECT else "job-search",
+        "launch" if roadmap.priority_source is PrioritySource.PRODUCT_NEEDS else "job-search",
         line,
         frozenset(step.id for step in late),
     )
@@ -175,9 +200,24 @@ def _reason(change: PathChange, graph: SkillGraph) -> str:
             f"market demand moved from {change.before_percent}% to"
             f" {change.after_percent}% of job posts"
         )
+    if change.reason in (ChangeReason.NEEDS, ChangeReason.DESCRIPTION):
+        return _needs_reason(change)
     if change.implied_for is None:
         return change.reason
     return f"{change.reason} {graph[change.implied_for].name}"
+
+
+def _needs_reason(change: PathChange) -> str:
+    """How a product needs refresh moved a skill, after a new project description or not."""
+    before, after = change.before_rank, change.after_rank
+    if after is None:
+        moved = "not needed for your first version"
+    elif before is None:
+        moved = f"#{after} for your first version"
+    else:
+        moved = f"moved from #{before} to #{after} for your first version"
+    prefix = "project description changed, " if change.reason is ChangeReason.DESCRIPTION else ""
+    return f"{prefix}product needs: {moved}"
 
 
 def adjustment_rows(
@@ -375,6 +415,8 @@ def roadmap_page_context(
     market_minimum: int = 20,
     market_searchable: bool = False,
     market_suggestions: Sequence[MarketSuggestion] = (),
+    product_needs: NeedsView | None = None,
+    auto_needs: bool = False,
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
@@ -456,6 +498,17 @@ def roadmap_page_context(
             for found in market_suggestions
         ],
         "auto_market": page,
+        "needs": None
+        if product_needs is None
+        else NeedsPanel(
+            product_needs,
+            [
+                NeedRow(skill, label(skill), rank)
+                for rank, skill in enumerate(product_needs.ranking, start=1)
+            ],
+            [NeedRow(need, suggestion_name(need)) for need in product_needs.suggestions],
+        ),
+        "auto_needs": auto_needs,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,

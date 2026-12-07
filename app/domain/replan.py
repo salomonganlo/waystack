@@ -10,6 +10,7 @@ from enum import StrEnum
 
 from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.path import PlannedStep, StepStatus
+from app.domain.product_needs import NeedsShift
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 
@@ -30,6 +31,8 @@ class ChangeReason(StrEnum):
     AT_TARGET = "already at target level in your profile"
     NOT_IN_GOAL = "no longer in your goal"
     MARKET = "market demand changed"
+    NEEDS = "product needs changed"
+    DESCRIPTION = "project description changed"  # its product needs were ranked again
     MANDATORY = "always part of the path"  # a stored exclusion of a mandatory skill is ignored
 
 
@@ -49,6 +52,10 @@ class StepChange:
     # snapshot) and after a market refresh, in whole percent.
     before_percent: int | None = None
     after_percent: int | None = None
+    # For a NEEDS or DESCRIPTION change: the skill's rank in the product needs before and
+    # after a refresh (None: not ranked).
+    before_rank: int | None = None
+    after_rank: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,10 +94,13 @@ def replan(
     *,
     done: Mapping[int, StepStatus] | None = None,
     market: Mapping[SkillKey, MarketShift] | None = None,
+    needs: Mapping[SkillKey, NeedsShift] | None = None,
+    needs_reason: ChangeReason = ChangeReason.NEEDS,
 ) -> Replan | None:
     """The next path version after `previous`, whose steps at the positions in `done`
     are done now; None when it would be identical to `previous`. A pending step kept
-    across a market refresh (`market`: each skill's shift) says so in its reason.
+    across a market refresh (`market`: each skill's shift) or a product needs refresh
+    (`needs`, for `needs_reason`) says so in its reason.
 
     A done step is kept while its skill is in the goal (in the gap or covered); a
     pending step while its skill is in the gap. The planned steps a kept done step
@@ -114,9 +124,8 @@ def replan(
 
     pending_before = {step.planned.skill for step in marked if not step.is_done}
     items = {item.skill: item for item in gap.items}
-    changes = [
-        _kept_or_added(step, pending_before, items, gap, graph, market or {}) for step in steps
-    ]
+    shifts = _Shifts(market or {}, needs or {}, needs_reason)
+    changes = [_kept_or_added(step, pending_before, items, gap, graph, shifts) for step in steps]
     kept_positions = {step.planned.position for step in kept_done}
     to_do_skills = {step.skill for step in to_do}
     changes += [
@@ -127,23 +136,38 @@ def replan(
     return Replan(steps, tuple(changes))
 
 
+@dataclass(frozen=True, slots=True)
+class _Shifts:
+    """How a refresh moved each skill: market shares, or product needs ranks."""
+
+    market: Mapping[SkillKey, MarketShift]
+    needs: Mapping[SkillKey, NeedsShift]
+    needs_reason: ChangeReason
+
+
 def _kept_or_added(
     step: VersionStep,
     pending_before: Set[SkillKey],
     items: Mapping[SkillKey, GapItem],
     gap: Gap,
     graph: SkillGraph,
-    market: Mapping[SkillKey, MarketShift],
+    shifts: _Shifts,
 ) -> StepChange:
     """A step of the new version: a done step kept, a pending one kept, or a new one."""
     if step.is_done:
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.COMPLETED)
     if step.planned.skill in pending_before:
-        if shift := market.get(step.planned.skill):
+        if shift := shifts.market.get(step.planned.skill):
             return replace(
                 _change(step.planned, ChangeKind.KEPT, ChangeReason.MARKET),
                 before_percent=shift.before,
                 after_percent=shift.after,
+            )
+        if moved := shifts.needs.get(step.planned.skill):
+            return replace(
+                _change(step.planned, ChangeKind.KEPT, shifts.needs_reason),
+                before_rank=moved.before,
+                after_rank=moved.after,
             )
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.STILL_NEEDED)
     return _added(step.planned, gap, items[step.planned.skill], graph)

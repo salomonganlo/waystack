@@ -24,6 +24,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
+from app.agent.product_needs import NeedsBrief
+from app.domain.follow_ups import FollowUpAnswer
 from app.domain.gap import (
     BASELINE_SKILL_NAME,
     CustomSkillRef,
@@ -38,6 +40,7 @@ from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
     MarketSuggestion,
+    NewSkill,
     Post,
     market_ordered,
     market_suggestions,
@@ -48,9 +51,18 @@ from app.domain.market import (
     with_candidates_resolved,
 )
 from app.domain.path import StepStatus, plan_path
-from app.domain.profile import GoalType, Level, SkillSource
+from app.domain.product_needs import (
+    Need,
+    NeedsShift,
+    NeedsView,
+    PrioritySource,
+    needs_ordered,
+    needs_ranking,
+    needs_view,
+)
+from app.domain.profile import Level, SkillSource
 from app.domain.progress import completed, raised_level
-from app.domain.replan import MarketShift, replan
+from app.domain.replan import ChangeReason, MarketShift, replan
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import (
     CustomSkill,
@@ -61,6 +73,7 @@ from app.models import (
     MarketSnapshot,
     PathChange,
     PathVersion,
+    ProductNeeds,
     ProfileSkill,
     Roadmap,
     Step,
@@ -164,11 +177,12 @@ class Roadmaps:
         """The roadmap's gap now: its targets against the profile, after its adjustments."""
         if adjustments is None:
             adjustments = self.adjustments(roadmap)
-        targets = [TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets]
-        if baseline := self._baseline_skill():
-            targets = with_baseline(targets, baseline)  # the baseline joins the demand ranking
+        targets = self.goal_targets(roadmap)  # the baseline joins the ranking
+        baseline = self._baseline_skill()
         if (demand := self._market_demand(roadmap)) is not None:
             targets = market_ordered(targets, demand)
+        elif ranking := self._needs_ranking(roadmap, targets):
+            targets = needs_ordered(targets, ranking)
         return compute_gap(
             targets,
             self.profile_levels(),
@@ -209,16 +223,13 @@ class Roadmaps:
     def _resolved(self, posts: Iterable[Post]) -> list[Post]:
         """`posts` with each candidate that names a stored skill counted as that skill."""
         posts = list(posts)
-        return with_candidates_resolved(posts, self._skills_by_name_key(posts))
+        names = (name for post in posts for name in (*post.candidates, *post.nice_candidates))
+        return with_candidates_resolved(posts, self._skills_by_name_key(names))
 
-    def _skills_by_name_key(self, posts: Iterable[Post]) -> dict[str, SkillKey]:
-        """The graph and custom skills the posts' candidates name, by `skill_name_key`. A
-        graph skill wins a clash: a custom skill never takes a graph skill's name (D14)."""
-        keys = {
-            skill_name_key(name)
-            for post in posts
-            for name in (*post.candidates, *post.nice_candidates)
-        }
+    def _skills_by_name_key(self, names: Iterable[str]) -> dict[str, SkillKey]:
+        """The graph and custom skills `names` name, by `skill_name_key`. A graph skill wins
+        a clash: a custom skill never takes a graph skill's name (D14)."""
+        keys = {skill_name_key(name) for name in names}
         found: dict[str, SkillKey] = {
             key: skill.id for key in keys if (skill := self.graph.find_by_name(key))
         }
@@ -235,10 +246,11 @@ class Roadmaps:
 
     def market_role(self, roadmap: Roadmap, templates: Mapping[str, GoalTemplate]) -> str | None:
         """The role a market check searches: the name of the roadmap's goal template, never
-        the developer's own typed sentence. None when the goal is not a role, or a role with
-        no template (it is then not searched, and keeps the template-free order)."""
+        the developer's own typed sentence. None when the goal is not ordered by market
+        demand (a project, or a new stack to build), or has no template (it is then not
+        searched, and keeps the template-free order)."""
         template = templates.get(roadmap.template_id or "")
-        if roadmap.goal_type is not GoalType.ROLE or template is None:
+        if roadmap.priority_source is not PrioritySource.MARKET_DEMAND or template is None:
             return None
         return template.name
 
@@ -254,18 +266,106 @@ class Roadmaps:
             .where(DomainExperience.developer_id == self.developer.id)
             .order_by(col(DomainExperience.years).desc(), col(DomainExperience.domain_key))
         ).first()
+        return MarketBrief(
+            role=role,
+            target_domain=roadmap.target_domain,
+            experience_domain=experience,
+            minimum=self.market_minimum(roadmap),
+            skill_names=self.skill_names(),
+        )
+
+    def skill_names(self) -> dict[SkillKey, str]:
+        """Every known skill by name: the graph's, and every stored custom skill (the
+        baseline skill among them), for matching what an LLM names."""
         names: dict[SkillKey, str] = {skill.id: skill.name for skill in self.graph}
         names |= {
             CustomSkillRef(custom_id): name
             for custom_id, name in self.session.exec(select(CustomSkill.id, CustomSkill.name))
             if custom_id is not None
         }
-        return MarketBrief(
-            role=role,
-            target_domain=roadmap.target_domain,
-            experience_domain=experience,
-            minimum=self.market_minimum(roadmap),
-            skill_names=names,
+        return names
+
+    def goal_targets(self, roadmap: Roadmap) -> list[TargetSkill]:
+        """The roadmap's target skills, the baseline skill included, in the template's
+        priority: what a priority source orders."""
+        targets = [TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets]
+        if baseline := self._baseline_skill():
+            targets = with_baseline(targets, baseline)
+        return targets
+
+    def product_needs_view(self, roadmap: Roadmap, gap: Gap) -> NeedsView | None:
+        """The product needs panel's data, or None when the roadmap is not ordered by
+        product needs. A new name that a skill has since been stored under counts as that
+        skill (as market candidates do, D38)."""
+        if roadmap.priority_source is not PrioritySource.PRODUCT_NEEDS:
+            return None
+        stored = self.product_needs(roadmap)
+        needs = stored.ranked() if stored else []
+        found = self._skills_by_name_key(n.name for n in needs if isinstance(n, NewSkill))
+        resolved = [
+            found.get(skill_name_key(need.name), need) if isinstance(need, NewSkill) else need
+            for need in needs
+        ]
+        known = {item.skill for item in (*gap.items, *gap.covered)}
+        known |= {*gap.excluded, *self.profile_levels()}
+        return needs_view(
+            roadmap.description,
+            stored.description if stored else None,
+            list(dict.fromkeys(resolved)),
+            [target.skill_id for target in self.goal_targets(roadmap)],
+            known,
+        )
+
+    def needs_brief(self, roadmap: Roadmap) -> NeedsBrief | None:
+        """What a product needs ranking asks about, or None when the roadmap is not ordered
+        by product needs (it is then not asked)."""
+        if roadmap.priority_source is not PrioritySource.PRODUCT_NEEDS:
+            return None
+        return NeedsBrief(
+            description=roadmap.description,
+            follow_ups=tuple(FollowUpAnswer(f.question, f.answer) for f in roadmap.follow_ups),
+            targets=[target.skill_id for target in self.goal_targets(roadmap)],
+            skill_names=self.skill_names(),
+        )
+
+    def product_needs(self, roadmap: Roadmap) -> ProductNeeds | None:
+        """The roadmap's product needs, if ranked: what every re-plan reads."""
+        return self.session.exec(
+            select(ProductNeeds).where(ProductNeeds.roadmap_id == roadmap.id)
+        ).first()
+
+    def store_product_needs(
+        self, roadmap: Roadmap, description: str, needs: Sequence[Need], today: date
+    ) -> PathVersion:
+        """Replace the roadmap's product needs with `needs`, ranked for `description`, and
+        re-plan against them: the new path version says, for each step kept, how its rank
+        moved, and that the project description changed when it did. Concurrent refreshes
+        both store: the last write stands."""
+        self._expect_no_pending()
+        assert roadmap.id is not None  # a stored roadmap
+        targets = [target.skill_id for target in self.goal_targets(roadmap)]
+        before = self.product_needs(roadmap)  # read now: the commit below expires it
+        earlier = needs_ranking(before.ranked(), targets) if before else []
+        changed = before is not None and before.description != description
+        row = ProductNeeds.storing(roadmap.id, today, description, needs)
+        values = row.model_dump(exclude={"id"})
+        self.session.exec(
+            sqlite_insert(ProductNeeds)
+            .values(**values)
+            .on_conflict_do_update(index_elements=[col(ProductNeeds.roadmap_id)], set_=values)
+        )
+        self.session.commit()
+        ranking = needs_ranking(needs, targets)
+        shifts: dict[SkillKey, NeedsShift] = {}
+        for item in self.gap(roadmap).items:
+            was = earlier.index(item.skill) + 1 if item.skill in earlier else None
+            now = ranking.index(item.skill) + 1 if item.skill in ranking else None
+            if was != now:
+                shifts[item.skill] = NeedsShift(was, now)
+        return self.current_path(
+            roadmap,
+            needs=shifts,
+            needs_reason=ChangeReason.DESCRIPTION if changed else ChangeReason.NEEDS,
         )
 
     def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:
@@ -307,12 +407,19 @@ class Roadmaps:
     def _market_demand(self, roadmap: Roadmap) -> dict[SkillKey, float] | None:
         """Posts naming each skill when the market orders this roadmap (a role goal whose
         snapshot kept at least the minimum), else None: the template's priority."""
-        if roadmap.goal_type is not GoalType.ROLE:
+        if roadmap.priority_source is not PrioritySource.MARKET_DEMAND:
             return None
         snapshot = self.market_snapshot(roadmap)
         if snapshot is None or len(snapshot.posts) < self.market_minimum(roadmap):
             return None
         return skill_counts(self.market_posts(snapshot))
+
+    def _needs_ranking(self, roadmap: Roadmap, targets: Iterable[TargetSkill]) -> list[SkillKey]:
+        """The ranked target skills when product needs order this roadmap, else none."""
+        if roadmap.priority_source is not PrioritySource.PRODUCT_NEEDS:
+            return []
+        needs = self.product_needs(roadmap)
+        return needs_ranking(needs.ranked(), (t.skill_id for t in targets)) if needs else []
 
     def current_path(
         self,
@@ -320,11 +427,20 @@ class Roadmaps:
         gap: Gap | None = None,
         *,
         market: Mapping[SkillKey, MarketShift] | None = None,
+        needs: Mapping[SkillKey, NeedsShift] | None = None,
+        needs_reason: ChangeReason = ChangeReason.NEEDS,
     ) -> PathVersion:
         """The roadmap's latest path version, re-planned first against `gap` (default: its
-        gap now); `market` is how a market refresh moved each skill's share of posts."""
+        gap now); `market` is how a market refresh moved each skill's share of posts, and
+        `needs` how a product needs refresh moved each skill's rank (for `needs_reason`)."""
         self._expect_no_pending()
-        version = self._replanned(roadmap, gap or self.gap(roadmap), market=market)
+        version = self._replanned(
+            roadmap,
+            gap or self.gap(roadmap),
+            market=market,
+            needs=needs,
+            needs_reason=needs_reason,
+        )
         if version is None:  # a concurrent request stored the next version first: use theirs
             version = self.latest_version(roadmap)
             assert version is not None  # stored by that request
@@ -425,6 +541,8 @@ class Roadmaps:
         based_on: PathVersion | None = None,
         done: Mapping[int, StepStatus] | None = None,
         market: Mapping[SkillKey, MarketShift] | None = None,
+        needs: Mapping[SkillKey, NeedsShift] | None = None,
+        needs_reason: ChangeReason = ChangeReason.NEEDS,
     ) -> PathVersion | None:
         """Re-plan the roadmap against `gap`, with the latest version's steps at the
         positions in `done` completed now: the new path version, stored with its path diff,
@@ -453,7 +571,16 @@ class Roadmaps:
             )
         else:
             previous = [step.as_version_step() for step in latest.steps]
-            result = replan(previous, planned, gap, self.graph, done=done, market=market)
+            result = replan(
+                previous,
+                planned,
+                gap,
+                self.graph,
+                done=done,
+                market=market,
+                needs=needs,
+                needs_reason=needs_reason,
+            )
             if result is None:
                 return latest
             before = {

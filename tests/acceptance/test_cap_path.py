@@ -16,6 +16,7 @@ from sqlmodel import Session, col, select
 from app.api.free_text_goals import GOAL_TEXT_ERROR
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.path import StepStatus
+from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType, Level
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step
 from app.web import get_today
@@ -1856,3 +1857,257 @@ def test_the_baseline_skill_joins_the_market_ranking_but_stays_at_beginner(
     steps = rows(client.get(path).text, "data-step")
     assert next(iter(steps)) == AI_CODING
     assert steps[AI_CODING]["target"] == "Beginner"
+
+
+# --- Product needs: a project goal follows what its first version cannot ship without ------
+# Ana's clinic booking app at 10 h/week; no chat model at creation, so the goal falls back to
+# the Python backend template, whose priority starts with Git.
+
+CLINIC = "A booking app for small clinics, with a FastAPI backend"
+
+
+def open_clinic_project(client: TestClient, **form: str) -> str:
+    """The Python backend profile of `open_python_backend` with a project goal; returns the
+    roadmap page's path."""
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Advanced", "4")
+    add_graph_skill(client, SQL, "Intermediate", "2")
+    add_graph_skill(client, GIT, "Beginner", "1")
+    response = client.post(
+        "/roadmaps/free-text",
+        data={
+            "goal_text": CLINIC,
+            "goal_type": "project",
+            "hours_per_week": "10",
+            "preferred_format": "reading",
+            **form,
+        },
+        headers=HTMX,
+    )
+    return response.headers["HX-Redirect"]
+
+
+def rank_needs(client: TestClient, *needs: str) -> FakeChatModel:
+    """Serve a chat model that ranks `needs` as the project's product needs."""
+    model = FakeChatModel(answer=ProductNeedsAnswer(needs=list(needs)))
+    use_chat_models(client, model)
+    return model
+
+
+def refresh_needs(client: TestClient, path: str) -> httpx2.Response:
+    return client.post(f"{path}/product-needs", headers=HTMX)
+
+
+def test_a_project_goal_follows_its_product_needs_parents_first_and_searches_no_jobs(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    market = search_posts(client)
+    assert list(rows(client.get(path).text, "data-step")) == [
+        GIT,
+        API,
+        REST_API,
+        FASTAPI,
+        POSTGRESQL,
+        DOCKER,
+        AI_CODING,
+    ]
+    rank_needs(client, "FastAPI", "PostgreSQL", "REST API")
+
+    assert refresh_needs(client, path).status_code == 200
+
+    page = client.get(path).text
+    assert list(rows(page, "data-step")) == [
+        FASTAPI,
+        POSTGRESQL,
+        API,
+        REST_API,
+        GIT,
+        DOCKER,
+        AI_CODING,
+    ]
+    assert market.searches == []
+    assert 'id="market"' not in page
+
+
+# --- A new stack: "for a job, or to build something?" picks the priority source (#112) ------
+
+JOB_OR_BUILD = "For a job, or to build something?"
+NEW_STACK = "Move to Python backend work with FastAPI"
+
+
+@pytest.mark.parametrize(
+    ("goal_type", "asked"), [("new stack", True), ("role", False), ("project", False)]
+)
+def test_only_a_new_stack_goal_asks_for_a_job_or_to_build_something(
+    client: TestClient, goal_type: str, asked: bool
+) -> None:
+    create_developer(client)
+
+    form = client.post(
+        "/roadmaps/questions", data={"goal_text": NEW_STACK, "goal_type": goal_type}, headers=HTMX
+    ).text
+
+    assert (JOB_OR_BUILD in form) is asked
+    assert ('name="purpose" value="job"' in form) is asked
+    assert ('name="purpose" value="build"' in form) is asked
+
+
+def open_new_stack(client: TestClient, purpose: str) -> str:
+    create_developer(client)
+    set_runway(client, "6 months")
+    response = client.post(
+        "/roadmaps/free-text",
+        data={
+            "goal_text": NEW_STACK,
+            "goal_type": "new stack",
+            "hours_per_week": "10",
+            "purpose": purpose,
+        },
+        headers=HTMX,
+    )
+    return response.headers["HX-Redirect"]
+
+
+def test_a_new_stack_for_a_job_follows_market_demand_with_a_job_search_buffer(
+    client: TestClient, today: date
+) -> None:
+    path = open_new_stack(client, "job")
+    market = search_posts(client)
+
+    page = client.get(path).text
+    refresh_market(client, path)
+
+    assert buffer_of(page) == {"buffer-weeks": "8", "buffer-kind": "job-search"}
+    assert 'id="market"' in page and 'id="product-needs"' not in page
+    assert {search.query for search in market.searches} == {"Python backend remote"}
+
+
+def test_a_new_stack_to_build_something_follows_product_needs_with_a_launch_buffer(
+    client: TestClient, today: date
+) -> None:
+    path = open_new_stack(client, "build")
+    market = search_posts(client)
+    rank_needs(client, "Docker")
+
+    page = client.get(path).text
+    refresh_needs(client, path)
+
+    assert buffer_of(page) == {"buffer-weeks": "4", "buffer-kind": "launch"}
+    assert 'id="product-needs"' in page and 'id="market"' not in page
+    assert next(iter(rows(client.get(path).text, "data-step"))) == DOCKER
+    assert market.searches == []
+
+
+def test_a_new_stack_with_no_answer_counts_as_a_job_as_before_the_question(
+    client: TestClient, today: date
+) -> None:
+    page = client.get(open_new_stack(client, "")).text
+
+    assert buffer_of(page) == {"buffer-weeks": "8", "buffer-kind": "job-search"}
+
+
+def test_an_unknown_answer_to_job_or_build_is_refused_and_makes_no_roadmap(
+    client: TestClient, today: date
+) -> None:
+    create_developer(client)
+    response = client.post(
+        "/roadmaps/free-text",
+        data={"goal_text": NEW_STACK, "goal_type": "new stack", "purpose": "hobby"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert "Choose whether this new stack is for a job or to build something." in response.text
+    assert "HX-Redirect" not in response.headers
+
+
+# --- Product needs follow the snapshot rule: stored, reused, refreshed (#112) ---------------
+
+
+def test_the_page_asks_for_the_product_needs_by_itself_until_they_are_ranked(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    rank_needs(client, "FastAPI")
+
+    assert f'hx-post="{path}/product-needs" hx-trigger="load"' in client.get(path).text
+    refresh_needs(client, path)
+
+    assert "data-needs-auto" not in client.get(path).text
+
+
+def test_the_first_ranking_says_why_each_step_moved(client: TestClient, today: date) -> None:
+    path = open_clinic_project(client)
+    client.get(path)
+    rank_needs(client, "FastAPI", "PostgreSQL")
+
+    refresh_needs(client, path)
+
+    reasons = {
+        skill: change["reason"]
+        for skill, change in rows(client.get(path).text, "data-change").items()
+    }
+    assert reasons[FASTAPI] == "product needs: #1 for your first version"
+    assert reasons[POSTGRESQL] == "product needs: #2 for your first version"
+
+
+def test_a_re_plan_reuses_the_stored_product_needs_with_no_new_ai_call(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    model = rank_needs(client, "FastAPI", "PostgreSQL", "REST API")
+    refresh_needs(client, path)
+    calls = len(model.received)
+
+    client.post(
+        "/profile/skills", data={"skill_id": str(DOCKER), "level": "Beginner", "years": "1"}
+    )
+    page = client.get(path).text
+
+    assert len(model.received) == calls
+    assert "data-needs-auto" not in page
+    assert list(rows(page, "data-step")) == [FASTAPI, POSTGRESQL, API, REST_API, GIT, AI_CODING]
+
+
+def test_a_new_project_description_ranks_the_needs_again_and_the_diff_says_why(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    rank_needs(client, "FastAPI", "PostgreSQL")
+    refresh_needs(client, path)
+    model = rank_needs(client, "PostgreSQL", "Docker")
+
+    answer = client.post(
+        f"{path}/description",
+        data={"description": "A booking app for clinics that must keep working offline"},
+        headers=HTMX,
+    )
+
+    assert answer.status_code == 200
+    assert f'hx-post="{path}/product-needs" hx-trigger="load"' in answer.text
+    refresh_needs(client, path)
+    assert "must keep working offline" in "".join(model.received)
+    page = client.get(path).text
+    assert list(rows(page, "data-step"))[:2] == [POSTGRESQL, DOCKER]
+    reasons = {skill: change["reason"] for skill, change in rows(page, "data-change").items()}
+    assert reasons[POSTGRESQL] == (
+        "project description changed, product needs: moved from #2 to #1 for your first version"
+    )
+    assert reasons[FASTAPI] == (
+        "project description changed, product needs: not needed for your first version"
+    )
+    assert 'data-project-description="A booking app for clinics' in page
+
+
+@pytest.mark.parametrize("description", ["", "   ", "x" * 301])
+def test_an_unusable_project_description_is_refused_and_the_old_one_stays(
+    client: TestClient, today: date, description: str
+) -> None:
+    path = open_clinic_project(client)
+
+    answer = client.post(f"{path}/description", data={"description": description}, headers=HTMX)
+
+    assert answer.status_code == 422
+    assert "Describe your project in 1 to 300 characters." in answer.text
+    assert f'data-project-description="{CLINIC}"' in client.get(path).text

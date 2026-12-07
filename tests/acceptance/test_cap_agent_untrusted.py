@@ -20,7 +20,9 @@ from app.agent.path_enrichment import (
     StepBrief,
     enrich_path,
 )
+from app.agent.product_needs import NeedsBrief, rank_product_needs
 from app.domain.follow_ups import FollowUpAnswer
+from app.domain.gap import CustomSkillRef
 from app.domain.goal_templates import load_goal_templates
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.skill_graph import load_skill_graph
@@ -195,3 +197,21 @@ def test_market_prompt_wraps_the_job_post_and_names_it_as_data() -> None:
     assert_only_inside(human, "JOB_POST")
     assert_named_as_data(system, "JOB_POST")
     assert result.failure is not None and result.value is not None  # keyword fallback as before
+
+
+def test_product_needs_prompt_wraps_the_project_its_answers_and_the_target_names() -> None:
+    model = failing()
+    brief = NeedsBrief(
+        description=attack("PROJECT_DESCRIPTION"),
+        follow_ups=(FollowUpAnswer("Which kind?", attack("FOLLOW_UP_ANSWERS")),),
+        targets=[430, CustomSkillRef(1)],
+        skill_names={430: "FastAPI", CustomSkillRef(1): attack("TARGET_SKILLS")},
+    )
+
+    result = asyncio.run(rank_product_needs(brief, planner(model)))
+
+    system, human = model.received
+    for label in ("PROJECT_DESCRIPTION", "FOLLOW_UP_ANSWERS", "TARGET_SKILLS"):
+        assert_only_inside(human, label)
+    assert_named_as_data(system, "PROJECT_DESCRIPTION", "FOLLOW_UP_ANSWERS", "TARGET_SKILLS")
+    assert result.value is None and not result.ai_available

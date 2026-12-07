@@ -32,6 +32,14 @@
       {% endfor %}
     </div>
     {% endif %}
+    {% if goal_type == "new stack" %}
+    <fieldset class="space-y-2" data-job-or-build>
+      <legend class="{{ ui.label }}">For a job, or to build something?</legend>
+      <p class="{{ ui.muted }}">A job orders your path by what recent job posts ask for and keeps a job-search buffer; building orders it by what your first version cannot ship without and keeps a launch buffer.</p>
+      <label class="mr-4 inline-flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="purpose" value="job" checked> For a job</label>
+      <label class="inline-flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="purpose" value="build"> To build something</label>
+    </fieldset>
+    {% endif %}
     {% include "partials/fixed_questions.html" %}
     <div class="flex flex-wrap items-center gap-3">
       <button type="submit" class="{{ ui.button }}">Build my roadmap</button>
