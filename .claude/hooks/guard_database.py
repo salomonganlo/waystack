@@ -11,7 +11,7 @@ are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`â€
 `$(...)` and backticks outside single quotes, an `echo`/`printf` piped into a shell, and
 the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`, `caffeinate`, `xargs`,
 `env`). Read-only commands, pytest (its tests use temporary files) and `make -n` (also
-bundled, `-nB`) pass.
+bundled, `-nB`) pass. A command the guard cannot parse (it crashes) is blocked.
 """
 
 from __future__ import annotations
@@ -65,6 +65,11 @@ def block(reason: str) -> None:
     sys.exit(2)
 
 
+def basename(word: str) -> str:
+    """The command name of a word given as a path: `/bin/echo` is `echo`."""
+    return word.rsplit("/", 1)[-1]
+
+
 def strip_heredocs(cmd: str) -> str:
     """The command without the bodies of its heredocs (their delimiter lines go too)."""
     kept: list[str] = []
@@ -107,7 +112,8 @@ def substitution_end(text: str, start: int) -> int:
 
 def substitutions(text: str) -> tuple[str, list[str]]:
     """`text` with each `$(...)` and backtick substitution outside single quotes replaced by a
-    placeholder, and the commands they run."""
+    placeholder and its comments (a `#` that starts a word) dropped, and the commands the
+    substitutions run."""
     out: list[str] = []
     inner: list[str] = []
     quote: str | None = None
@@ -125,10 +131,8 @@ def substitutions(text: str) -> tuple[str, list[str]]:
         elif char == '"':
             quote = None if quote else '"'
         elif char == "#" and quote is None and (i == 0 or text[i - 1] in " \t\n;&|("):
-            stop = text.find("\n", i)
-            stop = len(text) if stop < 0 else stop
-            out.append(text[i:stop])
-            i = stop
+            stop = text.find("\n", i)  # a comment: dropped, its newline kept
+            i = len(text) if stop < 0 else stop
             continue
         elif char == "`" or text.startswith("$(", i):
             end = substitution_end(text, i)
@@ -147,6 +151,7 @@ def segments(text: str) -> list[tuple[str, list[str]]]:
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|\n()<>")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
+    lexer.commenters = ""  # `substitutions` already dropped the comments; `a#b` is a word
     try:
         tokens = list(lexer)
     except ValueError:
@@ -182,7 +187,7 @@ def unwrap(toks: list[str]) -> tuple[Prefix, list[str]]:
             prefix.assigned[match.group(1)] = match.group(2)
             toks = toks[1:]
             continue
-        head = toks[0].rsplit("/", 1)[-1]
+        head = basename(toks[0])
         if head not in WRAPPERS:
             break
         value_options, operands = WRAPPERS[head]
@@ -254,12 +259,12 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
     toks, env_file = strip_uv_run(toks)
     if not toks:
         return None
-    head, rest = toks[0].rsplit("/", 1)[-1], toks[1:]
+    head, rest = basename(toks[0]), toks[1:]
     if head.startswith("python"):
         target = python_target(rest)
         if target is None:
             return None
-        name = target[0].rsplit("/", 1)[-1].rsplit(".", 1)
+        name = basename(target[0]).rsplit(".", 1)
         stem = name[-1] if target[2] else name[0]
         if stem in {"seed_demo", "migrate"}:
             return stem, env_file
@@ -285,7 +290,7 @@ def shell_script(args: list[str], piped: list[str]) -> str | None:
         if SHELL_C.fullmatch(arg):
             operands = [word for word in args[i + 1 :] if not word.startswith("-")]
             return operands[0] if operands else None
-    if positional(args, SHELL_VALUE_OPTIONS) or not piped or piped[0] not in PRINTERS:
+    if positional(args, SHELL_VALUE_OPTIONS) or not piped or basename(piped[0]) not in PRINTERS:
         return None  # a script file, or input the hook cannot see
     return " ".join(positional(piped[1:], set())).replace("\\n", "\n")
 
@@ -297,6 +302,8 @@ def check(cmd: str, url: str) -> None:
         for token in toks:
             for index in PLACEHOLDER.findall(token):
                 check(inner[int(index)], url)
+        # Put the substitutions back: a nested `bash -c` or `eval` finds them itself.
+        toks = [PLACEHOLDER.sub(lambda m: f"$({inner[int(m[1])]})", token) for token in toks]
         prefix, rest = unwrap(toks)
         piped, producer = (producer if operator in {"|", "|&"} else []), rest
         if prefix.exported and not rest:
@@ -304,7 +311,7 @@ def check(cmd: str, url: str) -> None:
             continue
         if not rest:
             continue
-        head = rest[0].rsplit("/", 1)[-1]
+        head = basename(rest[0])
         if head in SHELLS:
             script = shell_script(rest[1:], piped)
             if script is not None:
@@ -331,7 +338,15 @@ def main() -> None:
         sys.exit(0)
     if data.get("tool_name") != "Bash":
         sys.exit(0)
-    check((data.get("tool_input") or {}).get("command", ""), os.environ.get(VAR, ""))
+    try:
+        check((data.get("tool_input") or {}).get("command", ""), os.environ.get(VAR, ""))
+    except Exception as error:  # a guard that crashes must not let the command through
+        print(
+            f"Blocked by guard_database: it could not parse the command ({error!r}). Rerun it "
+            f"with an explicit agent {VAR}, or report the command.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     sys.exit(0)
 
 

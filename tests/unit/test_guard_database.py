@@ -1,6 +1,8 @@
 """The PreToolUse hook that keeps an agent's alembic, seed and app commands off the
 developer's `waystack-dev.db` (D34)."""
 
+import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -203,6 +205,8 @@ def test_a_command_substitution_sees_an_earlier_export() -> None:
         "echo make dev | sh -s",
         "printf 'make seed\\n' | zsh",
         "echo 'make dev' | caffeinate -i bash -e",
+        "/bin/echo make dev | bash",
+        "/usr/bin/printf 'make seed' | /bin/sh",
     ],
 )
 def test_a_command_piped_into_a_shell_is_checked(command: str) -> None:
@@ -255,4 +259,67 @@ def test_an_n_inside_an_option_value_is_no_dry_run(command: str) -> None:
     ],
 )
 def test_text_and_read_only_commands_still_pass(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -c "echo $(date)"; make dev',
+        'eval "$(ls)"; make dev',
+        'echo "$(date)" | bash; make dev',
+        'bash -c "echo `date` $(make dev)"',
+    ],
+)
+def test_a_substitution_inside_a_nested_command_does_not_stop_the_check(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize("command", ['bash -c "echo $(date)"', 'eval "$(ls)"'])
+def test_a_harmless_substitution_inside_a_nested_command_passes(command: str) -> None:
+    result = run_hook(command)
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+
+
+def test_a_crash_in_the_guard_blocks_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = importlib.util.spec_from_file_location("guard_database", HOOK)
+    assert spec is not None and spec.loader is not None
+    guard = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "guard_database", guard)
+    spec.loader.exec_module(guard)
+
+    def crash(text: str) -> list[tuple[str, list[str]]]:
+        raise IndexError(text)
+
+    monkeypatch.setattr(guard, "segments", crash)
+    command = {"tool_name": "Bash", "tool_input": {"command": "git status"}}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(command)))
+
+    with pytest.raises(SystemExit) as exited:
+        guard.main()
+
+    assert exited.value.code == 2
+    assert "could not parse" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls #note\nmake dev",
+        "echo a#b; make dev",
+        "echo ${#x}; make dev",
+        "echo ${#x} $(make dev)",
+        "ls # $(date)\nmake dev",
+    ],
+)
+def test_a_comment_or_a_mid_word_hash_does_not_hide_later_commands(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize("command", ["ls # $(make dev)", "ls # make dev", "echo a#b # make dev"])
+def test_a_command_in_a_comment_passes(command: str) -> None:
     assert run_hook(command).returncode == 0
