@@ -49,7 +49,9 @@ def shared_domain(domains: Iterable[str | None], target_domain: str | None) -> s
     for domain in domains:
         if domain:
             named.setdefault(domain_key(domain), []).append(domain)
-    most = max(named.values(), key=len, default=list[str]())
+    if not named:
+        return None
+    most = max(named.values(), key=len)
     if len(most) < 2 or domain_key(most[0]) == domain_key(target_domain or ""):
         return None
     return most[0]

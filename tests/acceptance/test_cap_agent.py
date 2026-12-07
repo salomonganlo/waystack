@@ -2739,6 +2739,56 @@ def test_a_slow_market_search_cannot_keep_the_request_waiting_past_the_deadline(
     assert "search unavailable" in notice(response.text)
 
 
+def test_a_failed_market_search_logs_the_real_error_class(
+    client: TestClient, today: date, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(client, error=ConnectionError("raw provider text"))
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert "Market search fell back (ConnectionError)" in caplog.text
+    assert "ExceptionGroup" not in caplog.text
+    assert "raw provider text" not in caplog.text
+
+
+def test_a_company_search_past_the_deadline_leaves_the_market_answer_intact(
+    deadline_client: TestClient, today: date
+) -> None:
+    path = open_python_backend(deadline_client)
+    deadline_client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(deadline_client, delays_by_query={"CareLink": SLOW})
+
+    response, took = timed(lambda: deadline_client.post(f"{path}/market", headers=HTMX))
+
+    assert took < IN_TIME
+    assert "target company search unavailable" in notice(response.text)
+    page = deadline_client.get(path).text
+    assert len(rows_without_skill(page, "data-market-post")) == 26
+    (carelink,) = rows_without_skill(page, "data-target-company=")
+    assert carelink["status"] == "failed"
+    assert next(iter(rows(page, "data-step"))) == DOCKER
+
+
+def test_a_company_search_slower_than_the_market_but_in_time_is_waited_for(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    use_demand_search(
+        client,
+        by_query={"CareLink": hiring_page_results("CareLink", 2, ["Terraform"])},
+        delays_by_query={"CareLink": 0.3},
+    )
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert "target company search unavailable" not in notice(response.text)
+    (carelink,) = rows_without_skill(client.get(path).text, "data-target-company=")
+    assert carelink["status"] == "found"
+
+
 def test_the_page_itself_never_waits_for_the_market_search(
     deadline_client: TestClient, today: date
 ) -> None:

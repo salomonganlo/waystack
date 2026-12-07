@@ -36,7 +36,6 @@ from app.domain.gap import (
 from app.domain.goal_templates import GoalTemplate
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
-    CompanyPosts,
     MarketCheck,
     MarketSuggestion,
     Post,
@@ -54,7 +53,11 @@ from app.domain.profile import GoalType, Level, SkillSource
 from app.domain.progress import completed, raised_level
 from app.domain.replan import MarketShift, replan
 from app.domain.skill_graph import SkillGraph, skill_name_key
-from app.domain.target_companies import company_key
+from app.domain.target_companies import (
+    MAX_TARGET_COMPANIES,
+    TOO_MANY_COMPANIES,
+    company_key,
+)
 from app.models import (
     CustomSkill,
     Developer,
@@ -187,10 +190,13 @@ class Roadmaps:
             select(MarketSnapshot).where(MarketSnapshot.roadmap_id == roadmap.id)
         ).first()
 
-    def market_suggestions(self, roadmap: Roadmap, gap: Gap) -> list[MarketSuggestion]:
-        """Skills outside the goal that its market snapshot's posts often name. Any snapshot
-        counts, even one below the minimum sample (D30); the snapshot's search already
-        widened to the developer's domain experience when the target domain was too thin."""
+    def market_suggestions(
+        self, roadmap: Roadmap, gap: Gap, companies: Iterable[TargetCompany]
+    ) -> list[MarketSuggestion]:
+        """Skills outside the goal that its market snapshot's posts often name, or that the
+        posts of its target `companies` ask for (#111). Any snapshot counts, even one below
+        the minimum sample (D30); the snapshot's search already widened to the developer's
+        domain experience when the target domain was too thin."""
         snapshot = self.market_snapshot(roadmap)
         if snapshot is None:
             return []
@@ -202,22 +208,12 @@ class Roadmaps:
         mentions = {**mention_counts(posts), **new.mentions}
         return with_company_suggestions(
             market_suggestions(demand, mentions, len(posts), known),
-            self.company_groups(roadmap, snapshot),
+            snapshot.searched_company_groups(companies),
             demand,
             mentions,
             len(posts),
             known,
         )
-
-    def company_groups(self, roadmap: Roadmap, snapshot: MarketSnapshot) -> list[CompanyPosts]:
-        """The snapshot's posts of the roadmap's target companies now (a removed company's
-        are left out), each searched: a failed search found nothing to show."""
-        named = {company.name_key for company in self.target_companies(roadmap)}
-        return [
-            group
-            for group in snapshot.company_groups()
-            if company_key(group.company) in named and not group.failed
-        ]
 
     def market_posts(self, snapshot: MarketSnapshot) -> list[Post]:
         """The snapshot's kept posts as every demand reads them: order, shares, shifts and
@@ -256,6 +252,43 @@ class Roadmaps:
                 .order_by(col(TargetCompany.id))
             )
         )
+
+    def add_target_company(self, roadmap: Roadmap, name: str, domain: str | None) -> str | None:
+        """Name a target company (a checked name and domain), or say why not: a sixth is
+        refused. A company already named, in any spelling, is kept as it is."""
+        key = company_key(name)
+        named = self.target_companies(roadmap)
+        if any(company.name_key == key for company in named):
+            return None
+        if len(named) >= MAX_TARGET_COMPANIES:
+            return TOO_MANY_COMPANIES
+        self.session.exec(
+            sqlite_insert(TargetCompany)
+            .values(roadmap_id=roadmap.id, name=name, name_key=key, domain=domain)
+            .on_conflict_do_nothing(
+                index_elements=[col(TargetCompany.roadmap_id), col(TargetCompany.name_key)]
+            )
+        )
+        self.session.commit()
+        return None
+
+    def remove_target_company(self, roadmap: Roadmap, company_id: int) -> bool:
+        """Remove one of the roadmap's target companies, and its posts from the market
+        snapshot: named again, it is new and searched again. False when it has no such one."""
+        company = self.session.get(TargetCompany, company_id)
+        if company is None or company.roadmap_id != roadmap.id:
+            return False
+        snapshot = self.market_snapshot(roadmap)
+        if snapshot is not None and snapshot.company_posts:
+            snapshot.company_posts = [
+                group
+                for group in snapshot.company_posts
+                if company_key(group["company"]) != company.name_key
+            ]
+            self.session.add(snapshot)
+        self.session.delete(company)
+        self.session.commit()
+        return True
 
     def market_minimum(self, roadmap: Roadmap) -> int:
         """Fewest kept posts for the market to order the path."""

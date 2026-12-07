@@ -22,7 +22,7 @@ read through structured output.
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import cast
@@ -47,7 +47,12 @@ from app.domain.market import (
 )
 from app.domain.skill_matcher import SkillMatcher
 from app.domain.target_companies import company_search, own_posts
-from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
+from app.llm.deadline import (
+    DEFAULT_DEADLINE_SECONDS,
+    overall_deadline,
+    time_left,
+    within_deadline,
+)
 from app.llm.factory import ChatModels
 from app.llm.failures import (
     COMPANY_SEARCH_UNAVAILABLE,
@@ -98,17 +103,48 @@ async def check_market(
     try:
         async with overall_deadline(context.deadline_seconds), context.chat_models.tracing_scope():
             matcher = SkillMatcher(brief.skill_names)
-            async with asyncio.TaskGroup() as group:
-                companies = group.create_task(
-                    _company_posts(brief, context, context.search, matcher, today)
-                )
+            companies = [
+                asyncio.create_task(_company_posts(company, brief.role, context, matcher, today))
+                for company in brief.companies
+            ]
+            try:
                 check = await _widening_search(brief, context, context.search, today)
                 result = await _counted(check, matcher, context.chat_models)
-            return _with_companies(result, companies.result())
+            except BaseException:  # a failed market search leaves no company search running
+                for task in companies:
+                    task.cancel()
+                raise
+            return _with_companies(result, await _finished(companies, brief.companies))
     except Exception as error:  # failed this time: the template priority, for now
         # The class name only: Tavily's message may quote the request.
-        logger.warning("Market search fell back (%s)", type(error).__name__)
+        logger.warning("Market search fell back (%s)", _cause_name(error))
         return unavailable
+
+
+def _cause_name(error: BaseException) -> str:
+    """The class name of what really failed: the first error inside an exception group."""
+    cause = error
+    while isinstance(cause, BaseExceptionGroup):
+        cause = cast(BaseExceptionGroup[BaseException], cause).exceptions[0]
+    return type(cause).__name__
+
+
+async def _finished(
+    tasks: Sequence[asyncio.Task[CompanyPosts]], companies: Sequence[str]
+) -> tuple[CompanyPosts, ...]:
+    """Each company's posts, waiting for them no longer than the time left (the market
+    answer never waits past the deadline); one still searching then is marked `failed`."""
+    if tasks:
+        left = time_left()
+        await asyncio.wait(tasks, timeout=None if left is None else max(left, 0.0))
+    found: list[CompanyPosts] = []
+    for task, company in zip(tasks, companies, strict=True):
+        if task.done() and not task.cancelled():
+            found.append(task.result())
+        else:
+            task.cancel()
+            found.append(CompanyPosts(company, failed=True))
+    return tuple(found)
 
 
 def _with_companies(
@@ -161,31 +197,20 @@ async def _posts_for(
 
 
 async def _company_posts(
-    brief: MarketBrief,
-    context: MarketContext,
-    search: SearchPosts,
-    matcher: SkillMatcher,
-    today: date,
-) -> tuple[CompanyPosts, ...]:
-    """Each target company's posts on its own hiring pages, searched in parallel and counted
-    by keyword. A company whose search fails is marked `failed`; the others stand."""
-
-    async def one(company: str) -> CompanyPosts:
-        try:
-            async with within_deadline(context.search_timeout_seconds):
-                results = _results(await search(company_search(company, brief.role)))
-        except Exception as error:  # this company only: the market and the others stand
-            logger.warning("Target company search fell back (%s)", type(error).__name__)
-            return CompanyPosts(company, failed=True)
-        posts = own_posts(kept_posts(results, min_score=context.min_score, today=today), company)
-        return CompanyPosts(
-            company,
-            tuple(
-                replace(post, skills=matcher.find(post.text), text="", page="") for post in posts
-            ),
-        )
-
-    return tuple(await asyncio.gather(*(one(company) for company in brief.companies)))
+    company: str, role: str, context: MarketContext, matcher: SkillMatcher, today: date
+) -> CompanyPosts:
+    """A target company's posts on its own hiring pages, counted by keyword; `failed` when
+    its search fails (the market and the other companies stand)."""
+    assert context.search is not None  # only called when the market is searched
+    try:
+        async with within_deadline(context.search_timeout_seconds):
+            results = _results(await context.search(company_search(company, role)))
+    except Exception as error:  # this company only
+        logger.warning("Target company search fell back (%s)", type(error).__name__)
+        return CompanyPosts(company, failed=True)
+    posts = own_posts(kept_posts(results, min_score=context.min_score, today=today), company)
+    counted = (replace(post, skills=matcher.find(post.text), text="", page="") for post in posts)
+    return CompanyPosts(company, tuple(counted))
 
 
 def _results(response: object) -> list[object]:

@@ -162,18 +162,20 @@ def company_rows(
     searched = {company_key(group.company): group for group in groups}
     found: list[CompanyRow] = []
     for company in companies:
-        group = searched.get(company.name_key)
-        if group is None or group.failed:
-            status = CompanyStatus.PENDING if group is None else CompanyStatus.FAILED
-            found.append(CompanyRow(company, status, (), []))
-            continue
-        skills = [
-            CompanySkill(skill, label(skill), count)
-            for skill, count in mention_counts(group.posts).items()
-        ]
-        skills.sort(key=lambda asked: (-asked.posts, asked.label.casefold()))
-        status = CompanyStatus.FOUND if group.posts else CompanyStatus.NONE
-        found.append(CompanyRow(company, status, group.posts, skills))
+        match searched.get(company.name_key):
+            case None:
+                found.append(CompanyRow(company, CompanyStatus.PENDING, (), []))
+            case CompanyPosts(failed=True):
+                found.append(CompanyRow(company, CompanyStatus.FAILED, (), []))
+            case CompanyPosts(posts=()):
+                found.append(CompanyRow(company, CompanyStatus.NONE, (), []))
+            case CompanyPosts(posts=posts):
+                skills = [
+                    CompanySkill(skill, label(skill), count)
+                    for skill, count in mention_counts(posts).items()
+                ]
+                skills.sort(key=lambda asked: (-asked.posts, asked.label.casefold()))
+                found.append(CompanyRow(company, CompanyStatus.FOUND, posts, skills))
     return found
 
 

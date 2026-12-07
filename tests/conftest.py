@@ -416,12 +416,18 @@ class FakeMarketSearch:
     # The error raised for the searches whose query holds a key (a target company).
     errors_by_query: dict[str, Exception] = field(default_factory=dict[str, Exception])
     delay: float = 0.0
+    # The delay of the searches whose query holds a key, in place of `delay`.
+    delays_by_query: dict[str, float] = field(default_factory=dict[str, float])
     searches: list[PostSearch] = field(default_factory=list[PostSearch])
 
     async def __call__(self, search: PostSearch) -> object:
         self.searches.append(search)
-        if self.delay:
-            await asyncio.sleep(self.delay)
+        delay = next(
+            (wait for key, wait in self.delays_by_query.items() if key in search.query),
+            self.delay,
+        )
+        if delay:
+            await asyncio.sleep(delay)
         if self.error:
             raise self.error
         for key, error in self.errors_by_query.items():

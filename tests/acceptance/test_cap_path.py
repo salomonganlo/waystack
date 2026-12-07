@@ -2023,3 +2023,86 @@ def test_a_new_target_company_asks_for_a_new_snapshot_and_a_removed_one_does_not
     assert "CareLink Python backend remote" in fake.queries
     assert "data-market-auto" not in client.get(path).text
     assert "data-market-auto" not in remove_company(client, path, "CareLink").text
+
+
+def test_naming_a_company_again_with_five_named_keeps_it_as_it_is(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    for name in ("CareLink", "Pulsewise", "Medly", "Nordbank", "Shipfast"):
+        add_company(client, path, name)
+
+    again = add_company(client, path, "care-link")
+
+    assert again.status_code == 200
+    assert "Up to 5 target companies" not in again.text
+    assert list(companies(client.get(path).text)) == [
+        "CareLink",
+        "Pulsewise",
+        "Medly",
+        "Nordbank",
+        "Shipfast",
+    ]
+
+
+def test_a_company_removed_and_named_again_is_new_and_asks_for_a_new_snapshot(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    search_companies(client)
+    refresh_market(client, path)
+    remove_company(client, path, "CareLink")
+
+    answer = add_company(client, path, "CareLink")
+
+    assert companies(answer.text)["CareLink"]["status"] == "pending"
+    assert rows_without_skill(answer.text, "data-company-post") == []
+    assert f'hx-post="{path}/market" hx-trigger="load"' in answer.text
+
+
+def test_long_post_titles_are_cut_to_120_characters_for_market_and_company_posts(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    long_title = "Senior Backend Engineer " + "and more " * 40
+    market_post = {**job_post_results(1, DEMAND)[0], "title": long_title}
+    company_post = {**hiring_page_results("CareLink", 1, ["Git"])[0], "title": long_title}
+    use_market_search(
+        client, FakeMarketSearch([market_post], by_query={"CareLink": [company_post]})
+    )
+
+    refresh_market(client, path)
+
+    page = client.get(path).text
+    titles = [
+        row["title"]
+        for marker in ("data-market-post", "data-company-post")
+        for row in rows_without_skill(page, marker)
+    ]
+    assert len(titles) == 2
+    for title in titles:
+        assert 100 < len(title) <= 120
+        assert title.startswith("Senior Backend Engineer and more") and title.endswith("…")
+
+
+def test_a_company_name_and_a_post_title_with_markup_are_shown_escaped(
+    client: TestClient, today: date
+) -> None:
+    payload = "<img src=x onerror=alert(1)>"
+    path = open_python_backend(client)
+    add_company(client, path, payload)
+    add_company(client, path, "CareLink")
+    company_post = {**hiring_page_results("CareLink", 1, ["Git"])[0], "title": f"Dev {payload}"}
+    use_market_search(
+        client,
+        FakeMarketSearch(job_post_results(26, DEMAND), by_query={"CareLink": [company_post]}),
+    )
+
+    refresh_market(client, path)
+
+    page = client.get(path).text
+    assert payload not in page
+    assert "&lt;img src=x onerror=alert(1)&gt;" in page
+    assert len(rows_without_skill(page, "data-company-post")) == 1

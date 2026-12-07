@@ -10,19 +10,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlmodel import func, select
 
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.domains import optional_domain
-from app.domain.target_companies import (
-    MAX_TARGET_COMPANIES,
-    TOO_MANY_COMPANIES,
-    checked_company_name,
-    company_key,
-)
+from app.domain.target_companies import checked_company_name
 from app.htmx import is_htmx
-from app.models import Roadmap, TargetCompany
+from app.models import Roadmap
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, RowId, Today
 
@@ -66,22 +59,8 @@ def add_company(
         company_domain = optional_domain(domain)
     except ValueError as exc:
         return _answer(request, roadmaps, roadmap, today, str(exc))
-    session = roadmaps.session
-    named = session.exec(select(func.count()).where(TargetCompany.roadmap_id == roadmap.id)).one()
-    if named >= MAX_TARGET_COMPANIES:
-        return _answer(request, roadmaps, roadmap, today, TOO_MANY_COMPANIES)
-    session.exec(
-        sqlite_insert(TargetCompany)
-        .values(
-            roadmap_id=roadmap.id,
-            name=company,
-            name_key=company_key(company),
-            domain=company_domain,
-        )
-        .on_conflict_do_nothing()
-    )
-    session.commit()
-    return _answer(request, roadmaps, roadmap, today)
+    error = roadmaps.add_target_company(roadmap, company, company_domain)
+    return _answer(request, roadmaps, roadmap, today, error)
 
 
 @router.post("/{company_id}/delete")
@@ -90,9 +69,6 @@ def remove_company(
 ) -> Response:
     """Remove one target company (a POST, so a plain form can send it)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    company = roadmaps.session.get(TargetCompany, company_id)
-    if company is None or company.roadmap_id != roadmap.id:
+    if not roadmaps.remove_target_company(roadmap, company_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such target company.")
-    roadmaps.session.delete(company)
-    roadmaps.session.commit()
     return _answer(request, roadmaps, roadmap, today)

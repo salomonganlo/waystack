@@ -33,7 +33,7 @@ from app.domain.profile import (
 )
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
-from app.domain.target_companies import MAX_COMPANY_NAME
+from app.domain.target_companies import MAX_COMPANY_NAME, company_key
 
 DEFAULT_HOURS_PER_WEEK = 5
 
@@ -199,8 +199,10 @@ class MarketSnapshot(SQLModel, table=True):
     def kept_posts(self) -> list[Post]:
         return [_post_from_row(row) for row in self.posts]
 
-    def company_groups(self) -> list[CompanyPosts]:
-        """The target companies' posts, as searched with this snapshot (none before #111)."""
+    def searched_company_groups(self, companies: Iterable["TargetCompany"]) -> list[CompanyPosts]:
+        """The posts of the target `companies` named now, as searched with this snapshot (a
+        failed search has none); a company named since is not among them (none before #111)."""
+        named = {company.name_key for company in companies}
         return [
             CompanyPosts(
                 group["company"],
@@ -208,6 +210,7 @@ class MarketSnapshot(SQLModel, table=True):
                 group["failed"],
             )
             for group in self.company_posts or ()
+            if company_key(group["company"]) in named
         ]
 
 

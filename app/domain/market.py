@@ -273,13 +273,23 @@ def _company_and_title(url: str, title: str) -> tuple[str, str] | None:
         company = segments[0].replace("-", " ").replace("_", " ").title()
         if title.startswith(_ATS_PREFIX):
             title = title.removeprefix(_ATS_PREFIX).rpartition(" at ")[0] or title
-        return company, title
+        return company, _capped(title)
     if " hiring " in title:
         company, _, post_title = title.partition(" hiring ")
     else:
         post_title, _, company = title.rpartition(" at ")
     company, post_title = company.strip(), post_title.strip()
-    return (company, post_title) if company and post_title else None
+    return (company, _capped(post_title)) if company and post_title else None
+
+
+MAX_POST_TITLE = 120  # characters: a title is web text, shown and stored as it is cut
+
+
+def _capped(title: str) -> str:
+    """`title`, cut to `MAX_POST_TITLE` characters with an ellipsis when longer."""
+    if len(title) <= MAX_POST_TITLE:
+        return title
+    return title[: MAX_POST_TITLE - 1].rstrip() + "…"
 
 
 # --- Minimum sample ------------------------------------------------------------------------
