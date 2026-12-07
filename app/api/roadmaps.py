@@ -17,6 +17,7 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
+from app.domain.domains import DOMAIN_ERROR, optional_domain
 from app.domain.follow_ups import answered
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
@@ -73,6 +74,12 @@ class RoadmapAnswers(BaseModel):
     hours_per_week: Annotated[int, Field(ge=1, le=60)]
     target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
     preferred_format: LearningFormat
+    target_domain: str | None = None
+
+    @field_validator("target_domain", mode="before")
+    @classmethod
+    def a_domain_or_none(cls, raw: object) -> str | None:
+        return optional_domain(str(raw or ""))
 
     @field_validator("target_date")
     @classmethod
@@ -87,6 +94,7 @@ ANSWER_ERRORS = {
     "hours_per_week": "Hours per week must be a whole number from 1 to 60.",
     "target_date": "The target date must be a date in the future.",
     "preferred_format": "Choose a preferred format: video, reading or hands-on.",
+    "target_domain": DOMAIN_ERROR,
 }
 
 ROADMAPS_CHANGED = "Your roadmaps changed meanwhile. Choose your goal again."
@@ -95,6 +103,7 @@ DEFAULT_ANSWERS = {
     "hours_per_week": str(DEFAULT_HOURS_PER_WEEK),
     "target_date": "",
     "preferred_format": LearningFormat.HANDS_ON.value,
+    "target_domain": "",
 }
 
 
@@ -205,6 +214,7 @@ def choose_goal_template(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    target_domain: Annotated[str, Form()] = DEFAULT_ANSWERS["target_domain"],
     follow_up_question: Annotated[list[str] | None, Form()] = None,
     follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
@@ -221,6 +231,7 @@ def choose_goal_template(
         "hours_per_week": hours_per_week,
         "target_date": target_date,
         "preferred_format": preferred_format,
+        "target_domain": target_domain,
     }
     answers = validated_answers(request, roadmaps, form, today)
     if isinstance(answers, HTMLResponse):
@@ -391,6 +402,44 @@ def switch_roadmap(request: Request, roadmaps: CurrentRoadmaps, roadmap_id: RowI
     """Make one of the developer's roadmaps the active one and go to it; its page
     re-plans it against the profile as it is now."""
     return open_roadmap(request, roadmaps, owned_roadmap(roadmaps, roadmap_id))
+
+
+def render_target_domain(
+    request: Request, roadmap: Roadmap, error: str | None = None
+) -> HTMLResponse:
+    """The target domain form alone (HTMX), with the `error` if the change was refused."""
+    return templates.TemplateResponse(
+        request,
+        "partials/target_domain.html",
+        {"roadmap": roadmap, "target_domain_error": error},
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+@router.post("/{roadmap_id}/target-domain", response_model=None)
+def set_target_domain(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    today: Today,
+    roadmap_id: RowId,
+    domain: Annotated[str, Form()] = "",
+) -> Response:
+    """Set, change or clear (blank) the roadmap's one target domain. It changes no step
+    estimate, so the path is not re-planned. HTMX swaps the form; a plain form post is
+    redirected back to the roadmap, or gets the whole page with the error (422)."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    htmx = bool(request.headers.get("HX-Request"))
+    try:
+        roadmap.target_domain = optional_domain(domain)
+    except ValueError:
+        if htmx:
+            return render_target_domain(request, roadmap, DOMAIN_ERROR)
+        return render_gap_view(request, roadmaps, roadmap, today, page=True, error=DOMAIN_ERROR)
+    roadmaps.session.add(roadmap)
+    roadmaps.session.commit()
+    if htmx:
+        return render_target_domain(request, roadmap)
+    return RedirectResponse(f"/roadmaps/{roadmap_id}", status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)

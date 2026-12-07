@@ -1,0 +1,12 @@
+{% import "_ui.html" as ui %}
+{# The roadmap's one optional target domain: set, change or clear (blank). #}
+<div id="target-domain" data-target-domain="{{ roadmap.target_domain or '' }}">
+  {% if target_domain_error %}<p class="{{ ui.error }}" role="alert">{{ target_domain_error }}</p>{% endif %}
+  <form method="post" action="/roadmaps/{{ roadmap.id }}/target-domain" hx-post="/roadmaps/{{ roadmap.id }}/target-domain" hx-target="#target-domain" hx-swap="outerHTML" class="flex flex-wrap items-end gap-3">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <label class="{{ ui.label }}">Target domain <span class="font-normal text-slate-500">(optional; blank clears it)</span>
+      <input name="domain" list="domain-options" maxlength="40" value="{{ roadmap.target_domain or '' }}" placeholder="e.g. fintech" autocomplete="off" class="{{ ui.field }}">
+    </label>
+    <button type="submit" class="{{ ui.button_secondary }}">Save</button>
+  </form>
+</div>

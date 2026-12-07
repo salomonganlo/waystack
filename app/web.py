@@ -14,6 +14,7 @@ from app.agent.graph import PlannerContext
 from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT
 from app.csrf import csrf_context
+from app.domain.domains import DOMAINS
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
@@ -49,9 +50,14 @@ def model_switch_context(request: Request) -> dict[str, object]:
     }
 
 
+def domain_context(request: Request) -> dict[str, object]:
+    """The fixed domain list, which every domain field offers."""
+    return {"domain_choices": DOMAINS}
+
+
 templates = Jinja2Templates(
     directory=PROJECT_ROOT / "app" / "templates",
-    context_processors=[csrf_context, model_switch_context],
+    context_processors=[csrf_context, model_switch_context, domain_context],
 )
 
 

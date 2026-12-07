@@ -51,6 +51,7 @@ async def choose_free_text_goal(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    target_domain: Annotated[str, Form()] = DEFAULT_ANSWERS["target_domain"],
     follow_up_question: Annotated[list[str] | None, Form()] = None,
     follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
@@ -61,6 +62,7 @@ async def choose_free_text_goal(
         "hours_per_week": hours_per_week,
         "target_date": target_date,
         "preferred_format": preferred_format,
+        "target_domain": target_domain,
     }
     text = " ".join(goal_text.split())
     answers = await run_in_threadpool(_checked_answers, request, roadmaps, today, text, form)

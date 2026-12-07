@@ -1,0 +1,42 @@
+{% import "_ui.html" as ui %}
+{# Domain experience: the list and its add form, swapped as one. `domain_error` shows above. #}
+<div id="domain-experience">
+  {% if domain_error %}<p class="{{ ui.error }}" role="alert">{{ domain_error }}</p>{% endif %}
+  {% if domain_rows %}
+  <table class="mb-4 w-full text-left text-sm">
+    <thead class="border-b border-slate-200 text-xs tracking-wide text-slate-500 uppercase">
+      <tr><th class="py-2 pr-4">Domain</th><th class="py-2 pr-4">Years</th><th class="py-2"><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100">
+      {% for row in domain_rows %}
+      <tr id="domain-experience-{{ row.id }}" data-domain-experience="{{ row.domain }}" data-years="{{ row.years }}">
+        <td class="py-2 pr-4 font-medium text-slate-900">{{ row.domain }}</td>
+        <td class="py-2 pr-4">
+          <form id="edit-domain-{{ row.id }}" method="post" action="/profile/domains/{{ row.id }}" hx-post="/profile/domains/{{ row.id }}" hx-target="#domain-experience" hx-swap="outerHTML">
+            <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+            <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="{{ row.years }}" aria-label="Years" class="w-24 {{ ui.field }}">
+          </form>
+        </td>
+        <td class="py-2 whitespace-nowrap">
+          <button form="edit-domain-{{ row.id }}" type="submit" class="{{ ui.button_secondary }}">Save</button>
+          <form method="post" action="/profile/domains/{{ row.id }}/delete" hx-post="/profile/domains/{{ row.id }}/delete" hx-target="#domain-experience" hx-swap="outerHTML" class="inline">
+            <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+            <button type="submit" class="{{ ui.button_danger }}">Remove</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="mb-4 {{ ui.muted }}">No domain experience yet. It is shared by all your roadmaps and never changes your step estimates.</p>
+  {% endif %}
+  <form method="post" action="/profile/domains" hx-post="/profile/domains" hx-target="#domain-experience" hx-swap="outerHTML" class="flex flex-wrap items-end gap-3">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <label class="{{ ui.label }}">Domain
+      <input name="domain" list="domain-options" required maxlength="40" placeholder="e.g. healthtech" autocomplete="off" class="{{ ui.field }}">
+    </label>
+    <label class="{{ ui.label }}">Years <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="1" required class="w-24 {{ ui.field }}"></label>
+    <button type="submit" class="{{ ui.button }}">Add domain</button>
+  </form>
+</div>
