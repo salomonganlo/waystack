@@ -184,7 +184,11 @@ async def _counted(
         if (reading := result.value) is None:
             return None
         return replace(
-            post, skills=reading.required, nice=reading.nice, candidates=reading.candidates
+            post,
+            skills=reading.required,
+            nice=reading.nice,
+            candidates=reading.candidates,
+            nice_candidates=reading.nice_candidates,
         )
 
     cause = _cause(chat_models)

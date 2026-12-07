@@ -10,6 +10,7 @@ from app.domain.market import (
     MAX_MINIMUM_SAMPLE,
     MIN_MINIMUM_SAMPLE,
     MarketSuggestion,
+    NewSkill,
     Post,
     PostReading,
     PostSkill,
@@ -20,7 +21,7 @@ from app.domain.market import (
     market_ordered,
     market_suggestions,
     mention_counts,
-    new_skill_counts,
+    new_skill_demand,
     nice_counts,
     percent,
     required_counts,
@@ -250,6 +251,12 @@ def test_known_skills_are_required_or_nice_and_unknown_names_are_candidates() ->
     assert reading.candidates == ("Cobol",)
 
 
+def test_unknown_names_keep_whether_the_post_requires_them() -> None:
+    reading = read(Cobol="required", Zig="nice_to_have")
+
+    assert (reading.candidates, reading.nice_candidates) == (("Cobol",), ("Zig",))
+
+
 def test_a_skill_listed_twice_counts_once_and_required_wins() -> None:
     answer = PostSkills(
         skills=[
@@ -346,10 +353,24 @@ def test_stored_candidates_too_long_or_blank_are_never_new_skills() -> None:
         Post("B", "t", "s", None, "u", candidates=(" zig ",)),
     ]
 
-    assert new_skill_counts(posts) == {"Zig": 2}
+    found = new_skill_demand(posts)
+
+    assert (found.demand, found.mentions) == ({NewSkill("Zig"): 2.0}, {NewSkill("Zig"): 2})
 
 
-def test_a_candidate_naming_a_known_skill_counts_as_that_skill_once_per_post() -> None:
+def test_a_new_name_weighs_like_a_skill_required_or_nice_once_per_post() -> None:
+    posts = [
+        Post("A", "t", "s", None, "u", candidates=("Zig",), nice_candidates=("zig", "Odin")),
+        Post("B", "t", "s", None, "u", nice_candidates=("ODIN",)),
+    ]
+
+    found = new_skill_demand(posts)
+
+    assert found.demand == {NewSkill("Zig"): 1.0, NewSkill("Odin"): 1.0}  # 1; 0.5 + 0.5
+    assert found.mentions == {NewSkill("Zig"): 1, NewSkill("Odin"): 2}
+
+
+def test_a_candidate_naming_a_known_skill_counts_as_that_skill_as_the_post_asked() -> None:
     posts = [
         Post(
             "A",
@@ -361,13 +382,15 @@ def test_a_candidate_naming_a_known_skill_counts_as_that_skill_once_per_post() -
             candidates=("\uff32\uff25\uff24\uff29\uff33", "Zig"),
         ),
         Post("B", "t", "s", None, "u", nice=frozenset({1}), candidates=("redis",)),
-        Post("C", "t", "s", None, "u", candidates=("Redis",)),
+        Post("C", "t", "s", None, "u", nice_candidates=("Redis", "Odin")),
     ]
 
     resolved = with_candidates_resolved(posts, {"redis": 1})
 
-    assert [(post.skills, post.nice, post.candidates) for post in resolved] == [
-        ({1}, frozenset(), ("Zig",)),
-        (frozenset(), {1}, ()),  # nice to have stays nice to have
-        ({1}, frozenset(), ()),
+    assert [
+        (post.skills, post.nice, post.candidates, post.nice_candidates) for post in resolved
+    ] == [
+        ({1}, frozenset(), ("Zig",), ()),
+        ({1}, frozenset(), (), ()),  # required wins
+        (frozenset(), {1}, (), ("Odin",)),  # nice to have stays nice to have
     ]

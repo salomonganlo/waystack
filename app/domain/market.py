@@ -67,7 +67,8 @@ class Post:
     url: str
     skills: frozenset[SkillKey] = frozenset()  # asked for: required (or found by keyword)
     nice: frozenset[SkillKey] = frozenset()  # asked for as nice to have (LLM reading only)
-    candidates: tuple[str, ...] = ()  # names the graph does not know: never counted (#109)
+    candidates: tuple[str, ...] = ()  # required names the graph does not know (#109, #156)
+    nice_candidates: tuple[str, ...] = ()  # the same, asked for as nice to have
     text: str = field(default="", compare=False)  # title and snippet: the keyword fallback
     page: str = field(default="", compare=False)  # Tavily raw content: what the LLM reads
     score: float = field(default=0.0, compare=False)  # Tavily's relevance score of the result
@@ -157,7 +158,8 @@ class PostReading:
 
     required: frozenset[SkillKey]
     nice: frozenset[SkillKey]
-    candidates: tuple[str, ...]
+    candidates: tuple[str, ...]  # asked for as required
+    nice_candidates: tuple[str, ...]  # asked for as nice to have
 
 
 MAX_CANDIDATES = 10
@@ -167,20 +169,24 @@ MAX_CANDIDATE_LENGTH = 60
 def validated_reading(answer: PostSkills, matcher: SkillMatcher) -> PostReading:
     """`answer` checked against the skills `matcher` knows. A skill listed twice counts
     once, as required if either says so. A name no skill answers to is a candidate, once
-    per spelling, short and few: it is LLM output from a web page."""
+    per spelling (required wins), short and few: it is LLM output from a web page."""
     required: set[SkillKey] = set()
     nice: set[SkillKey] = set()
-    candidates: dict[str, str] = {}
+    candidates: dict[str, tuple[str, bool]] = {}  # casefolded name: (name, required)
     for item in answer.skills:
         name = " ".join(item.name.split())
+        is_required = item.requirement is Requirement.REQUIRED
         if keys := matcher.resolve(name):
-            (required if item.requirement is Requirement.REQUIRED else nice).update(keys)
+            (required if is_required else nice).update(keys)
         elif name and len(name) <= MAX_CANDIDATE_LENGTH:
-            candidates.setdefault(name.casefold(), name)
+            first, was_required = candidates.get(name.casefold(), (name, False))
+            candidates[name.casefold()] = (first, was_required or is_required)
+    kept = list(candidates.values())[:MAX_CANDIDATES]
     return PostReading(
         frozenset(required),
         frozenset(nice - required),
-        tuple(candidates.values())[:MAX_CANDIDATES],
+        tuple(name for name, is_required in kept if is_required),
+        tuple(name for name, is_required in kept if not is_required),
     )
 
 
@@ -361,9 +367,13 @@ SUGGESTION_MIN_PERCENT = 20  # a skill is "often asked for" in at least a fifth 
 MAX_SUGGESTIONS = 5
 
 
-NewSkill = str
-"""A name the LLM read in posts that no graph or custom skill has: offered as a new custom
-skill (#156). Untrusted web text: escaped wherever it is shown, never prompted bare."""
+@dataclass(frozen=True, slots=True)
+class NewSkill:
+    """A name the LLM read in posts that no graph or custom skill has: offered as a new
+    custom skill (#156). Untrusted web text: escaped wherever it is shown, never prompted
+    bare."""
+
+    name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,66 +392,88 @@ def whole(demand: float) -> int | float:
 
 def with_candidates_resolved(posts: Iterable[Post], known: Mapping[str, SkillKey]) -> list[Post]:
     """`posts` where a candidate whose `skill_name_key` is a key of `known` (a graph or custom
-    skill's) counts as the post asking for that skill, once: it is never a new skill."""
+    skill's) counts as the post asking for that skill, required or nice to have as the post
+    said: it is never a new skill."""
     resolved: list[Post] = []
     for post in posts:
-        found: set[SkillKey] = set()
-        rest: list[str] = []
-        for name in post.candidates:
-            if (skill := known.get(skill_name_key(name))) is not None:
-                found.add(skill)
-            else:
-                rest.append(name)
-        extra = found - post.nice  # a nice to have stays nice to have
-        resolved.append(replace(post, skills=post.skills | extra, candidates=tuple(rest)))
+        required, nice = set(post.skills), set(post.nice)
+        rest: dict[bool, list[str]] = {True: [], False: []}
+        for names, found, is_required in (
+            (post.candidates, required, True),
+            (post.nice_candidates, nice, False),
+        ):
+            for name in names:
+                if (skill := known.get(skill_name_key(name))) is not None:
+                    found.add(skill)
+                else:
+                    rest[is_required].append(name)
+        resolved.append(
+            replace(
+                post,
+                skills=frozenset(required),
+                nice=frozenset(nice - required),  # required wins
+                candidates=tuple(rest[True]),
+                nice_candidates=tuple(rest[False]),
+            )
+        )
     return resolved
 
 
-def new_skill_counts(posts: Iterable[Post]) -> dict[NewSkill, int]:
-    """How many posts list each candidate, names folded by `skill_name_key` (a post counts
-    once), under the first spelling seen. Names too long or blank are left out: they come
-    from untrusted web text through the LLM."""
-    names: dict[str, NewSkill] = {}
-    counts: dict[str, int] = {}
+@dataclass(frozen=True, slots=True)
+class NewSkillDemand:
+    """The new skill names of the posts: demand weighed like `skill_counts`, and posts."""
+
+    demand: dict[NewSkill, float]
+    mentions: dict[NewSkill, int]
+
+
+def new_skill_demand(posts: Iterable[Post]) -> NewSkillDemand:
+    """The candidates of `posts`, names folded by `skill_name_key` under the first spelling
+    seen: a post counts once per name, required as 1, nice to have as `NICE_WEIGHT`
+    (required wins). Names too long or blank are left out: they come from untrusted web
+    text through the LLM."""
+    skills: dict[str, NewSkill] = {}
+    demand: dict[NewSkill, float] = {}
+    mentions: dict[NewSkill, int] = {}
     for post in posts:
-        listed = {
-            skill_name_key(name): " ".join(name.split())
-            for name in reversed(post.candidates)  # the first spelling of the post wins
-            if name.strip() and len(name) <= MAX_CANDIDATE_LENGTH
-        }
-        for key, name in listed.items():
-            names.setdefault(key, name)
-            counts[key] = counts.get(key, 0) + 1
-    return {names[key]: count for key, count in counts.items()}
+        weights: dict[NewSkill, float] = {}
+        listed = [(name, 1.0) for name in post.candidates]
+        listed += [(name, NICE_WEIGHT) for name in post.nice_candidates]
+        for raw, weight in listed:
+            name = " ".join(raw.split())
+            if not name or len(name) > MAX_CANDIDATE_LENGTH:
+                continue
+            skill = skills.setdefault(skill_name_key(name), NewSkill(name))
+            weights[skill] = max(weights.get(skill, 0.0), weight)
+        for skill, weight in weights.items():
+            demand[skill] = demand.get(skill, 0.0) + weight
+            mentions[skill] = mentions.get(skill, 0) + 1
+    return NewSkillDemand(demand, mentions)
 
 
-def _rank_key(skill: SkillKey | NewSkill) -> str:
-    return f"~{skill_name_key(skill)}" if isinstance(skill, str) else encode_skill(skill)
+def _rank_key(skill: SkillKey | NewSkill) -> tuple[int, str]:
+    """Equal demand: graph and custom skills by id, then new names by name key."""
+    if isinstance(skill, NewSkill):
+        return (1, skill_name_key(skill.name))
+    return (0, encode_skill(skill))
 
 
-def market_suggestions(
-    demand: Mapping[SkillKey, float],
-    mentions: Mapping[SkillKey, int],
+def market_suggestions[Skill: SkillKey | NewSkill](
+    demand: Mapping[Skill, float],
+    mentions: Mapping[Skill, int],
     posts: int,
     known: Collection[SkillKey],
-    new_skills: Mapping[NewSkill, int] | None = None,
 ) -> list[MarketSuggestion]:
-    """The skills whose demand (`skill_counts`) is at least `SUGGESTION_MIN_PERCENT` of `posts`,
-    ranked by it, most asked for first, with the number of posts that list each (at
-    most `MAX_SUGGESTIONS`), leaving out the `known` ones: the goal's skills, the ones the
-    developer excluded, and the ones already in their profile. `new_skills` (names no skill
-    has, by the posts that list them) rank with them. Only an offer: nothing here
-    changes the gap or the order, and low demand never removes a target skill."""
-    weights: list[tuple[SkillKey | NewSkill, int, float]] = [
-        (skill, mentions.get(skill, 0), weight)
-        for skill, weight in demand.items()
-        if skill not in known
-    ]
-    weights += [(name, count, float(count)) for name, count in (new_skills or {}).items()]
+    """The skills whose demand (`skill_counts`, and `new_skill_demand` for new names) is at
+    least `SUGGESTION_MIN_PERCENT` of `posts`, ranked by it, most asked for first, with the
+    number of posts that list each (at most `MAX_SUGGESTIONS`), leaving out the `known`
+    ones: the goal's skills, the ones the developer excluded, and the ones already in their
+    profile. Only an offer: nothing here changes the gap or the order, and low demand never
+    removes a target skill."""
     offered = [
-        (MarketSuggestion(skill, count, percent(weight, posts)), weight)
-        for skill, count, weight in weights
-        if percent(weight, posts) >= SUGGESTION_MIN_PERCENT
+        (MarketSuggestion(skill, mentions.get(skill, 0), percent(weight, posts)), weight)
+        for skill, weight in demand.items()
+        if skill not in known and percent(weight, posts) >= SUGGESTION_MIN_PERCENT
     ]
     offered.sort(key=lambda item: (-item[1], _rank_key(item[0].skill)))
     return [found for found, _ in offered][:MAX_SUGGESTIONS]

@@ -878,3 +878,50 @@ def test_with_keyword_counting_only_nothing_new_is_suggested(
     assert "counted by keyword match" in answer
     found = suggestions(client.get(roadmap).text)
     assert set(found) == {REDIS}  # Redis by keyword; Rust is only text, never a candidate
+
+
+def test_an_added_suggestion_keeps_its_demand_in_the_market_table(
+    client: TestClient, today: date
+) -> None:
+    roadmap = llm_market_roadmap(client, {"Rust": 10})
+
+    page = add_to_gap(client, roadmap, "Rust").text
+
+    rust = rows(page, "data-market-skill")["Rust"]
+    assert (rust["required"], rust["nice"], rust["percent"]) == ("10", "0", "50")
+
+
+def test_a_candidate_naming_a_target_skill_orders_the_path_like_its_name(
+    client: TestClient, today: date
+) -> None:
+    full_width_docker = "".join(chr(ord(letter) + 0xFEE0) for letter in "Docker")
+    readings = {f"company{i} We use": asks_for(full_width_docker) for i in range(20)}
+
+    page = client.get(llm_market_roadmap(client, {}, readings)).text
+
+    assert rows(page, "data-market-skill")[DOCKER]["percent"] == "100"
+    steps = rows(page, "data-step")
+    assert min(steps, key=lambda skill: int(steps[skill]["position"])) == DOCKER  # was 7th
+
+
+def test_a_nice_to_have_name_weighs_half_like_a_nice_to_have_graph_skill(
+    client: TestClient, today: date
+) -> None:
+    nice = Requirement.NICE_TO_HAVE
+    readings = {
+        f"company{i} We use": PostSkills(
+            skills=[
+                PostSkill(name="Rust", requirement=nice),
+                PostSkill(name="Redis", requirement=nice),
+            ]
+        )
+        for i in range(10)
+    }
+    roadmap = llm_market_roadmap(client, {}, readings)
+
+    found = suggestions(client.get(roadmap).text)
+
+    assert found["Rust"] == {"count": "10", "percent": "25", "name": "Rust", "kind": "custom"}
+    assert found[REDIS] == {"count": "10", "percent": "25", "name": "Redis"}
+    rust = rows(add_to_gap(client, roadmap, "Rust").text, "data-market-skill")["Rust"]
+    assert (rust["required"], rust["nice"], rust["percent"]) == ("0", "10", "25")

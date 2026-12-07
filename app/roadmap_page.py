@@ -7,7 +7,7 @@ from datetime import date
 from typing import Any
 
 from app.domain.domains import domain_key
-from app.domain.gap import Gap, GapItem, SkillKey
+from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
     STALE_AFTER_DAYS,
@@ -116,7 +116,7 @@ class SuggestionRow:
     @property
     def is_custom(self) -> bool:
         """A custom skill, stored or new: not in the skill graph."""
-        return not isinstance(self.skill, int)
+        return isinstance(self.skill, CustomSkillRef | NewSkill)
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +262,7 @@ def _widening_words(snapshot: MarketSnapshot) -> str:
 def market_panel(
     roadmap: Roadmap,
     snapshot: MarketSnapshot | None,
+    posts: Sequence[Post],
     minimum: int,
     rows: Sequence[GapItem],
     label: Callable[[SkillKey], str],
@@ -270,13 +271,13 @@ def market_panel(
     searchable: bool,
 ) -> MarketPanel | None:
     """The market panel, or None for a goal that is not searched: not a role, or a role
-    with no template to name it."""
+    with no template to name it. `posts` are the snapshot's, as `Roadmaps.market_posts`
+    reads them."""
     if not searchable:
         return None
     default = roadmap.market_min_posts is None
     if snapshot is None:
         return MarketPanel(None, minimum, default, needs_refresh=True)
-    posts = snapshot.kept_posts()
     required, nice = required_counts(posts), nice_counts(posts)
     shares = sorted(
         (
@@ -307,7 +308,7 @@ def market_panel(
     age = (today - snapshot.taken_on).days
     view = MarketView(
         snapshot,
-        posts,
+        list(posts),
         shares,
         not too_few,
         sample_explanation(len(posts), minimum),
@@ -370,6 +371,7 @@ def roadmap_page_context(
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
     market_snapshot: MarketSnapshot | None = None,
+    market_posts: Sequence[Post] = (),
     market_minimum: int = 20,
     market_searchable: bool = False,
     market_suggestions: Sequence[MarketSuggestion] = (),
@@ -386,9 +388,13 @@ def roadmap_page_context(
     first_late = next((step for step in steps if step.id in deadline.late_step_ids), None)
 
     def suggestion_name(skill: SkillKey | NewSkill) -> str:
-        if isinstance(skill, str):
-            return skill  # a new name: what the add route stores as a custom skill
-        return graph[skill].name if isinstance(skill, int) else label(skill)
+        match skill:
+            case NewSkill(name):
+                return name  # what the add route stores as a custom skill
+            case CustomSkillRef():
+                return label(skill)
+            case int():
+                return graph[skill].name
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -438,6 +444,7 @@ def roadmap_page_context(
         "market": market_panel(
             roadmap,
             market_snapshot,
+            market_posts,
             market_minimum,
             [*gap.items, *gap.covered],
             label,
