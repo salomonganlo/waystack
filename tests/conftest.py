@@ -33,7 +33,7 @@ from sqlalchemy import Engine
 from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME, SAFE_METHODS
 from app.domain.github_import import Repo
-from app.domain.market import PostSearch
+from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
 from app.main import create_app
@@ -434,6 +434,22 @@ def job_post_results(
     ]
 
 
+def demand_readings(count: int, mentions: dict[str, int]) -> dict[str, PostSkills]:
+    """What a model that reads `job_post_results(count, mentions)` answers: post `i` asks
+    (required) for each skill of `mentions` whose number of posts is above `i`. Keyed by the
+    start of the post's text, so `by_post` finds each."""
+    return {
+        f"company{i} We use": PostSkills(
+            skills=[
+                PostSkill(name=skill, requirement=Requirement.REQUIRED)
+                for skill, n in mentions.items()
+                if i < n
+            ]
+        )
+        for i in range(count)
+    }
+
+
 def use_market_search(client: TestClient, search: FakeMarketSearch | None) -> None:
     """Serve `search` in place of the Tavily job post search; None = no Tavily key set."""
     app = cast(FastAPI, client.app)
@@ -445,3 +461,52 @@ def today(client: TestClient) -> date:
     """The app's date fixed to `TODAY` (7 Dec 2026)."""
     cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY
     return TODAY
+
+
+class FakePostReader(BaseChatModel):
+    """Stands in for the chat model that reads job posts: answers the call whose prompt holds
+    a key of `by_post` with that `PostSkills` (else `default`), raises `error`, or sleeps
+    `slow` seconds first when the prompt holds a key of `slow_for`. `received` keeps every
+    prompt's text."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    default: PostSkills = Field(default_factory=lambda: PostSkills(skills=[]))
+    by_post: dict[str, PostSkills] = Field(default_factory=dict[str, PostSkills])
+    answers: list[BaseModel] = Field(default_factory=list[BaseModel])  # other schemas
+    error: Exception | None = None
+    error_for: dict[str, Exception] = Field(default_factory=dict[str, Exception])
+    slow_for: list[str] = Field(default_factory=list[str])
+    slow: float = 30.0
+    received: list[str] = Field(default_factory=list[str])
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-post-reader"
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        raise NotImplementedError("only structured output is faked")
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        async def respond(prompt: LanguageModelInput) -> Any:
+            if schema is not PostSkills:
+                return next((a for a in self.answers if isinstance(a, schema)), None)
+            messages = prompt.to_messages() if isinstance(prompt, PromptValue) else prompt
+            text = "\n".join(
+                str(message.content) for message in cast(Sequence[BaseMessage], messages)
+            )
+            self.received.append(text)
+            if any(key in text for key in self.slow_for):
+                await asyncio.sleep(self.slow)
+            if error := next((e for key, e in self.error_for.items() if key in text), None):
+                raise error
+            if self.error is not None:
+                raise self.error
+            return next((a for key, a in self.by_post.items() if key in text), self.default)
+
+        def sync(prompt: LanguageModelInput) -> Any:
+            raise NotImplementedError
+
+        return RunnableLambda(sync, afunc=respond)

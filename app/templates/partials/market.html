@@ -35,12 +35,14 @@
   <div class="mt-4 overflow-x-auto">
   <table class="w-full text-left text-sm">
     <thead class="border-b border-slate-200 text-xs tracking-wide text-slate-500 uppercase">
-      <tr><th class="py-2 pr-4">Skill</th><th class="py-2 pr-4">Posts</th><th class="py-2">Share</th></tr>
+      <tr><th class="py-2 pr-4">Skill</th><th class="py-2 pr-4">Required</th><th class="py-2 pr-4">Nice to have</th><th class="py-2 pr-4">Demand</th><th class="py-2">Share</th></tr>
     </thead>
     <tbody class="divide-y divide-slate-100">
       {% for share in view.shares %}
-      <tr data-market-skill="" {% if share.skill is integer %}data-skill-id="{{ share.skill }}"{% else %}data-custom-skill="{{ share.label }}"{% endif %} data-count="{{ share.count }}" data-percent="{{ share.percent }}">
+      <tr data-market-skill="" {% if share.skill is integer %}data-skill-id="{{ share.skill }}"{% else %}data-custom-skill="{{ share.label }}"{% endif %} data-required="{{ share.required }}" data-nice="{{ share.nice }}" data-count="{{ share.count }}" data-percent="{{ share.percent }}">
         <td class="py-2 pr-4 font-medium text-slate-900">{{ share.label }}</td>
+        <td class="py-2 pr-4">{{ share.required }}</td>
+        <td class="py-2 pr-4">{{ share.nice }}</td>
         <td class="py-2 pr-4">{{ share.count }}</td>
         <td class="py-2">{{ share.percent }}%</td>
       </tr>

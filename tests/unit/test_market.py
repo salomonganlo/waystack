@@ -10,14 +10,23 @@ from app.domain.market import (
     MAX_MINIMUM_SAMPLE,
     MIN_MINIMUM_SAMPLE,
     Post,
+    PostReading,
+    PostSkill,
+    PostSkills,
+    Requirement,
     SearchScope,
     kept_posts,
     market_ordered,
+    nice_counts,
     percent,
+    required_counts,
     sample_explanation,
     search_plan,
+    skill_counts,
+    validated_reading,
 )
 from app.domain.profile import Level
+from app.domain.skill_matcher import SkillMatcher
 
 TODAY = date(2026, 12, 7)
 
@@ -214,3 +223,73 @@ def test_a_subdomain_of_an_allowed_host_is_that_site() -> None:
 )
 def test_a_result_that_is_not_an_http_link_is_dropped(url: str) -> None:
     assert kept(result(url, "Backend Engineer at Medora")) == []
+
+
+# --- The LLM's reading of a post (#109) ----------------------------------------------------
+
+NAMES = {1: "Docker", 2: "PostgreSQL", CustomSkillRef(7): "Rust"}
+
+
+def read(**asked: str) -> PostReading:
+    answer = PostSkills(
+        skills=[PostSkill(name=name, requirement=Requirement(kind)) for name, kind in asked.items()]
+    )
+    return validated_reading(answer, SkillMatcher(NAMES))
+
+
+def test_known_skills_are_required_or_nice_and_unknown_names_are_candidates() -> None:
+    reading = read(docker="required", Postgres="nice_to_have", Rust="required", Cobol="required")
+
+    assert reading.required == {1, CustomSkillRef(7)}  # a custom skill counts; an alias too
+    assert reading.nice == {2}
+    assert reading.candidates == ("Cobol",)
+
+
+def test_a_skill_listed_twice_counts_once_and_required_wins() -> None:
+    answer = PostSkills(
+        skills=[
+            PostSkill(name="Docker", requirement=Requirement.NICE_TO_HAVE),
+            PostSkill(name=" docker ", requirement=Requirement.REQUIRED),
+            PostSkill(name="Zig", requirement=Requirement.REQUIRED),
+            PostSkill(name="zig", requirement=Requirement.NICE_TO_HAVE),
+        ]
+    )
+
+    reading = validated_reading(answer, SkillMatcher(NAMES))
+
+    assert (reading.required, reading.nice, reading.candidates) == ({1}, frozenset(), ("Zig",))
+
+
+def test_candidates_are_few_and_short() -> None:
+    names = [f"Skill{i}" for i in range(30)] + ["x" * 61, "  "]
+    answer = PostSkills(
+        skills=[PostSkill(name=name, requirement=Requirement.REQUIRED) for name in names]
+    )
+
+    reading = validated_reading(answer, SkillMatcher(NAMES))
+
+    assert reading.candidates == tuple(f"Skill{i}" for i in range(10))
+
+
+def test_a_skill_name_only_matches_whole_and_exact() -> None:
+    assert read(**{"Docker and more": "required"}).required == frozenset()
+
+
+def post(*, required: tuple[int, ...] = (), nice: tuple[int, ...] = ()) -> Post:
+    return Post("c", "t", "lever.co", None, "https://x", frozenset(required), frozenset(nice))
+
+
+def test_required_counts_one_and_nice_to_have_half_and_a_post_counts_once_per_skill() -> None:
+    posts = [post(required=(1,), nice=(2,)), post(nice=(1, 2)), post(required=(1,), nice=(1,))]
+
+    assert required_counts(posts) == {1: 2}
+    assert nice_counts(posts) == {2: 2, 1: 1}  # required wins in the third post
+    assert skill_counts(posts) == {1: 2.5, 2: 1.0}
+
+
+def test_the_demand_of_a_skill_orders_the_targets() -> None:
+    targets = [TargetSkill(1, Level.INTERMEDIATE, 1), TargetSkill(2, Level.INTERMEDIATE, 2)]
+
+    ordered = market_ordered(targets, {1: 0.5, 2: 1.0})
+
+    assert [target.skill_id for target in ordered] == [2, 1]

@@ -60,3 +60,4 @@ def test_a_market_search_sends_the_allowlist_the_month_and_the_published_date_fi
     assert (sent["time_range"], sent["max_results"], sent["search_depth"]) == ("month", 20, "basic")
     assert sent["filter_by_published_date"] is True
     assert sent["include_published_date"] is True  # the date filter does not return the date
+    assert sent["include_raw_content"] == "text"  # the page text the LLM reads (#109)

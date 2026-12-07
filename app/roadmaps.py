@@ -251,7 +251,7 @@ class Roadmaps:
         ).first()
         return None if baseline_id is None else CustomSkillRef(baseline_id)
 
-    def _market_demand(self, roadmap: Roadmap) -> dict[SkillKey, int] | None:
+    def _market_demand(self, roadmap: Roadmap) -> dict[SkillKey, float] | None:
         """Posts naming each skill when the market orders this roadmap (a role goal whose
         snapshot kept at least the minimum), else None: the template's priority."""
         if roadmap.goal_type is not GoalType.ROLE:

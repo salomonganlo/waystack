@@ -75,7 +75,7 @@ def build_market_search(settings: Settings) -> SearchPosts | None:
             include_domains=list(request.include_domains),
             exclude_domains=None,
             include_answer=None,
-            include_raw_content=None,
+            include_raw_content=request.include_raw_content,  # pyright: ignore[reportArgumentType]
             include_images=None,
             include_image_descriptions=None,
             include_favicon=None,

@@ -143,7 +143,8 @@ class MarketSnapshot(SQLModel, table=True):
     target_domain: str | None = None  # the roadmap's target domain when taken
     query: str
     widened: bool  # the first search of the plan gave too few posts
-    # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (tokens)}]
+    # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (required, or
+    # keyword-counted: tokens), "nice" (tokens), "candidates" (names the graph does not know)}]
     posts: list[dict[str, Any]] = Field(sa_type=JSON)
 
     @classmethod
@@ -166,6 +167,8 @@ class MarketSnapshot(SQLModel, table=True):
                     "published": post.published.isoformat() if post.published else None,
                     "url": post.url,
                     "skills": sorted(encode_skill(skill) for skill in post.skills),
+                    "nice": sorted(encode_skill(skill) for skill in post.nice),
+                    "candidates": list(post.candidates),
                 }
                 for post in check.posts
             ],
@@ -180,6 +183,8 @@ class MarketSnapshot(SQLModel, table=True):
                 published=date.fromisoformat(row["published"]) if row["published"] else None,
                 url=row["url"],
                 skills=frozenset(decode_skill(token) for token in row["skills"]),
+                nice=frozenset(decode_skill(token) for token in row.get("nice", ())),
+                candidates=tuple(row.get("candidates", ())),
             )
             for row in self.posts
         ]
