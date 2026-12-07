@@ -17,8 +17,9 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
-from app.domain.domains import DOMAIN_ERROR, optional_domain
+from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
 from app.domain.follow_ups import answered
+from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
@@ -362,6 +363,9 @@ def render_gap_view(
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
         enrichment_notice=enrichment_notice,
+        market_snapshot=roadmaps.market_snapshot(roadmap),
+        market_minimum=roadmaps.market_minimum(roadmap),
+        market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
     )
     return templates.TemplateResponse(
         request,
@@ -431,14 +435,41 @@ def set_buffer(
     return render_gap_view(request, roadmaps, roadmap, today)
 
 
-def render_target_domain(
-    request: Request, roadmap: Roadmap, error: str | None = None
+@router.post("/{roadmap_id}/market-minimum", response_class=HTMLResponse)
+def set_market_minimum(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    today: Today,
+    roadmap_id: RowId,
+    minimum: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
-    """The target domain form alone (HTMX), with the `error` if the change was refused."""
+    """Set the fewest job posts the market needs to order this roadmap (10 to 50)."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    if not (
+        minimum.isascii()
+        and minimum.isdecimal()
+        and MIN_MINIMUM_SAMPLE <= int(minimum) <= MAX_MINIMUM_SAMPLE
+    ):
+        return render_gap_view(request, roadmaps, roadmap, today, error=MINIMUM_ERROR)
+    roadmap.market_min_posts = int(minimum)
+    roadmaps.session.add(roadmap)
+    roadmaps.session.commit()
+    return render_gap_view(request, roadmaps, roadmap, today)
+
+
+def render_target_domain(
+    request: Request, roadmap: Roadmap, error: str | None = None, *, refresh_market: bool = False
+) -> HTMLResponse:
+    """The target domain form alone (HTMX), with the `error` if the change was refused. With
+    `refresh_market`, it asks for a new market snapshot, as the new domain needs one."""
     return templates.TemplateResponse(
         request,
         "partials/target_domain.html",
-        {"roadmap": roadmap, "target_domain_error": error},
+        {
+            "roadmap": roadmap,
+            "target_domain_error": error,
+            "refresh_market": refresh_market,
+        },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
 
@@ -447,12 +478,14 @@ def render_target_domain(
 def set_target_domain(
     request: Request,
     roadmaps: CurrentRoadmaps,
+    goal_templates: GoalTemplates,
     today: Today,
     roadmap_id: RowId,
     domain: Annotated[str, Form()] = "",
 ) -> Response:
     """Set, change or clear (blank) the roadmap's one target domain. It changes no step
-    estimate, so the path is not re-planned. HTMX swaps the form; a plain form post is
+    estimate, so the path is not re-planned; the market snapshot, which depends on it, is
+    refreshed by the page's own request (D30). HTMX swaps the form; a plain form post is
     redirected back to the roadmap, or gets the whole page with the error (422)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     htmx = bool(request.headers.get("HX-Request"))
@@ -465,7 +498,14 @@ def set_target_domain(
     roadmaps.session.add(roadmap)
     roadmaps.session.commit()
     if htmx:
-        return render_target_domain(request, roadmap)
+        snapshot = roadmaps.market_snapshot(roadmap)
+        return render_target_domain(
+            request,
+            roadmap,
+            refresh_market=roadmaps.market_role(roadmap, goal_templates) is not None
+            and domain_key(snapshot.target_domain or "" if snapshot else "")
+            != domain_key(roadmap.target_domain or ""),
+        )
     return RedirectResponse(f"/roadmaps/{roadmap_id}", status.HTTP_303_SEE_OTHER)
 
 

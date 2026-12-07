@@ -9,4 +9,7 @@
     </label>
     <button type="submit" class="{{ ui.button_secondary }}">Save</button>
   </form>
+  {% if refresh_market %}
+  <p data-market-auto hx-post="/roadmaps/{{ roadmap.id }}/market" hx-trigger="load" hx-target="#gap-view" hx-swap="outerHTML" class="mt-2 text-sm text-slate-500">Checking the job market for this domain…</p>
+  {% endif %}
 </div>
