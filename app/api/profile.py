@@ -15,11 +15,18 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
 from app.api.roadmaps import active_header, goal_panel
-from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
+from app.domain.profile import (
+    MAX_CUSTOM_NAME,
+    MAX_YEARS,
+    YEARS_ERROR,
+    Level,
+    SkillSource,
+    years_input,
+)
 from app.domain.runway import parse_runway
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.llm.factory import ChatModels
-from app.models import CustomSkill, Developer, ProfileSkill
+from app.models import CustomSkill, Developer, DomainExperience, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.web import (
     ConfiguredModels,
@@ -41,7 +48,7 @@ class SkillRating(BaseModel):
 
 RATING_ERRORS = {
     "level": "Choose a level: Beginner, Intermediate, Advanced or Expert.",
-    "years": f"Years of experience must be a whole number from 0 to {MAX_YEARS}.",
+    "years": YEARS_ERROR,
 }
 
 
@@ -98,12 +105,18 @@ def profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> l
     return sorted(rows, key=lambda row: row.label.casefold())
 
 
+def domain_rows(session: Session, developer: Developer) -> list[DomainExperience]:
+    """The developer's domain experience, by domain."""
+    rows = session.exec(
+        select(DomainExperience).where(DomainExperience.developer_id == developer.id)
+    ).all()
+    return sorted(rows, key=lambda row: row.domain_key)
+
+
 def parse_rating(level: str, years: str) -> SkillRating:
-    # A strict int refuses text, so plain digits are converted here and nothing else
-    # ("1.5", "1e1", "+3", " 3" and non-ASCII digits stay text and are refused).
-    whole = int(years) if len(years) <= 3 and years.isascii() and years.isdecimal() else years
+    # A strict int refuses text, so only plain digits are converted (see `years_input`).
     try:
-        return SkillRating.model_validate({"level": level, "years": whole})
+        return SkillRating.model_validate({"level": level, "years": years_input(years)})
     except ValidationError as exc:
         raise ProfileError(RATING_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
 
@@ -313,9 +326,10 @@ def render_profile(
     status_code: int = status.HTTP_200_OK,
     error: str | None = None,
     runway_error: str | None = None,
+    domain_error: str | None = None,
 ) -> HTMLResponse:
     """The whole skill profile page; `error` shows in the model picker, `runway_error` in
-    the runway form."""
+    the runway form, `domain_error` in the domain experience form."""
     return templates.TemplateResponse(
         request,
         "profile.html",
@@ -327,6 +341,8 @@ def render_profile(
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),
+            "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
+            "domain_error": domain_error,
             **goal_panel(request, roadmaps),
             **active_header(roadmaps),
         },

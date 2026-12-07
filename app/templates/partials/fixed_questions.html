@@ -6,6 +6,9 @@
   <label class="{{ ui.label }}">Target date <span class="font-normal text-slate-500">(optional)</span>
     <input name="target_date" type="date" value="{{ answers.target_date }}" class="{{ ui.field }}">
   </label>
+  <label class="{{ ui.label }}">Target domain <span class="font-normal text-slate-500">(optional)</span>
+    <input name="target_domain" list="domain-options" maxlength="40" value="{{ answers.target_domain }}" placeholder="e.g. fintech" autocomplete="off" class="{{ ui.field }}">
+  </label>
   <label class="{{ ui.label }}">Preferred format
     <select name="preferred_format" class="{{ ui.field }}">
       {% for format in formats %}<option value="{{ format }}"{% if answers.preferred_format == format %} selected{% endif %}>{{ format }}</option>{% endfor %}

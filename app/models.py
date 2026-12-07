@@ -67,6 +67,19 @@ class ProfileSkill(SQLModel, table=True):
     source: SkillSource = SkillSource.MANUAL
 
 
+class DomainExperience(SQLModel, table=True):
+    """A domain a developer has worked in, with whole years; shared by all their roadmaps."""
+
+    __tablename__ = "domain_experience"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("developer_id", "domain_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    developer_id: int = Field(foreign_key="developer.id", index=True)
+    domain: str
+    domain_key: str  # domain_key(domain): one row per key and developer
+    years: int
+
+
 class Roadmap(SQLModel, table=True):
     """One goal of a developer, with its target skills; at most one roadmap is active, and
     at most one is made from each goal template."""
@@ -100,6 +113,8 @@ class Roadmap(SQLModel, table=True):
     target_date: date | None = None
     # Weeks kept free before the runway's end; None means the default of the goal type.
     buffer_weeks: int | None = None
+    # The one domain this roadmap aims at (a fixed-list entry or free text), if any.
+    target_domain: str | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
     # resources (doc links) are the same for every format.
     preferred_format: LearningFormat = LearningFormat.HANDS_ON

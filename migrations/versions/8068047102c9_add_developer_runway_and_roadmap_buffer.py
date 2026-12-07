@@ -1,7 +1,7 @@
 """add developer runway and roadmap buffer
 
 Revision ID: 8068047102c9
-Revises: be5f654dbd5a
+Revises: 42a289cb4bd0
 Create Date: 2026-12-07 00:50:54.990933
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "8068047102c9"
-down_revision: str | Sequence[str] | None = "be5f654dbd5a"
+down_revision: str | Sequence[str] | None = "42a289cb4bd0"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

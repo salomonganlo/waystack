@@ -44,6 +44,7 @@ async def ask_questions(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    target_domain: Annotated[str, Form()] = DEFAULT_ANSWERS["target_domain"],
 ) -> Response:
     """The follow-up form for a goal: generated questions (if the AI answered), the fixed
     ones with the answers given so far, and the button that makes the roadmap. A goal
@@ -54,6 +55,7 @@ async def ask_questions(
         "hours_per_week": hours_per_week,
         "target_date": target_date,
         "preferred_format": preferred_format,
+        "target_domain": target_domain,
     }
     goal = await run_in_threadpool(
         _goal_to_ask_about, request, roadmaps, goal_templates, today, template_id, form

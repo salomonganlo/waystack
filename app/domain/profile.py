@@ -55,9 +55,24 @@ class SkillSource(StrEnum):
 
 
 MAX_YEARS = 50
+YEARS_ERROR = f"Years of experience must be a whole number from 0 to {MAX_YEARS}."
 MAX_CUSTOM_NAME = 60  # characters in a custom skill's name
 
 
 def whole_years(value: float) -> int:
     """0 stays 0, anything between 0 and 1 becomes 1, from 1 on partial years are dropped."""
     return math.ceil(value) if 0 < value < 1 else math.floor(value)
+
+
+def years_input(raw: str) -> int | str:
+    """Posted years as a whole number when they are plain ASCII digits, else the text itself
+    (for validation to refuse): "1.5", "1e1", "+3", " 3" and non-ASCII digits stay text."""
+    return int(raw) if len(raw) <= 3 and raw.isascii() and raw.isdecimal() else raw
+
+
+def parse_years(raw: str) -> int:
+    """Whole years from 0 to `MAX_YEARS`; anything else raises `ValueError`."""
+    years = years_input(raw)
+    if isinstance(years, int) and years <= MAX_YEARS:
+        return years
+    raise ValueError(raw)

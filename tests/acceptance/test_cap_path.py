@@ -1175,3 +1175,170 @@ def test_a_shortfall_that_hours_close_does_not_name_the_runway_fallback(
     set_buffer(client, path, "22")
 
     assert "longer runway" not in client.get(path).text
+
+
+# --- Target domain: the one domain a roadmap aims at, if any --------------------------------
+
+
+def target_domain(page: str) -> str | None:
+    """The target domain the roadmap page shows ("" when none), or None if it shows no slot."""
+    found = re.search(r'data-target-domain="([^"]*)"', page)
+    return found[1] if found else None
+
+
+def set_target_domain(client: TestClient, roadmap: str, domain: str, **kwargs):
+    return client.post(f"{roadmap}/target-domain", data={"domain": domain}, **kwargs)
+
+
+def test_a_new_roadmap_has_no_target_domain(client: TestClient) -> None:
+    roadmap = open_python_backend(client)
+
+    assert target_domain(client.get(roadmap).text) == ""
+
+
+def test_a_target_domain_can_be_set_changed_and_cleared_later(client: TestClient) -> None:
+    roadmap = open_python_backend(client)
+
+    set_target_domain(client, roadmap, "fintech", headers=HTMX)
+    assert target_domain(client.get(roadmap).text) == "fintech"
+    set_target_domain(client, roadmap, "healthtech", headers=HTMX)
+    assert target_domain(client.get(roadmap).text) == "healthtech"
+    response = set_target_domain(client, roadmap, "", headers=HTMX)
+
+    assert response.status_code == 200
+    assert target_domain(response.text) == ""
+    assert target_domain(client.get(roadmap).text) == ""
+
+
+@pytest.mark.parametrize(
+    ("posted", "stored"),
+    [
+        ("fintech", "fintech"),
+        ("  FinTech ", "fintech"),
+        ("  Space   Tech ", "Space Tech"),
+    ],
+    ids=["list", "list-ignoring-case", "free-text-trimmed"],
+)
+def test_a_target_domain_is_a_list_entry_or_trimmed_free_text(
+    client: TestClient, posted: str, stored: str
+) -> None:
+    roadmap = open_python_backend(client)
+
+    set_target_domain(client, roadmap, posted, headers=HTMX)
+
+    assert target_domain(client.get(roadmap).text) == stored
+
+
+@pytest.mark.parametrize("domain", ["x" * 41, "y" * 100])
+def test_a_too_long_target_domain_is_refused_and_the_old_one_stays(
+    client: TestClient, domain: str
+) -> None:
+    roadmap = open_python_backend(client)
+    set_target_domain(client, roadmap, "fintech", headers=HTMX)
+
+    response = set_target_domain(client, roadmap, domain, headers=HTMX)
+
+    assert response.status_code == 422
+    assert "Enter a domain of 1 to 40 characters." in response.text
+    assert target_domain(client.get(roadmap).text) == "fintech"
+
+
+def test_a_target_domain_can_be_set_when_the_roadmap_is_created(client: TestClient) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps", data={"template_id": "python-backend", "target_domain": " FinTech"}
+    )
+
+    assert target_domain(response.text) == "fintech"
+
+
+def test_a_free_text_goal_takes_a_target_domain_too(client: TestClient) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps/free-text",
+        data={
+            "goal_text": "Build APIs with FastAPI",
+            "goal_type": "project",
+            "target_domain": "gaming",
+        },
+    )
+
+    assert target_domain(response.text) == "gaming"
+
+
+def test_the_goal_questions_ask_for_a_target_domain_and_keep_it_to_the_end(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    questions = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend", "target_domain": "edtech"}
+    )
+
+    assert 'name="target_domain"' in questions.text
+    assert 'value="edtech"' in questions.text
+    assert 'list="domain-options"' in questions.text
+
+
+def test_an_invalid_target_domain_at_creation_refuses_the_goal_and_makes_no_roadmap(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps",
+        data={"template_id": "python-backend", "target_domain": "z" * 41},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert "Enter a domain of 1 to 40 characters." in response.text
+    assert 'name="template_id"' in client.get("/profile").text  # no roadmap was made
+
+
+def test_the_target_domain_works_with_plain_form_posts_and_no_javascript(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+
+    response = set_target_domain(client, roadmap, "fintech", follow_redirects=False)
+    refused = set_target_domain(client, roadmap, "q" * 41)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == roadmap
+    assert refused.status_code == 422
+    assert "<html" in refused.text
+    assert "Enter a domain of 1 to 40 characters." in refused.text
+    assert target_domain(client.get(roadmap).text) == "fintech"
+
+
+def test_the_target_domain_of_another_developers_roadmap_is_not_found(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    response = set_target_domain(client, roadmap, "fintech", headers=HTMX)
+
+    assert response.status_code == 404
+
+
+def test_changing_domains_does_not_change_the_step_estimates_or_the_path_version(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    before = client.get(roadmap).text
+
+    set_target_domain(client, roadmap, "fintech", headers=HTMX)
+    client.post("/profile/domains", data={"domain": "healthtech", "years": "9"})
+    set_target_domain(client, roadmap, "gaming", headers=HTMX)
+    after = client.get(roadmap).text
+
+    assert rows(after, "data-step") == rows(before, "data-step")
+    assert re.search(r"data-path-version=\"(\d+)\"", after)
+    assert re.findall(r'data-path-version="(\d+)"', after) == re.findall(
+        r'data-path-version="(\d+)"', before
+    )
