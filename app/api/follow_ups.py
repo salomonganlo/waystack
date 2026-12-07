@@ -25,6 +25,7 @@ from app.api.roadmaps import (
 )
 from app.domain.goal_templates import GoalTemplate
 from app.domain.profile import GoalType, LearningFormat
+from app.htmx import is_htmx
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection, templates
 
@@ -80,7 +81,7 @@ async def ask_questions(
 def _follow_up_page(request: Request, roadmaps: Roadmaps, context: dict[str, Any]) -> Response:
     """The follow-up form alone for HTMX, with the AI unavailable notice swapped out of
     band; a plain form post (no JS) gets the whole page, with the notice in its own slot."""
-    if request.headers.get("HX-Request"):
+    if is_htmx(request):
         return templates.TemplateResponse(
             request, "partials/follow_up_form.html", {**context, "ai_notice_oob": True}
         )

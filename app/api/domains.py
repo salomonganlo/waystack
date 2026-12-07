@@ -15,6 +15,7 @@ from sqlmodel import col
 from app.api.profile import domain_rows, render_profile
 from app.domain.domains import checked_domain, domain_key
 from app.domain.profile import YEARS_ERROR, parse_years
+from app.htmx import is_htmx
 from app.models import DomainExperience
 from app.roadmaps import Roadmaps
 from app.web import ConfiguredModels, CurrentRoadmaps, RowId, templates
@@ -27,7 +28,7 @@ def _answer(
 ) -> Response:
     """The domain list partial for HTMX; for a plain form post, a redirect back to the
     profile, or the whole page with the `error` (422)."""
-    if request.headers.get("HX-Request"):
+    if is_htmx(request):
         return templates.TemplateResponse(
             request,
             "partials/domain_list.html",

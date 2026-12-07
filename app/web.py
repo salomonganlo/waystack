@@ -18,6 +18,7 @@ from app.domain.domains import DOMAINS
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
+from app.htmx import is_htmx
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
 from app.llm.switches import recorded_switches
@@ -46,7 +47,7 @@ def model_switch_context(request: Request) -> dict[str, object]:
     text = model_switch_notice(switches[0]) if switches else flashed
     return {
         "model_switch": text,
-        "model_switch_oob": bool(text and request.headers.get("HX-Request")),
+        "model_switch_oob": bool(text and is_htmx(request)),
     }
 
 
