@@ -3519,3 +3519,32 @@ def test_the_product_needs_answer_swaps_only_its_panel_and_the_step_list(
     assert 'id="gap-view"' not in response and 'id="gap"' not in response
     assert 'id="ai-notice"' not in response
     assert "data-needs-auto" not in response  # never asks again by itself: no loop
+
+
+def test_product_needs_offer_at_most_five_suggestions_in_the_models_order(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    unknown = [f"Tool {letter}" for letter in "ABCDEFG"]
+    use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["FastAPI", *unknown])))
+
+    client.post(f"{path}/product-needs", headers=HTMX)
+
+    assert list(rows(client.get(path).text, "data-needs-suggestion")) == unknown[:5]
+
+
+def test_product_needs_keep_the_first_twenty_names_of_an_answer(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    fillers = [f"Tool {n}" for n in range(19)]  # FastAPI and 19 others make 20
+    use_chat_models(
+        client,
+        FakeChatModel(answer=ProductNeedsAnswer(needs=["FastAPI", *fillers, "PostgreSQL"])),
+    )
+
+    client.post(f"{path}/product-needs", headers=HTMX)
+
+    page = client.get(path).text
+    assert list(rows(page, "data-product-need")) == [FASTAPI]  # PostgreSQL was name 21
+    assert next(iter(rows(page, "data-step"))) == FASTAPI

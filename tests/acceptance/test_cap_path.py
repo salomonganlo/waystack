@@ -2361,3 +2361,21 @@ def test_an_unusable_project_description_is_refused_and_the_old_one_stays(
     assert answer.status_code == 422
     assert "Describe your project in 1 to 300 characters." in answer.text
     assert f'data-project-description="{CLINIC}"' in client.get(path).text
+
+
+@pytest.mark.parametrize("goal_type", ["role", "project"])
+def test_only_a_new_stack_keeps_an_answer_to_job_or_build(
+    client: TestClient, today: date, goal_type: str
+) -> None:
+    create_developer(client)
+
+    client.post(
+        "/roadmaps/free-text",
+        data={"goal_text": NEW_STACK, "goal_type": goal_type, "purpose": "build"},
+        headers=HTMX,
+    )
+
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        (roadmap,) = session.exec(select(Roadmap)).all()
+    assert roadmap.goal_type == GoalType(goal_type)
+    assert roadmap.purpose is None
