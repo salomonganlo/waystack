@@ -16,6 +16,7 @@ from sqlmodel import Session, create_engine, delete, select
 
 from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
+from app.domain.gap import BASELINE_SKILL_NAME
 from app.domain.github_import import Repo
 from app.domain.profile import YEARS_ERROR
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
@@ -274,7 +275,7 @@ def test_adding_the_same_custom_skill_twice_updates_it(
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-level="Intermediate"' in row
     with Session(create_engine(settings.database_url)) as session:
-        assert len(session.exec(select(CustomSkill)).all()) == 1
+        assert len(session.exec(select(CustomSkill)).all()) == 2  # and the seeded baseline
 
 
 def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
@@ -303,7 +304,10 @@ def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-level="Advanced"' in row
     with Session(create_engine(settings.database_url)) as session:
-        assert [skill.name for skill in session.exec(select(CustomSkill))] == ["RUST"]
+        assert [skill.name for skill in session.exec(select(CustomSkill))] == [
+            BASELINE_SKILL_NAME,
+            "RUST",
+        ]
 
 
 @pytest.mark.parametrize("name", ["Next.js", "next.js", "  PYTHON ", FULL_WIDTH_PYTHON])

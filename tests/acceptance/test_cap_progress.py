@@ -33,6 +33,7 @@ from tests.acceptance.test_cap_path import (
     HTMX,
     STILL_NEEDED,
     V1,
+    V1_ROWS,
     diff,
     header,
     open_python_backend,
@@ -75,7 +76,7 @@ def test_completing_the_next_step_marks_it_raises_the_profile_and_moves_next(
     assert steps[API]["next"] == "true"
     assert "self-reported" in response.text
     (progress,) = rows_without_skill(response.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Intermediate"' in git
     assert 'data-years="1"' in git  # years are not changed
@@ -113,7 +114,7 @@ def test_completing_a_step_re_plans_into_one_new_version_that_names_it_completed
 
     assert stored_versions(client, roadmap) == [V1, V1]
     assert path_version(page) == "2"
-    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1[1:], STILL_NEEDED)}
+    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1_ROWS[1:], STILL_NEEDED)}
     assert list(rows(page, "data-next-step")) == [API]  # in the "What changed" panel
 
 
@@ -132,7 +133,7 @@ def test_a_step_of_an_earlier_version_cannot_be_completed_and_the_latest_is_show
     assert STALE in again.text
     assert path_version(again.text) == "2"
     (progress,) = rows_without_skill(again.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     assert f'data-skill-id="{API}"' not in client.get("/profile").text  # not raised
 
 
@@ -175,13 +176,13 @@ def test_progress_counts_up_to_roadmap_complete_with_no_next_step(client: TestCl
     page = client.get(roadmap).text
     assert "Roadmap complete" not in page
 
-    for done in range(1, 7):
+    for done in range(1, 8):
         page = complete(client, page, done).text
         (progress,) = rows_without_skill(page, "data-progress")
-        assert progress == {"done": str(done), "total": "6"}
+        assert progress == {"done": str(done), "total": "7"}
         steps = rows(page, "data-step")
-        assert [step["status"] for step in steps.values()].count("pending") == 6 - done
-        if done < 6:
+        assert [step["status"] for step in steps.values()].count("pending") == 7 - done
+        if done < 7:
             assert list(steps.values())[done]["next"] == "true"  # the first not done
 
     assert "Roadmap complete" in page
@@ -523,7 +524,7 @@ def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
         {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
     ]
     (progress,) = rows_without_skill(response.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Intermediate"' in git
 

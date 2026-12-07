@@ -11,6 +11,7 @@ from app.domain.gap import (
     SkillKey,
     TargetSkill,
     compute_gap,
+    with_baseline,
 )
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
@@ -218,3 +219,24 @@ def test_a_parent_target_comes_before_a_child_target_with_a_lower_priority() -> 
     gap = compute_gap([*targets, target(FASTAPI, priority=2)], {}, GRAPH)
 
     assert [item.skill for item in gap.items] == [JAVASCRIPT, NODE, NEXT, PYTHON, FASTAPI]
+
+
+BASELINE = CustomSkillRef(9)
+
+
+def test_with_baseline_adds_the_skill_last_at_beginner() -> None:
+    targets = [TargetSkill(PYTHON, Level.ADVANCED, 1), TargetSkill(FASTAPI, Level.BEGINNER, 2)]
+
+    assert with_baseline(targets, BASELINE) == [
+        *targets,
+        TargetSkill(BASELINE, Level.BEGINNER, 3),
+    ]
+
+
+def test_with_baseline_caps_a_target_that_already_names_it_at_beginner() -> None:
+    targets = [TargetSkill(BASELINE, Level.EXPERT, 1), TargetSkill(PYTHON, Level.BEGINNER, 2)]
+
+    assert with_baseline(targets, BASELINE) == [
+        TargetSkill(PYTHON, Level.BEGINNER, 2),
+        TargetSkill(BASELINE, Level.BEGINNER, 3),
+    ]

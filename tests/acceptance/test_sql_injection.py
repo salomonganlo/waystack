@@ -10,6 +10,7 @@ from sqlalchemy import Engine, func, inspect, select, table
 from sqlmodel import Session
 from sqlmodel import select as sql_select
 
+from app.domain.gap import BASELINE_SKILL_NAME
 from app.models import CustomSkill, Developer, EvidenceSubmission
 from tests.acceptance.test_cap_path import open_python_backend
 from tests.acceptance.test_cap_progress import EVIDENCE, evidence_url
@@ -120,7 +121,11 @@ def test_a_payload_as_a_custom_skill_name_is_stored_as_plain_text(
 
     assert response.status_code == 200
     with Session(engine_of(client)) as session:
-        assert [skill.name for skill in session.exec(sql_select(CustomSkill))] == [payload]
+        assert [
+            skill.name
+            for skill in session.exec(sql_select(CustomSkill))
+            if skill.name != BASELINE_SKILL_NAME
+        ] == [payload]
     assert_intact(before, snapshot(client), custom_skills=1, profileskill=1)
 
 
@@ -363,5 +368,7 @@ def test_a_payload_as_a_custom_name_of_a_detected_skill_is_stored_as_plain_text(
 
     assert response.status_code == 200
     with Session(engine_of(client)) as session:
-        assert [s.name for s in session.exec(sql_select(CustomSkill))] == [payload]
+        assert [
+            s.name for s in session.exec(sql_select(CustomSkill)) if s.name != BASELINE_SKILL_NAME
+        ] == [payload]
     assert_intact(before, snapshot(client), custom_skills=1, profileskill=1)

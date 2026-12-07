@@ -21,6 +21,7 @@ from app.domain.unusable_answer import UnusableAnswer
 
 MIN_TEXT, MAX_TEXT = 20, 10_000
 MAX_HINT = 300  # characters
+MAX_AI_USE = 2_000  # characters of "how did you use AI"
 
 TEXT_ERROR = f"Write {MIN_TEXT} to {MAX_TEXT:,} characters about your checkpoint."
 LINK_ERROR = "The link must start with http:// or https:// and name a public page."

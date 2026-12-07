@@ -11,8 +11,8 @@ from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
-from app.domain.enrichment import MAX_SUMMARY, TextSource, WrittenText
-from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
+from app.domain.enrichment import MAX_STEP_TEXT, MAX_SUMMARY, TextSource, WrittenText
+from app.domain.evidence import MAX_AI_USE, MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.path import PlannedStep, StepStatus
 from app.domain.profile import (
@@ -290,6 +290,7 @@ class Step(SQLModel, table=True):
     estimate_hours: int
     estimate_weeks: int
     status: StepStatus = StepStatus.PENDING
+    ai_tip: str | None = Field(default=None, max_length=MAX_STEP_TEXT)  # the AI's pairing tip
     # Where the objective, checkpoint and why-now came from, and where the resources did.
     text_source: TextSource = Field(
         default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
@@ -461,6 +462,7 @@ class EvidenceSubmission(SQLModel, table=True):
     text: str = Field(max_length=MAX_TEXT)
     link: str | None = None
     link_read: bool | None = None  # None without a link
+    ai_use: str | None = Field(default=None, max_length=MAX_AI_USE)  # how they used AI
     verdict: Verdict | None = None  # None when the AI was unavailable
     hint: str | None = Field(default=None, max_length=MAX_HINT)
     ai_available: bool
