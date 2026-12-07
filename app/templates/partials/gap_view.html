@@ -13,6 +13,7 @@
 {% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
 {% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}
 {% include "partials/path_view.html" %}
+{% include "partials/market.html" %}
 <section id="gap" class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Gap <span class="{{ ui.muted }}">· {{ gap_rows | length }} skill{{ "s" if gap_rows | length != 1 }} to learn</span></h3>
   {% if gap_rows %}

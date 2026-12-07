@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import socket
@@ -5,6 +6,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,6 +33,7 @@ from sqlalchemy import Engine
 from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME, SAFE_METHODS
 from app.domain.github_import import Repo
+from app.domain.market import PostSearch
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
 from app.main import create_app
@@ -38,10 +41,13 @@ from app.web import (
     get_chat_models,
     get_github_client,
     get_link_reader,
+    get_market_search,
     get_resource_search,
+    get_today,
 )
 
 FAKE_SESSION_KEY = "test-key"
+TODAY = date(2026, 12, 7)
 TOKEN_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
 
 
@@ -327,6 +333,7 @@ def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[CsrfTestClie
         use_chat_models(test_client)
         use_link_reader(test_client, None)
         use_resource_search(test_client, None)
+        use_market_search(test_client, None)
         yield test_client
 
 
@@ -337,6 +344,7 @@ def bare_client(settings: Settings) -> Iterator[CsrfTestClient]:
         use_chat_models(test_client)
         use_link_reader(test_client, None)
         use_resource_search(test_client, None)
+        use_market_search(test_client, None)
         yield test_client
 
 
@@ -370,3 +378,70 @@ def use_resource_search(client: TestClient, search: FakeSearch | None) -> None:
     """Serve `search` in place of Tavily Search; None = no Tavily key set."""
     app = cast(FastAPI, client.app)
     app.dependency_overrides[get_resource_search] = lambda: search
+
+
+@dataclass
+class FakeMarketSearch:
+    """Stands in for the Tavily search of job posts: answers each search with the `results`
+    whose host is among its `include_domains` (the fake's results are all on Greenhouse),
+    or raises `error`, after `delay` seconds. It keeps every `PostSearch` it was asked."""
+
+    results: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
+    # Results for the searches whose query holds a key, in place of `results` (a domain).
+    by_query: dict[str, list[dict[str, object]]] = field(
+        default_factory=dict[str, list[dict[str, object]]]
+    )
+    error: Exception | None = None
+    delay: float = 0.0
+    searches: list[PostSearch] = field(default_factory=list[PostSearch])
+
+    async def __call__(self, search: PostSearch) -> object:
+        self.searches.append(search)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return {
+            "query": search.query,
+            "results": [
+                result
+                for result in next(
+                    (found for key, found in self.by_query.items() if key in search.query),
+                    self.results,
+                )
+                if any(domain in str(result["url"]) for domain in search.include_domains)
+            ],
+        }
+
+    @property
+    def queries(self) -> list[str]:
+        return [search.query for search in self.searches]
+
+
+def job_post_results(
+    count: int, mentions: dict[str, int], *, company: str = "company", score: float = 0.9
+) -> list[dict[str, object]]:
+    """`count` Greenhouse job posts by distinct companies; post number `i` names each skill
+    of `mentions` whose number of posts is above `i`."""
+    return [
+        {
+            "title": f"Backend Engineer {company}{i}",
+            "url": f"https://boards.greenhouse.io/{company}{i}/jobs/{i}",
+            "content": "We use " + ", ".join(skill for skill, n in mentions.items() if i < n),
+            "score": score,
+        }
+        for i in range(count)
+    ]
+
+
+def use_market_search(client: TestClient, search: FakeMarketSearch | None) -> None:
+    """Serve `search` in place of the Tavily job post search; None = no Tavily key set."""
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_market_search] = lambda: search
+
+
+@pytest.fixture
+def today(client: TestClient) -> date:
+    """The app's date fixed to `TODAY` (7 Dec 2026)."""
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY
+    return TODAY

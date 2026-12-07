@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -39,12 +40,13 @@ from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.goal_templates import load_goal_templates
+from app.domain.market import ALLOWLIST, PostSearch
 from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
 from app.main import create_app
 from app.models import Developer, EvidenceSubmission, PathVersion, Roadmap
-from app.web import get_chat_models, get_github_client
+from app.web import get_chat_models, get_github_client, get_market_search
 from evals.goal_interpretation import (
     Dataset,
     Example,
@@ -55,7 +57,14 @@ from evals.goal_interpretation import (
     main,
 )
 from tests.acceptance.test_cap_gap import rows
-from tests.acceptance.test_cap_path import open_python_backend, path_version
+from tests.acceptance.test_cap_path import (
+    AI_CODING,
+    API,
+    DEMAND,
+    open_python_backend,
+    path_version,
+    rows_without_skill,
+)
 from tests.acceptance.test_cap_profile import create_developer
 from tests.acceptance.test_cap_progress import (
     ReviewWhileAnotherWriteLands,
@@ -69,16 +78,19 @@ from tests.conftest import (
     FakeChatModel,
     FakeGitHub,
     FakeLinkReader,
+    FakeMarketSearch,
     FakeSearch,
     auth_error,
     extracted,
     found,
     isolated_settings,
+    job_post_results,
     malformed_output,
     server_error,
     timeout_error,
     use_chat_models,
     use_link_reader,
+    use_market_search,
     use_resource_search,
     write_at_once,
 )
@@ -947,7 +959,7 @@ def test_an_unusable_step_text_answer_keeps_the_template_text_for_good_in_the_sa
     assert text_sources(response.text) == {"fallback"}
     assert NOTICE in notice(response.text)
     assert UNUSABLE in notice(response.text)
-    assert "search unavailable" not in notice(response.text)  # the search worked
+    assert "search unavailable" not in response.text  # the search worked
     assert 'href="https://docs.example.com/guide"' in response.text
     assert "raw provider text" not in response.text
     page = client.get(roadmap).text
@@ -2455,6 +2467,293 @@ def test_a_free_text_goal_whose_every_model_fails_shows_only_the_ai_unavailable_
     assert NOTICE in notice(page)
     assert SWITCH not in page
     assert SWITCH not in client.get("/profile").text  # nothing is left to show later
+
+
+# --- Market snapshot: job post search, its fallback and the runway's privacy (D30) ---------
+
+
+def market_search_failing(client: TestClient, **kwargs: Any) -> FakeMarketSearch:
+    fake = FakeMarketSearch(job_post_results(26, DEMAND), **kwargs)
+    use_market_search(client, fake)
+    return fake
+
+
+def test_the_market_search_asks_the_allowlist_for_the_last_month_with_a_plain_query(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    fake = market_search_failing(client)
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert len(fake.searches) == 3  # one per group of allowed hosts, in parallel
+    assert {search.query for search in fake.searches} == {"Python backend remote"}
+    assert {search.time_range for search in fake.searches} == {"month"}
+    assert all(search.filter_by_published_date for search in fake.searches)
+    assert all(
+        search.max_results == 20 and search.search_depth == "basic" for search in fake.searches
+    )
+    hosts = [host for search in fake.searches for host in search.include_domains]
+    assert hosts == list(ALLOWLIST)
+    for host in ("greenhouse.io", "lever.co", "ashbyhq.com", "weworkremotely.com", "remotive.com"):
+        assert host in hosts
+
+
+def test_the_query_holds_only_the_role_the_target_domain_and_remote(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+    client.post("/profile/runway", data={"duration": "6 months"})
+    fake = market_search_failing(client)
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert {search.query for search in fake.searches} == {"Python backend fintech remote"}
+
+
+def test_results_below_the_score_setting_are_not_market_data(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            [
+                *job_post_results(10, DEMAND, company="low", score=0.49),
+                *job_post_results(5, DEMAND, company="ok", score=0.5),
+            ]
+        ),
+    )
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    posts = rows_without_skill(client.get(path).text, "data-market-post")
+    assert {post["company"] for post in posts} == {f"Ok{i}" for i in range(5)}
+
+
+def test_posts_with_no_identified_company_are_dropped_and_duplicates_count_once(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    posts = job_post_results(3, DEMAND)
+    twin = {**posts[0], "url": "https://jobs.lever.co/company0/abc"}  # same company and title
+    anonymous = {
+        "title": "Backend Engineer",
+        "url": "https://greenhouse.io/jobs/1",
+        "content": "Docker",
+        "score": 0.9,
+    }
+    use_market_search(client, FakeMarketSearch([*posts, twin, anonymous]))
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    page = client.get(path).text
+    assert len(rows_without_skill(page, "data-market-post")) == 3
+
+
+SEARCH_FAILURES = {
+    "timeout": lambda: timeout_error(),
+    "server error": lambda: server_error(),
+    "bad key": lambda: auth_error(),
+    "connection": lambda: ConnectionError("raw provider text"),
+}
+
+
+@pytest.mark.parametrize("failure", SEARCH_FAILURES)
+def test_a_failing_market_search_keeps_the_template_priority_and_shows_the_notice(
+    client: TestClient, today: date, failure: str
+) -> None:
+    path = open_python_backend(client)
+    market_search_failing(client, error=SEARCH_FAILURES[failure]())
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert "search unavailable" in notice(response.text)
+    assert NOTICE in notice(response.text)
+    page = client.get(path).text
+    assert list(rows(page, "data-step")) == [
+        GIT,
+        API,
+        REST_API,
+        FASTAPI,
+        POSTGRESQL,
+        DOCKER,
+        AI_CODING,
+    ]
+    assert "raw provider text" not in response.text
+    assert rows_without_skill(page, "data-market-post") == []
+
+
+def test_an_error_answer_from_the_search_is_a_failure_too(client: TestClient, today: date) -> None:
+    path = open_python_backend(client)
+
+    async def bad_key(search: PostSearch) -> object:
+        return {"error": "Unauthorized: invalid api key"}
+
+    cast(FastAPI, client.app).dependency_overrides[get_market_search] = lambda: bad_key
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert "search unavailable" in notice(response.text)
+
+
+def test_without_a_tavily_key_the_market_search_falls_back_with_the_notice(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)  # the client fixture serves no market search
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert "search unavailable" in notice(response.text)
+
+
+def test_the_outage_switch_makes_no_market_search_and_falls_back(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    fake = market_search_failing(client)
+    use_chat_models(client, outage=True)
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert fake.searches == []
+    assert "search unavailable" in notice(response.text)
+    assert next(iter(rows(client.get(path).text, "data-step"))) == GIT
+
+
+def test_a_failed_refresh_keeps_the_snapshot_and_order_already_taken(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    market_search_failing(client)
+    client.post(f"{path}/market", headers=HTMX)
+    market_search_failing(client, error=timeout_error())
+
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert "search unavailable" in notice(response.text)
+    assert next(iter(rows(client.get(path).text, "data-step"))) == DOCKER
+
+
+def test_a_slow_market_search_cannot_keep_the_request_waiting_past_the_deadline(
+    deadline_client: TestClient, today: date
+) -> None:
+    path = open_python_backend(deadline_client)
+    fake = FakeMarketSearch(job_post_results(26, DEMAND), delay=SLOW)
+    use_market_search(deadline_client, fake)
+
+    response, took = timed(lambda: deadline_client.post(f"{path}/market", headers=HTMX))
+
+    assert took < IN_TIME
+    assert response.status_code == 200
+    assert "search unavailable" in notice(response.text)
+
+
+def test_the_page_itself_never_waits_for_the_market_search(
+    deadline_client: TestClient, today: date
+) -> None:
+    path = open_python_backend(deadline_client)
+    fake = FakeMarketSearch(job_post_results(26, DEMAND), delay=SLOW)
+    use_market_search(deadline_client, fake)
+
+    page, took = timed(lambda: deadline_client.get(path))
+
+    assert took < IN_TIME
+    assert fake.searches == []  # the page only asks for the search; the request makes it
+    assert "data-market-auto" in page.text
+
+
+# --- The runway never leaves the app (D28), on every path that sends something out -------
+
+
+def test_no_outbound_prompt_search_query_or_log_record_holds_the_runway_or_the_deadline(
+    client: TestClient, today: date, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    model = FakeChatModel(
+        answers=[INTERPRETATION, step_texts(range(1, 7)), ReviewAnswer(verdict=Verdict.DONE)]
+    )
+    use_chat_models(client, model)
+    resources = FakeSearch(response=found([("A tutorial", "https://example.com/a")]))
+    use_resource_search(client, resources)
+    market = FakeMarketSearch(job_post_results(26, DEMAND))
+    use_market_search(client, market)
+    path = open_python_backend(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+    client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
+    client.post(f"{path}/target-domain", data={"domain": "fintech"})
+
+    page = client.get(path).text  # a roadmap page with a runway set
+    assert 'data-learning-deadline="2027-04-10"' in page
+    client.post(f"{path}/buffer", data={"buffer_weeks": "6"})
+    client.post(f"{path}/market", headers=HTMX)
+    enrich(client, client.get(path).text)
+    reviewed = submit_evidence(client, client.get(path).text, 1)  # the evidence review prompt
+    assert reviewed.status_code == 200
+    client.post(
+        "/roadmaps/free-text",
+        data={"goal_text": GOAL, "goal_type": "project", "hours_per_week": "5"},
+    )
+    role_path = post_goal(client, SENTENCE, "role").headers["HX-Redirect"]  # a typed role goal
+    client.post(f"{role_path}/market", headers=HTMX)
+    enrich(client, client.get(role_path).text)
+
+    assert market.searches and resources.queries and model.received
+    assert any("Review" in prompt or "evidence" in prompt.lower() for prompt in model.received)
+    assert "Lisbon" not in "".join(repr(search) for search in market.searches)
+    outbound = "\n".join(
+        [*model.received, *resources.queries, *map(repr, market.searches), caplog.text]
+    )
+    for secret in (
+        "2027-06-05",
+        "5 Jun 2027",
+        "2027-04-10",
+        "10 Apr 2027",
+        "2027-04-24",
+        "6 months",
+    ):
+        assert secret not in outbound
+
+
+# --- The market query never holds what the developer typed (D30) ---------------------------
+
+SENTENCE = "I want a job as a Python backend developer, my partner Ana and I live in Lisbon"
+
+
+def test_a_free_text_role_goal_matched_to_a_template_searches_the_templates_role_name(
+    client: TestClient, today: date
+) -> None:
+    create_developer(client)
+    fake = market_search_failing(client)
+    response = post_goal(client, SENTENCE, "role")
+    path = response.headers["HX-Redirect"]
+
+    client.post(f"{path}/market", headers=HTMX)
+
+    assert {search.query for search in fake.searches} == {"Python backend remote"}
+    assert "Lisbon" not in "".join(repr(search) for search in fake.searches)
+
+
+def test_a_free_text_role_goal_with_no_template_makes_no_market_search(
+    client: TestClient, today: date
+) -> None:
+    create_developer(client)
+    fake = market_search_failing(client)
+    use_chat_models(client, FakeChatModel(answer=INTERPRETATION))
+    path = post_goal(client, "Weld submarines, I live in Lisbon", "role").headers["HX-Redirect"]
+
+    page = client.get(path).text
+    response = client.post(f"{path}/market", headers=HTMX)
+
+    assert response.status_code == 200
+    assert fake.searches == []
+    assert 'id="market"' not in page and "data-market-auto" not in page
+    assert "search unavailable" not in response.text
 
 
 def test_an_enriched_step_shows_the_ai_pairing_tip_and_says_ai_help_is_allowed(
