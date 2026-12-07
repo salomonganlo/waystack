@@ -19,7 +19,7 @@ from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step
 from app.web import get_today
-from tests.acceptance.test_cap_gap import exclude_baseline, rows
+from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_profile import (
     add_custom_skill,
     add_graph_skill,
@@ -1151,7 +1151,9 @@ def test_the_shortfall_offers_a_lower_target_level_when_that_would_fit(
     client: TestClient, today: date
 ) -> None:
     path = open_python_backend(client)
-    exclude_baseline(client, path)  # 130 h left: one level down for the late steps is 110 h
+    # A profile at Beginner covers the baseline (the baseline cannot be excluded): 130 h
+    # left, so one level down for the late steps is 110 h.
+    add_custom_skill(client, AI_CODING, "Beginner", "1")
     set_runway(client, "26 weeks")
     set_buffer(client, path, "15")  # learning deadline after 11 weeks, 110 h at 10 a week
 
