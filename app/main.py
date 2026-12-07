@@ -12,6 +12,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.api import (
     developers,
+    domains,
     enrichment,
     evidence,
     follow_ups,
@@ -89,6 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)
     app.include_router(profile.router)
+    app.include_router(domains.router)
     app.include_router(github_import.router)
     app.include_router(roadmaps.router)
     app.include_router(free_text_goals.router)
