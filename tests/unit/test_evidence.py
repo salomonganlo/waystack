@@ -47,7 +47,6 @@ def test_lookalike_and_zero_width_brackets_cannot_imitate_a_delimiter(text: str)
     assert not set(block) & set("\uff1c\uff1e\u226a\u226b\u2039\u203a\u00ab\u00bb")
 
 
-@pytest.mark.wip
 @pytest.mark.parametrize(
     "text",
     [
