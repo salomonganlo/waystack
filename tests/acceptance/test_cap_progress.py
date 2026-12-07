@@ -800,3 +800,49 @@ def test_the_market_replan_reorders_the_steps_but_each_field_stays_with_its_own_
     after = preserved_fields_by_skill(client.get(path).text)  # the page a reload shows
     assert list(after) != list(before)  # Docker moved up: the order really changed
     assert after == before
+
+
+def field_tags(markup: str, position: int) -> list[str]:
+    """The evidence field tags of the pending step at `position`."""
+    (chunk,) = [
+        c
+        for c in re.split(r"(?=<li [^>]*\bdata-step\b)", markup)
+        if f'data-position="{position}"' in c
+    ]
+    return [t for t in re.findall(r"<(?:textarea|input)\b[^>]*>", chunk) if "evidence-" in t]
+
+
+def test_a_custom_skills_step_keys_its_evidence_fields_by_the_custom_skill_id(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    tags = field_tags(page, 7)  # AI-assisted coding, the baseline: a custom skill
+
+    assert len(tags) == 3
+    assert all(re.search(r'id="evidence-[a-z-]+-c\d+"', tag) for tag in tags)
+
+
+def test_a_stored_attempt_comes_back_with_empty_unpreserved_fields_for_its_step_only(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT)))
+
+    response = submit_evidence(client, page, 1)
+
+    assert response.status_code == 200
+    assert "data-evidence-attempt" in response.text
+    mine = field_tags(response.text, 1)
+    assert len(mine) == 3 and not any("hx-preserve" in tag for tag in mine)
+    for position in (2, 3):
+        assert all("hx-preserve" in tag for tag in field_tags(response.text, position))
+
+
+def test_a_refused_submission_keeps_the_typed_fields_preserved(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, EVIDENCE, "not a link")
+
+    assert response.status_code == 422
+    assert all("hx-preserve" in tag for tag in field_tags(response.text, 1))
