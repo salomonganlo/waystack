@@ -1,6 +1,11 @@
+from pathlib import Path
+
+import pytest
 from starlette.requests import Request
 
 from app.htmx import is_htmx
+
+APP_DIR = Path(__file__).resolve().parents[2] / "app"
 
 
 def _request(headers: dict[str, str]) -> Request:
@@ -8,24 +13,21 @@ def _request(headers: dict[str, str]) -> Request:
     return Request({"type": "http", "method": "GET", "headers": raw})
 
 
-def test_header_present_is_htmx() -> None:
-    assert is_htmx(_request({"HX-Request": "true"})) is True
-
-
-def test_header_absent_is_not_htmx() -> None:
-    assert is_htmx(_request({})) is False
-
-
-def test_empty_header_is_not_htmx() -> None:
-    assert is_htmx(_request({"HX-Request": ""})) is False
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"HX-Request": "true"}, True),
+        ({}, False),
+        ({"HX-Request": ""}, False),
+    ],
+    ids=["present", "absent", "empty"],
+)
+def test_is_htmx_follows_the_header(headers: dict[str, str], expected: bool) -> None:
+    assert is_htmx(_request(headers)) is expected
 
 
 def test_only_app_htmx_module_reads_the_header() -> None:
-    from pathlib import Path
-
-    hits = [
-        p.name
-        for p in Path("app").rglob("*.py")
-        if "HX-Request" in p.read_text() and p.name != "htmx.py"
-    ]
+    sources = list(APP_DIR.rglob("*.py"))
+    assert sources
+    hits = [p.name for p in sources if "HX-Request" in p.read_text() and p.name != "htmx.py"]
     assert hits == []
