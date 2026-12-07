@@ -170,6 +170,7 @@ class Roadmaps:
             self.profile_levels(),
             self.graph,
             [adjustment.as_adjustment() for adjustment in adjustments],
+            mandatory=[baseline] if baseline else (),
         )
 
     def market_snapshot(self, roadmap: Roadmap) -> MarketSnapshot | None:

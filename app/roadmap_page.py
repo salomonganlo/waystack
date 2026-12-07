@@ -97,6 +97,7 @@ class AdjustmentRow:
 
     adjustment: GapAdjustment
     label: str
+    capped: bool = False  # an add of a mandatory skill above Beginner: it counts at Beginner
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +169,25 @@ def _reason(change: PathChange, graph: SkillGraph) -> str:
     if change.implied_for is None:
         return change.reason
     return f"{change.reason} {graph[change.implied_for].name}"
+
+
+def adjustment_rows(
+    adjustments: Sequence[GapAdjustment], gap: Gap, label: Callable[[SkillKey], str]
+) -> list[AdjustmentRow]:
+    """The stored adjustments the gap applies. A stored exclusion of a mandatory skill is
+    ignored, so it is not listed; an add of one above Beginner is marked as capped."""
+    mandatory = {item.skill for item in (*gap.items, *gap.covered) if item.mandatory}
+    return [
+        AdjustmentRow(
+            adjustment,
+            label(adjustment.skill),
+            capped=adjustment.skill in mandatory
+            and adjustment.level is not None
+            and adjustment.level is not Level.BEGINNER,
+        )
+        for adjustment in adjustments
+        if adjustment.skill not in gap.restored
+    ]
 
 
 def change_rows(
@@ -353,9 +373,7 @@ def roadmap_page_context(
         "gap_rows": rows(gap.items),
         "covered_rows": rows(gap.covered),
         "excluded": [(skill, label(skill)) for skill in gap.excluded],
-        "adjustments": [
-            AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
-        ],
+        "adjustments": adjustment_rows(adjustments, gap, label),
         "step_rows": [
             StepRow(
                 step,

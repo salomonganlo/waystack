@@ -9,12 +9,15 @@ from typing import cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.config import Settings
+from app.domain import gap
+from app.domain.gap import CustomSkillRef
 from app.domain.goal_templates import GoalTemplateError
+from app.domain.skill_graph import skill_name_key
 from app.main import create_app
-from app.models import Roadmap, RoadmapTarget
+from app.models import CustomSkill, GapAdjustment, PathVersion, Roadmap, RoadmapTarget
 from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
 from tests.conftest import FakeMarketSearch, job_post_results, use_market_search
 
@@ -396,13 +399,15 @@ def test_adding_the_same_custom_skill_in_another_case_reuses_it(client: TestClie
     assert custom == {"Ärlang": gap_item("missing", "none", "Advanced")}
 
 
-def exclude_baseline(client: TestClient, roadmap: str) -> str:
-    """Exclude the baseline skill, found by its Exclude button; the page after."""
-    page = client.get(roadmap).text
-    (custom_skill_id,) = re.findall(r'"custom_skill_id": (\d+)', page)
-    return client.post(
-        f"{roadmap}/exclusions", data={"custom_skill_id": custom_skill_id}, headers=HTMX
-    ).text
+def baseline_id(client: TestClient) -> int:
+    """The stored id of the baseline custom skill."""
+    app = cast(FastAPI, client.app)
+    with Session(app.state.engine) as session:
+        custom_skill_id = session.exec(
+            select(CustomSkill.id).where(CustomSkill.name_key == skill_name_key(AI_CODING))
+        ).one()
+    assert custom_skill_id is not None  # a stored row
+    return custom_skill_id
 
 
 def baseline_in(page: str) -> dict[str, str] | None:
@@ -430,24 +435,61 @@ def test_a_profile_at_beginner_or_above_in_ai_assisted_coding_covers_the_baselin
     assert rows(page, "data-covered-item")[AI_CODING]["target"] == "Beginner"
 
 
-def test_excluding_the_baseline_removes_it_and_it_stays_out_on_re_plan(
+def test_the_gap_page_offers_no_exclude_for_the_baseline_and_says_it_is_always_part_of_the_path(
     client: TestClient,
 ) -> None:
     roadmap = open_roadmap(client)
-    exclude_baseline(client, roadmap)
 
-    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)  # a re-plan
     page = client.get(roadmap).text
 
-    assert baseline_in(page) is None
-    assert AI_CODING in rows(page, "data-excluded-item")
+    assert "custom_skill_id" not in page  # the baseline is the only custom skill: no button
+    assert f'"skill_id": {DOCKER}' in page  # the other rows keep theirs
+    assert "always part of the path" in page
 
 
-def test_undoing_the_baseline_exclusion_brings_it_back(client: TestClient) -> None:
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "plain-form"])
+def test_excluding_the_baseline_is_refused_and_nothing_is_stored(
+    client: TestClient, headers: dict[str, str]
+) -> None:
     roadmap = open_roadmap(client)
-    page = exclude_baseline(client, roadmap)
 
-    page = client.delete(undo_url(page, "exclude", AI_CODING), headers=HTMX).text
+    response = client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": str(baseline_id(client))}, headers=headers
+    )
+
+    assert response.status_code == 422
+    assert "always part of the path" in response.text
+    for page in (response.text, client.get(roadmap).text):
+        assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+        assert rows(page, "data-adjustment") == {}
+        assert rows(page, "data-excluded-item") == {}
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "plain-form"])
+@pytest.mark.parametrize("name", [AI_CODING, "AI-Assisted  CODING"])
+@pytest.mark.parametrize("level", ["Intermediate", "Advanced", "Expert"])
+def test_adding_the_baseline_above_beginner_keeps_it_at_beginner_and_says_why(
+    client: TestClient, headers: dict[str, str], name: str, level: str
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/additions", data={"name": name, "level": level}, headers=headers
+    )
+
+    for page in (response.text, client.get(roadmap).text):
+        assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+        assert "capped at Beginner" in page
+
+
+def test_a_re_plan_keeps_the_baseline_capped_after_an_addition_above_beginner(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, AI_CODING, "Expert")
+
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)  # a re-plan
+    page = add_to_gap(client, roadmap, "Rust").text
 
     assert baseline_in(page) == gap_item("missing", "none", "Beginner")
 
@@ -500,6 +542,16 @@ def test_the_htmx_market_answer_carries_the_suggestions_in_its_market_panel(
     (panel,) = re.findall(r'<section id="market".*?</section>', answer, re.S)
     assert set(suggestions(panel)) == {REDIS, KUBERNETES}
     assert 'id="market" hx-swap-oob="true"' in answer  # swapped out of band
+
+
+def test_the_mandatory_baseline_is_never_suggested(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today, {**MARKET_DEMAND, AI_CODING: 20})
+
+    page = client.get(roadmap).text
+
+    assert AI_CODING in rows(page, "data-gap-item")
+    assert AI_CODING not in suggestions(page)
+    assert REDIS in suggestions(page)
 
 
 def test_suggesting_a_skill_adds_nothing_to_the_gap(client: TestClient, today: date) -> None:
@@ -581,3 +633,61 @@ def test_suggestions_are_listed_below_the_minimum_sample_with_the_market_data_no
 
     assert "data-market-notice" in page
     assert suggestions(page)[REDIS] == {"count": "12", "percent": "100", "name": "Redis"}
+
+
+def store_legacy_baseline_exclusion(client: TestClient, roadmap: str) -> None:
+    """What an older version left behind: the baseline excluded, and a path without it."""
+    app = cast(FastAPI, client.app)
+    roadmap_id = int(roadmap.rsplit("/", 1)[1])
+    with Session(app.state.engine) as session:
+        session.add(
+            GapAdjustment.storing(
+                roadmap_id, gap.GapAdjustment.exclude(CustomSkillRef(baseline_id(client)))
+            )
+        )
+        version = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == roadmap_id)
+        ).one()
+        (baseline_step,) = [s for s in version.steps if s.custom_skill_id == baseline_id(client)]
+        session.delete(baseline_step)
+        session.commit()
+
+
+def test_a_stored_baseline_exclusion_is_ignored_and_the_path_diff_says_why(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    store_legacy_baseline_exclusion(client, roadmap)
+
+    page = client.get(roadmap).text
+
+    assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+    assert rows(page, "data-excluded-item") == {}
+    changes = rows(page, "data-change")
+    assert changes[AI_CODING] == {"change": "added", "reason": "always part of the path"}
+    assert rows(page, "data-adjustment") == {}  # the ignored exclusion is not listed
+
+
+def test_a_capped_addition_is_listed_as_counting_at_beginner(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+
+    page = add_to_gap(client, roadmap, AI_CODING, "Expert").text
+
+    assert "Added <strong" in page
+    assert "at Expert (counts at Beginner)" in page
+    page = add_to_gap(client, roadmap, "Rust", "Expert").text
+    assert page.count("counts at Beginner") == 1  # not on Rust's line
+
+
+def test_a_plain_form_refusal_to_exclude_the_baseline_is_the_full_page_with_the_error(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": str(baseline_id(client))}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert "always part of the path: it cannot be excluded" in response.text
