@@ -21,24 +21,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from _leaks import find_leaks  # noqa: E402
-from _worklog import HEADING, heading_ids  # noqa: E402
+from _worklog import FIELDS, HEADING, heading_ids, is_compact  # noqa: E402
 
 DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)  # Wed 9 Dec 09:00 CET
 WORKLOG = ROOT / ".worklog" / "README.md"
 WORKLOG_LIMIT = 200  # docs/CHALLENGE.md: "keep it under 200 lines"
 WORKLOG_ROOM = 15  # warn when fewer lines than this are left for new decisions
 CAPABILITIES = ("profile", "gap", "path", "progress", "agent")
-FIELDS = (
-    "When",
-    "Area",
-    "Context",
-    "Options considered",
-    "Choice",
-    "Why",
-    "Agent's role",
-    "Commits",
-    "Looking back",
-)
 SKIP_DIRS = {
     ".git",
     ".venv",
@@ -166,6 +155,7 @@ def check_worklog(final: bool) -> list[Result]:
         )
     )
     incomplete: list[str] = []
+    loose: list[str] = []
     # Same pattern on both sides, so same length; no strict= (hooks may run on Python 3.9).
     headings = [re.sub(r"\s+", " ", h) for h in HEADING.findall(text)]
     for name, block in zip(headings, HEADING.split(text)[2::2]):
@@ -175,9 +165,12 @@ def check_worklog(final: bool) -> list[Result]:
             missing.append("≥2 options")
         if missing:
             incomplete.append(f"{name}: {', '.join(missing)}")
+        if not is_compact(block.split("\n", 1)[-1]):
+            loose.append(name)
     res.append(
         Result("Every decision has all template fields", not incomplete, "; ".join(incomplete))
     )
+    res.append(Result("Every decision uses the compact layout", not loose, ", ".join(loose)))
     if git("rev-parse", "--verify", "-q", "HEAD"):
         untraced = untraced_decisions(ids)
         res.append(
