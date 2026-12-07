@@ -10,8 +10,9 @@ command words are inspected: quoted text and heredoc bodies (commit messages, PR
 are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`…), `eval`,
 `$(...)` and backticks outside single quotes, an `echo`/`printf` piped into a shell, and
 the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`, `caffeinate`, `xargs`,
-`env`). Read-only commands, pytest (its tests use temporary files) and `make -n` (also
-bundled, `-nB`) pass. A command the guard cannot parse (it crashes) is blocked.
+`env`) or a reserved word (`if`, `do`, `{`, `!`…). Read-only commands, pytest (its tests
+use temporary files) and `make -n` (also bundled, `-nB`) pass. Input the guard cannot read
+or a command it cannot parse (it crashes) is blocked.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ MAKE_VALUE_FLAGS = set("CEfIjlOoW")  # in a bundle, the rest of the word is thei
 SHELLS = {"bash", "sh", "zsh", "dash"}
 SHELL_VALUE_OPTIONS = {"-o", "-O"}
 PRINTERS = {"echo", "printf"}
+RESERVED_WORDS = ("{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until")
 # Commands that run the command after them: (options that take a value, operands before it).
 WRAPPERS: dict[str, tuple[set[str], int]] = {
     "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
@@ -46,6 +48,8 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     "time": (set(), 0),
     "caffeinate": ({"-t", "-w"}, 0),
     "xargs": ({"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, 0),
+    # Reserved words of a compound command (`if x; then y; fi`): the command after them runs.
+    **dict.fromkeys(RESERVED_WORDS, (set[str](), 0)),
 }
 SEPARATORS = set(";&|\n()")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
@@ -336,9 +340,9 @@ def main() -> None:
         data = json.load(sys.stdin)
     except json.JSONDecodeError:
         sys.exit(0)
-    if data.get("tool_name") != "Bash":
-        sys.exit(0)
     try:
+        if data.get("tool_name") != "Bash":
+            sys.exit(0)
         check((data.get("tool_input") or {}).get("command", ""), os.environ.get(VAR, ""))
     except Exception as error:  # a guard that crashes must not let the command through
         print(

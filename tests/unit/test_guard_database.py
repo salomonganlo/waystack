@@ -323,3 +323,44 @@ def test_a_comment_or_a_mid_word_hash_does_not_hide_later_commands(command: str)
 @pytest.mark.parametrize("command", ["ls # $(make dev)", "ls # make dev", "echo a#b # make dev"])
 def test_a_command_in_a_comment_passes(command: str) -> None:
     assert run_hook(command).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{ make dev; }",
+        "if true; then make dev; fi",
+        "if false; then ls; else uv run alembic upgrade head; fi",
+        "if false; then ls; elif true; then make seed; fi",
+        "for i in 1; do make dev; done",
+        "while true; do make dev; done",
+        "until false; do make migrate; done",
+        "! make dev",
+        "while make dev; do ls; done",
+    ],
+)
+def test_a_command_after_a_reserved_word_is_checked(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for f in *.py; do ruff check $f; done",
+        "if [ -f x ]; then ls; fi",
+        "{ git status; }",
+        f"if true; then {AGENT} make dev; fi",
+    ],
+)
+def test_a_harmless_compound_command_passes(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
+@pytest.mark.parametrize("payload", ["[]", '"x"', "null", "3"])
+def test_json_that_is_not_an_object_blocks(payload: str) -> None:
+    result = subprocess.run(
+        [sys.executable, str(HOOK)], input=payload, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 2
+    assert "could not parse" in result.stderr
