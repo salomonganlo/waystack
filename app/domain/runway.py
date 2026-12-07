@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from app.domain.path import estimate_hours, weeks_for
+from app.domain.path import MAX_HOURS_PER_WEEK, estimate_hours, weeks_for
 from app.domain.profile import GoalType, Level
 
 MAX_RUNWAY_MONTHS = 60
@@ -61,7 +61,8 @@ class PathStep:
 @dataclass(frozen=True, slots=True)
 class Shortfall:
     """What would close the gap to the deadline: `hours_per_week` (None when the deadline
-    is under a week away), or one level less on the late steps if that would fit."""
+    is under a week away or the hours would exceed what a roadmap accepts), or one level
+    less on the late steps if that would fit."""
 
     hours_per_week: int | None
     lower_level_fits: bool
@@ -107,6 +108,8 @@ def deadline_line(
     total = sum(step.hours for step in steps)
     weeks_left = (deadline - today).days // 7
     per_week = math.ceil(total / weeks_left) if weeks_left >= 1 else None
+    if per_week is not None and per_week > MAX_HOURS_PER_WEEK:
+        per_week = None
     lowered = sum(step.hours for step in steps[:first_late]) + sum(
         _one_level_down(step) for step in steps[first_late:]
     )

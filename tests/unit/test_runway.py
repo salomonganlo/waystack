@@ -103,3 +103,16 @@ def test_a_lower_level_is_not_offered_when_it_would_not_fit() -> None:
     line = deadline_line(steps, 10, TODAY, TODAY + timedelta(weeks=1))
     assert line.shortfall is not None
     assert line.shortfall.lower_level_fits is False
+
+
+def test_hours_a_week_above_the_most_a_roadmap_accepts_are_not_offered() -> None:
+    # 130 hours in 2 weeks would be 65 h/week; roadmaps take 60 at most.
+    line = deadline_line(hours(130), 10, TODAY, TODAY + timedelta(weeks=2))
+    assert line.shortfall is not None
+    assert line.shortfall.hours_per_week is None
+
+
+def test_the_most_hours_a_week_that_a_roadmap_accepts_are_still_offered() -> None:
+    line = deadline_line(hours(120), 10, TODAY, TODAY + timedelta(weeks=2))
+    assert line.shortfall is not None
+    assert line.shortfall.hours_per_week == 60

@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.domain.follow_ups import answered
+from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
 from app.domain.runway import MAX_BUFFER_WEEKS
@@ -71,7 +72,7 @@ class RoadmapAnswers(BaseModel):
     """The fixed questions asked when a roadmap is made; validate with `{"today": date}`
     as context, since a target date must lie in the future."""
 
-    hours_per_week: Annotated[int, Field(ge=1, le=60)]
+    hours_per_week: Annotated[int, Field(ge=1, le=MAX_HOURS_PER_WEEK)]
     target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
     preferred_format: LearningFormat
 
@@ -85,7 +86,7 @@ class RoadmapAnswers(BaseModel):
 
 
 ANSWER_ERRORS = {
-    "hours_per_week": "Hours per week must be a whole number from 1 to 60.",
+    "hours_per_week": f"Hours per week must be a whole number from 1 to {MAX_HOURS_PER_WEEK}.",
     "target_date": "The target date must be a date in the future.",
     "preferred_format": "Choose a preferred format: video, reading or hands-on.",
 }

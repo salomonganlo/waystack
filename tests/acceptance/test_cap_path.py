@@ -1153,3 +1153,25 @@ def test_a_learning_deadline_in_the_past_has_every_step_late_and_no_hours_that_f
     (shortfall,) = rows_without_skill(page, "data-shortfall")
     assert shortfall["hours-per-week"] == "none"
     assert "hours a week would fit" not in page
+
+
+def test_a_shortfall_no_hours_or_level_closes_names_a_longer_runway_or_a_smaller_buffer(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "4 weeks")
+    set_buffer(client, path, "8")
+
+    page = client.get(path).text
+
+    assert "longer runway or a smaller buffer" in page
+
+
+def test_a_shortfall_that_hours_close_does_not_name_the_runway_fallback(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "26 weeks")
+    set_buffer(client, path, "22")
+
+    assert "longer runway" not in client.get(path).text

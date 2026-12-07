@@ -32,7 +32,8 @@
     <p data-shortfall="yes" data-hours-per-week="{{ shortfall.hours_per_week if shortfall.hours_per_week else 'none' }}" data-lower-level="{{ 'fits' if shortfall.lower_level_fits else 'no' }}"
        class="mt-2 font-medium text-amber-900">This path does not fit before your learning deadline.
       {% if shortfall.hours_per_week %}{{ shortfall.hours_per_week }} hours a week would fit.{% endif %}
-      {% if shortfall.lower_level_fits %}A lower target level for the steps after the line would fit too.{% endif %}</p>
+      {% if shortfall.lower_level_fits %}A lower target level for the steps after the line would fit too.{% endif %}
+      {% if not shortfall.hours_per_week and not shortfall.lower_level_fits %}Neither more hours nor a lower level closes it: you need a longer runway or a smaller buffer.{% endif %}</p>
     {% endif %}
   </div>
   {% endif %}
