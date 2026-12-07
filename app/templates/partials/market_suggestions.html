@@ -6,8 +6,8 @@
   <h4 class="text-sm font-semibold text-slate-900">Often asked for, outside your goal</h4>
   <ul class="mt-2 divide-y divide-slate-100 text-sm">
     {% for suggestion in market_suggestions %}
-    <li data-market-suggestion="" {% if suggestion.skill is integer %}data-skill-id="{{ suggestion.skill }}"{% else %}data-custom-skill="{{ suggestion.name }}"{% endif %} data-count="{{ suggestion.count }}" data-percent="{{ suggestion.percent }}" data-name="{{ suggestion.name }}" class="flex flex-wrap items-center justify-between gap-2 py-2">
-      <span><span class="font-medium text-slate-900">{{ suggestion.name }}</span> <span class="{{ ui.muted }}">· in {{ suggestion.count }} posts · demand {{ suggestion.percent }}%</span></span>
+    <li data-market-suggestion="" {% if suggestion.is_custom %}data-custom-skill="{{ suggestion.name }}" data-kind="custom"{% else %}data-skill-id="{{ suggestion.skill }}"{% endif %} data-count="{{ suggestion.count }}" data-percent="{{ suggestion.percent }}" data-name="{{ suggestion.name }}" class="flex flex-wrap items-center justify-between gap-2 py-2">
+      <span><span class="font-medium text-slate-900">{{ suggestion.name }}</span>{% if suggestion.is_custom %} <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-700">custom skill</span>{% endif %} <span class="{{ ui.muted }}">· in {{ suggestion.count }} posts · demand {{ suggestion.percent }}%</span></span>
       <form hx-post="/roadmaps/{{ roadmap.id }}/additions" data-suggestion-form="{{ suggestion.name }}">
         <input type="hidden" name="name" value="{{ suggestion.name }}">
         <input type="hidden" name="level" value="Beginner">

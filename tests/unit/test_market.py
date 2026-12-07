@@ -20,6 +20,7 @@ from app.domain.market import (
     market_ordered,
     market_suggestions,
     mention_counts,
+    new_skill_counts,
     nice_counts,
     percent,
     required_counts,
@@ -27,6 +28,7 @@ from app.domain.market import (
     search_plan,
     skill_counts,
     validated_reading,
+    with_candidates_resolved,
 )
 from app.domain.profile import Level
 from app.domain.skill_matcher import SkillMatcher
@@ -336,3 +338,36 @@ def test_mention_counts_are_the_posts_listing_a_skill_as_required_or_nice() -> N
     posts = [post(required=(1,), nice=(2,)), post(nice=(1, 2)), post(required=(1,), nice=(1,))]
 
     assert mention_counts(posts) == {1: 3, 2: 2}
+
+
+def test_stored_candidates_too_long_or_blank_are_never_new_skills() -> None:
+    posts = [
+        Post("A", "t", "s", None, "u", candidates=("Zig", " ", "T" * 61)),
+        Post("B", "t", "s", None, "u", candidates=(" zig ",)),
+    ]
+
+    assert new_skill_counts(posts) == {"Zig": 2}
+
+
+def test_a_candidate_naming_a_known_skill_counts_as_that_skill_once_per_post() -> None:
+    posts = [
+        Post(
+            "A",
+            "t",
+            "s",
+            None,
+            "u",
+            skills=frozenset({1}),
+            candidates=("\uff32\uff25\uff24\uff29\uff33", "Zig"),
+        ),
+        Post("B", "t", "s", None, "u", nice=frozenset({1}), candidates=("redis",)),
+        Post("C", "t", "s", None, "u", candidates=("Redis",)),
+    ]
+
+    resolved = with_candidates_resolved(posts, {"redis": 1})
+
+    assert [(post.skills, post.nice, post.candidates) for post in resolved] == [
+        ({1}, frozenset(), ("Zig",)),
+        (frozenset(), {1}, ()),  # nice to have stays nice to have
+        ({1}, frozenset(), ()),
+    ]

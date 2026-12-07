@@ -38,11 +38,14 @@ from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
     MarketSuggestion,
+    Post,
     market_ordered,
     market_suggestions,
     mention_counts,
+    new_skill_counts,
     percent,
     skill_counts,
+    with_candidates_resolved,
 )
 from app.domain.path import StepStatus, plan_path
 from app.domain.profile import GoalType, Level, SkillSource
@@ -188,9 +191,27 @@ class Roadmaps:
         if snapshot is None:
             return []
         posts = snapshot.kept_posts()
+        posts = with_candidates_resolved(posts, self._skills_by_name_key(posts))
         known = {item.skill for item in (*gap.items, *gap.covered)}
         known |= {*gap.excluded, *self.profile_levels()}
-        return market_suggestions(skill_counts(posts), mention_counts(posts), len(posts), known)
+        return market_suggestions(
+            skill_counts(posts), mention_counts(posts), len(posts), known, new_skill_counts(posts)
+        )
+
+    def _skills_by_name_key(self, posts: Iterable[Post]) -> dict[str, SkillKey]:
+        """The graph and custom skills the posts' candidates name, by `skill_name_key`."""
+        keys = {skill_name_key(name) for post in posts for name in post.candidates}
+        found: dict[str, SkillKey] = {
+            key: CustomSkillRef(custom_id)
+            for custom_id, key in self.session.exec(
+                select(CustomSkill.id, CustomSkill.name_key).where(
+                    col(CustomSkill.name_key).in_(keys)
+                )
+            )
+            if custom_id is not None
+        }
+        found |= {key: skill.id for key in keys if (skill := self.graph.find_by_name(key))}
+        return found
 
     def market_minimum(self, roadmap: Roadmap) -> int:
         """Fewest kept posts for the market to order the path."""

@@ -12,6 +12,7 @@ from app.domain.market import (
     NICE_WEIGHT,
     STALE_AFTER_DAYS,
     MarketSuggestion,
+    NewSkill,
     Post,
     SampleExplanation,
     SearchScope,
@@ -107,10 +108,15 @@ class AdjustmentRow:
 class SuggestionRow:
     """A market suggestion as the panel shows it; `name` is what the add route takes."""
 
-    skill: SkillKey
+    skill: SkillKey | NewSkill
     name: str
     count: int  # posts that list the skill
     percent: int  # its demand as a share of the posts
+
+    @property
+    def is_custom(self) -> bool:
+        """A custom skill, stored or new: not in the skill graph."""
+        return not isinstance(self.skill, int)
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,6 +385,11 @@ def roadmap_page_context(
     deadline = roadmap_deadline(developer, roadmap, steps, today)
     first_late = next((step for step in steps if step.id in deadline.late_step_ids), None)
 
+    def suggestion_name(skill: SkillKey | NewSkill) -> str:
+        if isinstance(skill, str):
+            return skill  # a new name: what the add route stores as a custom skill
+        return graph[skill].name if isinstance(skill, int) else label(skill)
+
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
 
@@ -434,12 +445,7 @@ def roadmap_page_context(
             searchable=market_searchable,
         ),
         "market_suggestions": [
-            SuggestionRow(
-                found.skill,
-                graph[found.skill].name if isinstance(found.skill, int) else label(found.skill),
-                found.count,
-                found.percent,
-            )
+            SuggestionRow(found.skill, suggestion_name(found.skill), found.count, found.percent)
             for found in market_suggestions
         ],
         "auto_market": page,

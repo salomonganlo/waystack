@@ -346,7 +346,7 @@ def render_gap_view(
     suggestions = roadmaps.market_suggestions(roadmap, gap)
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
-        + [found.skill for found in suggestions]
+        + [found.skill for found in suggestions if not isinstance(found.skill, str)]
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]

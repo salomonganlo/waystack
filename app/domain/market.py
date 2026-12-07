@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from app.domain.domains import domain_key
 from app.domain.gap import CustomSkillRef, SkillKey, TargetSkill
+from app.domain.skill_graph import skill_name_key
 from app.domain.skill_matcher import SkillMatcher
 
 SEARCH_GROUPS: tuple[tuple[str, ...], ...] = (
@@ -360,11 +361,16 @@ SUGGESTION_MIN_PERCENT = 20  # a skill is "often asked for" in at least a fifth 
 MAX_SUGGESTIONS = 5
 
 
+NewSkill = str
+"""A name the LLM read in posts that no graph or custom skill has: offered as a new custom
+skill (#156). Untrusted web text: escaped wherever it is shown, never prompted bare."""
+
+
 @dataclass(frozen=True, slots=True)
 class MarketSuggestion:
     """A skill outside the goal that the market's posts often name, with how often."""
 
-    skill: SkillKey
+    skill: SkillKey | NewSkill
     count: int  # posts that list the skill, required or nice to have
     percent: int  # its demand (`skill_counts`) as a share of the posts
 
@@ -374,21 +380,68 @@ def whole(demand: float) -> int | float:
     return int(demand) if demand.is_integer() else demand
 
 
+def with_candidates_resolved(posts: Iterable[Post], known: Mapping[str, SkillKey]) -> list[Post]:
+    """`posts` where a candidate whose `skill_name_key` is a key of `known` (a graph or custom
+    skill's) counts as the post asking for that skill, once: it is never a new skill."""
+    resolved: list[Post] = []
+    for post in posts:
+        found: set[SkillKey] = set()
+        rest: list[str] = []
+        for name in post.candidates:
+            if (skill := known.get(skill_name_key(name))) is not None:
+                found.add(skill)
+            else:
+                rest.append(name)
+        extra = found - post.nice  # a nice to have stays nice to have
+        resolved.append(replace(post, skills=post.skills | extra, candidates=tuple(rest)))
+    return resolved
+
+
+def new_skill_counts(posts: Iterable[Post]) -> dict[NewSkill, int]:
+    """How many posts list each candidate, names folded by `skill_name_key` (a post counts
+    once), under the first spelling seen. Names too long or blank are left out: they come
+    from untrusted web text through the LLM."""
+    names: dict[str, NewSkill] = {}
+    counts: dict[str, int] = {}
+    for post in posts:
+        listed = {
+            skill_name_key(name): " ".join(name.split())
+            for name in reversed(post.candidates)  # the first spelling of the post wins
+            if name.strip() and len(name) <= MAX_CANDIDATE_LENGTH
+        }
+        for key, name in listed.items():
+            names.setdefault(key, name)
+            counts[key] = counts.get(key, 0) + 1
+    return {names[key]: count for key, count in counts.items()}
+
+
+def _rank_key(skill: SkillKey | NewSkill) -> str:
+    return f"~{skill_name_key(skill)}" if isinstance(skill, str) else encode_skill(skill)
+
+
 def market_suggestions(
     demand: Mapping[SkillKey, float],
     mentions: Mapping[SkillKey, int],
     posts: int,
     known: Collection[SkillKey],
+    new_skills: Mapping[NewSkill, int] | None = None,
 ) -> list[MarketSuggestion]:
     """The skills whose demand (`skill_counts`) is at least `SUGGESTION_MIN_PERCENT` of `posts`,
     ranked by it, most asked for first, with the number of posts that list each (at
     most `MAX_SUGGESTIONS`), leaving out the `known` ones: the goal's skills, the ones the
-    developer excluded, and the ones already in their profile. Only an offer: nothing here
+    developer excluded, and the ones already in their profile. `new_skills` (names no skill
+    has, by the posts that list them) rank with them. Only an offer: nothing here
     changes the gap or the order, and low demand never removes a target skill."""
-    offered = [
-        (MarketSuggestion(skill, mentions.get(skill, 0), percent(weight, posts)), weight)
+    weights: list[tuple[SkillKey | NewSkill, int, float]] = [
+        (skill, mentions.get(skill, 0), weight)
         for skill, weight in demand.items()
-        if skill not in known and percent(weight, posts) >= SUGGESTION_MIN_PERCENT
+        if skill not in known
     ]
-    offered.sort(key=lambda item: (-item[1], encode_skill(item[0].skill)))
+    weights += [(name, count, float(count)) for name, count in (new_skills or {}).items()]
+    offered = [
+        (MarketSuggestion(skill, count, percent(weight, posts)), weight)
+        for skill, count, weight in weights
+        if percent(weight, posts) >= SUGGESTION_MIN_PERCENT
+    ]
+    offered.sort(key=lambda item: (-item[1], _rank_key(item[0].skill)))
     return [found for found, _ in offered][:MAX_SUGGESTIONS]
