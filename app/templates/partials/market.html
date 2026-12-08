@@ -1,12 +1,15 @@
 {% import "_ui.html" as ui %}
 {# A role roadmap's market panel: the job posts behind the order, the minimum sample and the
-   market data notice. The search itself runs as its own request after the page (D16). #}
+   market data notice. The search itself runs as its own request after the page (D16);
+   without a Tavily key it is off, said in a quiet line, never the AI notice (#193). #}
 {% if market %}
 {% set market_url = "/roadmaps/" ~ roadmap.id ~ "/market" %}
 <section id="market"{% if market_oob %} hx-swap-oob="true"{% endif %} class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Market demand <span class="{{ ui.muted }}">· recent remote job posts for {{ roadmap.goal_text }}{% if roadmap.target_domain %} in {{ roadmap.target_domain }}{% endif %}</span></h3>
   {% set view = market.view %}
-  {% if market.needs_refresh %}
+  {% if not market.search_on %}
+  <p data-market-search-off class="mb-4 {{ ui.muted }}">Job market search is off: set TAVILY_API_KEY to turn it on.</p>
+  {% elif market.needs_refresh %}
   {% if auto_market %}
   <p data-market-auto hx-post="{{ market_url }}" hx-trigger="load" hx-swap="none" class="mb-4 text-sm text-slate-500">Checking the job market…</p>
   {% else %}
@@ -31,7 +34,7 @@
     <button type="submit" class="{{ ui.button_secondary }}">Change it</button>
   </form>
   {% include "partials/target_companies.html" %}
-  {% if view %}
+  {% if view and market.search_on %}
   <button type="button" data-refresh-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }} mt-3">Refresh market data</button>
   <div class="mt-4 overflow-x-auto">
   <table class="w-full text-left text-sm">

@@ -242,7 +242,8 @@ async def write_step_text(state: EnrichState, runtime: Runtime[EnricherContext])
 
 async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) -> EnrichUpdate:
     """The Tavily node: resources for every step to search; a step whose search fails
-    keeps its fallback, and any failure is "search unavailable"."""
+    keeps its fallback, and any failure is "search unavailable". No Tavily key is a
+    setting, not a failure: the fallback doc links for good, and no notice (#193)."""
     path, context = state["path"], runtime.context
     if not path.to_search:
         return {"resources": {}, "search_failure": None}
@@ -251,7 +252,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
         return {
             "resources": {},
             "no_resources": frozenset(step.step_id for step in path.to_search),
-            "search_failure": SEARCH_UNAVAILABLE,
+            "search_failure": None,
         }
     at_once = asyncio.Semaphore(MAX_SEARCHES_AT_ONCE)
 

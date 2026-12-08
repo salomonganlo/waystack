@@ -4,8 +4,9 @@ half), and by the shared keyword matcher (D30) for every post the LLM could not 
 
 A check is a few parallel searches (one per group of allowed hosts); when the target
 domain gives fewer posts than the minimum it widens to domain experience, then to the
-role alone. Any failure (no key, timeout, error) is the "search unavailable"
-fallback: the caller keeps the template priority. Query text is only role, domain and
+role alone. Any failure (timeout, error, refused key) is the "search unavailable"
+fallback; no Tavily key is a setting, not a failure: no check and no reason (#193).
+Either way the caller keeps the template priority. Query text is only role, domain and
 "remote": nothing about the developer's runway ever reaches a search (D28).
 
 Alongside, each target company (#111) is searched on its own hiring pages (the ATS hosts,
@@ -95,11 +96,10 @@ class MarketBrief:
 async def check_market(
     brief: MarketBrief, context: MarketContext, today: date
 ) -> AIResult[MarketCheck | None]:
-    """The market check with the target companies' posts, or the fallback (None) with
-    "search unavailable"."""
-    unavailable = AIResult(None, AIFailure(SEARCH_UNAVAILABLE, final=False))
-    if context.search is None:  # the outage switch turns the LLM off, not this search
-        return unavailable
+    """The market check with the target companies' posts, or the fallback (None): with
+    "search unavailable" when the search failed, with no reason when it is off (no key)."""
+    if context.search is None:  # no key: off (the outage switch turns the LLM off, not this)
+        return AIResult(None)
     try:
         async with overall_deadline(context.deadline_seconds), context.chat_models.tracing_scope():
             matcher = SkillMatcher(brief.skill_names)
@@ -118,7 +118,7 @@ async def check_market(
     except Exception as error:  # failed this time: the template priority, for now
         # The class name only: Tavily's message may quote the request.
         logger.warning("Market search fell back (%s)", _cause_name(error))
-        return unavailable
+        return AIResult(None, AIFailure(SEARCH_UNAVAILABLE, final=False))
 
 
 def _cause_name(error: BaseException) -> str:
