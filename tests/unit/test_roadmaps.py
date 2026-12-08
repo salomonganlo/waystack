@@ -2,9 +2,11 @@
 activation as one developer's `Roadmaps` sees them (D5, D15)."""
 
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from sqlalchemy import Engine, event
@@ -414,3 +416,38 @@ def test_a_snapshot_stored_before_nice_candidates_reads_its_candidates_as_requir
 
     (stored,) = row.kept_posts()
     assert (stored.candidates, stored.nice_candidates) == (("Zig",), ())
+
+
+# --- Target companies (#111, #171) -------------------------------------------------------
+
+
+def test_two_simultaneous_adds_to_four_named_companies_store_exactly_five(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    developer = developer_named(session)
+    roadmap = roadmap_for(session, graph, developer, "Git")
+    roadmaps = Roadmaps(session, graph, developer)
+    for name in ("CareLink", "Pulsewise", "Medly", "Nordbank"):
+        assert roadmaps.add_target_company(roadmap, name, None) is None
+    developer_id, roadmap_id = developer.id, roadmap.id  # read here: never in the threads
+    both_insert = Barrier(2, timeout=5)
+
+    def at_the_insert(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith("INSERT INTO target_company"):
+            both_insert.wait()  # each add has done its reads: they insert together
+
+    def add(name: str) -> str | None:
+        with Session(engine) as own:
+            theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
+            return theirs.add_target_company(own.get_one(Roadmap, roadmap_id), name, None)
+
+    event.listen(engine, "before_cursor_execute", at_the_insert)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            answers = list(pool.map(add, ["Shipfast", "Sixth Co"]))
+    finally:
+        event.remove(engine, "before_cursor_execute", at_the_insert)
+
+    session.expire_all()
+    assert len(roadmaps.target_companies(roadmap)) == 5
+    assert sorted(answers, key=str) == [None, "Up to 5 target companies per roadmap."]

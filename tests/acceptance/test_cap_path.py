@@ -16,10 +16,11 @@ from sqlmodel import Session, col, select
 from app.api.free_text_goals import GOAL_TEXT_ERROR
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
+from app.domain.market import PostSearch
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType, Level
-from app.models import PathVersion, Roadmap, RoadmapTarget, Step
+from app.models import PathVersion, Roadmap, RoadmapTarget, Step, TargetCompany
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_profile import (
@@ -2213,6 +2214,70 @@ def test_a_company_removed_and_named_again_is_new_and_asks_for_a_new_snapshot(
     assert companies(answer.text)["CareLink"]["status"] == "pending"
     assert rows_without_skill(answer.text, "data-company-post") == []
     assert f'hx-post="{path}/market" hx-trigger="load"' in answer.text
+
+
+def test_a_company_removed_during_the_market_check_has_no_posts_and_named_again_is_new(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    fake = search_companies(client)
+    engine = cast(FastAPI, client.app).state.engine
+
+    async def removed_meanwhile(search: PostSearch) -> object:
+        if "CareLink" in search.query:  # removed in another tab while its search runs
+            with Session(engine) as other:
+                company = other.exec(select(TargetCompany)).one()
+                other.delete(company)
+                other.commit()
+        return await fake(search)
+
+    use_market_search(client, removed_meanwhile)
+    refresh_market(client, path)
+
+    answer = add_company(client, path, "CareLink")
+
+    assert companies(answer.text)["CareLink"]["status"] == "pending"
+    assert rows_without_skill(answer.text, "data-company-post") == []
+
+
+def add_pulsewise_with_its_board(client: TestClient, path: str) -> httpx2.Response:
+    """Pulsewise, named with its job board "pwhealth" (#170): its posts are PWHealth's."""
+    return client.post(
+        f"{path}/target-companies", data={"name": "Pulsewise", "board": "pwhealth"}, headers=HTMX
+    )
+
+
+@pytest.mark.parametrize("removed", ["Pulsewise", "CareLink"])
+def test_a_company_with_a_job_board_keeps_its_posts_only_while_it_is_named(
+    client: TestClient, today: date, removed: str
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    add_pulsewise_with_its_board(client, path)
+    fake = search_companies(client)
+    fake.by_query["Pulsewise"] = hiring_page_results("PWHealth", 2, ["FastAPI"])
+    engine = cast(FastAPI, client.app).state.engine
+
+    async def removed_meanwhile(search: PostSearch) -> object:
+        if removed in search.query:  # removed in another tab while its search runs
+            with Session(engine) as other:
+                company = other.exec(select(TargetCompany).filter_by(name=removed)).one()
+                other.delete(company)
+                other.commit()
+        return await fake(search)
+
+    use_market_search(client, removed_meanwhile)
+    refresh_market(client, path)
+
+    if removed == "Pulsewise":  # named again: not searched yet, none of its old posts
+        listed = companies(add_pulsewise_with_its_board(client, path).text)
+        assert listed["Pulsewise"]["status"] == "pending"
+        assert listed["Pulsewise"]["posts"] == "0"
+    else:  # still named: its board's posts stand
+        listed = companies(market_page(client, path))
+        assert list(listed) == ["Pulsewise"]
+        assert listed["Pulsewise"]["status"] == "found" and listed["Pulsewise"]["posts"] == "2"
 
 
 def test_long_post_titles_are_cut_to_120_characters_for_market_and_company_posts(

@@ -18,7 +18,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from enum import StrEnum
 
-from sqlalchemy import update
+import sqlalchemy as sa
+from sqlalchemy import func, literal, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -265,22 +266,34 @@ class Roadmaps:
         self, roadmap: Roadmap, name: str, domain: str | None, board: str | None = None
     ) -> str | None:
         """Name a target company (a checked name, domain and job-board key), or say why
-        not: a sixth is refused. A company already named, in any spelling, is kept as it is."""
-        key = company_key(name)
-        named = self.target_companies(roadmap)
-        if any(company.name_key == key for company in named):
-            return None
-        if len(named) >= MAX_TARGET_COMPANIES:
-            return TOO_MANY_COMPANIES
-        self.session.exec(
+        not: a sixth is refused. A company already named, in any spelling, is kept as it is.
+        The limit is checked inside the insert, one statement: of two adds at once, at most
+        five stand."""
+        key, roadmap_id = company_key(name), roadmap.id
+        named = select(func.count()).where(TargetCompany.roadmap_id == roadmap_id)
+        added = self.session.exec(
             sqlite_insert(TargetCompany)
-            .values(roadmap_id=roadmap.id, name=name, name_key=key, domain=domain, board=board)
+            .from_select(
+                ["roadmap_id", "name", "name_key", "domain", "board"],
+                sa.select(  # sqlmodel's `select` takes at most four columns
+                    literal(roadmap_id),
+                    literal(name),
+                    literal(key),
+                    literal(domain),
+                    literal(board),
+                ).where(named.scalar_subquery() < MAX_TARGET_COMPANIES),
+            )
             .on_conflict_do_nothing(
                 index_elements=[col(TargetCompany.roadmap_id), col(TargetCompany.name_key)]
             )
         )
         self.session.commit()
-        return None
+        if added.rowcount == 1:
+            return None
+        already = select(TargetCompany.id).where(
+            TargetCompany.roadmap_id == roadmap_id, TargetCompany.name_key == key
+        )
+        return None if self.session.exec(already).first() else TOO_MANY_COMPANIES
 
     def remove_target_company(self, roadmap: Roadmap, company_id: int) -> bool:
         """Remove one of the roadmap's target companies, and its posts from the market
@@ -416,7 +429,9 @@ class Roadmaps:
     def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:
         """Replace the roadmap's market snapshot with `check` and re-plan against it: the new
         path version says, for each step kept, how its share of posts moved. Concurrent
-        refreshes both store: the last write stands."""
+        refreshes both store: the last write stands. Only the companies still named when it
+        is written keep their posts: one removed during the check is not searched yet when
+        named again."""
         before = self.market_snapshot(roadmap)  # read now: the store below expires it
         earlier = skill_counts(self.market_posts(before)) if before else None
         earlier_posts = len(before.posts) if before else 0
@@ -427,13 +442,37 @@ class Roadmaps:
             was = None if earlier is None else percent(earlier.get(skill, 0), earlier_posts)
             return None if was is None and after == 0 else Shift(was, after)
 
-        assert roadmap.id is not None  # a stored roadmap
+        roadmap_id = roadmap.id
+        assert roadmap_id is not None  # a stored roadmap
+        snapshot = MarketSnapshot.storing(roadmap_id, today, roadmap.target_domain, check)
         return self._store_priority(
             roadmap,
-            MarketSnapshot.storing(roadmap.id, today, roadmap.target_domain, check),
+            snapshot,
             ChangeReason.MARKET,
             shift,
+            before_commit=lambda: self._keep_named_company_posts(snapshot),
         )
+
+    def _keep_named_company_posts(self, snapshot: MarketSnapshot) -> None:
+        """Drop from the `snapshot` just written the posts of companies no longer named. Read
+        inside the snapshot's write transaction, so no removal commits in between. A group
+        names its company: it is found by its name key, as the page finds it; the match key
+        (a job board's, #170) only chose its posts."""
+        named = set(
+            self.session.exec(
+                select(TargetCompany.name_key).where(
+                    TargetCompany.roadmap_id == snapshot.roadmap_id
+                )
+            )
+        )
+        groups = snapshot.company_posts or []
+        kept = [group for group in groups if company_key(group["company"]) in named]
+        if kept != groups:
+            self.session.exec(
+                update(MarketSnapshot)
+                .where(col(MarketSnapshot.roadmap_id) == snapshot.roadmap_id)
+                .values(company_posts=kept)
+            )
 
     def _store_priority(
         self,
@@ -441,11 +480,14 @@ class Roadmaps:
         row: MarketSnapshot | ProductNeeds,
         reason: ChangeReason,
         shift: Callable[[SkillKey], Shift | None],
+        *,
+        before_commit: Callable[[], None] = lambda: None,
     ) -> PathVersion:
         """Replace the roadmap's one row of `row`'s table (a market snapshot or its product
         needs) and re-plan against it: each step kept whose `shift` moved says so, for
         `reason`. ON CONFLICT DO UPDATE on the roadmap's one row: of two refreshes at once,
-        the last to write stands, and neither fails."""
+        the last to write stands, and neither fails. `before_commit` runs in the write's
+        transaction, right after it."""
         self._expect_no_pending()
         table = type(row)
         values = row.model_dump(exclude={"id"})
@@ -454,6 +496,7 @@ class Roadmaps:
             .values(**values)
             .on_conflict_do_update(index_elements=[col(table.roadmap_id)], set_=values)
         )
+        before_commit()
         self.session.commit()
         gap = self.gap(roadmap)
         moved = {
