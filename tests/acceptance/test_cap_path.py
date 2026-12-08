@@ -525,7 +525,7 @@ def test_undoing_an_adjustment_re_plans_into_one_new_version(
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
     (undo,) = re.findall(r'data-undo="([^"]+)"', page)
 
-    page = client.delete(undo, headers=HTMX).text
+    page = client.post(undo, headers=HTMX).text
 
     assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER, V1]
     assert path_version(page) == "3"
@@ -707,7 +707,7 @@ def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
     for _ in range(3):  # exclude, undo: versions 2 to 7
         page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
         (undo,) = re.findall(r'data-undo="([^"]+)"', page)
-        page = client.delete(undo, headers=HTMX).text
+        page = client.post(undo, headers=HTMX).text
     assert len(stored_versions(client, roadmap)) == 7
 
     history = page[page.index('id="version-history"') :]  # last on the page (#192)
@@ -751,7 +751,7 @@ def test_a_version_links_to_the_versions_either_side_only_when_they_exist(
     roadmap = open_python_backend(client)
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
     (undo,) = re.findall(r'data-undo="([^"]+)"', page)
-    client.delete(undo, headers=HTMX)  # versions 1 to 3
+    client.post(undo, headers=HTMX)  # versions 1 to 3
 
     first = version_nav(client.get(f"{roadmap}/versions/1").text)
     middle = version_nav(client.get(f"{roadmap}/versions/2").text)
