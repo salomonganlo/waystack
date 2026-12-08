@@ -73,7 +73,7 @@ def main_nav(page: str) -> list[tuple[str, str, bool]]:
     match = re.search(r'<nav aria-label="Main".*?</nav>', page, re.DOTALL)
     assert match, "no main nav on the page"
     items = re.findall(
-        r'<a href="([^"]+)" data-nav="[a-z]+"[^>]*?( aria-current="page")?>([^<]+)</a>', match[0]
+        r'<a href="([^"]+)" data-nav="[a-z-]+"[^>]*?( aria-current="page")?>([^<]+)</a>', match[0]
     )
     switch = SWITCH_FORM in match[0] and f'name="{FIELD_NAME}"' in match[0]
     return [(link, label, bool(current)) for link, current, label in items] + (
@@ -99,8 +99,9 @@ def test_every_page_has_the_same_nav_with_the_current_page_marked(
     client: TestClient, today: date
 ) -> None:
     roadmap = open_python_backend(client)
-    nav = [("/developers/switch", "Switch developer", False)]
+    switch = ("/developers/switch", "Switch developer", False)
     my_roadmap, profile = (roadmap, "My roadmap"), ("/profile", "Skill profile")
+    skill_map = ("/skill-map", "Skill map")  # Ada has skills
 
     pages = {
         "/profile": client.get("/profile").text,
@@ -108,14 +109,20 @@ def test_every_page_has_the_same_nav_with_the_current_page_marked(
         "version": client.get(f"{roadmap}/versions/1").text,
         "/roadmaps/new": client.get("/roadmaps/new").text,
         "follow-up": follow_up_page(client),
+        "/skill-map": client.get("/skill-map").text,
     }
 
+    def nav(current: str | None) -> list[tuple[str, str, bool]]:
+        items = (my_roadmap, profile, skill_map)
+        return [(link, label, link == current) for link, label in items] + [switch]
+
     expected = {
-        "/profile": [(*my_roadmap, False), (*profile, True), *nav],
-        roadmap: [(*my_roadmap, True), (*profile, False), *nav],
-        "version": [(*my_roadmap, False), (*profile, False), *nav],
-        "/roadmaps/new": [(*my_roadmap, False), (*profile, False), *nav],
-        "follow-up": [(*my_roadmap, False), (*profile, False), *nav],
+        "/profile": nav("/profile"),
+        roadmap: nav(roadmap),
+        "version": nav(None),
+        "/roadmaps/new": nav(None),
+        "follow-up": nav(None),
+        "/skill-map": nav("/skill-map"),
     }
     assert {name: main_nav(page) for name, page in pages.items()} == expected
     assert all(header_name(page) == "Ada Example" for page in pages.values())

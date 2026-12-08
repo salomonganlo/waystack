@@ -11,11 +11,13 @@
     {# Only the next step is a whole card; every other one folds to its one-line summary,
        closed, and opens on a click (#192); the step an evidence answer is about comes back
        open. Its fields stay in the page: hx-preserve keeps their typed text through a
-       market answer (#152). #}
+       market answer (#152). Every heading keeps its `step-N` anchor (the skill map links to
+       it, #190); following such a link opens the folded step, as browsers reveal a closed
+       <details> that holds the target. #}
     {% set folded = not row.is_next %}
     {% if folded %}<details class="group"{% if feedback and feedback.step_id == step.id %} open{% endif %}><summary class="flex cursor-pointer list-none flex-wrap items-baseline justify-between gap-2 [&::-webkit-details-marker]:hidden">{% else %}
     <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">{% endif %}
-      <h4 class="font-semibold text-slate-900">{% if folded %}<span class="mr-1 inline-block text-slate-400 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>{% endif %}{{ step.position }}. {{ row.label }}
+      <h4 id="step-{{ step.position }}" class="scroll-mt-4 font-semibold text-slate-900">{% if folded %}<span class="mr-1 inline-block text-slate-400 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>{% endif %}{{ step.position }}. {{ row.label }}
         {% if row.is_next %}<small class="ml-1 rounded bg-indigo-600 px-1.5 py-0.5 text-xs font-semibold text-white">Next step</small>{% endif %}
         {% if row.after_deadline %}<small class="ml-1 rounded bg-red-50 px-1.5 py-0.5 text-xs font-medium text-red-800">after the deadline</small>{% endif %}
         {% if step.is_self_reported %}<small class="ml-1 rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-800" title="Marked done by you, without a review">Done · self-reported</small>

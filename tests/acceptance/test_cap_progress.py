@@ -977,3 +977,17 @@ def test_a_refused_submission_on_a_folded_step_comes_back_open_with_its_error(
     assert re.search(r"<details[^>]*\bopen\b", card)  # the error is not hidden
     assert 'data-evidence-error="3"' in card
     assert folded_line(step_cards(response.text)["4"])  # the others stay folded
+
+
+def test_a_folded_step_keeps_its_skill_map_anchor_in_its_summary_line(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    cards = step_cards(page)
+
+    for position in "234567":  # folded: a link to it lands inside its <details> (#190)
+        assert folded_line(cards[position])
+        line = re.search(r"<summary[^>]*>(.*?)</summary>", cards[position], re.S)
+        assert line and f'<h4 id="step-{position}"' in line[1]
+    assert '<h4 id="step-1"' in cards["1"]  # the open next step too

@@ -7,6 +7,7 @@
   <nav aria-label="Main" class="flex flex-1 flex-wrap items-center gap-x-1 gap-y-1 text-sm">
     {% if active %}<a href="/roadmaps/{{ active.id }}" data-nav="roadmap" class="{{ item }}"{% if h.current == "roadmap" %} aria-current="page"{% endif %}>My roadmap</a>{% endif %}
     <a href="/profile" data-nav="profile" class="{{ item }}"{% if h.current == "profile" %} aria-current="page"{% endif %}>Skill profile</a>
+    {% if h.has_skills %}<a href="/skill-map" data-nav="skill-map" class="{{ item }}"{% if h.current == "skill-map" %} aria-current="page"{% endif %}>Skill map</a>{% endif %}
     <span class="ml-auto px-2 text-sm font-medium text-slate-900" data-developer-name>{{ h.developer.display_name }}</span>
     <form method="post" action="/developers/switch">
       <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
