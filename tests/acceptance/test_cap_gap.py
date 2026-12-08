@@ -253,11 +253,11 @@ def test_undoing_adjustments_restores_the_previous_gap_and_persists(client: Test
     page = add_to_gap(client, roadmap, "Rust").text
     assert set(rows(page, "data-adjustment")) == {DOCKER, "Rust"}
 
-    page = client.delete(undo_url(page, "exclude", DOCKER), headers=HTMX).text
+    page = client.post(undo_url(page, "exclude", DOCKER), headers=HTMX).text
     assert rows(page, "data-gap-item") == initial | {
         "Rust": gap_item("missing", "none", "Beginner")
     }
-    response = client.delete(undo_url(page, "add", "Rust"), headers=HTMX)
+    response = client.post(undo_url(page, "add", "Rust"), headers=HTMX)
 
     assert 'id="gap-view"' in response.text
     for page in (response.text, client.get(roadmap).text):
@@ -270,7 +270,7 @@ def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
     roadmap = open_roadmap(client)
     page = add_to_gap(client, roadmap, "Rust").text
     # The baseline's button comes first; Rust, added after it, is the last custom skill.
-    custom_skill_id = re.findall(r"""hx-vals='\{"custom_skill_id": (\d+)\}'""", page)[-1]
+    custom_skill_id = re.findall(r'name="custom_skill_id" value="(\d+)"', page)[-1]
 
     page = client.post(
         f"{roadmap}/exclusions", data={"custom_skill_id": custom_skill_id}, headers=HTMX
@@ -340,7 +340,7 @@ def test_adjustments_belong_to_one_roadmap_and_leave_the_others_unaffected(
     assert rows(other_page, "data-adjustment") == {}
 
     undo_from_other = undo_url(page, "exclude", DOCKER).replace(roadmap, other)
-    assert client.delete(undo_from_other, headers=HTMX).status_code == 404
+    assert client.post(undo_from_other, headers=HTMX).status_code == 404
     assert DOCKER in rows(client.get(roadmap).text, "data-excluded-item")
 
 
@@ -352,7 +352,7 @@ def test_another_developer_cannot_adjust_a_roadmap(client: TestClient) -> None:
 
     assert client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}).status_code == 404
     assert add_to_gap(client, roadmap, "Elixir").status_code == 404
-    assert client.delete(undo_url(page, "add", "Rust")).status_code == 404
+    assert client.post(undo_url(page, "add", "Rust")).status_code == 404
 
 
 def test_the_gap_respects_every_adjustment_after_a_profile_change(client: TestClient) -> None:
@@ -368,7 +368,7 @@ def test_the_gap_respects_every_adjustment_after_a_profile_change(client: TestCl
     page = add_to_gap(client, roadmap, "Rust", "Beginner").text
     assert rows(page, "data-gap-item")["Rust"] == gap_item("missing", "none", "Beginner")
 
-    page = client.delete(undo_url(page, "add", "Rust"), headers=HTMX).text
+    page = client.post(undo_url(page, "add", "Rust"), headers=HTMX).text
     assert rows(page, "data-gap-item") == after_exclusion
 
     add_graph_skill(client, FASTAPI, "Expert", "3")  # the profile changes
@@ -455,7 +455,7 @@ def test_the_gap_page_offers_no_exclude_for_the_baseline_and_says_it_is_always_p
     page = client.get(roadmap).text
 
     assert "custom_skill_id" not in page  # the baseline is the only custom skill: no button
-    assert f'"skill_id": {DOCKER}' in page  # the other rows keep theirs
+    assert f'name="skill_id" value="{DOCKER}"' in page  # the other rows keep theirs
     assert "always part of the path" in page
 
 
@@ -611,7 +611,7 @@ def test_undoing_an_added_suggestion_offers_it_again(client: TestClient, today: 
         f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX
     ).text
 
-    page = client.delete(undo_url(page, "add", REDIS), headers=HTMX).text
+    page = client.post(undo_url(page, "add", REDIS), headers=HTMX).text
 
     assert REDIS not in rows(page, "data-gap-item")
     assert REDIS in suggestions(page)
@@ -796,7 +796,7 @@ def test_the_click_adds_a_new_skill_as_a_custom_skill_at_beginner_and_undo_offer
         ).one()
     assert "Rust" not in suggestions(client.get(roadmap).text)
 
-    page = client.delete(undo_url(page, "add", "Rust"), headers=HTMX).text
+    page = client.post(undo_url(page, "add", "Rust"), headers=HTMX).text
 
     assert "Rust" not in rows(page, "data-gap-item")
     assert suggestions(page)["Rust"]["count"] == "10"
@@ -940,7 +940,7 @@ def test_after_a_gap_change_what_changed_shows_under_the_gap_form_before_the_pat
     roadmap = open_roadmap(client)
     if change == "undo":
         excluded = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
-        response = client.delete(undo_url(excluded.text, "exclude", DOCKER), headers=HTMX)
+        response = client.post(undo_url(excluded.text, "exclude", DOCKER), headers=HTMX)
     elif change == "add":
         response = add_to_gap(client, roadmap, "Elixir")
     else:
@@ -995,3 +995,127 @@ def test_a_custom_skill_in_the_gap_carries_a_custom_skill_badge(client: TestClie
         "Elixir target skill custom skill none"
     )
     assert "custom skill" not in gap_row_text(page, f'data-skill-id="{FASTAPI}"')
+
+
+# --- Gap forms without JavaScript (#153) -----------------------------------------------------
+
+
+def test_a_plain_form_addition_redirects_to_the_roadmap_page_which_shows_it(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/additions", data={"name": "Rust", "level": "Beginner"}, follow_redirects=False
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == roadmap
+    page = client.get(roadmap).text
+    assert rows(page, "data-gap-item")["Rust"] == gap_item("missing", "none", "Beginner")
+
+
+def test_a_plain_form_exclusion_redirects_to_the_roadmap_page_which_shows_it(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/exclusions", data={"skill_id": DOCKER}, follow_redirects=False
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == roadmap
+    page = client.get(roadmap).text
+    assert DOCKER not in rows(page, "data-gap-item")
+    assert DOCKER in rows(page, "data-excluded-item")
+
+
+@pytest.mark.parametrize(
+    ("route", "data", "message"),
+    [
+        ("additions", {"name": "Rust", "level": "Guru"}, "Choose a target level"),
+        ("additions", {"name": " ", "level": "Beginner"}, "Enter the name of the skill to add."),
+        ("exclusions", {"skill_id": "999999"}, "That skill is not in this gap."),
+    ],
+    ids=["addition-bad-level", "addition-no-name", "exclusion-not-in-gap"],
+)
+def test_a_refused_plain_form_gap_change_is_the_full_page_with_the_error_and_stores_nothing(
+    client: TestClient, route: str, data: dict[str, str], message: str
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(f"{roadmap}/{route}", data=data, follow_redirects=False)
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert 'role="alert"' in response.text and message in response.text
+    assert rows(client.get(roadmap).text, "data-adjustment") == {}
+
+
+def test_a_plain_form_undo_redirects_to_the_roadmap_page_with_the_gap_restored(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    initial = rows(client.get(roadmap).text, "data-gap-item")
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    response = client.post(undo_url(page, "exclude", DOCKER), follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == roadmap
+    page = client.get(roadmap).text
+    assert rows(page, "data-gap-item") == initial
+    assert rows(page, "data-adjustment") == {}
+
+
+def test_a_plain_form_undo_of_an_unknown_adjustment_is_not_found_and_undoes_nothing(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    unknown = undo_url(page, "exclude", DOCKER).replace("/adjustments/", "/adjustments/9")
+
+    response = client.post(unknown, follow_redirects=False)
+
+    assert response.status_code == 404
+    assert DOCKER in rows(client.get(roadmap).text, "data-excluded-item")
+
+
+GAP_FORMS = ["data-exclude-form", "data-undo-form", "data-add-form", "data-suggestion-form"]
+
+
+def test_every_gap_form_also_posts_without_javascript(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today)
+    add_to_gap(client, roadmap, "Rust")
+    page = client.get(roadmap).text
+
+    for marker in GAP_FORMS:
+        tags = opening_tags(page, marker)
+        assert tags, marker
+        for tag in tags:
+            assert tag.startswith("<form"), tag
+            assert 'method="post"' in tag, tag
+            hx_post = re.search(r'hx-post="([^"]+)"', tag)
+            assert hx_post and f'action="{hx_post[1]}"' in tag, tag
+            body = page[page.index(tag) : page.index("</form>", page.index(tag))]
+            assert 'name="csrf_token"' in body, tag
+    assert "hx-delete" not in page
+
+
+@pytest.mark.parametrize("change", ["exclude", "add", "undo"])
+def test_htmx_gap_changes_still_answer_the_gap_view_partial(
+    client: TestClient, change: str
+) -> None:
+    roadmap = open_roadmap(client)
+    excluded = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    if change == "exclude":
+        response = client.post(f"{roadmap}/exclusions", data={"skill_id": FASTAPI}, headers=HTMX)
+    elif change == "add":
+        response = add_to_gap(client, roadmap, "Rust")
+    else:
+        response = client.post(undo_url(excluded.text, "exclude", DOCKER), headers=HTMX)
+
+    assert response.status_code == 200
+    assert 'id="gap-view"' in response.text
+    assert "<html" not in response.text
