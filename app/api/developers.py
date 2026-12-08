@@ -10,7 +10,15 @@ from sqlmodel import Session, select
 
 from app.domain.profile import MAX_DISPLAY_NAME
 from app.models import Developer
-from app.web import SESSION_KEY, DbSession, RowId, get_current_developer_id, templates
+from app.roadmaps import Roadmaps
+from app.web import (
+    SESSION_KEY,
+    DbSession,
+    Graph,
+    RowId,
+    get_current_developer_id,
+    templates,
+)
 
 router = APIRouter()
 
@@ -62,11 +70,16 @@ def _open_profile(request: Request, developer: Developer) -> RedirectResponse:
 
 
 @router.get("/", response_class=HTMLResponse)
-def profile_picker(request: Request, session: DbSession) -> Response:
+def profile_picker(request: Request, session: DbSession, graph: Graph) -> Response:
+    """Home: the signed-in developer's active roadmap, else their skill profile; signed
+    out, the picker."""
     developer_id = get_current_developer_id(request)
-    if developer_id is not None and session.get(Developer, developer_id) is not None:
-        return RedirectResponse("/profile", status_code=status.HTTP_303_SEE_OTHER)
-    return _render_picker(request, session)
+    developer = session.get(Developer, developer_id) if developer_id is not None else None
+    if developer is None:
+        return _render_picker(request, session)
+    active = Roadmaps(session, graph, developer).active()
+    home = "/profile" if active is None else f"/roadmaps/{active.id}"
+    return RedirectResponse(home, status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/developers")
@@ -106,6 +119,14 @@ def create_developer(
         return refuse(taken)
     session.refresh(developer)
     return _open_profile(request, developer)
+
+
+@router.post("/developers/switch")
+def switch_developer(request: Request) -> RedirectResponse:
+    """Sign the developer out (the session forgets them; its CSRF token stays) and go back
+    to the picker: a plain form post, so it works without JavaScript."""
+    request.session.pop(SESSION_KEY, None)
+    return RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/developers/{developer_id}/select")

@@ -5,6 +5,7 @@ Plain form posts work without JavaScript (a redirect back to the profile, or the
 with the error); HTMX gets the re-rendered list partial.
 """
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
@@ -18,13 +19,17 @@ from app.domain.profile import YEARS_ERROR, parse_years
 from app.htmx import is_htmx
 from app.models import DomainExperience
 from app.roadmaps import Roadmaps
-from app.web import ConfiguredModels, CurrentRoadmaps, RowId, templates
+from app.web import ConfiguredModels, CurrentRoadmaps, RowId, Today, templates
 
 router = APIRouter(prefix="/profile/domains")
 
 
 def _answer(
-    request: Request, roadmaps: Roadmaps, models: ConfiguredModels, error: str | None = None
+    request: Request,
+    roadmaps: Roadmaps,
+    models: ConfiguredModels,
+    today: date,
+    error: str | None = None,
 ) -> Response:
     """The domain list partial for HTMX; for a plain form post, a redirect back to the
     profile, or the whole page with the `error` (422)."""
@@ -40,7 +45,12 @@ def _answer(
         )
     if error:
         return render_profile(
-            request, roadmaps, models, status.HTTP_422_UNPROCESSABLE_CONTENT, domain_error=error
+            request,
+            roadmaps,
+            models,
+            today,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            domain_error=error,
         )
     return RedirectResponse("/profile#domain-experience", status.HTTP_303_SEE_OTHER)
 
@@ -50,6 +60,7 @@ def add_domain(
     request: Request,
     roadmaps: CurrentRoadmaps,
     models: ConfiguredModels,
+    today: Today,
     domain: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
 ) -> Response:
@@ -57,11 +68,11 @@ def add_domain(
     try:
         name = checked_domain(domain)
     except ValueError as exc:
-        return _answer(request, roadmaps, models, str(exc))
+        return _answer(request, roadmaps, models, today, str(exc))
     try:
         whole_years = parse_years(years)
     except ValueError:
-        return _answer(request, roadmaps, models, YEARS_ERROR)
+        return _answer(request, roadmaps, models, today, YEARS_ERROR)
     session = roadmaps.session
     # ON CONFLICT DO UPDATE: when another request stored the domain first, the last years win.
     session.exec(
@@ -78,7 +89,7 @@ def add_domain(
         )
     )
     session.commit()
-    return _answer(request, roadmaps, models)
+    return _answer(request, roadmaps, models, today)
 
 
 def _owned(roadmaps: Roadmaps, row_id: int) -> DomainExperience:
@@ -94,6 +105,7 @@ def edit_domain(
     request: Request,
     roadmaps: CurrentRoadmaps,
     models: ConfiguredModels,
+    today: Today,
     row_id: RowId,
     years: Annotated[str, Form()] = "",
 ) -> Response:
@@ -102,17 +114,21 @@ def edit_domain(
     try:
         experience.years = parse_years(years)
     except ValueError:
-        return _answer(request, roadmaps, models, YEARS_ERROR)
+        return _answer(request, roadmaps, models, today, YEARS_ERROR)
     roadmaps.session.add(experience)
     roadmaps.session.commit()
-    return _answer(request, roadmaps, models)
+    return _answer(request, roadmaps, models, today)
 
 
 @router.post("/{row_id}/delete")
 def remove_domain(
-    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels, row_id: RowId
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    models: ConfiguredModels,
+    today: Today,
+    row_id: RowId,
 ) -> Response:
     """Remove one domain from the profile (a POST, so a plain form can send it)."""
     roadmaps.session.delete(_owned(roadmaps, row_id))
     roadmaps.session.commit()
-    return _answer(request, roadmaps, models)
+    return _answer(request, roadmaps, models, today)

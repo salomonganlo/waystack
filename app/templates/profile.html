@@ -1,9 +1,6 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}{{ developer.display_name }} · Waystack{% endblock %}
-{% block header %}
-<p class="text-sm font-medium text-slate-700">{{ developer.display_name }} <small class="{{ ui.muted }}">{{ developer.email }}</small></p>
-{% endblock %}
 {% macro rating_fields() %}
 <label class="{{ ui.label }}">Level
   <select name="level" required class="{{ ui.field }}">
