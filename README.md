@@ -4,7 +4,7 @@ Build learning paths in an unfamiliar stack: store a skill profile, find the gap
 
 **Stack:** Python — FastAPI, SQLModel (SQLite), LangChain + LangGraph, LangSmith (optional), Jinja2 + HTMX, Tailwind CSS (standalone CLI, no Node).
 
-The original challenge brief is in [`docs/CHALLENGE.md`](docs/CHALLENGE.md); the decision log is in [`.worklog/README.md`](.worklog/README.md).
+The original challenge brief is in [`docs/CHALLENGE.md`](docs/CHALLENGE.md); the decision log is in [`.worklog/README.md`](.worklog/README.md). To check every scenario by hand in a browser, follow the [manual test guide](docs/testing/manual-test-guide.md).
 
 ## Run locally
 
