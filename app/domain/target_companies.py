@@ -10,6 +10,7 @@ from app.domain.market import ATS_HOSTS, Post, PostSearch, search_query
 
 MAX_TARGET_COMPANIES = 5
 MAX_COMPANY_NAME = 60  # characters
+MIN_PREFIX_MATCH = 4  # characters: a shorter key only counts when it is the whole key
 TOO_MANY_COMPANIES = f"Up to {MAX_TARGET_COMPANIES} target companies per roadmap."
 COMPANY_NAME_ERROR = f"Enter a company name of 1 to {MAX_COMPANY_NAME} characters."
 
@@ -35,10 +36,20 @@ def company_search(company: str, role: str) -> PostSearch:
     return PostSearch(search_query(f"{company} {role}", None), ATS_HOSTS)
 
 
+def match_length(board_key: str, key: str) -> int:
+    """How much of a company's `key` the ATS URL's `board_key` matches, 0 for none: the
+    same key, or one a prefix of the other of at least `MIN_PREFIX_MATCH` characters
+    ("carelink" matches "carelinkhealth")."""
+    if board_key == key:
+        return len(key)
+    shorter, longer = sorted((board_key, key), key=len)
+    return len(shorter) if len(shorter) >= MIN_PREFIX_MATCH and longer.startswith(shorter) else 0
+
+
 def own_posts(posts: Iterable[Post], company: str) -> list[Post]:
     """The `posts` on `company`'s own hiring pages: the ATS URL names it."""
     key = company_key(company)
-    return [post for post in posts if company_key(post.company) == key]
+    return [post for post in posts if match_length(company_key(post.company), key)]
 
 
 def shared_domain(domains: Iterable[str | None], target_domain: str | None) -> str | None:

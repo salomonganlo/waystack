@@ -2218,6 +2218,23 @@ def test_a_company_name_and_a_post_title_with_markup_are_shown_escaped(
     assert len(rows_without_skill(page, "data-company-post")) == 1
 
 
+# --- Matching a company's posts when its job-board address differs from its name (#170) ---
+
+
+def test_a_job_board_slug_that_starts_the_typed_name_finds_the_company_s_posts(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink Health")  # its board is boards.greenhouse.io/carelink
+    search_companies(client)
+
+    refresh_market(client, path)
+
+    listed = companies(market_page(client, path))
+    assert listed["CareLink Health"]["status"] == "found"
+    assert listed["CareLink Health"]["posts"] == "3"
+
+
 # --- Product needs: a project goal follows what its first version cannot ship without ------
 # Ana's clinic booking app at 10 h/week; no chat model at creation, so the goal falls back to
 # the Python backend template, whose priority starts with Git.
