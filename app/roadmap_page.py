@@ -358,13 +358,15 @@ class MarketView:
 class MarketPanel:
     """The market panel of a role roadmap: its snapshot (None before the first one), the
     minimum sample, and whether the snapshot is missing, for another target domain, or
-    without a target company named since (`new_companies`)."""
+    without a target company named since (`new_companies`). Without a Tavily key
+    (`search_on` false) nothing is searched: a setting, not a failure (#193)."""
 
     view: MarketView | None
     minimum: int
     minimum_is_default: bool
     needs_refresh: bool
     new_companies: bool = False
+    search_on: bool = True
 
 
 def _widening_words(snapshot: MarketSnapshot) -> str:
@@ -384,6 +386,7 @@ def market_panel(
     today: date,
     *,
     searchable: bool,
+    search_on: bool = True,
     new_companies: bool = False,
 ) -> MarketPanel | None:
     """The market panel, or None for a goal that is not searched: not a role, or a role
@@ -393,7 +396,7 @@ def market_panel(
         return None
     default = roadmap.market_min_posts is None
     if snapshot is None:
-        return MarketPanel(None, minimum, default, needs_refresh=True)
+        return MarketPanel(None, minimum, default, needs_refresh=True, search_on=search_on)
     required, nice = required_counts(posts), nice_counts(posts)
     shares = sorted(
         (
@@ -437,7 +440,12 @@ def market_panel(
         roadmap.target_domain or ""
     )
     return MarketPanel(
-        view, minimum, default, other_domain or new_companies, new_companies=new_companies
+        view,
+        minimum,
+        default,
+        other_domain or new_companies,
+        new_companies=new_companies,
+        search_on=search_on,
     )
 
 
@@ -492,6 +500,7 @@ def roadmap_page_context(
     market_posts: Sequence[Post] = (),
     market_minimum: int = 20,
     market_searchable: bool = False,
+    market_search_on: bool = True,
     market_suggestions: Sequence[MarketSuggestion] = (),
     product_needs: NeedsView | None = None,
     auto_needs: bool = False,
@@ -572,6 +581,7 @@ def roadmap_page_context(
             label,
             today,
             searchable=market_searchable,
+            search_on=market_search_on,
             new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
         ),
         "market_suggestions": [
