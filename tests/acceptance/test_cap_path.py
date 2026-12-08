@@ -946,6 +946,17 @@ def test_new_goal_on_the_roadmap_page_offers_the_goal_templates_and_a_free_text_
     assert 'name="goal_text"' in page
 
 
+def test_new_goal_page_says_only_a_ready_made_goal_reopens_its_roadmap(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    page = client.get("/roadmaps/new").text
+
+    assert "A ready-made goal you already have reopens its roadmap." in page
+    assert "A goal you already have reopens its roadmap." not in page
+
+
 def test_a_refused_answer_for_a_new_goal_shows_the_goal_form_again(
     client: TestClient, today: date
 ) -> None:
