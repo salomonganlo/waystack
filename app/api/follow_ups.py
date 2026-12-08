@@ -7,7 +7,7 @@ unavailable notice; the roadmap can be made either way.
 """
 
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -20,15 +20,14 @@ from app.api.roadmaps import (
     DEFAULT_ANSWERS,
     open_roadmap,
     render_goal_panel,
+    render_questions,
     template_roadmap,
     validated_answers,
 )
 from app.domain.goal_templates import GoalTemplate
-from app.domain.profile import GoalType, LearningFormat, RatedSkill
-from app.htmx import is_htmx
+from app.domain.profile import GoalType, RatedSkill
 from app.roadmaps import Roadmaps
-from app.site_header import site_header
-from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection, templates
+from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -71,33 +70,11 @@ async def ask_questions(
         "goal_text": text,
         "goal_type": kind,
         "answers": form,
-        "formats": list(LearningFormat),
         "questions": result.value,
         "ai_unavailable": not result.ai_available,
         "ai_unavailable_reason": result.reason,
     }
-    return await run_in_threadpool(_follow_up_page, request, roadmaps, today, context)
-
-
-def _follow_up_page(
-    request: Request, roadmaps: Roadmaps, today: date, context: dict[str, Any]
-) -> Response:
-    """The follow-up form alone for HTMX, with the AI unavailable notice swapped out of
-    band; a plain form post (no JS) gets the whole page, with the notice in its own slot."""
-    if is_htmx(request):
-        return templates.TemplateResponse(
-            request, "partials/follow_up_form.html", {**context, "ai_notice_oob": True}
-        )
-    return templates.TemplateResponse(
-        request,
-        "follow_up.html",
-        {
-            **context,
-            "ai_notice_oob": False,
-            "developer": roadmaps.developer,
-            **site_header(roadmaps, today),
-        },
-    )
+    return await run_in_threadpool(render_questions, request, roadmaps, today, context)
 
 
 def _goal_to_ask_about(
@@ -130,7 +107,8 @@ def _goal_to_ask_about(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         kind = GoalType(form["goal_type"])  # checked by goal_error
-    answers = validated_answers(request, roadmaps, form, today)
+    goal = {"template_id": template_id, "goal_text": text, "goal_type": kind}
+    answers = validated_answers(request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
     profile = [

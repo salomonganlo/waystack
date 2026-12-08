@@ -1309,3 +1309,39 @@ def test_two_identical_domain_submits_at_once_store_one_row_with_the_last_years(
     assert raced
     assert response.status_code == 200
     assert domain_rows(client.get("/profile").text) == {"fintech": "5"}
+
+
+# --- Onboarding (#191): skills first while the profile is empty --------------------------
+
+
+def headings(page: str) -> list[str]:
+    """The text of the page's h2 headings, in order."""
+    return [
+        re.sub(r"<[^>]+>|\s+", " ", h).strip()
+        for h in re.findall(r"<h2[^>]*>(.*?)</h2>", page, re.S)
+    ]
+
+
+def test_an_empty_profile_asks_for_skills_first_then_the_goal(client: TestClient) -> None:
+    page = create_developer(client).text
+
+    steps = [h for h in headings(page) if "·" in h]
+    assert steps == ["1 · Your skills", "2 · Your goal"]
+    skills_step = page[page.index("1 · Your skills") : page.index("2 · Your goal")]
+    for form in ("/profile/github-import", "/profile/skills", "/profile/custom-skills"):
+        assert f'hx-post="{form}"' in skills_step
+    assert "Add a few skills first, so your path skips what you already know." in page
+
+
+def test_with_one_skill_the_goal_comes_first_and_no_steps_are_numbered(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, NEXT_JS)
+
+    page = client.get("/profile").text
+
+    titles = headings(page)
+    assert not [h for h in titles if "·" in h]
+    assert titles.index("Choose a goal") < titles.index("Skill profile")
+    assert "Add a few skills first" not in page

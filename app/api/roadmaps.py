@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
-from app.domain.follow_ups import answered
+from app.domain.follow_ups import MAX_QUESTIONS, FollowUp, QuestionKind, answered
 from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.product_needs import Purpose
@@ -30,6 +30,7 @@ from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     Developer,
     PathVersion,
+    ProfileSkill,
     Roadmap,
     RoadmapFollowUp,
     RoadmapTarget,
@@ -117,9 +118,11 @@ def goal_panel(
 ) -> dict[str, Any]:
     """Context for the goal panel of the profile page: the active roadmap, or the templates
     and the free-text goal with the roadmap questions (the posted `answers`, and an `error`
-    when refused or a `notice` when the goal needs a template)."""
+    when refused or a `notice` when the goal needs a template). While the skill profile is
+    empty, the goal is the second of the numbered `first_steps` (#191)."""
     return {
         "active_roadmap": roadmaps.active(),
+        "first_steps": not has_skills(roadmaps),
         "roadmap_rows": roadmap_rows(roadmaps),
         "goal_templates": get_goal_templates(request),
         "answers": answers or DEFAULT_ANSWERS,
@@ -130,22 +133,66 @@ def goal_panel(
     }
 
 
+def has_skills(roadmaps: Roadmaps) -> bool:
+    """Whether the developer's skill profile holds at least one skill."""
+    first = select(ProfileSkill.id).where(ProfileSkill.developer_id == roadmaps.developer.id)
+    return roadmaps.session.exec(first.limit(1)).first() is not None
+
+
 def validated_answers(
-    request: Request, roadmaps: Roadmaps, form: dict[str, str], today: date
+    request: Request, roadmaps: Roadmaps, today: date, form: dict[str, str], goal: dict[str, Any]
 ) -> RoadmapAnswers | HTMLResponse:
-    """The valid roadmap answers of `form`, or the goal panel with the error (422)."""
+    """The valid roadmap answers of `form`, or the questions page of `goal` (its
+    `template_id`, `goal_text`, `goal_type` and any `follow_ups`) with the error (422):
+    the fixed questions are asked there only (#191)."""
     try:
         return RoadmapAnswers.model_validate(form, context={"today": today})
     except ValidationError as exc:
         error = " ".join(dict.fromkeys(ANSWER_ERRORS[str(e["loc"][0])] for e in exc.errors()))
-        return render_goal_panel(
+        return render_questions(request, roadmaps, today, {**goal, "answers": form}, error=error)
+
+
+def posted_follow_ups(questions: list[str] | None, answers: list[str] | None) -> dict[str, Any]:
+    """The follow-up questions a refused form posted, as short-text questions filled with
+    the answers given: their options are not posted back."""
+    questions = (questions or [])[:MAX_QUESTIONS]
+    return {
+        "questions": tuple(FollowUp(text, QuestionKind.SHORT_TEXT) for text in questions),
+        "given_answers": dict(zip(questions, answers or [], strict=False)),
+    }
+
+
+def render_questions(
+    request: Request,
+    roadmaps: Roadmaps,
+    today: date,
+    context: dict[str, Any],
+    *,
+    error: str | None = None,
+) -> HTMLResponse:
+    """The questions page of a goal: the follow-up form alone for HTMX, with the AI
+    unavailable notice swapped out of band; a plain form post (no JS) gets the whole page,
+    with the notice in its own slot. A refused answer shows `error` with 422."""
+    context = {"formats": list(LearningFormat), "answers_error": error, **context}
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK
+    if is_htmx(request):
+        return templates.TemplateResponse(
             request,
-            roadmaps,
-            today,
-            answers=form,
-            error=error,
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "partials/follow_up_form.html",
+            {**context, "ai_notice_oob": True},
+            status_code=status_code,
         )
+    return templates.TemplateResponse(
+        request,
+        "follow_up.html",
+        {
+            **context,
+            "ai_notice_oob": False,
+            "developer": roadmaps.developer,
+            **site_header(roadmaps, today),
+        },
+        status_code=status_code,
+    )
 
 
 def render_goal_panel(
@@ -235,7 +282,13 @@ def choose_goal_template(
         "preferred_format": preferred_format,
         "target_domain": target_domain,
     }
-    answers = validated_answers(request, roadmaps, form, today)
+    goal = {
+        "template_id": template.id,
+        "goal_text": template.name,
+        "goal_type": template.goal_type,
+        **posted_follow_ups(follow_up_question, follow_up_answer),
+    }
+    answers = validated_answers(request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
     assert developer.id is not None  # a stored developer

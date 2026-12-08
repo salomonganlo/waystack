@@ -10,9 +10,10 @@
     </span>
   </p>
   {% else %}
-  <h2 class="{{ ui.heading }}">{{ "New goal" if active_roadmap else "Choose a goal" }}</h2>
+  <h2 class="{{ ui.heading }}">{{ "2 · Your goal" if first_steps else "New goal" if active_roadmap else "Choose a goal" }}</h2>
+  {% if first_steps %}<p class="mb-2 {{ ui.muted }}">Add a few skills first, so your path skips what you already know.</p>{% endif %}
   {% if active_roadmap %}<p class="mb-2 {{ ui.muted }}">A new goal gets its own roadmap and becomes the active one; your other roadmaps keep their progress. A goal you already have reopens its roadmap.</p>{% endif %}
-  <p class="mb-4 {{ ui.muted }}">Answer three questions, then pick a ready-made goal or describe your own. AI may ask a few more questions about it before showing your gap and learning path.</p>
+  <p class="mb-4 {{ ui.muted }}">Pick a ready-made goal or describe your own. Next: a few questions about your time and format. AI may add a few about your goal before showing your gap and learning path.</p>
   {% if goal_error %}<p class="{{ ui.error }}" role="alert">{{ goal_error }}</p>{% endif %}
   {% if goal_notice %}<p class="{{ ui.notice }}" role="alert">{{ goal_notice }}</p>{% endif %}
   {# Each goal button sends the form itself, so it can show its own busy text (#188), and all
@@ -24,7 +25,6 @@
   {% set chosen_type = answers.goal_type if answers.goal_type in goal_words else goal_types[0] %}
   <form method="post" action="/roadmaps/questions" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
-    {% include "partials/fixed_questions.html" %}
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {% for template in goal_templates.values() %}
       <button type="submit" name="template_id" value="{{ template.id }}" hx-post="/roadmaps/questions" {{ goal_busy }} class="{{ ui.button_secondary }} text-left">{{ template.name }}</button>
