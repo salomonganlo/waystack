@@ -1,5 +1,8 @@
 """Tavily: Extract reads a public link for the evidence review, so our server never
-fetches a developer's URL itself; Search finds current resources for a path's steps."""
+fetches a developer's URL itself; Search finds current resources for a path's steps.
+
+Each builder hands langchain-tavily the key as plain text: its wrapper stringifies a
+`SecretStr` before validating it, so it would keep the mask "**********" (#181)."""
 
 from collections.abc import Awaitable, Callable
 
@@ -17,7 +20,9 @@ def build_link_reader(settings: Settings) -> ReadLink | None:
     """A reader of one link through Tavily Extract; None when no Tavily key is set."""
     if settings.tavily_api_key is None:
         return None
-    tool = TavilyExtract(tavily_api_key=settings.tavily_api_key, extract_depth="basic")
+    tool = TavilyExtract(
+        tavily_api_key=settings.tavily_api_key.get_secret_value(), extract_depth="basic"
+    )
 
     async def read_link(url: str) -> object:
         # The raw response, an `{"error": ...}` object, or a handled tool error as text:
@@ -38,7 +43,7 @@ def build_resource_search(settings: Settings) -> SearchResources | None:
     if settings.tavily_api_key is None:
         return None
     tool = TavilySearch(
-        tavily_api_key=settings.tavily_api_key,
+        tavily_api_key=settings.tavily_api_key.get_secret_value(),
         max_results=SEARCH_RESULTS,
         topic="general",
         search_depth="basic",
@@ -64,7 +69,8 @@ def build_market_search(settings: Settings) -> SearchPosts | None:
     """
     if settings.tavily_api_key is None:
         return None
-    wrapper = TavilySearchAPIWrapper(tavily_api_key=settings.tavily_api_key)
+    key = settings.tavily_api_key.get_secret_value()  # typed SecretStr: see the module docs
+    wrapper = TavilySearchAPIWrapper(tavily_api_key=key)  # pyright: ignore[reportArgumentType]
 
     async def search(request: PostSearch) -> object:
         # The raw response; a failure raises, and `check_market` falls back.
