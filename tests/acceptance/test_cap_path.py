@@ -2540,9 +2540,7 @@ def test_each_goal_type_carries_the_label_and_busy_text_the_script_swaps_in(
         (goal_type, f"Find the skills for this {word}", f"AI is reading your {word}…")
         for goal_type, word in GOAL_BUSY_TEXTS.items()
     ]
-    script = re.search(r'<script src="([^"]*goal-label[^"]*)"', page)
-    assert script is not None
-    assert client.get(script.group(1)).status_code == 200
+    goal_script(client, page)
 
 
 def test_build_my_roadmap_disables_itself_and_says_it_is_building_the_roadmap(
@@ -2591,3 +2589,69 @@ def test_without_js_the_goal_form_and_its_questions_post_full_pages(
 
     assert response.status_code == 200  # the redirect to the roadmap, followed
     assert "<html" in response.text and "data-step" in response.text
+
+
+# --- The questions page asks for a target domain only where it counts (#191) ------------
+
+
+@pytest.mark.parametrize(
+    ("goal_type", "asked"), [("role", True), ("project", False), ("new stack", True)]
+)
+def test_the_questions_page_asks_a_target_domain_for_a_role_or_a_new_stack_only(
+    client: TestClient, goal_type: str, asked: bool
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions",
+        data={"goal_text": "Ship a payments service", "goal_type": goal_type},
+        headers=HTMX,
+    ).text
+
+    assert "Build my roadmap" in page
+    assert ('name="target_domain"' in page) is asked
+
+
+def test_for_a_new_stack_the_target_domain_is_marked_for_a_job_and_visible_without_js(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions",
+        data={"goal_text": "Learn Go", "goal_type": "new stack"},
+        headers=HTMX,
+    ).text
+
+    (field,) = opening_tags(page, "data-for-a-job")
+    assert "hidden" not in field  # the script hides it for "to build something"
+    assert 'name="target_domain"' in page[page.index(field) :]
+
+
+# --- "It is a" shows once a goal is typed (#191) ------------------------------------------
+
+
+def goal_script(client: TestClient, page: str) -> str:
+    """The goal form script the page loads."""
+    script = re.search(r'<script src="([^"]*goal-form[^"]*)"', page)
+    assert script is not None
+    response = client.get(script.group(1))
+    assert response.status_code == 200
+    return response.text
+
+
+def test_it_is_a_is_rendered_visible_and_the_script_hides_it_until_a_goal_is_typed(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    (field,) = opening_tags(page, "data-goal-type-field")
+    assert "It is a" in page[page.index(field) :].split("</label>")[0]
+    assert "hidden" not in field  # without JavaScript it stays visible
+    (textarea,) = opening_tags(page, 'name="goal_text"')
+    assert "data-goal-text" in textarea
+    script = goal_script(client, page)
+    assert "[data-goal-type-field]" in script and "[data-goal-text]" in script
+    assert "[data-for-a-job]" in script

@@ -33,11 +33,12 @@
     {{ ui.busy("AI is reading your goal…") }}
     <div class="space-y-3 border-t border-slate-200 pt-6">
       <label class="{{ ui.label }}">Or describe your own goal
-        <textarea name="goal_text" rows="2" maxlength="300" placeholder="e.g. Build a RAG chatbot for my team's docs" class="{{ ui.field }}">{{ answers.goal_text }}</textarea>
+        <textarea name="goal_text" data-goal-text rows="2" maxlength="300" placeholder="e.g. Build a RAG chatbot for my team's docs" class="{{ ui.field }}">{{ answers.goal_text }}</textarea>
       </label>
       <div class="flex flex-wrap items-end gap-3">
-        <label class="{{ ui.label }}">It is a
-          {# static/js/goal-label.js swaps the button's label and busy text on change. #}
+        {# static/js/goal-form.js hides "It is a" until a goal is typed, and swaps the
+           button's label and busy text on change. #}
+        <label class="{{ ui.label }}" data-goal-type-field>It is a
           <select name="goal_type" data-goal-type class="{{ ui.field }}">
             {% for goal_type in goal_types %}<option value="{{ goal_type }}"{% if answers.goal_type == goal_type %} selected{% endif %} data-goal-label="Find the skills for this {{ goal_words[goal_type] }}" data-goal-busy="AI is reading your {{ goal_words[goal_type] }}…">{{ goal_type }}</option>{% endfor %}
           </select>
