@@ -221,6 +221,7 @@ class Deadline:
     buffer_kind: str  # "job-search" (market demand) or "launch" (product needs)
     line: DeadlineLine
     late_step_ids: frozenset[int | None]
+    runway: RunwayStatus | None  # its age and whether its end has passed (#131)
 
 
 def developer_runway(developer: Developer, today: date) -> RunwayStatus | None:
@@ -261,6 +262,7 @@ def roadmap_deadline(
         "launch" if roadmap.priority_source is PrioritySource.PRODUCT_NEEDS else "job-search",
         line,
         frozenset(step.id for step in late),
+        developer_runway(developer, today),
     )
 
 

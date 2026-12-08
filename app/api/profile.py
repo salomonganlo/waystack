@@ -24,7 +24,7 @@ from app.domain.profile import (
     SkillSource,
     years_input,
 )
-from app.domain.runway import parse_runway, refreshed_runway_end
+from app.domain.runway import parse_runway
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.htmx import is_htmx
 from app.llm.factory import ChatModels
@@ -314,14 +314,6 @@ def render_runway(
     )
 
 
-def _store_runway(roadmaps: Roadmaps, runway_end: date | None, today: date) -> None:
-    """Store the runway's end and, with it, today as the day it was set (#131)."""
-    roadmaps.developer.runway_end = runway_end
-    roadmaps.developer.runway_set_on = None if runway_end is None else today
-    roadmaps.session.add(roadmaps.developer)
-    roadmaps.session.commit()
-
-
 @router.post("/runway", response_model=None)
 def set_runway(
     request: Request,
@@ -347,7 +339,7 @@ def set_runway(
             runway_error=str(exc),
             runway_duration=duration,
         )
-    _store_runway(roadmaps, runway_end, today)
+    roadmaps.set_runway(runway_end, today)
     if htmx:
         return render_runway(request, roadmaps, today)
     return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)
@@ -355,11 +347,8 @@ def set_runway(
 
 @router.post("/runway/confirm", response_model=None)
 def confirm_runway(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> Response:
-    """Start the same runway duration again from today, when an old runway still holds.
-    Without a runway (or a duration to start again) nothing changes."""
-    runway = developer_runway(roadmaps.developer, today)
-    if runway is not None and runway.duration is not None:
-        _store_runway(roadmaps, refreshed_runway_end(runway.set_on, runway.end, today), today)
+    """Start the same runway duration again from today: an old runway still holds."""
+    roadmaps.confirm_runway(today)
     if is_htmx(request):
         return render_runway(request, roadmaps, today)
     return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)
@@ -368,7 +357,7 @@ def confirm_runway(request: Request, roadmaps: CurrentRoadmaps, today: Today) ->
 @router.post("/runway/clear", response_model=None)
 def clear_runway(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> Response:
     """Delete the runway: roadmaps go back to their optional target date."""
-    _store_runway(roadmaps, None, today)
+    roadmaps.set_runway(None, today)
     if is_htmx(request):
         return render_runway(request, roadmaps, today)
     return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)

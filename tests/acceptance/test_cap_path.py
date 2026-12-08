@@ -1353,6 +1353,66 @@ def test_a_shortfall_that_hours_close_does_not_name_the_runway_fallback(
     assert "longer runway" not in client.get(path).text
 
 
+# --- Runway age (#131): the stored end never moves, so the roadmap page shows its age ------
+
+
+def come_back_on(client: TestClient, day: date) -> None:
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: day
+
+
+def test_the_roadmap_page_shows_when_the_runway_was_set_and_asks_about_an_old_one(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")
+
+    fresh = client.get(path).text
+    assert 'data-runway-set-on="2026-12-07"' in fresh
+    assert "set on 7 Dec 2026" in fresh
+    assert "data-runway-stale" not in fresh
+
+    come_back_on(client, date(2027, 1, 7))  # 31 days on
+    page = client.get(path).text
+    assert "Is your runway still 6 months?" in page
+    assert f'action="{path}/runway/confirm"' in page
+
+
+def test_a_passed_runway_says_so_on_the_roadmap_page(client: TestClient, today: date) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "4 weeks")  # ends 4 Jan 2027
+
+    come_back_on(client, date(2027, 1, 5))
+    page = client.get(path).text
+
+    assert 'data-runway-passed="2027-01-04"' in page
+    assert "Your runway ended on" in page
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
+def test_confirming_the_runway_on_the_roadmap_page_measures_the_path_again(
+    client: TestClient, today: date, headers: dict[str, str]
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")  # ends 5 Jun 2027
+    come_back_on(client, date(2027, 6, 6))
+    assert after_deadline(client.get(path).text)  # every step is late
+
+    confirmed = client.post(f"{path}/runway/confirm", headers=headers, follow_redirects=False)
+
+    if headers:
+        assert confirmed.status_code == 200
+        page = confirmed.text
+    else:
+        assert confirmed.status_code == 303
+        assert confirmed.headers["location"] == path
+        page = client.get(path).text
+    assert 'data-runway-set-on="2027-06-06"' in page
+    assert "data-runway-passed" not in page
+    # 180 days from 6 Jun 2027 is 3 Dec 2027; minus the 8-week job-search buffer.
+    assert 'data-learning-deadline="2027-10-08"' in page
+    assert after_deadline(page) == []  # 14 weeks of path fit again
+
+
 # --- Target domain: the one domain a roadmap aims at, if any --------------------------------
 
 
