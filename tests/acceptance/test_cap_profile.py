@@ -634,6 +634,19 @@ def test_importing_a_username_lists_detected_skills_with_evidence_level_and_year
     assert 'data-custom-name="Rust"' in response.text
 
 
+def test_detected_skills_show_their_clues_not_evidence(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """A clue is a hint, never proof: "evidence" is kept for checkpoints."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    detected = import_github(client).text
+
+    assert 'aria-label="Clues"' in detected_item(detected, "FastAPI")
+    assert "evidence" not in detected.lower()
+
+
 class DetectedForm(HTMLParser):
     """The detected skills form as a browser reads it: its attributes, its buttons, and
     every field it would send, each checkbox with its ticked state."""

@@ -36,8 +36,8 @@
             {% if custom %}<small class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-600">(custom)</small>{% endif %}
             {% if owned %}<small class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-normal text-amber-800">already in profile</small>{% endif %}
           </label>
-          <ul class="list-disc pl-5 {{ ui.muted }}">
-            {% for evidence in skill.evidence %}<li>{{ evidence }}</li>{% endfor %}
+          <ul aria-label="Clues" class="list-disc pl-5 {{ ui.muted }}">
+            {% for clue in skill.clues %}<li>{{ clue }}</li>{% endfor %}
           </ul>
           <div class="flex flex-wrap items-end gap-3">
             <input type="hidden" name="key" value="{{ key }}">
