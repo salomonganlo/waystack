@@ -14,6 +14,8 @@ from app.domain.runway import (
     default_buffer_weeks,
     learning_deadline,
     parse_runway,
+    refreshed_runway_end,
+    runway_status,
 )
 
 TODAY = date(2026, 12, 7)
@@ -128,3 +130,51 @@ def test_the_most_hours_a_week_that_a_roadmap_accepts_are_still_offered() -> Non
     line = deadline_line(hours(120), 10, TODAY, TODAY + timedelta(weeks=2))
     assert line.shortfall is not None
     assert line.shortfall.hours_per_week == 60
+
+
+# --- Runway age (#131): a stored runway does not move, so its age is shown --------------
+
+
+def test_a_fresh_runway_is_neither_stale_nor_passed_and_keeps_its_duration() -> None:
+    status = runway_status(TODAY - timedelta(days=30), TODAY + timedelta(days=150), TODAY)
+
+    assert status.set_on == TODAY - timedelta(days=30)
+    assert status.duration == "6 months"
+    assert not status.stale
+    assert not status.passed
+
+
+def test_a_runway_set_more_than_30_days_ago_is_stale() -> None:
+    assert runway_status(TODAY - timedelta(days=31), TODAY + timedelta(days=149), TODAY).stale
+
+
+def test_a_runway_whose_end_is_before_today_has_passed() -> None:
+    assert not runway_status(TODAY - timedelta(weeks=10), TODAY, TODAY).passed
+    status = runway_status(TODAY - timedelta(weeks=10), TODAY - timedelta(days=1), TODAY)
+    assert status.passed and status.stale
+
+
+@pytest.mark.parametrize(
+    ("days", "duration"),
+    [
+        (30, "1 month"),
+        (180, "6 months"),
+        (7, "1 week"),
+        (70, "10 weeks"),
+        (210, "7 months"),
+        (45, "45 days"),
+    ],
+)
+def test_the_duration_is_said_in_the_unit_it_was_typed_in(days: int, duration: str) -> None:
+    assert runway_status(TODAY, TODAY + timedelta(days=days), TODAY).duration == duration
+
+
+def test_confirming_a_runway_restarts_the_same_duration_from_today() -> None:
+    set_on, end = date(2026, 9, 1), date(2027, 2, 28)  # 180 days
+
+    assert refreshed_runway_end(set_on, end, TODAY) == TODAY + timedelta(days=180)
+
+
+def test_a_runway_that_ends_by_the_day_it_was_set_has_no_duration_to_confirm() -> None:
+    """A runway stored before #131 counts from the upgrade, which may be after its end."""
+    assert runway_status(TODAY, TODAY - timedelta(days=3), TODAY).duration is None

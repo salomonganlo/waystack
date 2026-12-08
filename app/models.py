@@ -54,6 +54,8 @@ class Developer(SQLModel, table=True):
     preferred_model: str | None = None
     # The date the developer needs income from their path by; only ever date math (D28).
     runway_end: date | None = None
+    # The day the runway was set or last confirmed; set exactly when `runway_end` is (#131).
+    runway_set_on: date | None = None
 
 
 class CustomSkill(SQLModel, table=True):

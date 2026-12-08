@@ -65,6 +65,7 @@ from app.domain.product_needs import (
 from app.domain.profile import Level, SkillSource
 from app.domain.progress import completed, raised_level
 from app.domain.replan import ChangeReason, Shift, Shifts, replan
+from app.domain.runway import refreshed_runway_end
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.domain.target_companies import (
     MAX_TARGET_COMPANIES,
@@ -122,6 +123,22 @@ class Roadmaps:
         roadmap.is_active = True
         self.session.add(roadmap)
         self.session.commit()
+
+    def set_runway(self, end: date | None, today: date) -> None:
+        """Store the developer's runway end (None deletes it) and today as the day it was
+        set (#131)."""
+        self._expect_no_pending()
+        self.developer.runway_end = end
+        self.developer.runway_set_on = None if end is None else today
+        self.session.add(self.developer)
+        self.session.commit()
+
+    def confirm_runway(self, today: date) -> None:
+        """Start the runway's same duration again from today (#131). Without a runway, or
+        one that ends by the day it was set, nothing changes."""
+        set_on, end = self.developer.runway_set_on, self.developer.runway_end
+        if set_on is not None and end is not None and end > set_on:
+            self.set_runway(refreshed_runway_end(set_on, end, today), today)
 
     def replan_active(self) -> None:
         """Re-plan the active roadmap after a profile change; the others re-plan when next

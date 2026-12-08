@@ -34,6 +34,28 @@ hx-sync="{{ sync }}" hx-disabled-elt="{{ disable }}" hx-indicator="{{ indicator 
 {% macro busy(text, text_id="") -%}
 <span data-busy role="status" class="htmx-indicator inline-flex items-center gap-2 text-sm text-slate-500">{{ working(text, text_id) }}</span>
 {%- endmacro %}
+{# A stored runway never moves (#131): once its end has passed it says so, and once it is
+   old (or passed) it asks whether the same duration still holds, with a one-click confirm
+   that posts to `confirm_url` (htmx swaps `target`, else the form's inherited target). #}
+{% macro runway_check(runway, confirm_url, csrf_field, csrf_token, target=none, change_url=none) -%}
+{% if runway and runway.passed %}
+<p data-runway-passed="{{ runway.end.isoformat() }}" class="{{ notice }}" role="status">Your runway ended on <strong class="font-semibold">{{ runway.end.day }} {{ runway.end.strftime("%b %Y") }}</strong>, so every step now falls after it. Confirm or change it to measure the path again.</p>
+{% endif %}
+{% if runway and (runway.stale or runway.passed) %}
+<div data-runway-stale class="flex flex-wrap items-center gap-3 text-sm text-slate-700">
+  {% if runway.duration %}
+  <span>You set your runway on {{ runway.set_on.day }} {{ runway.set_on.strftime("%b %Y") }}. Is your runway still {{ runway.duration }}?</span>
+  <form method="post" action="{{ confirm_url }}" hx-post="{{ confirm_url }}"{% if target %} hx-target="{{ target }}" hx-swap="outerHTML"{% endif %}>
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <button type="submit" class="{{ button_secondary }}">Yes, {{ runway.duration }} from today</button>
+  </form>
+  {% else %}
+  <span>You set your runway on {{ runway.set_on.day }} {{ runway.set_on.strftime("%b %Y") }}. How long is it now?</span>
+  {% endif %}
+  {% if change_url %}<a href="{{ change_url }}" class="font-medium text-indigo-700 hover:underline">Change it</a>{% endif %}
+</div>
+{% endif %}
+{%- endmacro %}
 {# A step's status as a badge: "Done" after a review, "Done · self-reported", or "To do"
    when `todo` (the roadmap's next step shows "Next step" instead). #}
 {% macro step_status(step, todo=True) -%}

@@ -33,9 +33,11 @@ from app.domain.replan import ChangeReason
 from app.domain.runway import (
     DeadlineLine,
     PathStep,
+    RunwayStatus,
     deadline_line,
     default_buffer_weeks,
     learning_deadline,
+    runway_status,
 )
 from app.domain.skill_graph import SkillGraph
 from app.domain.target_companies import company_key, shared_domain
@@ -219,6 +221,14 @@ class Deadline:
     buffer_kind: str  # "job-search" (market demand) or "launch" (product needs)
     line: DeadlineLine
     late_step_ids: frozenset[int | None]
+    runway: RunwayStatus | None  # its age and whether its end has passed (#131)
+
+
+def developer_runway(developer: Developer, today: date) -> RunwayStatus | None:
+    """The developer's runway seen from `today`, or None without one."""
+    if developer.runway_end is None or developer.runway_set_on is None:
+        return None
+    return runway_status(developer.runway_set_on, developer.runway_end, today)
 
 
 def roadmap_deadline(
@@ -252,6 +262,7 @@ def roadmap_deadline(
         "launch" if roadmap.priority_source is PrioritySource.PRODUCT_NEEDS else "job-search",
         line,
         frozenset(step.id for step in late),
+        developer_runway(developer, today),
     )
 
 

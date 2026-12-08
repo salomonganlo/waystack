@@ -1551,6 +1551,93 @@ def test_a_runway_value_appears_in_no_log_record(
     assert "6 months" not in caplog.text
 
 
+# --- Runway age (#131): the stored end never moves, so its age is shown and asked about ----
+
+
+def later_today(client: TestClient, day: date) -> None:
+    """Move the app's today forward, as if the developer came back on `day`."""
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: day
+
+
+def test_the_profile_shows_the_date_the_runway_was_set(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+    later_today(client, date(2026, 12, 20))
+
+    page = client.get("/profile").text
+
+    assert 'data-runway-set-on="2026-12-07"' in page
+    assert "set on 7 Dec 2026" in page
+
+
+def test_a_runway_set_30_days_ago_is_not_asked_about_but_one_set_31_days_ago_is(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+
+    later_today(client, date(2027, 1, 6))  # 30 days on
+    assert "data-runway-stale" not in client.get("/profile").text
+
+    later_today(client, date(2027, 1, 7))  # 31 days on
+    page = client.get("/profile").text
+    assert "data-runway-stale" in page
+    assert "Is your runway still 6 months?" in page
+    assert 'action="/profile/runway/confirm"' in page
+    assert is_open(settings_card(page, "runway")[0])
+
+
+def test_a_runway_whose_end_has_passed_says_so_on_the_profile(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "10 weeks"})  # ends 15 Feb 2027
+
+    later_today(client, date(2027, 2, 15))
+    assert "data-runway-passed" not in client.get("/profile").text
+
+    later_today(client, date(2027, 2, 16))
+    page = client.get("/profile").text
+    assert 'data-runway-passed="2027-02-15"' in page
+    assert "Your runway ended on" in page
+    assert "Is your runway still 10 weeks?" in page
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
+def test_confirming_an_old_runway_restarts_the_same_duration_from_today(
+    client: TestClient, runway_today: date, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+    later_today(client, date(2027, 2, 1))
+
+    confirmed = client.post("/profile/runway/confirm", headers=headers, follow_redirects=False)
+
+    if headers:
+        assert confirmed.status_code == 200
+        page = confirmed.text
+    else:
+        assert confirmed.status_code == 303
+        assert confirmed.headers["location"] == "/profile?open=runway#runway"
+        page = client.get("/profile").text
+    assert stored_runway(client) == date(2027, 7, 31)  # 180 days from 1 Feb 2027
+    assert 'data-runway-set-on="2027-02-01"' in page
+    assert "data-runway-stale" not in page
+
+
+def test_confirming_without_a_runway_changes_nothing(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    confirmed = client.post("/profile/runway/confirm", follow_redirects=False)
+
+    assert confirmed.status_code == 303
+    assert stored_runway(client) is None
+
+
 # --- Domain experience: domains the developer has worked in, with whole years -------------
 
 
