@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Any
 
 from app.domain.domains import domain_key
-from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
+from app.domain.gap import AdjustmentKind, CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
     STALE_AFTER_DAYS,
@@ -296,9 +296,17 @@ def _needs_reason(change: PathChange) -> str:
 def adjustment_rows(
     adjustments: Sequence[GapAdjustment], gap: Gap, label: Callable[[SkillKey], str]
 ) -> list[AdjustmentRow]:
-    """The stored adjustments the gap applies. A stored exclusion of a mandatory skill is
-    ignored, so it is not listed; an add of one above Beginner is marked as capped."""
+    """One row per skill: its latest stored adjustment, the one the gap applies (the later
+    of an add and an exclusion wins), so undo goes back to the one before. A stored
+    exclusion of a mandatory skill is ignored, so it is not listed; an add of one above
+    Beginner is marked as capped."""
     mandatory = {item.skill for item in (*gap.items, *gap.covered) if item.mandatory}
+    latest: dict[SkillKey, GapAdjustment] = {}  # in the order of each skill's latest change
+    for adjustment in adjustments:
+        if adjustment.kind is AdjustmentKind.EXCLUDE and adjustment.skill in gap.restored:
+            continue
+        latest.pop(adjustment.skill, None)
+        latest[adjustment.skill] = adjustment
     return [
         AdjustmentRow(
             adjustment,
@@ -307,8 +315,7 @@ def adjustment_rows(
             and adjustment.level is not None
             and adjustment.level is not Level.BEGINNER,
         )
-        for adjustment in adjustments
-        if adjustment.skill not in gap.restored
+        for adjustment in latest.values()
     ]
 
 
