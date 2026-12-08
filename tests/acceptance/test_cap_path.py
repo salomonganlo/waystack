@@ -30,10 +30,13 @@ from tests.acceptance.test_cap_profile import (
 )
 from tests.conftest import (
     TODAY,
+    CsrfTestClient,
     FakeChatModel,
     FakeMarketSearch,
+    busy_text,
     hiring_page_results,
     job_post_results,
+    opening_tags,
     timeout_error,
     use_chat_models,
     use_market_search,
@@ -42,11 +45,29 @@ from tests.conftest import (
 HTMX = {"HX-Request": "true"}
 
 
-def test_choosing_a_goal_asks_hours_per_week_target_date_and_format(client: TestClient) -> None:
+FIXED_FIELDS = ("hours_per_week", "target_date", "target_domain", "preferred_format")
+
+
+def test_the_goal_step_asks_only_for_the_goal(client: TestClient) -> None:
     create_developer(client)
 
     page = client.get("/profile").text
 
+    for field in FIXED_FIELDS:
+        assert f'name="{field}"' not in page
+    assert "Next: a few questions about your time and format." in page
+    assert "three questions" not in page
+
+
+def test_the_questions_page_asks_hours_date_domain_and_format_once(client: TestClient) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend"}, headers=HTMX
+    ).text
+
+    for field in FIXED_FIELDS:
+        assert page.count(f'name="{field}"') == 1, field
     assert 'name="hours_per_week" type="number" min="1" max="60" value="5"' in page
     assert 'name="target_date" type="date"' in page
     for value in ("video", "reading", "hands-on"):
@@ -71,7 +92,7 @@ FORMAT_ERROR = "Choose a preferred format: video, reading or hands-on."
         ("preferred_format", "podcast", FORMAT_ERROR),
     ],
 )
-def test_invalid_answers_re_render_the_goal_form_with_errors_and_store_nothing(
+def test_invalid_answers_re_render_the_questions_form_with_errors_and_store_nothing(
     client: TestClient, field: str, value: str, message: str
 ) -> None:
     create_developer(client)
@@ -84,7 +105,7 @@ def test_invalid_answers_re_render_the_goal_form_with_errors_and_store_nothing(
     )
 
     assert response.status_code == 422
-    assert 'id="goal-panel"' in response.text
+    assert 'id="goal-panel"' in response.text and "Build my roadmap" in response.text
     assert message in response.text
     assert f'value="{value}"' in response.text or field == "preferred_format"
     assert 'name="template_id"' in client.get("/profile").text  # no roadmap was made
@@ -139,6 +160,32 @@ def test_a_refused_free_text_goal_shows_the_error_and_form_as_the_request_can_sh
     assert message in response.text
     assert 'name="goal_text"' in response.text
     assert ("<html" in response.text) is (not headers)  # a full page only without HTMX
+
+
+def test_a_refused_answer_keeps_the_goal_and_the_follow_up_answers_on_the_questions_form(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/roadmaps/free-text",
+        data={
+            "goal_text": "Rust dev",
+            "goal_type": "new stack",
+            "purpose": "build",
+            "hours_per_week": "0",
+            "follow_up_question": "Which kind of service?",
+            "follow_up_answer": "Internal worker",
+        },
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert HOURS_ERROR in response.text and "Build my roadmap" in response.text
+    assert '<input type="hidden" name="goal_text" value="Rust dev">' in response.text
+    assert 'data-follow-up="Which kind of service?"' in response.text
+    assert 'value="Internal worker"' in response.text
+    assert 'value="build" checked' in response.text
 
 
 NO_JS_GOAL = {"goal_text": "Build APIs with FastAPI", "goal_type": "project"}
@@ -211,10 +258,11 @@ def test_without_js_the_full_page_follow_up_form_completes_the_goal_and_lands_on
     assert "<html" in page
 
     # The browser submits the form's own fields and follows the redirect.
-    form = re.search(r"<form[^>]*>(.*?)</form>", page, re.S)
+    main = page[page.index("<main") :]  # past the header's Switch developer form
+    form = re.search(r"<form[^>]*>(.*?)</form>", main, re.S)
     assert form is not None
     fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form[1]))
-    action = re.search(r'<form method="post" action="([^"]+)"', page)
+    action = re.search(r'<form method="post" action="([^"]+)"', main)
     assert action is not None
     response = client.post(
         action[1],
@@ -661,8 +709,9 @@ def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
         page = client.delete(undo, headers=HTMX).text
     assert len(stored_versions(client, roadmap)) == 7
 
-    shown = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[0])
-    folded = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[1])
+    history = page[page.index('id="version-history"') :]  # last on the page (#192)
+    shown = re.findall(r'data-version-link="(\d+)"', history.split("<details", 1)[0])
+    folded = re.findall(r'data-version-link="(\d+)"', history.split("<details", 1)[1])
 
     assert shown == ["7", "6", "5", "4", "3"]
     assert folded == ["2", "1"]
@@ -823,19 +872,19 @@ def test_my_roadmaps_lists_each_goal_with_its_progress_last_update_and_the_activ
     client.post(url.group(1), headers=HTMX)  # Git done
     second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
 
-    for page in (client.get("/profile").text, client.get(second).text):
-        listed = roadmap_list(page)
-        assert list(listed) == [second, first]  # the latest update first
-        assert {k: listed[first][k] for k in ("goal", "done", "total", "active")} == {
-            "goal": "Python backend",
-            "done": "1",
-            "total": "7",
-            "active": "false",
-        }
-        assert listed[second]["goal"] == "AI engineer"
-        assert listed[second]["active"] == "true"
-        assert listed[second]["done"] == "0"
-        assert date.fromisoformat(listed[first]["updated"][:10]) <= date.today()
+    listed = roadmap_list(client.get("/profile").text)
+    assert list(listed) == [second, first]  # the latest update first
+    assert {k: listed[first][k] for k in ("goal", "done", "total", "active")} == {
+        "goal": "Python backend",
+        "done": "1",
+        "total": "7",
+        "active": "false",
+    }
+    assert listed[second]["goal"] == "AI engineer"
+    assert listed[second]["active"] == "true"
+    assert listed[second]["done"] == "0"
+    assert date.fromisoformat(listed[first]["updated"][:10]) <= date.today()
+    assert "data-roadmap=" not in client.get(second).text  # not on the roadmap page (#192)
 
 
 def test_switching_back_shows_the_earlier_roadmap_as_it_was_left(
@@ -850,7 +899,7 @@ def test_switching_back_shows_the_earlier_roadmap_as_it_was_left(
     assert response.status_code == 200
     assert response.url.path == first
     assert active_roadmap(client.get("/profile").text) == first
-    assert roadmap_list(response.text)[second]["active"] == "false"
+    assert roadmap_list(client.get("/profile").text)[second]["active"] == "false"
     assert rows(response.text, "data-step") == rows(before, "data-step")
     assert stored_versions(client, first) == [V1]
     assert "What changed" not in response.text
@@ -895,6 +944,17 @@ def test_new_goal_on_the_roadmap_page_offers_the_goal_templates_and_a_free_text_
     assert 'action="/roadmaps/questions"' in page
     assert 'name="template_id" value="ai-engineer"' in page
     assert 'name="goal_text"' in page
+
+
+def test_new_goal_page_says_only_a_ready_made_goal_reopens_its_roadmap(
+    client: TestClient, today: date
+) -> None:
+    open_python_backend(client)
+
+    page = client.get("/roadmaps/new").text
+
+    assert "A ready-made goal you already have reopens its roadmap." in page
+    assert "A goal you already have reopens its roadmap." not in page
 
 
 def test_a_refused_answer_for_a_new_goal_shows_the_goal_form_again(
@@ -1158,11 +1218,12 @@ def test_late_steps_stay_in_order_below_a_deadline_line_with_the_hours_that_woul
     assert list(steps) == V1_ROWS  # same order
     # Weeks 12, 13 and 14 (the baseline step) pass week 11.
     assert after_deadline(page) == [POSTGRESQL, DOCKER, AI_CODING]
+    step_list = page.index('id="step-list"')  # past the gap, which names the skills too
     line = page.index("data-deadline-line")
     assert (
-        page.index(f'data-skill-id="{FASTAPI}"')
+        page.index(f'data-skill-id="{FASTAPI}"', step_list)
         < line
-        < page.index(f'data-skill-id="{POSTGRESQL}"')
+        < page.index(f'data-skill-id="{POSTGRESQL}"', step_list)
     )
     assert "after the deadline" in page
     (shortfall,) = rows_without_skill(page, "data-shortfall")
@@ -2379,3 +2440,274 @@ def test_only_a_new_stack_keeps_an_answer_to_job_or_build(
         (roadmap,) = session.exec(select(Roadmap)).all()
     assert roadmap.goal_type == GoalType(goal_type)
     assert roadmap.purpose is None
+
+
+# --- Slow buttons show they are working (#188) ------------------------------------------
+
+GOAL_BUSY_TEXTS = {"role": "role", "project": "project", "new stack": "stack"}
+
+
+def goal_buttons(page: str) -> list[str]:
+    return opening_tags(page, 'hx-post="/roadmaps/questions"')
+
+
+def free_text_button(page: str) -> str:
+    (button,) = [tag for tag in goal_buttons(page) if "template_id" not in tag]
+    return button
+
+
+def test_every_goal_button_disables_all_of_them_and_a_double_click_sends_one_request(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    buttons = goal_buttons(page)
+    assert len(buttons) == 7  # six goal templates and the free-text goal
+    for button in buttons:
+        assert button.startswith("<button")
+        assert 'hx-sync="closest form:drop"' in button
+        assert 'hx-disabled-elt="#goal-panel button"' in button
+
+
+def test_a_goal_button_sends_invalid_answers_and_the_panel_shows_the_servers_error(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    page = client.get("/profile").text
+    buttons = goal_buttons(page)
+    # htmx 2.0.4 never shows the browser's bubble: a halted validation would show nothing.
+    assert len(buttons) == 7 and not any("hx-validate" in button for button in buttons)
+    button = opening_tags(page, 'value="python-backend"')[0]
+    url = re.search(r'hx-post="([^"]+)"', button)
+    target = re.search(r'hx-target="([^"]+)"', page[: page.index(button)].rsplit("<form", 1)[1])
+    assert url is not None and target is not None and target[1] == "#goal-panel"
+
+    response = client.post(
+        url[1], data={"template_id": "python-backend", "hours_per_week": "0"}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<section id="goal-panel"')
+    assert "Hours per week must be a whole number from 1 to 60." in response.text
+
+
+def test_a_goal_template_says_the_ai_is_reading_the_goal_while_it_runs(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    templates = opening_tags(page, 'name="template_id"')
+    assert len(templates) == 6
+    assert {busy_text(page, button) for button in templates} == {"AI is reading your goal…"}
+
+
+def test_the_free_text_goal_button_follows_the_goal_type_rendered_by_default(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    button = free_text_button(page)
+    label = page[page.index(button) + len(button) :].split("</button>")[0]
+    assert label.strip() == "Find the skills for this role"
+    assert busy_text(page, button) == "AI is reading your role…"
+
+
+@pytest.mark.parametrize("goal_type", ["project", "new stack"])
+def test_the_free_text_goal_button_follows_the_goal_type_given_back(
+    client: TestClient, goal_type: str
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions",
+        data={"goal_text": "", "goal_type": goal_type},  # refused: the goal step comes back
+        headers=HTMX,
+    ).text
+
+    word = GOAL_BUSY_TEXTS[goal_type]
+    button = free_text_button(page)
+    label = page[page.index(button) + len(button) :].split("</button>")[0]
+    assert label.strip() == f"Find the skills for this {word}"
+    assert busy_text(page, button) == f"AI is reading your {word}…"
+
+
+def test_each_goal_type_carries_the_label_and_busy_text_the_script_swaps_in(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    options = re.findall(
+        r'<option value="([^"]+)"[^>]*data-goal-label="([^"]+)"'
+        r'[^>]*data-goal-busy="([^"]+)"',
+        page,
+    )
+    assert options == [
+        (goal_type, f"Find the skills for this {word}", f"AI is reading your {word}…")
+        for goal_type, word in GOAL_BUSY_TEXTS.items()
+    ]
+    goal_script(client, page)
+
+
+def test_build_my_roadmap_disables_itself_and_says_it_is_building_the_roadmap(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend"}, headers=HTMX
+    ).text
+
+    (form,) = opening_tags(page, 'hx-post="/roadmaps"')
+    assert 'hx-sync="this:drop"' in form
+    assert 'hx-disabled-elt="find button"' in form
+    assert busy_text(page, form) == "Building your roadmap…"
+
+
+def form_fields(form: str) -> dict[str, str]:
+    """The hidden fields of `form`, as a browser without JavaScript sends them."""
+    return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+
+
+@pytest.mark.parametrize(
+    "goal", [NO_JS_GOAL, {"template_id": "python-backend"}], ids=["free-text", "template"]
+)
+def test_without_js_the_goal_form_and_its_questions_post_full_pages(
+    client: CsrfTestClient, goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    page = client.get("/profile").text
+    goal_form = re.search(
+        r'<form method="post" action="(/roadmaps/questions)".*?</form>', page, re.S
+    )
+    assert goal_form is not None
+    client.send_token = False  # the browser sends only the form's own fields
+
+    questions = client.post(
+        goal_form[1], data={**form_fields(goal_form[0]), **goal, "hours_per_week": "6"}
+    ).text
+    assert "<html" in questions and "Build my roadmap" in questions
+    form = re.search(
+        r'<form method="post" action="(/roadmaps(?:/free-text)?)".*?</form>', questions, re.S
+    )
+    assert form is not None
+    response = client.post(form[1], data={**form_fields(form[0]), "hours_per_week": "6"})
+
+    assert response.status_code == 200  # the redirect to the roadmap, followed
+    assert "<html" in response.text and "data-step" in response.text
+
+
+# --- The roadmap page: summary first, gap before path (#192) --------------------------------
+
+
+def element_at(page: str, element_id: str) -> int:
+    """Where the element with this id opens in `page`."""
+    found = re.search(rf'<[a-z]+ [^>]*\bid="{element_id}"', page)
+    assert found, f"no element with id {element_id}"
+    return found.start()
+
+
+def jump_links(page: str) -> list[tuple[str, str]]:
+    """The page's jump links: (target id, text)."""
+    start = element_at(page, "jump-links")
+    nav = page[start : page.index("</nav>", start)]
+    return re.findall(r'href="#([a-z-]+)"[^>]*>([^<]+)<', nav)
+
+
+def test_the_roadmap_page_shows_summary_links_changes_gap_path_market_then_history(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)  # version 2
+
+    page = client.get(roadmap).text
+
+    order = [
+        "roadmap-summary",
+        "jump-links",
+        "what-changed",
+        "gap",
+        "path",
+        "market",
+        "target-companies",
+        "version-history",
+    ]
+    places = [element_at(page, element_id) for element_id in order]
+    assert places == sorted(places)
+    links = jump_links(page)
+    assert [text for _, text in links] == ["Gap", "Path", "Market", "History"]
+    for target, _ in links:
+        element_at(page, target)  # each link lands on an element of the page
+
+
+# --- The questions page asks for a target domain only where it counts (#191) ------------
+
+
+@pytest.mark.parametrize(
+    ("goal_type", "asked"), [("role", True), ("project", False), ("new stack", True)]
+)
+def test_the_questions_page_asks_a_target_domain_for_a_role_or_a_new_stack_only(
+    client: TestClient, goal_type: str, asked: bool
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions",
+        data={"goal_text": "Ship a payments service", "goal_type": goal_type},
+        headers=HTMX,
+    ).text
+
+    assert "Build my roadmap" in page
+    assert ('name="target_domain"' in page) is asked
+
+
+def test_for_a_new_stack_the_target_domain_is_marked_for_a_job_and_visible_without_js(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions",
+        data={"goal_text": "Learn Go", "goal_type": "new stack"},
+        headers=HTMX,
+    ).text
+
+    (field,) = opening_tags(page, "data-for-a-job")
+    assert "hidden" not in field  # the script hides it for "to build something"
+    assert 'name="target_domain"' in page[page.index(field) :]
+
+
+# --- "It is a" shows once a goal is typed (#191) ------------------------------------------
+
+
+def goal_script(client: TestClient, page: str) -> str:
+    """The goal form script the page loads."""
+    script = re.search(r'<script src="([^"]*goal-form[^"]*)"', page)
+    assert script is not None
+    response = client.get(script.group(1))
+    assert response.status_code == 200
+    return response.text
+
+
+def test_it_is_a_is_rendered_visible_and_the_script_hides_it_until_a_goal_is_typed(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    (field,) = opening_tags(page, "data-goal-type-field")
+    assert "It is a" in page[page.index(field) :].split("</label>")[0]
+    assert "hidden" not in field  # without JavaScript it stays visible
+    (textarea,) = opening_tags(page, 'name="goal_text"')
+    assert "data-goal-text" in textarea
+    script = goal_script(client, page)
+    assert "[data-goal-type-field]" in script and "[data-goal-text]" in script
+    assert "[data-for-a-job]" in script

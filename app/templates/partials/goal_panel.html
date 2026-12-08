@@ -10,30 +10,41 @@
     </span>
   </p>
   {% else %}
-  <h2 class="{{ ui.heading }}">{{ "New goal" if active_roadmap else "Choose a goal" }}</h2>
-  {% if active_roadmap %}<p class="mb-2 {{ ui.muted }}">A new goal gets its own roadmap and becomes the active one; your other roadmaps keep their progress. A goal you already have reopens its roadmap.</p>{% endif %}
-  <p class="mb-4 {{ ui.muted }}">Answer three questions, then pick a ready-made goal or describe your own. AI may ask a few more questions about it before showing your gap and learning path.</p>
+  <h2 class="{{ ui.heading }}">{{ "2 · Your goal" if first_steps else "New goal" if active_roadmap else "Choose a goal" }}</h2>
+  {% if first_steps %}<p class="mb-2 {{ ui.muted }}">Add a few skills first, so your path skips what you already know.</p>{% endif %}
+  {% if active_roadmap %}<p class="mb-2 {{ ui.muted }}">A new goal gets its own roadmap and becomes the active one; your other roadmaps keep their progress. A ready-made goal you already have reopens its roadmap.</p>{% endif %}
+  <p class="mb-4 {{ ui.muted }}">Pick a ready-made goal or describe your own. Next: a few questions about your time and format. AI may add a few about your goal before showing your gap and learning path.</p>
   {% if goal_error %}<p class="{{ ui.error }}" role="alert">{{ goal_error }}</p>{% endif %}
   {% if goal_notice %}<p class="{{ ui.notice }}" role="alert">{{ goal_notice }}</p>{% endif %}
-  <form method="post" action="/roadmaps/questions" hx-post="/roadmaps/questions" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
+  {# Each goal button sends the form itself, so it can show its own busy text (#188), and all
+     goal buttons wait for one request. No hx-validate: htmx 2.0.4 would halt an invalid form
+     without showing anything, so the server checks the answers and its 422 error shows in
+     the panel. #}
+  {% set goal_busy = ui.busy_attrs(disable="#goal-panel button", sync="closest form:drop") %}
+  {% set goal_words = {"role": "role", "project": "project", "new stack": "stack"} %}
+  {% set chosen_type = answers.goal_type if answers.goal_type in goal_words else goal_types[0] %}
+  <form method="post" action="/roadmaps/questions" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
-    {% include "partials/fixed_questions.html" %}
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {% for template in goal_templates.values() %}
-      <button type="submit" name="template_id" value="{{ template.id }}" class="{{ ui.button_secondary }} text-left">{{ template.name }}</button>
+      <button type="submit" name="template_id" value="{{ template.id }}" hx-post="/roadmaps/questions" {{ goal_busy }} class="{{ ui.button_secondary }} text-left">{{ template.name }}</button>
       {% endfor %}
     </div>
+    {{ ui.busy("AI is reading your goal…") }}
     <div class="space-y-3 border-t border-slate-200 pt-6">
       <label class="{{ ui.label }}">Or describe your own goal
-        <textarea name="goal_text" rows="2" maxlength="300" placeholder="e.g. Build a RAG chatbot for my team's docs" class="{{ ui.field }}">{{ answers.goal_text }}</textarea>
+        <textarea name="goal_text" data-goal-text rows="2" maxlength="300" placeholder="e.g. Build a RAG chatbot for my team's docs" class="{{ ui.field }}">{{ answers.goal_text }}</textarea>
       </label>
       <div class="flex flex-wrap items-end gap-3">
-        <label class="{{ ui.label }}">It is a
-          <select name="goal_type" class="{{ ui.field }}">
-            {% for goal_type in goal_types %}<option value="{{ goal_type }}"{% if answers.goal_type == goal_type %} selected{% endif %}>{{ goal_type }}</option>{% endfor %}
+        {# static/js/goal-form.js hides "It is a" until a goal is typed, and swaps the
+           button's label and busy text on change. #}
+        <label class="{{ ui.label }}" data-goal-type-field>It is a
+          <select name="goal_type" data-goal-type class="{{ ui.field }}">
+            {% for goal_type in goal_types %}<option value="{{ goal_type }}"{% if answers.goal_type == goal_type %} selected{% endif %} data-goal-label="Find the skills for this {{ goal_words[goal_type] }}" data-goal-busy="AI is reading your {{ goal_words[goal_type] }}…">{{ goal_type }}</option>{% endfor %}
           </select>
         </label>
-        <button type="submit" class="{{ ui.button }}">Turn my goal into skills</button>
+        <button type="submit" data-goal-button hx-post="/roadmaps/questions" {{ goal_busy }} class="{{ ui.button }}">Find the skills for this {{ goal_words[chosen_type] }}</button>
+        {{ ui.busy("AI is reading your " ~ goal_words[chosen_type] ~ "…", text_id="goal-busy-text") }}
       </div>
       <p class="{{ ui.muted }}">AI picks the skills your goal needs. When AI is unavailable, the closest ready-made goal is used.</p>
     </div>

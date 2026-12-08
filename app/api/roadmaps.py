@@ -18,18 +18,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
-from app.domain.follow_ups import answered
+from app.domain.follow_ups import MAX_QUESTIONS, FollowUp, QuestionKind, answered
 from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.product_needs import Purpose
 from app.domain.profile import GoalSource, GoalType, LearningFormat
-from app.domain.progress import Progress, next_step
+from app.domain.progress import Progress
 from app.domain.runway import MAX_BUFFER_WEEKS
 from app.htmx import is_htmx
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     Developer,
     PathVersion,
+    ProfileSkill,
     Roadmap,
     RoadmapFollowUp,
     RoadmapTarget,
@@ -41,12 +42,14 @@ from app.roadmap_page import (
     roadmap_page_context,
 )
 from app.roadmaps import Roadmaps
+from app.site_header import NavItem, site_header
 from app.web import (
     CurrentRoadmaps,
     GoalTemplates,
     RowId,
     Today,
     get_goal_templates,
+    get_market_search,
     templates,
 )
 
@@ -61,15 +64,6 @@ class RoadmapRow:
     roadmap: Roadmap
     progress: Progress
     updated: datetime | None
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveHeader:
-    """The active roadmap as every page's header shows it, with its next step's label
-    (None when every step is done or it was never planned)."""
-
-    roadmap: Roadmap
-    next_label: str | None
 
 
 class RoadmapAnswers(BaseModel):
@@ -124,9 +118,11 @@ def goal_panel(
 ) -> dict[str, Any]:
     """Context for the goal panel of the profile page: the active roadmap, or the templates
     and the free-text goal with the roadmap questions (the posted `answers`, and an `error`
-    when refused or a `notice` when the goal needs a template)."""
+    when refused or a `notice` when the goal needs a template). While the skill profile is
+    empty, the goal is the second of the numbered `first_steps` (#191)."""
     return {
         "active_roadmap": roadmaps.active(),
+        "first_steps": not has_skills(roadmaps),
         "roadmap_rows": roadmap_rows(roadmaps),
         "goal_templates": get_goal_templates(request),
         "answers": answers or DEFAULT_ANSWERS,
@@ -137,26 +133,72 @@ def goal_panel(
     }
 
 
+def has_skills(roadmaps: Roadmaps) -> bool:
+    """Whether the developer's skill profile holds at least one skill."""
+    first = select(ProfileSkill.id).where(ProfileSkill.developer_id == roadmaps.developer.id)
+    return roadmaps.session.exec(first.limit(1)).first() is not None
+
+
 def validated_answers(
-    request: Request, roadmaps: Roadmaps, form: dict[str, str], today: date
+    request: Request, roadmaps: Roadmaps, today: date, form: dict[str, str], goal: dict[str, Any]
 ) -> RoadmapAnswers | HTMLResponse:
-    """The valid roadmap answers of `form`, or the goal panel with the error (422)."""
+    """The valid roadmap answers of `form`, or the questions page of `goal` (its
+    `template_id`, `goal_text`, `goal_type` and any `follow_ups`) with the error (422):
+    the fixed questions are asked there only (#191)."""
     try:
         return RoadmapAnswers.model_validate(form, context={"today": today})
     except ValidationError as exc:
         error = " ".join(dict.fromkeys(ANSWER_ERRORS[str(e["loc"][0])] for e in exc.errors()))
-        return render_goal_panel(
+        return render_questions(request, roadmaps, today, {**goal, "answers": form}, error=error)
+
+
+def posted_follow_ups(questions: list[str] | None, answers: list[str] | None) -> dict[str, Any]:
+    """The follow-up questions a refused form posted, as short-text questions filled with
+    the answers given: their options are not posted back."""
+    questions = (questions or [])[:MAX_QUESTIONS]
+    return {
+        "questions": tuple(FollowUp(text, QuestionKind.SHORT_TEXT) for text in questions),
+        "given_answers": dict(zip(questions, answers or [], strict=False)),
+    }
+
+
+def render_questions(
+    request: Request,
+    roadmaps: Roadmaps,
+    today: date,
+    context: dict[str, Any],
+    *,
+    error: str | None = None,
+) -> HTMLResponse:
+    """The questions page of a goal: the follow-up form alone for HTMX, with the AI
+    unavailable notice swapped out of band; a plain form post (no JS) gets the whole page,
+    with the notice in its own slot. A refused answer shows `error` with 422."""
+    context = {"formats": list(LearningFormat), "answers_error": error, **context}
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK
+    if is_htmx(request):
+        return templates.TemplateResponse(
             request,
-            roadmaps,
-            answers=form,
-            error=error,
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "partials/follow_up_form.html",
+            {**context, "ai_notice_oob": True},
+            status_code=status_code,
         )
+    return templates.TemplateResponse(
+        request,
+        "follow_up.html",
+        {
+            **context,
+            "ai_notice_oob": False,
+            "developer": roadmaps.developer,
+            **site_header(roadmaps, today),
+        },
+        status_code=status_code,
+    )
 
 
 def render_goal_panel(
     request: Request,
     roadmaps: Roadmaps,
+    today: date,
     *,
     status_code: int = status.HTTP_200_OK,
     ai_unavailable_reason: str | None = None,
@@ -183,7 +225,7 @@ def render_goal_panel(
         {
             **context,
             "developer": roadmaps.developer,
-            **active_header(roadmaps),
+            **site_header(roadmaps, today),
         },
         status_code=status_code,
     )
@@ -240,7 +282,13 @@ def choose_goal_template(
         "preferred_format": preferred_format,
         "target_domain": target_domain,
     }
-    answers = validated_answers(request, roadmaps, form, today)
+    goal = {
+        "template_id": template.id,
+        "goal_text": template.name,
+        "goal_type": template.goal_type,
+        **posted_follow_ups(follow_up_question, follow_up_answer),
+    }
+    answers = validated_answers(request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
     assert developer.id is not None  # a stored developer
@@ -264,6 +312,7 @@ def choose_goal_template(
             return render_goal_panel(
                 request,
                 roadmaps,
+                today,
                 answers=form,
                 error=ROADMAPS_CHANGED,
                 status_code=status.HTTP_409_CONFLICT,
@@ -280,17 +329,6 @@ def owned_roadmap(roadmaps: Roadmaps, roadmap_id: int) -> Roadmap:
     if roadmap is None or roadmap.developer_id != roadmaps.developer.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
     return roadmap
-
-
-def active_header(roadmaps: Roadmaps) -> dict[str, ActiveHeader | None]:
-    """Context for the header: the active roadmap and its next step as last planned."""
-    roadmap = roadmaps.active()
-    if roadmap is None:
-        return {"active_header": None}
-    latest = roadmaps.latest_version(roadmap)
-    upcoming = next_step(latest.steps) if latest else None
-    next_label = roadmaps.labeller([upcoming.skill])(upcoming.skill) if upcoming else None
-    return {"active_header": ActiveHeader(roadmap, next_label)}
 
 
 def roadmap_rows(roadmaps: Roadmaps) -> list[RoadmapRow]:
@@ -326,6 +364,8 @@ def render_gap_view(
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
+    out_of_band: bool = False,
+    gap_change: bool = False,
     market_only: bool = False,
     needs_only: bool = False,
     auto_needs: bool = False,
@@ -340,6 +380,9 @@ def render_gap_view(
     `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
     unavailable notice is swapped out of band into the page's notice slot; with
     `enrichment_notice`, the notice of the goal and the path version is, even if empty.
+    With `out_of_band`, the gap view replaces the page's by id, wherever it now is (the
+    enrichment answer, #184). With `gap_change`, an HTMX answer shows "What changed" under
+    the gap form, where the click was, rather than at the top (#192).
 
     With `market_only`, the answer holds just the market panel and the step list, swapped
     out of band (the market check changes nothing else, #141); with `needs_only`, the
@@ -398,6 +441,7 @@ def render_gap_view(
         market_posts=roadmaps.market_posts(snapshot) if snapshot else (),
         market_minimum=roadmaps.market_minimum(roadmap),
         market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
+        market_search_on=get_market_search(request) is not None,
         market_suggestions=suggestions,
         product_needs=needs,
         auto_needs=page or auto_needs,
@@ -417,8 +461,9 @@ def render_gap_view(
         else "partials/gap_view.html",
         {
             **context,
-            **({"roadmap_rows": roadmap_rows(roadmaps)} if page else {}),
-            **active_header(roadmaps),
+            "gap_view_oob": out_of_band,
+            "changed_under_gap": gap_change and not page,
+            **site_header(roadmaps, today, NavItem.ROADMAP if roadmap.is_active else None),
         },
         status_code=error_status
         if error
@@ -429,7 +474,7 @@ def render_gap_view(
 
 
 @router.get("/new", response_class=HTMLResponse)
-def new_goal(request: Request, roadmaps: CurrentRoadmaps) -> HTMLResponse:
+def new_goal(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> HTMLResponse:
     """The goal form, to open another roadmap next to the active one."""
     return templates.TemplateResponse(
         request,
@@ -437,7 +482,7 @@ def new_goal(request: Request, roadmaps: CurrentRoadmaps) -> HTMLResponse:
         {
             "developer": roadmaps.developer,
             **goal_panel(request, roadmaps),
-            **active_header(roadmaps),
+            **site_header(roadmaps, today),
             "choosing": True,
         },
     )
@@ -556,7 +601,7 @@ def set_target_domain(
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)
 def show_path_version(
-    request: Request, roadmaps: CurrentRoadmaps, roadmap_id: RowId, number: RowId
+    request: Request, roadmaps: CurrentRoadmaps, today: Today, roadmap_id: RowId, number: RowId
 ) -> HTMLResponse:
     """One path version of the roadmap, read-only: its steps with their statuses then,
     and its path diff."""
@@ -576,6 +621,6 @@ def show_path_version(
             "version": version,
             "step_rows": [StepRow(step, label(step.skill), False) for step in version.steps],
             "change_rows": change_rows(version, roadmaps.graph, label),
-            **active_header(roadmaps),
+            **site_header(roadmaps, today),
         },
     )

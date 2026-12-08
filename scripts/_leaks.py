@@ -38,6 +38,11 @@ ALLOWED_EMAIL_SUFFIXES = (
     "@example.org",
     "@users.noreply.github.com",
 )
+# A GitHub noreply address starts with the numeric account ID: `<id>+<login>@…`.
+# The docs' placeholder ID 12345678 is kept.
+NOREPLY_ID_RE = re.compile(
+    r"(?<![\w.+-])(?!12345678\+)\d+(?=\+[<>A-Za-z0-9._-]+@users\.noreply\.github\.com)"
+)
 TMP_PATH_RE = re.compile(r"(?:/private)?/(?:tmp|var/folders)/[^\s\"'`)\]}>,;]*")
 # Anyone's home folder, also with JSON-escaped slashes: the user name is the second part.
 HOME_PATH_RE = re.compile(r"\\*/(?:Users|home)\\*/[A-Za-z0-9._-]+")
@@ -99,6 +104,7 @@ def redact_text(text: str) -> str:
     """Replace secrets, emails, temp and home paths, hostnames and personal tokens."""
     for name, pat in SECRET_PATTERNS.items():
         text = pat.sub(f"<secret:{name}>", text)
+    text = NOREPLY_ID_RE.sub("<id>", text)
     text = EMAIL_RE.sub(lambda m: m.group(0) if _email_allowed(m.group(0)) else "<email>", text)
     text = TMP_PATH_RE.sub("<tmp>", text)
     text = HOME_PATH_RE.sub("~", text)
@@ -120,6 +126,8 @@ def find_leaks(text: str, *, personal: bool = True) -> list[str]:
         if not _email_allowed(m.group(0)):
             found.append("email address")
             break
+    if NOREPLY_ID_RE.search(text):
+        found.append("GitHub account ID")
     if personal:
         pat = _personal_re()
         if pat is not None and pat.search(text):

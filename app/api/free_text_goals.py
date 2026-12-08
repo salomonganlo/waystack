@@ -7,7 +7,7 @@ developer is asked to pick one.
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -20,6 +20,7 @@ from app.api.roadmaps import (
     DEFAULT_ANSWERS,
     RoadmapAnswers,
     open_roadmap,
+    posted_follow_ups,
     render_goal_panel,
     validated_answers,
 )
@@ -66,7 +67,13 @@ async def choose_free_text_goal(
         "purpose": purpose,
     }
     text = " ".join(goal_text.split())
-    answers = await run_in_threadpool(_checked_answers, request, roadmaps, today, text, form)
+    goal = {
+        "template_id": "",
+        "goal_text": text,
+        "goal_type": goal_type,
+        **posted_follow_ups(follow_up_question, follow_up_answer),
+    }
+    answers = await run_in_threadpool(_checked_answers, request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
     follow_ups = answered(follow_up_question or [], follow_up_answer or [])
@@ -75,7 +82,9 @@ async def choose_free_text_goal(
         answers = answers.model_copy(update={"purpose": None})
     goal = _FreeTextGoal(text, kind, answers, follow_ups)
     result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
-    return await run_in_threadpool(_open_planned_roadmap, request, roadmaps, form, goal, result)
+    return await run_in_threadpool(
+        _open_planned_roadmap, request, roadmaps, today, form, goal, result
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,19 +101,21 @@ def _checked_answers(
     request: Request,
     roadmaps: Roadmaps,
     today: date,
-    text: str,
     form: dict[str, str],
+    goal: dict[str, Any],
 ) -> RoadmapAnswers | HTMLResponse:
-    """The valid roadmap answers, or the goal panel with the goal's or answers' error."""
-    if error := goal_error(text, form["goal_type"]):
+    """The valid roadmap answers; else the goal panel with the goal's error, or the
+    questions page with the answers' error."""
+    if error := goal_error(goal["goal_text"], goal["goal_type"]):
         return render_goal_panel(
             request,
             roadmaps,
+            today,
             answers=form,
             error=error,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    answers = validated_answers(request, roadmaps, form, today)
+    answers = validated_answers(request, roadmaps, today, form, goal)
     release_connection(roadmaps.session)
     return answers
 
@@ -112,6 +123,7 @@ def _checked_answers(
 def _open_planned_roadmap(
     request: Request,
     roadmaps: Roadmaps,
+    today: date,
     form: dict[str, str],
     goal: _FreeTextGoal,
     result: AIResult[GoalPlan | None],
@@ -121,6 +133,7 @@ def _open_planned_roadmap(
         return render_goal_panel(
             request,
             roadmaps,
+            today,
             answers=form,
             notice=PICK_A_TEMPLATE,
             ai_unavailable_reason=result.reason,

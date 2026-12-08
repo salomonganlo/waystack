@@ -75,14 +75,20 @@ def exclude_skill(
     current = roadmaps.gap(roadmap)
     if any(item.mandatory and item.skill == skill for item in (*current.items, *current.covered)):
         return render_gap_view(
-            request, roadmaps, roadmap, today, page=not is_htmx(request), error=MANDATORY_ERROR
+            request,
+            roadmaps,
+            roadmap,
+            today,
+            page=not is_htmx(request),
+            gap_change=True,
+            error=MANDATORY_ERROR,
         )
     if skill is None or skill not in {item.skill for item in current.items}:
         error = "That skill is not in this gap."
-        return render_gap_view(request, roadmaps, roadmap, today, error=error)
+        return render_gap_view(request, roadmaps, roadmap, today, gap_change=True, error=error)
     session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill)))
     session.commit()
-    return render_gap_view(request, roadmaps, roadmap, today)
+    return render_gap_view(request, roadmaps, roadmap, today, gap_change=True)
 
 
 @router.post("/additions", response_class=HTMLResponse)
@@ -103,10 +109,10 @@ def add_skill(
             _skill_named(session, roadmaps.graph, name), _target_level(level)
         )
     except ProfileError as exc:
-        return render_gap_view(request, roadmaps, roadmap, today, error=str(exc))
+        return render_gap_view(request, roadmaps, roadmap, today, gap_change=True, error=str(exc))
     session.add(GapAdjustment.storing(roadmap.id, adjustment))
     session.commit()
-    return render_gap_view(request, roadmaps, roadmap, today)
+    return render_gap_view(request, roadmaps, roadmap, today, gap_change=True)
 
 
 @router.delete("/adjustments/{adjustment_id}", response_class=HTMLResponse)
@@ -124,4 +130,4 @@ def undo_adjustment(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such gap adjustment.")
     session.delete(adjustment)
     session.commit()
-    return render_gap_view(request, roadmaps, roadmap, today)
+    return render_gap_view(request, roadmaps, roadmap, today, gap_change=True)

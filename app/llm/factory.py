@@ -67,6 +67,12 @@ class ChatModels:
     tracing: LangSmithTracing | None = None
     outage: bool = False  # the demo switch: every LLM call fails; Tavily searches still run
 
+    @property
+    def distinct_choices(self) -> tuple[ModelChoice, ...]:
+        """Each configured `provider:model` once, in order: a model that `LLM_FALLBACKS`
+        repeats is still one choice for the developer (#191)."""
+        return tuple(dict.fromkeys(self.choices))
+
     def preferring(self, choice: str | None) -> "ChatModels":
         """The same models with the `provider:model` `choice` first and the rest in
         configured order. No choice, or one no longer configured, keeps the order."""

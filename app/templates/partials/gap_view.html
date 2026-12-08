@@ -4,6 +4,7 @@
 {% else %}
 {% if item.implied %}<small class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-normal text-amber-800" title="A parent in the skill graph, needed at Beginner to learn the skills built on it">implied skill</small>
 {% else %}<small class="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-normal text-indigo-700">target skill</small>{% endif %}{% endif %}
+{% if item.skill is not integer %}<small class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-700" title="Not in the skill graph">custom skill</small>{% endif %}
 {% endmacro %}
 {% macro exclude_button(row) -%}
 <button hx-post="/roadmaps/{{ roadmap.id }}/exclusions" hx-vals='{% if row.item.skill is integer %}{"skill_id": {{ row.item.skill }}}{% else %}{"custom_skill_id": {{ row.item.skill.id }}}{% endif %}' class="{{ ui.button_secondary }}" title="Leave this skill out of the gap">Exclude</button>
@@ -11,12 +12,15 @@
 {% macro skill_attribute(row) -%}
 {% if row.item.skill is integer %}data-skill-id="{{ row.item.skill }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
 {%- endmacro %}
-<div id="gap-view" class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML">
-{% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+{# The notice slot sits outside the gap view: an out-of-band gap view (the enrichment
+   answer) must not carry a second notice inside it. #}
 {% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}
-{% include "partials/path_view.html" %}
-{% include "partials/market.html" %}
-{% include "partials/product_needs.html" %}
+<div id="gap-view"{% if gap_view_oob %} hx-swap-oob="true"{% endif %} class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML">
+{% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+{# Top to bottom (#192): summary, What changed, gap, path, market or product needs, history.
+   After a gap change, What changed shows under the gap form instead, where the click was. #}
+{% include "partials/roadmap_summary.html" %}
+{% if not changed_under_gap %}{% include "partials/what_changed.html" %}{% endif %}
 <section id="gap" class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Gap <span class="{{ ui.muted }}">· {{ gap_rows | length }} skill{{ "s" if gap_rows | length != 1 }} to learn</span></h3>
   {% if gap_rows %}
@@ -109,5 +113,10 @@
   </form>
   <p class="mt-2 {{ ui.muted }}">A name from the skill graph adds that skill with its parents; any other name adds a custom skill.</p>
 </section>
+{% if changed_under_gap %}{% include "partials/what_changed.html" %}{% endif %}
+{% include "partials/path_section.html" %}
+{% include "partials/market.html" %}
+{% include "partials/product_needs.html" %}
+{% include "partials/version_history.html" %}
 </div>
-{% if header_oob and active_header %}{% include "partials/active_header.html" %}{% endif %}
+{% if header_oob and site_header %}{% include "partials/site_header.html" %}{% endif %}

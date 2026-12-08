@@ -1,6 +1,6 @@
 ---
 name: work-issues
-description: Implement every open GitHub issue one by one, each on its own git-flow feature branch through a red-green-refactor subagent, gated by the spec-reviewer before a PR into develop, then turns each issue's feedback into prioritised follow-up ticket proposals.
+description: Implement every open GitHub issue one by one, each on its own git-flow feature branch through a red-green-refactor subagent, gated by the spec-reviewer and a live check in Chrome before a PR into develop, then turns each issue's feedback into prioritised follow-up ticket proposals.
 disable-model-invocation: true
 ---
 
@@ -18,6 +18,7 @@ Git flow: `main` is the production branch, `develop` the integration branch. Eve
 4. Drop from the queue, and note for the final report:
    - issues labelled `needs-triage`, `needs-info`, `ready-for-human` or `wontfix`;
    - issues that already have an open PR (`gh pr list --state open --search "<number> in:body"`);
+   - issues labelled `in-progress`: **active elsewhere**, another session or agent is implementing them;
    - **parent/spec issues**, whatever their labels: an issue that open issues name under their `## Parent` heading, or whose body is a slice checklist of other issues (e.g. #1, #104, #113). They are specs, never implemented directly.
 5. Find each remaining issue's **blockers**: the issues its body or comments name as `Blocked by #x`, `Depends on #x` or `After #x`. An issue is **ready** when every blocker is closed, and **waiting** otherwise.
 6. Show the user the queue grouped by milestone, in pick order (rule below), each issue marked ready or waiting (with its open blockers), plus the dropped issues and their reason. Then start.
@@ -36,6 +37,8 @@ Within the milestone, weigh, in this order:
 5. Tie: the lower number.
 
 Before each pick, tell the user which issue you picked and why in one line, plus the next two in line, so they can reorder.
+
+Right before claiming the pick (2a), re-check its labels with `gh issue view N --json labels`: if another session claimed it since preflight, skip it as active elsewhere and pick again.
 
 Tickets created from proposals (2e) join the queue and are weighed by the same rule as every other issue.
 
@@ -66,6 +69,10 @@ Take the next issue by the pick order. Let `N` be its number and `slug` a 3–5 
 
 `git switch develop && git pull --ff-only && git switch -c feature/N-slug`. The branch exists before the subagent starts.
 
+Then **claim** the issue, so no other session or agent picks it. If the label is missing, create it once: `gh label create in-progress --description "An agent is implementing this issue"`. Then `gh issue edit N --add-label in-progress` and `gh issue comment N --body "Started on feature/N-slug."`.
+
+**Release** the claim when the run gives the issue up (review or live check FAIL after the last fix round, BLOCKED, or the branch abandoned: left unpushed with no PR coming): `gh issue edit N --remove-label in-progress` and a comment saying why (e.g. `Released: spec review FAIL after 2 fix rounds.`). The claim stays while the PR is open; closing the issue ends it. A claim left by a crashed or interrupted session is released by hand the same way, once the user confirms nothing works on it. Comments carry project content only (no names, paths or account IDs).
+
 ### 2b. Implement (subagent)
 
 Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits Opus 5.5) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack-dev.db`).
@@ -84,7 +91,7 @@ Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits
 
 Fill in `<head>` from `uv run alembic heads` on `develop`. Keep the agent's ID: fixes go back to it via SendMessage, so it keeps its context.
 
-If it reports BLOCKED, record the question for the final report, run 2e, and go to the next issue.
+If it reports BLOCKED, record the question for the final report, release the claim, run 2e, and go to the next issue.
 
 ### 2c. Review gate (spec-reviewer)
 
@@ -92,15 +99,31 @@ Reviews run on Opus, set in the reviewer agents' frontmatter: never pass a `mode
 
 First ask the implementer to bring the branch **up to date with develop** (procedure above), so the review sees what will be merged. Then dispatch the `spec-reviewer` agent with: issue number `N`, base branch `develop`. It returns `STATUS: PASS` or `FAIL`.
 
-- **PASS** → 2d.
-- **FAIL** → send the BLOCKING FINDINGS verbatim to the implementer via SendMessage, ask it to fix them test-first and commit, then dispatch a **fresh** `spec-reviewer` again. At most **2 fix rounds**. Still FAIL after that: leave the branch unpushed, record the findings for the final report, run 2e, go to the next issue.
+- **PASS** → 2c-live.
+- **FAIL** → send the BLOCKING FINDINGS verbatim to the implementer via SendMessage, ask it to fix them test-first and commit, then dispatch a **fresh** `spec-reviewer` again. At most **2 fix rounds**. Still FAIL after that: leave the branch unpushed, record the findings for the final report, release the claim, run 2e, go to the next issue.
 
 A FAIL never reaches a PR.
+
+### 2c-live. Live check in Chrome
+
+The tests use fakes, so a green suite can still ship a feature that fails in the browser (#181: every Tavily call sent the masked key). After the spec review passes and before you push, **you** check every acceptance criterion in the running app with Claude in Chrome. Call the Skill tool "anthropic-skills:chrome-browser" before the first browser step.
+
+1. Start the branch's app from the checkout it lives in (the main checkout or the implementer's worktree), in the background, on its own port and database. A worktree gets the env file from `.worktreeinclude` when Claude Code creates it; one made before that has none, so copy nothing by hand: run from the main checkout after `git switch --detach <branch head>`, and `git switch develop` when done. Always give `DATABASE_URL` inline: the copied env file may name the developer's database. Never use port 8000 or the developer's `waystack-dev.db`:
+   `DATABASE_URL=sqlite:///<checkout>/waystack-agent.db uv run fastapi run app/main.py --host 127.0.0.1 --port 8002`
+   The app reads the developer's keys from the env file by itself: never read, print or pass them. Seed only that database (`--configured-database`) if the check needs demo data.
+2. Open `http://127.0.0.1:8002` in a new tab of your own. Use `127.0.0.1`, not `localhost`, so the session cookie stays apart from the developer's app. For each acceptance criterion with an effect on screen, follow the matching scenario of `docs/testing/manual-test-guide.md` if there is one. Record **PASS** or **FAIL** with the evidence: the text seen, or the request and its status from `read_network_requests`.
+3. When the issue touches an AI or search path, check both runs: with the keys, then restarted with `AI_OUTAGE=true` inline before the command. Keep live AI calls to the few the criteria need.
+4. A criterion with nothing to see (tooling, refactor, a guard) is "not visible: covered by `<test name>`".
+5. Stop the server, and close your tabs.
+
+- **All PASS** → 2d. The table goes in the PR body under **Live check**.
+- **Any FAIL** → send the criterion and its evidence to the implementer via SendMessage as a fix round. The fix needs a test that would have caught it. Then run a fresh `spec-reviewer` and this live check again. These rounds count toward the same limit of **2 fix rounds** as 2c. Still FAIL after that: leave the branch unpushed, record the evidence for the final report, release the claim, run 2e, go to the next issue.
+- **The browser is unavailable** (no extension connected, or a tool fails 2–3 times) → stop and ask the user. Never push without the live check unless the user says so for this issue.
 
 ### 2d. Pull request
 
 1. `git fetch origin`. If `develop` moved since the update, have the implementer bring the branch up to date again. Push with `git push -u origin feature/N-slug` only when all hold:
-   - the spec review status is PASS;
+   - the spec review status is PASS, and the live check (2c-live) passed;
    - `git status` is clean, apart from `agent-logs/` and `.claude/worktrees/`;
    - `git log origin/develop..HEAD` shows only this issue's commits;
    - `git merge-base --is-ancestor origin/develop HEAD` succeeds;
@@ -108,7 +131,7 @@ A FAIL never reaches a PR.
    - `python3 scripts/sync_decision_commits.py --check` exits 0.
 
    Any failure goes to the implementer to fix first (the pre-push hook also rejects two Alembic heads).
-2. Write the body with the Skill tool "pr". Add `Closes #N` on its own line and a short **Review** section carrying the spec-reviewer's RISKS FOR HUMAN REVIEWER.
+2. Write the body with the Skill tool "pr". Add `Closes #N` on its own line, a short **Review** section carrying the spec-reviewer's RISKS FOR HUMAN REVIEWER, and the **Live check** table (criterion, PASS or not visible, evidence).
 3. `gh pr create --base develop --head feature/N-slug --title "<issue title>" --body-file <tmp file>`.
 
 The repo is public: the title and body carry only project content (no names, emails, home paths, account IDs, secrets or client data). Never merge the PR.
@@ -136,4 +159,4 @@ Keep every proposal and its outcome (created as #x / comment on #x / declined / 
 
 ## 3. Final report
 
-One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `BLOCKED` / `waiting on #x` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on, the PRs not yet up to date with `develop` (merge none of them until it is), then a **Proposed tickets** table: every proposal from the run with priority, title, source and outcome (created as #x / comment on #x / declined / pending).
+One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `live check FAIL` / `BLOCKED` / `waiting on #x` / `active elsewhere` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on, the PRs not yet up to date with `develop` (merge none of them until it is), then a **Proposed tickets** table: every proposal from the run with priority, title, source and outcome (created as #x / comment on #x / declined / pending).

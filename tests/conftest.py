@@ -37,17 +37,39 @@ from app.domain.github_import import Repo
 from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
+from app.llm.tavily import SearchPosts
 from app.main import create_app
 from app.web import (
     get_chat_models,
     get_github_client,
     get_link_reader,
-    get_market_search,
     get_resource_search,
     get_today,
 )
 
 FAKE_SESSION_KEY = "test-key"
+
+
+# A slow request shows it is working (#188): the element that sends it drops a second
+# request and disables buttons while it runs, and its indicator (the next `data-busy`
+# element) shows a spinner and a line of text.
+
+
+def opening_tags(page: str, marker: str) -> list[str]:
+    """Every opening tag of `page` that carries `marker` (an attribute or `name="value"`)."""
+    return re.findall(rf"<[a-z]+\b[^>]*{marker}[^>]*>", page)
+
+
+def busy_text(page: str, tag: str) -> str:
+    """The text of the first busy indicator after the opening `tag` in `page`, with its
+    spinner checked."""
+    after = page[page.index(tag) + len(tag) :]
+    found = re.search(r"\sdata-busy(?=[\s>=])(.*?)\sdata-busy-text[^>]*>([^<]*)<", after, re.S)
+    assert found is not None, f"no busy indicator after {tag}"
+    assert "animate-spin" in found.group(1)
+    return found.group(2)
+
+
 TODAY = date(2026, 12, 7)
 TOKEN_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
 
@@ -139,16 +161,20 @@ def use_link_reader(client: TestClient, reader: FakeLinkReader | None) -> None:
 
 
 class FakeChatModel(BaseChatModel):
-    """Stands in for a provider's chat model: answers a structured call with the one of
-    `answer` and `answers` that has the requested schema, or raises `error`. Without an
-    answer of that schema it fails as malformed output; with `no_answer` it answers None,
-    as a provider does when the model skips the tool call. `received` keeps the text of
-    each message it was sent."""
+    """Stands in for a provider's chat model: answers a structured call with the answer of
+    `by_prompt` whose key the prompt holds (raising it when it is an exception), else with
+    the one of `answer` and `answers`, if it has the requested schema; or raises `error`.
+    Without an answer of that schema it fails as malformed output; with `no_answer` it
+    answers None, as a provider does when the model skips the tool call. `received` keeps
+    the text of each message it was sent."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     answer: BaseModel | None = None
     answers: list[BaseModel] = Field(default_factory=list[BaseModel])
+    by_prompt: dict[str, BaseModel | Exception] = Field(
+        default_factory=dict[str, BaseModel | Exception]
+    )
     error: Exception | None = None
     no_answer: bool = False
     received: list[str] = Field(default_factory=list[str])
@@ -165,14 +191,17 @@ class FakeChatModel(BaseChatModel):
     ) -> Runnable[LanguageModelInput, Any]:
         def respond(prompt: LanguageModelInput) -> Any:
             messages = prompt.to_messages() if isinstance(prompt, PromptValue) else prompt
-            self.received.extend(
-                str(message.content) for message in cast(Sequence[BaseMessage], messages)
-            )
+            texts = [str(message.content) for message in cast(Sequence[BaseMessage], messages)]
+            self.received.extend(texts)
             if self.error is not None:
                 raise self.error
             if self.no_answer:
                 return None
-            for answer in (self.answer, *self.answers):
+            text = "\n".join(texts)
+            keyed = (answer for key, answer in self.by_prompt.items() if key in text)
+            for answer in (*keyed, self.answer, *self.answers):
+                if isinstance(answer, Exception):
+                    raise answer
                 if isinstance(answer, schema):
                     return answer
             raise malformed_output()
@@ -499,10 +528,12 @@ def demand_readings(count: int, mentions: dict[str, int]) -> dict[str, PostSkill
     }
 
 
-def use_market_search(client: TestClient, search: FakeMarketSearch | None) -> None:
-    """Serve `search` in place of the Tavily job post search; None = no Tavily key set."""
-    app = cast(FastAPI, client.app)
-    app.dependency_overrides[get_market_search] = lambda: search
+def use_market_search(client: TestClient, search: SearchPosts | None) -> None:
+    """Serve `search` in place of the Tavily job post search; None = no Tavily key set.
+
+    It replaces the app's own (as a key at startup would), not the dependency: the page
+    reads it too, to say when the market search is off (#193)."""
+    cast(FastAPI, client.app).state.market_search = search
 
 
 @pytest.fixture
@@ -515,14 +546,18 @@ def today(client: TestClient) -> date:
 class FakePostReader(BaseChatModel):
     """Stands in for the chat model that reads job posts: answers the call whose prompt holds
     a key of `by_post` with that `PostSkills` (else `default`), raises `error`, or sleeps
-    `slow` seconds first when the prompt holds a key of `slow_for`. `received` keeps every
-    prompt's text."""
+    `slow` seconds first when the prompt holds a key of `slow_for`. Another schema is
+    answered from `by_prompt` (as `FakeChatModel` does), else `answers`. `received` keeps
+    every job post prompt's text."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     default: PostSkills = Field(default_factory=lambda: PostSkills(skills=[]))
     by_post: dict[str, PostSkills] = Field(default_factory=dict[str, PostSkills])
     answers: list[BaseModel] = Field(default_factory=list[BaseModel])  # other schemas
+    by_prompt: dict[str, BaseModel | Exception] = Field(  # as answers
+        default_factory=dict[str, BaseModel | Exception]
+    )
     error: Exception | None = None
     error_for: dict[str, Exception] = Field(default_factory=dict[str, Exception])
     slow_for: list[str] = Field(default_factory=list[str])
@@ -540,12 +575,13 @@ class FakePostReader(BaseChatModel):
         self, schema: Any, **kwargs: Any
     ) -> Runnable[LanguageModelInput, Any]:
         async def respond(prompt: LanguageModelInput) -> Any:
-            if schema is not PostSkills:
-                return next((a for a in self.answers if isinstance(a, schema)), None)
             messages = prompt.to_messages() if isinstance(prompt, PromptValue) else prompt
             text = "\n".join(
                 str(message.content) for message in cast(Sequence[BaseMessage], messages)
             )
+            if schema is not PostSkills:
+                keyed = (a for key, a in self.by_prompt.items() if key in text)
+                return next((a for a in (*keyed, *self.answers) if isinstance(a, schema)), None)
             self.received.append(text)
             if any(key in text for key in self.slow_for):
                 await asyncio.sleep(self.slow)

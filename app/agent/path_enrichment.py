@@ -6,9 +6,10 @@ resources and a re-plan summary.
            └─▶ summarize_changes ─▶ END
 
 The three nodes run in parallel and fail independently. `write_step_text` asks the chat
-model, with structured output, for the text of every step not yet written, in one call;
-an answer without exactly one entry per step id is a failure, and all those steps keep
-their template text. `find_resources` runs one Tavily Search per step not yet searched,
+model, with structured output, for the text of each step not yet written, one call per
+step, at most `MAX_STEP_TEXTS_AT_ONCE` at a time (#184: one call for every step outran
+the deadline); a step whose call fails keeps its template text, and the others keep their
+AI text. `find_resources` runs one Tavily Search per step not yet searched,
 at most `MAX_SEARCHES_AT_ONCE` at a time; a step whose search fails keeps its
 fallback doc link. `summarize_changes` asks for a 1 to 3 sentence "what changed and why"
 for a re-plan; on failure the plain diff shows alone.
@@ -38,10 +39,10 @@ from app.domain.enrichment import (
     MAX_STEP_TEXT,
     ChangeSummary,
     InvalidEnrichment,
-    StepTexts,
+    StepText,
     WrittenText,
     found_resources,
-    validated_step_texts,
+    validated_step_text,
     validated_summary,
 )
 from app.domain.evidence import (
@@ -107,27 +108,40 @@ class Enrichment:
     """What the AI added: text and resources by step id (only for the steps it wrote or
     found), and the summary (None without a re-plan or on failure).
 
-    `text_final` and `summary_final` say the part fell back for good (a malformed
-    answer, not a skipped tool call); `no_resources` are the steps whose search found no
-    usable link. `failures` name each part that fell back, for the AI unavailable notice.
+    `text_failures` say why each step whose call failed kept its template text, and
+    `summary_failure` why the summary fell back (each `final` for a malformed answer, not a
+    skipped tool call); `no_resources` are the steps whose search found no usable link,
+    and `search_failure` says a search failed.
     """
 
     texts: Mapping[int, WrittenText] = field(default_factory=dict[int, WrittenText])
-    text_final: bool = False
+    text_failures: Mapping[int, AIFailure] = field(default_factory=dict[int, AIFailure])
     resources: Mapping[int, tuple[Resource, ...]] = field(
         default_factory=dict[int, tuple[Resource, ...]]
     )
     no_resources: frozenset[int] = frozenset()
+    search_failure: str | None = None
     summary: str | None = None
-    summary_final: bool = False
-    failures: tuple[str, ...] = ()
+    summary_failure: AIFailure | None = None
+
+    @property
+    def text_reasons(self) -> tuple[str, ...]:
+        """Why steps kept their template text, each reason once."""
+        return tuple(dict.fromkeys(failure.reason for failure in self.text_failures.values()))
+
+    @property
+    def failures(self) -> tuple[str, ...]:
+        """Each reason a part fell back for, once: the step text, the search, the summary."""
+        summary = self.summary_failure and self.summary_failure.reason
+        found = (*self.text_reasons, self.search_failure, summary)
+        return tuple(dict.fromkeys(reason for reason in found if reason))
 
 
 class EnrichUpdate(TypedDict, total=False):
     """What the nodes write; each node its own keys, so they can run in parallel."""
 
     texts: dict[int, WrittenText]
-    text_failure: AIFailure | None
+    text_failures: dict[int, AIFailure]
     resources: dict[int, tuple[Resource, ...]]
     no_resources: frozenset[int]
     search_failure: str | None
@@ -143,14 +157,13 @@ STEP_TEXT_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "You write the text of the steps of a developer's learning path. The steps,"
-            " their order and their levels are fixed. For each step id given, write a"
-            " learning objective (what the developer will be able to do), a checkpoint"
-            " (one small hands-on task that proves the step is done) and why now (one"
-            " short sentence on why the step comes at this point of the path) and an AI tip"
-            " (one short tip for using their own AI assistant to learn this step rather than"
-            " skip it). Say in each checkpoint that AI help is allowed. Answer with"
-            f" exactly one entry per step id, each text at most {MAX_STEP_TEXT} characters."
+            "You write the text of one step of a developer's learning path. The step, its"
+            " place in the path and its levels are fixed. Write a learning objective (what"
+            " the developer will be able to do), a checkpoint (one small hands-on task that"
+            " proves the step is done), why now (one short sentence on why the step comes at"
+            " this point of the path) and an AI tip (one short tip for using their own AI"
+            " assistant to learn this step rather than skip it). Say in the checkpoint that"
+            f" AI help is allowed. Each text at most {MAX_STEP_TEXT} characters."
             " Fit the text to the developer's goal, skills and preferred format. "
             + untrusted_note(GOAL, PROFILE, FOLLOW_UP_ANSWERS, PATH_STEPS),
         ),
@@ -158,7 +171,7 @@ STEP_TEXT_PROMPT = ChatPromptTemplate.from_messages(
             "human",
             "Goal type: {goal_type}\nGoal: {goal_text}\nPreferred format: {preferred_format}\n"
             "Current skills:\n{profile}\n{follow_up_answers}"
-            "Steps (id: skill, current level → target level):\n{steps}",
+            "Step (id: skill, current level → target level):\n{step}",
         ),
     ]
 )
@@ -176,6 +189,7 @@ SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
 )
 
 MAX_SEARCHES_AT_ONCE = 4
+MAX_STEP_TEXTS_AT_ONCE = 10
 
 FORMAT_QUERY = {
     LearningFormat.VIDEO: "video course",
@@ -184,9 +198,9 @@ FORMAT_QUERY = {
 }
 
 
-def step_text_input(path: PathBrief) -> dict[str, str]:
-    """The step-text prompt's variables. Follow-up answers get their block only when there
-    are some, so a roadmap without them is asked exactly as before."""
+def step_text_input(path: PathBrief, step: StepBrief) -> dict[str, str]:
+    """The variables of the step-text prompt of `step`. Follow-up answers get their block
+    only when there are some, so a roadmap without them is asked exactly as before."""
     answers = (
         f"Follow-up answers:\n{answers_block(path.follow_up_answers)}\n"
         if path.follow_up_answers
@@ -200,12 +214,9 @@ def step_text_input(path: PathBrief) -> dict[str, str]:
             PROFILE, "\n".join(f"- {skill}: {level.value}" for skill, level in path.profile)
         ),
         "follow_up_answers": answers,
-        "steps": untrusted(
+        "step": untrusted(
             PATH_STEPS,
-            "\n".join(
-                f"{step.step_id}: {step.skill}, {_level(step.current_level)} → {step.target_level}"
-                for step in path.to_write
-            ),
+            f"{step.step_id}: {step.skill}, {_level(step.current_level)} → {step.target_level}",
         ),
     }
 
@@ -223,26 +234,34 @@ def search_query(step: StepBrief, preferred_format: LearningFormat) -> str:
 
 
 async def write_step_text(state: EnrichState, runtime: Runtime[EnricherContext]) -> EnrichUpdate:
-    """The LLM node: the text of every step to write, in one call, or the failure."""
+    """The LLM node: the text of each step to write, one call per step side by side; a
+    step whose call fails keeps its template text, and its failure is kept."""
     path, context = state["path"], runtime.context
-    if not path.to_write:
-        return {"texts": {}, "text_failure": None}
-    result = await context.chat_models.ask(
-        "write_step_text",
-        STEP_TEXT_PROMPT,
-        StepTexts,
-        step_text_input(path),
-        validate=lambda answer: validated_step_texts(
-            answer, [step.step_id for step in path.to_write]
-        ),
-        fallback={},
-    )
-    return {"texts": result.value, "text_failure": result.failure}
+    at_once = asyncio.Semaphore(MAX_STEP_TEXTS_AT_ONCE)
+
+    async def write(step: StepBrief) -> AIResult[WrittenText | None]:
+        async with at_once:
+            return await context.chat_models.ask(
+                "write_step_text",
+                STEP_TEXT_PROMPT,
+                StepText,
+                step_text_input(path, step),
+                validate=validated_step_text,
+                fallback=None,
+            )
+
+    results = await asyncio.gather(*map(write, path.to_write))
+    by_step = dict(zip((step.step_id for step in path.to_write), results, strict=True))
+    return {
+        "texts": {step_id: text for step_id, r in by_step.items() if (text := r.value)},
+        "text_failures": {step_id: r.failure for step_id, r in by_step.items() if r.failure},
+    }
 
 
 async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) -> EnrichUpdate:
     """The Tavily node: resources for every step to search; a step whose search fails
-    keeps its fallback, and any failure is "search unavailable"."""
+    keeps its fallback, and any failure is "search unavailable". No Tavily key is a
+    setting, not a failure: the fallback doc links for good, and no notice (#193)."""
     path, context = state["path"], runtime.context
     if not path.to_search:
         return {"resources": {}, "search_failure": None}
@@ -251,7 +270,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
         return {
             "resources": {},
             "no_resources": frozenset(step.step_id for step in path.to_search),
-            "search_failure": SEARCH_UNAVAILABLE,
+            "search_failure": None,
         }
     at_once = asyncio.Semaphore(MAX_SEARCHES_AT_ONCE)
 
@@ -321,20 +340,14 @@ async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enr
         context.chat_models.tracing_scope(),
     ):
         state = await enricher.ainvoke({"path": path}, context=context)
-    text_failure, summary_failure = state.get("text_failure"), state.get("summary_failure")
-    found = (
-        text_failure and text_failure.reason,
-        state.get("search_failure"),
-        summary_failure and summary_failure.reason,
-    )
-    failures = tuple(dict.fromkeys(failure for failure in found if failure))
     enrichment = Enrichment(
         texts=state.get("texts", {}),
-        text_final=text_failure is not None and text_failure.final,
+        text_failures=state.get("text_failures", {}),
         resources=state.get("resources", {}),
         no_resources=state.get("no_resources", frozenset()),
+        search_failure=state.get("search_failure"),
         summary=state.get("summary"),
-        summary_final=summary_failure is not None and summary_failure.final,
-        failures=failures,
+        summary_failure=state.get("summary_failure"),
     )
+    failures = enrichment.failures
     return AIResult(enrichment, AIFailure("; ".join(failures), final=False) if failures else None)

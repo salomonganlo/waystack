@@ -7,7 +7,7 @@ unavailable notice; the roadmap can be made either way.
 """
 
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -15,19 +15,19 @@ from fastapi.responses import HTMLResponse, Response
 
 from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
+from app.api.profile import profile_rows
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
-    active_header,
     open_roadmap,
     render_goal_panel,
+    render_questions,
     template_roadmap,
     validated_answers,
 )
 from app.domain.goal_templates import GoalTemplate
-from app.domain.profile import GoalType, LearningFormat
-from app.htmx import is_htmx
+from app.domain.profile import GoalType, RatedSkill
 from app.roadmaps import Roadmaps
-from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection, templates
+from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps")
 
@@ -63,38 +63,18 @@ async def ask_questions(
     )
     if isinstance(goal, Response):
         return goal
-    text, kind = goal
-    result = await ask_follow_ups(text, kind, planner)
+    text, kind, profile = goal
+    result = await ask_follow_ups(text, kind, planner, profile)
     context = {
         "template_id": template_id,
         "goal_text": text,
         "goal_type": kind,
         "answers": form,
-        "formats": list(LearningFormat),
         "questions": result.value,
         "ai_unavailable": not result.ai_available,
         "ai_unavailable_reason": result.reason,
     }
-    return await run_in_threadpool(_follow_up_page, request, roadmaps, context)
-
-
-def _follow_up_page(request: Request, roadmaps: Roadmaps, context: dict[str, Any]) -> Response:
-    """The follow-up form alone for HTMX, with the AI unavailable notice swapped out of
-    band; a plain form post (no JS) gets the whole page, with the notice in its own slot."""
-    if is_htmx(request):
-        return templates.TemplateResponse(
-            request, "partials/follow_up_form.html", {**context, "ai_notice_oob": True}
-        )
-    return templates.TemplateResponse(
-        request,
-        "follow_up.html",
-        {
-            **context,
-            "ai_notice_oob": False,
-            "developer": roadmaps.developer,
-            **active_header(roadmaps),
-        },
-    )
+    return await run_in_threadpool(render_questions, request, roadmaps, today, context)
 
 
 def _goal_to_ask_about(
@@ -104,9 +84,10 @@ def _goal_to_ask_about(
     today: date,
     template_id: str,
     form: dict[str, str],
-) -> tuple[str, GoalType] | Response:
-    """The goal's text and type, or the page that answers without questions: the earlier
-    roadmap of a goal template, or the goal panel with the error."""
+) -> tuple[str, GoalType, list[RatedSkill]] | Response:
+    """The goal's text and type with the developer's skill profile, or the page that
+    answers without questions: the earlier roadmap of a goal template, or the goal panel
+    with the error."""
     if template_id:
         template = goal_templates.get(template_id)
         if template is None:
@@ -120,13 +101,19 @@ def _goal_to_ask_about(
             return render_goal_panel(
                 request,
                 roadmaps,
+                today,
                 answers=form,
                 error=error,
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             )
         kind = GoalType(form["goal_type"])  # checked by goal_error
-    answers = validated_answers(request, roadmaps, form, today)
+    goal = {"template_id": template_id, "goal_text": text, "goal_type": kind}
+    answers = validated_answers(request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
+    profile = [
+        RatedSkill(row.label, row.level, row.years)
+        for row in profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer)
+    ]
     release_connection(roadmaps.session)
-    return text, kind
+    return text, kind, profile

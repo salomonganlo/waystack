@@ -9,3 +9,36 @@
 {% set error = "mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" %}
 {% set notice = "mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" %}
 {% set muted = "text-sm text-slate-500" %}
+
+{# A settings card (#191): closed by default, its summary the setting's value in one line;
+   `open` after a save or a refused value, so the answer shows. It is its own swap target. #}
+{% macro settings_card(id, title, summary, open=False) -%}
+<details id="{{ id }}" class="{{ card }}"{% if open %} open{% endif %}>
+  <summary class="cursor-pointer text-base font-semibold text-slate-900">{{ title }} · <span class="font-normal text-slate-600">{{ summary }}</span></summary>
+  <div class="mt-4 flex flex-col gap-3">{{ caller() }}</div>
+</details>
+{%- endmacro %}
+
+{# A slow request shows it is working (#188). The element that sends it gets `busy_attrs`:
+   a second request is dropped while one runs, `disable` (a selector) is disabled, and
+   `indicator` (by default the next `busy` element) is shown by htmx's `htmx-request` class. #}
+{% macro busy_attrs(disable="this", indicator="next [data-busy]", sync="this:drop") -%}
+hx-sync="{{ sync }}" hx-disabled-elt="{{ disable }}" hx-indicator="{{ indicator }}"
+{%- endmacro %}
+{# A spinner and a line of text, for a request that runs by itself until its answer replaces them. #}
+{% macro working(text, text_id="") -%}
+<span class="inline-block size-4 shrink-0 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-600" aria-hidden="true"></span>
+<span data-busy-text{% if text_id %} id="{{ text_id }}"{% endif %}>{{ text }}</span>
+{%- endmacro %}
+{# The indicator of a request that a click sends: hidden until the request runs. #}
+{% macro busy(text, text_id="") -%}
+<span data-busy role="status" class="htmx-indicator inline-flex items-center gap-2 text-sm text-slate-500">{{ working(text, text_id) }}</span>
+{%- endmacro %}
+{# Whether the path ends by the roadmap's deadline (the learning deadline, else the target
+   date), as a badge; `marker` names a data attribute set to none, on-track or behind. #}
+{% macro deadline_status(forecast, deadline, marker="") -%}
+{% set due = "learning deadline" if deadline.uses_runway else "target date" %}
+{%- if forecast.on_track is none %}<span {% if marker %}{{ marker }}="none" {% endif %}class="{{ muted }}">No target date</span>
+{%- elif forecast.on_track %}<span {% if marker %}{{ marker }}="on-track" {% endif %}class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">On track for your {{ due }} ({{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }})</span>
+{%- else %}<span {% if marker %}{{ marker }}="behind" {% endif %}class="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Behind your {{ due }} ({{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }})</span>{% endif %}
+{%- endmacro %}

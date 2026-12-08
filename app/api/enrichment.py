@@ -11,8 +11,9 @@ held while they are awaited (D15).
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from sqlalchemy import update
@@ -50,13 +51,19 @@ async def enrich_path_version(
     enricher: Enricher,
     roadmap_id: RowId,
     number: RowId,
+    gap_change: Annotated[bool, Form()] = False,
 ) -> HTMLResponse:
     """Enrich what is still to do of the path version and answer with the gap view: AI
     text for its steps not yet written, resources for those not yet searched, and the
-    re-plan summary; each part that fell back shows in the AI unavailable notice."""
+    re-plan summary; each part that fell back shows in the AI unavailable notice. With
+    `gap_change` (the version came from a gap change), "What changed" stays under the gap
+    form (#192)."""
     pending = await run_in_threadpool(_pending_enrichment, roadmaps, roadmap_id, number)
     enrichment = (await enrich_path(pending.path, enricher)).value if pending.path else None
-    return await run_in_threadpool(_store_enrichment, request, roadmaps, today, pending, enrichment)
+    search_on = enricher.search is not None
+    return await run_in_threadpool(
+        _store_enrichment, request, roadmaps, today, pending, enrichment, search_on, gap_change
+    )
 
 
 def _pending_enrichment(roadmaps: Roadmaps, roadmap_id: int, number: int) -> _PendingEnrichment:
@@ -101,13 +108,17 @@ def _store_enrichment(
     today: date,
     pending: _PendingEnrichment,
     enrichment: Enrichment | None,
+    search_on: bool,
+    gap_change: bool,
 ) -> HTMLResponse:
     """Store the enrichment, unless a concurrent request stored one first, and render the
-    gap view with the notice brought up to date.
+    gap view with the notice brought up to date ("What changed" under the gap form after
+    a `gap_change`).
 
     Claiming the version's next attempt is the first write, so of two requests only one
     stores. A step takes the AI's text or resources, keeps its fallback for good after an
-    unusable answer, or stays to do after any other failure.
+    unusable answer, or stays to do after any other failure. Without a Tavily key
+    (`search_on` false) the doc links kept for good are a setting, not a failure (#193).
     """
     session = roadmaps.session
     if enrichment is not None:
@@ -121,37 +132,64 @@ def _store_enrichment(
             .values(enrichment_attempts=pending.attempts + 1)
         )
         if claimed.rowcount == 1:
-            _store(session.get_one(PathVersion, pending.version_id), enrichment)
+            _store(session.get_one(PathVersion, pending.version_id), enrichment, search_on)
         session.commit()
-    return render_gap_view(request, roadmaps, pending.roadmap, today, enrichment_notice=True)
+    return render_gap_view(
+        request,
+        roadmaps,
+        pending.roadmap,
+        today,
+        enrichment_notice=True,
+        out_of_band=True,
+        gap_change=gap_change,
+    )
 
 
-def _store(version: PathVersion, enrichment: Enrichment) -> None:
+def _store(version: PathVersion, enrichment: Enrichment, search_on: bool) -> None:
     for step in version.steps:
         if step.text_source is TextSource.PENDING:
             if text := enrichment.texts.get(step.position):
                 step.store_text(text)
-            elif enrichment.text_final:
+            elif (failure := enrichment.text_failures.get(step.position)) and failure.final:
                 step.store_text(None)
         if step.resources_source is TextSource.PENDING:
             if links := enrichment.resources.get(step.position):
                 step.store_resources(links)
             elif step.position in enrichment.no_resources:
                 step.store_resources(None)
+    summary_failure = enrichment.summary_failure
     if version.summary_source is TextSource.PENDING:
         if enrichment.summary:
             version.summary, version.summary_source = enrichment.summary, TextSource.AI
-        elif enrichment.summary_final:
+        elif summary_failure and summary_failure.final:
             version.summary_source = TextSource.FALLBACK
-    reasons = (*enrichment.failures, *_kept_fallbacks(version))
-    version.ai_unavailable_reason = "; ".join(dict.fromkeys(reasons)) or None
-
-
-def _kept_fallbacks(version: PathVersion) -> list[str]:
-    """Why the version still shows a fallback kept for good from an earlier attempt."""
-    steps = version.steps
-    unusable = version.summary_source is TextSource.FALLBACK or any(
-        step.text_source is TextSource.FALLBACK for step in steps
+    reasons = (
+        _step_text_reason(version.steps, enrichment.text_reasons),
+        enrichment.search_failure,
+        summary_failure and summary_failure.reason,
+        *_kept_fallbacks(version, search_on),
     )
-    no_links = any(step.resources_source is TextSource.FALLBACK for step in steps)
+    version.ai_unavailable_reason = "; ".join(dict.fromkeys(filter(None, reasons))) or None
+
+
+def _step_text_reason(steps: list[Step], reasons: tuple[str, ...]) -> str | None:
+    """Why steps show their template text: this attempt's `reasons`, and an unusable
+    answer kept for good from any attempt; when only some steps do, how many of all (#184)."""
+    kept_for_good = any(step.text_source is TextSource.FALLBACK for step in steps)
+    why = tuple(dict.fromkeys((*reasons, *[UNUSABLE_ANSWER] * kept_for_good)))
+    if not why:
+        return None
+    kept = sum(step.text_source is not TextSource.AI for step in steps)
+    if kept == len(steps):
+        return "; ".join(why)
+    return f"{kept} of {len(steps)} steps kept their standard text ({', '.join(why)})"
+
+
+def _kept_fallbacks(version: PathVersion, search_on: bool) -> list[str]:
+    """Why the version still shows a summary or doc links kept for good from an earlier
+    attempt; doc links kept without a Tavily key are no failure."""
+    no_links = search_on and any(
+        step.resources_source is TextSource.FALLBACK for step in version.steps
+    )
+    unusable = version.summary_source is TextSource.FALLBACK
     return [UNUSABLE_ANSWER] * unusable + [SEARCH_UNAVAILABLE] * no_links
