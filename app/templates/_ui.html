@@ -10,6 +10,15 @@
 {% set notice = "mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" %}
 {% set muted = "text-sm text-slate-500" %}
 
+{# A settings card (#191): closed by default, its summary the setting's value in one line;
+   `open` after a save or a refused value, so the answer shows. It is its own swap target. #}
+{% macro settings_card(id, title, summary, open=False) -%}
+<details id="{{ id }}" class="{{ card }}"{% if open %} open{% endif %}>
+  <summary class="cursor-pointer text-base font-semibold text-slate-900">{{ title }} · <span class="font-normal text-slate-600">{{ summary }}</span></summary>
+  <div class="mt-4 flex flex-col gap-3">{{ caller() }}</div>
+</details>
+{%- endmacro %}
+
 {# A slow request shows it is working (#188). The element that sends it gets `busy_attrs`:
    a second request is dropped while one runs, `disable` (a selector) is disabled, and
    `indicator` (by default the next `busy` element) is shown by htmx's `htmx-request` class. #}

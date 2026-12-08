@@ -196,4 +196,4 @@
 - **When:** day 5 · **Area:** agent setup, tooling · **Looking back:** — · **Context:** the v0.0.3 milestone had more ready issues than a strictly serial `/work-issues` run could finish before the deadline. **Options considered:** strictly one issue at a time (safe, too slow); parallel lanes, each implementer in its own git worktree (faster; costs more develop merges, shared-file conflicts, decision-ID and worklog-line contention).
 - **Choice:** one lane per code area that rarely conflicts (UI, AI/search, header, isolated), each implementer in its own worktree; the orchestrator keeps the spec review and Chrome check serial, on separate ports and databases; every PR is merged up to date with develop (never rebased) before review and push; an `in-progress` label claims an issue so no two agents take it (#213). **Why:** the deadline needed throughput, and lanes by code area keep merges mostly clean. Trade-off: more merge rounds and ID checks per PR.
 - **Agent's role:** the agent proposed the lanes and the claim; the user chose parallel under deadline pressure and asked for the claim label.
-- **Commits:** filled in the next commit
+- **Commits:** `537c3d2`

@@ -6,9 +6,10 @@ change re-renders it with a message and status 422.
 
 from dataclasses import dataclass
 from datetime import date
+from enum import StrEnum
 from typing import Annotated
 
-from fastapi import APIRouter, Form, HTTPException, Request, status
+from fastapi import APIRouter, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -231,6 +232,14 @@ def _owned_profile_skill(session: Session, developer: Developer, row_id: int) ->
     return profile_skill
 
 
+class SettingsCard(StrEnum):
+    """A settings card of the profile page, folded away until opened (#191)."""
+
+    DOMAINS = "domains"
+    RUNWAY = "runway"
+    MODEL = "model"
+
+
 UNKNOWN_MODEL = "That model is not configured: choose one from the list."
 
 
@@ -241,7 +250,12 @@ def render_model_picker(
     return templates.TemplateResponse(
         request,
         "partials/model_picker.html",
-        {"developer": roadmaps.developer, "model_choices": models.choices, "model_error": error},
+        {
+            "developer": roadmaps.developer,
+            "model_choices": models.distinct_choices,
+            "model_error": error,
+            "open_card": SettingsCard.MODEL,
+        },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
 
@@ -270,7 +284,7 @@ def set_preferred_model(
     roadmaps.session.commit()
     if htmx:
         return render_model_picker(request, roadmaps, models)
-    return RedirectResponse("/profile#model-picker", status.HTTP_303_SEE_OTHER)
+    return RedirectResponse("/profile?open=model#model-picker", status.HTTP_303_SEE_OTHER)
 
 
 def render_runway(
@@ -284,6 +298,7 @@ def render_runway(
         {
             "developer": roadmaps.developer,
             "runway_error": error,
+            "open_card": SettingsCard.RUNWAY,
             **site_header(roadmaps, today, NavItem.PROFILE),
             "header_oob": True,
         },
@@ -324,7 +339,7 @@ def set_runway(
     _store_runway(roadmaps, runway_end)
     if htmx:
         return render_runway(request, roadmaps, today)
-    return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
+    return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/runway/clear", response_model=None)
@@ -333,7 +348,7 @@ def clear_runway(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> R
     _store_runway(roadmaps, None)
     if is_htmx(request):
         return render_runway(request, roadmaps, today)
-    return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
+    return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)
 
 
 def render_profile(
@@ -345,15 +360,17 @@ def render_profile(
     error: str | None = None,
     runway_error: str | None = None,
     domain_error: str | None = None,
+    open_card: SettingsCard | None = None,
 ) -> HTMLResponse:
     """The whole skill profile page; `error` shows in the model picker, `runway_error` in
-    the runway form, `domain_error` in the domain experience form."""
+    the runway form, `domain_error` in the domain experience form, each opening its
+    settings card; `open_card` (domains, runway or model) opens that one too."""
     return templates.TemplateResponse(
         request,
         "profile.html",
         {
             "developer": roadmaps.developer,
-            "model_choices": models.choices,
+            "model_choices": models.distinct_choices,
             "model_error": error,
             "runway_error": runway_error,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
@@ -361,6 +378,7 @@ def render_profile(
             "options": _skill_options(roadmaps.graph),
             "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
             "domain_error": domain_error,
+            "open_card": open_card,
             **goal_panel(request, roadmaps),
             **site_header(roadmaps, today, NavItem.PROFILE),
         },
@@ -370,9 +388,15 @@ def render_profile(
 
 @router.get("", response_class=HTMLResponse)
 def skill_profile(
-    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels, today: Today
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    models: ConfiguredModels,
+    today: Today,
+    open_card: Annotated[SettingsCard | None, Query(alias="open")] = None,
 ) -> HTMLResponse:
-    return render_profile(request, roadmaps, models, today)
+    """The skill profile page; `?open=` names a settings card to show open: a plain
+    form post that saved it comes back here."""
+    return render_profile(request, roadmaps, models, today, open_card=open_card)
 
 
 @router.get("/skill-options", response_class=HTMLResponse)

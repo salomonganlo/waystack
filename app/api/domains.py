@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col
 
-from app.api.profile import domain_rows, render_profile
+from app.api.profile import SettingsCard, domain_rows, render_profile
 from app.domain.domains import checked_domain, domain_key
 from app.domain.profile import YEARS_ERROR, parse_years
 from app.htmx import is_htmx
@@ -40,6 +40,7 @@ def _answer(
             {
                 "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
                 "domain_error": error,
+                "open_card": SettingsCard.DOMAINS,
             },
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
         )
@@ -52,7 +53,7 @@ def _answer(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             domain_error=error,
         )
-    return RedirectResponse("/profile#domain-experience", status.HTTP_303_SEE_OTHER)
+    return RedirectResponse("/profile?open=domains#domain-experience", status.HTTP_303_SEE_OTHER)
 
 
 @router.post("")
