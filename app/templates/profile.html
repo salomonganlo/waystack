@@ -12,7 +12,7 @@
 {% macro skills_card(title) %}
 <section class="{{ ui.card }} space-y-6">
   <h2 class="{{ ui.heading }}">{{ title }}</h2>
-  {% include "partials/skill_list.html" %}
+  {% with error = skill_error %}{% include "partials/skill_list.html" %}{% endwith %}
   <section class="border-t border-slate-200 pt-6">
     <h3 class="{{ ui.heading }}">Import from GitHub</h3>
     <p class="mb-4 {{ ui.muted }}">Enter a public GitHub username to get suggested skills from its public repositories (languages, topics, manifest files). Nothing is added until you confirm it.</p>

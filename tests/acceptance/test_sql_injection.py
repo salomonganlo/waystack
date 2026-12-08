@@ -184,7 +184,7 @@ def test_the_skill_search_still_finds_a_plain_name(client: TestClient) -> None:
     ("method", "path", "field"),
     [
         ("POST", "/profile/skills", "skill_id"),
-        ("POST", "/profile/github-import/confirm", "skill_id"),
+        ("POST", "/profile/github-import/confirm-selected", "key"),
         ("POST", "/roadmaps/1/exclusions", "skill_id"),
         ("POST", "/roadmaps/1/exclusions", "custom_skill_id"),
         ("POST", "/roadmaps", "template_id"),
@@ -197,6 +197,8 @@ def test_a_payload_as_an_id_in_a_form_changes_nothing(
     open_python_backend(client)
     before = snapshot(client)
     data = {field: value, "level": "Beginner", "years": "1"}
+    if field == "key":  # a detected skill, ticked
+        data |= {"key": f"id:{value}", "selected": f"id:{value}"}
 
     response = client.request(method, path, data=data, headers=HTMX, follow_redirects=False)
 
@@ -361,8 +363,13 @@ def test_a_payload_as_a_custom_name_of_a_detected_skill_is_stored_as_plain_text(
     before = snapshot(client)
 
     response = client.post(
-        "/profile/github-import/confirm",
-        data={"custom_name": payload, "level": "Beginner", "years": "1"},
+        "/profile/github-import/confirm-selected",
+        data={
+            "key": f"custom:{payload}",
+            "level": "Beginner",
+            "years": "1",
+            "selected": f"custom:{payload}",
+        },
         headers=HTMX,
     )
 

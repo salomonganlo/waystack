@@ -9,6 +9,7 @@
   {# htmx 2.0.4, vendored (dist/htmx.min.js) so no third-party script runs and the app works offline. #}
   <script src="{{ url_for('static', path='js/htmx.min.js') }}"></script>
   <script src="{{ url_for('static', path='js/goal-form.js') }}" defer></script>
+  <script src="{{ url_for('static', path='js/detected-skills.js') }}" defer></script>
   {# Swap 409 and 422 responses too, so refusal and validation messages show in place. #}
   <meta name="htmx-config" content='{"responseHandling": [{"code": "204", "swap": false}, {"code": "[23]..", "swap": true}, {"code": "409", "swap": true}, {"code": "422", "swap": true}, {"code": "[45]..", "swap": false, "error": true}]}'>
 </head>
