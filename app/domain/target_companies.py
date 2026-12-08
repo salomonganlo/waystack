@@ -4,16 +4,37 @@ from the market's posts; they never set the order. Pure: no I/O.
 """
 
 from collections.abc import Iterable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from app.domain.domains import domain_key
-from app.domain.market import ATS_HOSTS, CompanyPosts, Post, PostSearch, search_query
+from app.domain.market import (
+    ATS_HOSTS,
+    CompanyPosts,
+    Post,
+    PostSearch,
+    ats_board,
+    search_query,
+)
 
 MAX_TARGET_COMPANIES = 5
 MAX_COMPANY_NAME = 60  # characters
 MIN_PREFIX_MATCH = 4  # characters: a shorter key only counts when it is the whole key
 TOO_MANY_COMPANIES = f"Up to {MAX_TARGET_COMPANIES} target companies per roadmap."
 COMPANY_NAME_ERROR = f"Enter a company name of 1 to {MAX_COMPANY_NAME} characters."
+MAX_BOARD_ADDRESS = 200  # characters of a typed job-board address
+BOARD_ERROR = (
+    f"Enter a job-board address on {', '.join(ATS_HOSTS[:-1])} or {ATS_HOSTS[-1]}, or its"
+    f" name of 1 to {MAX_COMPANY_NAME} characters."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class NamedCompany:
+    """A target company as its search needs it: its name, searched, and the key its posts'
+    board must match (its job board's, if the developer gave one, else its name's)."""
+
+    name: str
+    key: str
 
 
 def company_key(name: str) -> str:
@@ -29,6 +50,26 @@ def checked_company_name(raw: str) -> str:
     if not company_key(name) or len(name) > MAX_COMPANY_NAME:
         raise ValueError(COMPANY_NAME_ERROR)
     return name
+
+
+def checked_board(raw: str) -> str | None:
+    """The key of the job board the developer gave (None when blank): an address on the
+    ATS hosts ("boards.greenhouse.io/carelink/jobs/1", the scheme optional), or the board's
+    name alone ("carelink"). One off those hosts, naming no board, or too long raises
+    `ValueError`."""
+    address = raw.strip()
+    if not address:
+        return None
+    if len(address) > MAX_BOARD_ADDRESS:
+        raise ValueError(BOARD_ERROR)
+    if "/" in address or "." in address:
+        board = ats_board(address if "://" in address else f"https://{address}")
+    else:
+        board = address
+    key = company_key(board or "")
+    if not key or len(key) > MAX_COMPANY_NAME:
+        raise ValueError(BOARD_ERROR)
+    return key
 
 
 def company_search(company: str, role: str) -> PostSearch:
@@ -47,9 +88,8 @@ def match_length(board_key: str, key: str) -> int:
     return len(shorter) if len(shorter) >= MIN_PREFIX_MATCH and longer.startswith(shorter) else 0
 
 
-def own_posts(posts: Iterable[Post], company: str) -> list[Post]:
-    """The `posts` on `company`'s own hiring pages: the ATS URL names it."""
-    key = company_key(company)
+def own_posts(posts: Iterable[Post], key: str) -> list[Post]:
+    """The `posts` on the hiring pages of the company of match `key`: the ATS URL names it."""
     return [post for post in posts if match_length(company_key(post.company), key)]
 
 
