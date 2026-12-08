@@ -15,7 +15,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
-DEFAULT_DEADLINE_SECONDS = 15.0
+DEFAULT_DEADLINE_SECONDS = 30.0  # step texts side by side fit with room (#184)
 
 _expires_at: ContextVar[float | None] = ContextVar("llm_deadline_expires_at", default=None)
 

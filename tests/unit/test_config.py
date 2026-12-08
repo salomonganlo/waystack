@@ -85,14 +85,15 @@ def test_tests_ignore_the_developers_own_env_file(
     assert settings.langsmith_tracing is False
 
 
-def test_the_overall_ai_deadline_defaults_to_fifteen_seconds(
+def test_the_overall_ai_deadline_defaults_to_thirty_seconds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """30 s since #184: a path's step texts, side by side, fit with room to spare."""
     monkeypatch.delenv("LLM_DEADLINE_SECONDS", raising=False)
-    assert isolated_settings().llm_deadline_seconds == 15
+    assert isolated_settings().llm_deadline_seconds == 30
 
     monkeypatch.setenv("LLM_DEADLINE_SECONDS", "")
-    assert isolated_settings().llm_deadline_seconds == 15  # empty counts as unset
+    assert isolated_settings().llm_deadline_seconds == 30  # empty counts as unset
 
 
 def test_a_hanging_primary_model_leaves_a_fallback_a_turn_under_the_default_deadline() -> None:
@@ -115,13 +116,13 @@ def test_the_overall_ai_deadline_is_bounded(monkeypatch: pytest.MonkeyPatch, bad
 @pytest.mark.parametrize(
     "values",
     [
-        {"llm_timeout_seconds": 15},  # equal to the default deadline
-        {"llm_timeout_seconds": 20},
-        {"llm_timeout_seconds": 6},  # 2 x 6 s fits, but 3 tries x 6 s = 18 s do not
-        {"llm_timeout_seconds": 5},  # 3 tries x 5 s = 15 s leave nothing for a fallback
+        {"llm_timeout_seconds": 30},  # equal to the default deadline
+        {"llm_timeout_seconds": 40},
+        {"llm_timeout_seconds": 12},  # 2 x 12 s fits, but 3 tries x 12 s = 36 s do not
+        {"llm_timeout_seconds": 10},  # 3 tries x 10 s = 30 s leave nothing for a fallback
         {"llm_deadline_seconds": 10},  # 3 tries x the default 4 s
-        {"tavily_timeout_seconds": 15},
-        {"tavily_timeout_seconds": 20},
+        {"tavily_timeout_seconds": 30},
+        {"tavily_timeout_seconds": 40},
         {"llm_deadline_seconds": 5, "tavily_timeout_seconds": 5},
         {"llm_deadline_seconds": 4},  # under the default per-call timeouts
     ],
