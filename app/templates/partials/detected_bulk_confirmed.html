@@ -1,4 +1,7 @@
 <section id="detected-skills" class="space-y-4">
-  <p class="detected-skills-confirmed text-sm text-emerald-700" role="status">{{ count }} skill{{ "" if count == 1 else "s" }} added to your profile.</p>
+  <p class="detected-skills-confirmed text-sm text-emerald-700" role="status">
+    {%- if count or not updated %}{{ count }} skill{{ "" if count == 1 else "s" }} added to your profile.{% endif %}
+    {%- if updated %} {{ updated }} skill{{ "" if updated == 1 else "s" }} updated with the suggested values.{% endif -%}
+  </p>
 </section>
 {% with out_of_band = true %}{% include "partials/skill_list.html" %}{% endwith %}

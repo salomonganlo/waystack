@@ -62,8 +62,12 @@ class GoalSource(StrEnum):
 
 
 class SkillSource(StrEnum):
+    """Who first added a profile skill: set at creation and never changed after (#28)."""
+
     MANUAL = "manual"
     GITHUB = "github"
+    CV = "cv"
+    GITHUB_CV = "github_cv"  # detected by both import sources
     PROGRESS = "progress"  # raised by a done step of a roadmap
 
 
