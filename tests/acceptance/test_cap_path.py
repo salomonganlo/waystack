@@ -14,6 +14,7 @@ from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
 from app.api.free_text_goals import GOAL_TEXT_ERROR
+from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
@@ -782,6 +783,46 @@ def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, toda
     assert stored_versions(client, roadmap) == [V1]
     assert path_version(page) == "1"
     assert "What changed" not in page
+
+
+def store_pre_baseline_path(client: TestClient, roadmap: str) -> None:
+    """What a roadmap made before #106 left behind: no baseline step, and AI-written steps
+    with no pairing tip and checkpoints that do not say AI help is allowed."""
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        version = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == int(roadmap.rsplit("/", 1)[1]))
+        ).one()
+        for step in version.steps:
+            if step.skill_id is None:  # the baseline
+                session.delete(step)
+                continue
+            step.text_source = step.resources_source = TextSource.AI
+            step.checkpoint = f"Older AI checkpoint {step.position}."
+            step.ai_tip = None
+            session.add(step)
+        session.commit()
+
+
+def test_a_roadmap_from_before_the_baseline_shows_fixed_tips_and_re_plans_to_add_it(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    store_pre_baseline_path(client, roadmap)
+
+    response = client.get(roadmap)
+
+    assert response.status_code == 200
+    page = response.text
+    assert stored_versions(client, roadmap) == [V1[:-1], V1]
+    assert path_version(page) == "2"
+    assert diff(page) == {
+        **dict.fromkeys(V1_ROWS[:-1], STILL_NEEDED),
+        AI_CODING: ("added", "needed for your goal"),
+    }
+    assert list(rows(page, "data-step")) == V1_ROWS
+    assert re.findall(r'data-ai-tip="(\w+)"', page) == ["fixed"] * len(V1_ROWS)
+    assert "Write your own attempt first" in page  # the fixed tip for Intermediate
+    assert "Older AI checkpoint 1." in page  # the AI's text is kept as it was
 
 
 def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) -> None:
