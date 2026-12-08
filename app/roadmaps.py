@@ -261,9 +261,11 @@ class Roadmaps:
             )
         )
 
-    def add_target_company(self, roadmap: Roadmap, name: str, domain: str | None) -> str | None:
-        """Name a target company (a checked name and domain), or say why not: a sixth is
-        refused. A company already named, in any spelling, is kept as it is."""
+    def add_target_company(
+        self, roadmap: Roadmap, name: str, domain: str | None, board: str | None = None
+    ) -> str | None:
+        """Name a target company (a checked name, domain and job-board key), or say why
+        not: a sixth is refused. A company already named, in any spelling, is kept as it is."""
         key = company_key(name)
         named = self.target_companies(roadmap)
         if any(company.name_key == key for company in named):
@@ -272,7 +274,7 @@ class Roadmaps:
             return TOO_MANY_COMPANIES
         self.session.exec(
             sqlite_insert(TargetCompany)
-            .values(roadmap_id=roadmap.id, name=name, name_key=key, domain=domain)
+            .values(roadmap_id=roadmap.id, name=name, name_key=key, domain=domain, board=board)
             .on_conflict_do_nothing(
                 index_elements=[col(TargetCompany.roadmap_id), col(TargetCompany.name_key)]
             )
@@ -330,7 +332,7 @@ class Roadmaps:
             experience_domain=experience,
             minimum=self.market_minimum(roadmap),
             skill_names=self.skill_names(),
-            companies=tuple(company.name for company in self.target_companies(roadmap)),
+            companies=tuple(company.named() for company in self.target_companies(roadmap)),
         )
 
     def skill_names(self) -> dict[SkillKey, str]:
