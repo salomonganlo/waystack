@@ -75,7 +75,9 @@ async def choose_free_text_goal(
         answers = answers.model_copy(update={"purpose": None})
     goal = _FreeTextGoal(text, kind, answers, follow_ups)
     result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
-    return await run_in_threadpool(_open_planned_roadmap, request, roadmaps, form, goal, result)
+    return await run_in_threadpool(
+        _open_planned_roadmap, request, roadmaps, today, form, goal, result
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +102,7 @@ def _checked_answers(
         return render_goal_panel(
             request,
             roadmaps,
+            today,
             answers=form,
             error=error,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -112,6 +115,7 @@ def _checked_answers(
 def _open_planned_roadmap(
     request: Request,
     roadmaps: Roadmaps,
+    today: date,
     form: dict[str, str],
     goal: _FreeTextGoal,
     result: AIResult[GoalPlan | None],
@@ -121,6 +125,7 @@ def _open_planned_roadmap(
         return render_goal_panel(
             request,
             roadmaps,
+            today,
             answers=form,
             notice=PICK_A_TEMPLATE,
             ai_unavailable_reason=result.reason,

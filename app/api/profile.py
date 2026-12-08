@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
-from app.api.roadmaps import active_header, goal_panel
+from app.api.roadmaps import goal_panel
 from app.domain.profile import (
     MAX_CUSTOM_NAME,
     MAX_YEARS,
@@ -29,6 +29,7 @@ from app.htmx import is_htmx
 from app.llm.factory import ChatModels
 from app.models import CustomSkill, Developer, DomainExperience, ProfileSkill
 from app.roadmaps import Roadmaps
+from app.site_header import NavItem, site_header
 from app.web import (
     ConfiguredModels,
     CurrentDeveloper,
@@ -125,6 +126,7 @@ def parse_rating(level: str, years: str) -> SkillRating:
 def render_skill_list(
     request: Request,
     roadmaps: Roadmaps,
+    today: date,
     error: str | None = None,
     *,
     out_of_band: bool = False,
@@ -137,7 +139,7 @@ def render_skill_list(
             "levels": list(Level),
             "error": error,
             "out_of_band": out_of_band,
-            **active_header(roadmaps),
+            **site_header(roadmaps, today, NavItem.PROFILE),
             "header_oob": True,
         },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
@@ -249,6 +251,7 @@ def set_preferred_model(
     request: Request,
     roadmaps: CurrentRoadmaps,
     models: ConfiguredModels,
+    today: Today,
     preferred_model: Annotated[str, Form()] = "",
 ) -> Response:
     """Store the developer's preferred model (empty: the default order), one of the
@@ -259,7 +262,7 @@ def set_preferred_model(
         if htmx:
             return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
         return render_profile(
-            request, roadmaps, models, status.HTTP_422_UNPROCESSABLE_CONTENT, UNKNOWN_MODEL
+            request, roadmaps, models, today, status.HTTP_422_UNPROCESSABLE_CONTENT, UNKNOWN_MODEL
         )
     developer = roadmaps.developer
     developer.preferred_model = preferred_model or None
@@ -270,12 +273,20 @@ def set_preferred_model(
     return RedirectResponse("/profile#model-picker", status.HTTP_303_SEE_OTHER)
 
 
-def render_runway(request: Request, roadmaps: Roadmaps, error: str | None = None) -> HTMLResponse:
-    """The runway form with its current value; a refused duration shows `error` with 422."""
+def render_runway(
+    request: Request, roadmaps: Roadmaps, today: date, error: str | None = None
+) -> HTMLResponse:
+    """The runway form with its current value; a refused duration shows `error` with 422.
+    The header is swapped out of band, as its deadline chip follows the runway."""
     return templates.TemplateResponse(
         request,
         "partials/runway.html",
-        {"developer": roadmaps.developer, "runway_error": error},
+        {
+            "developer": roadmaps.developer,
+            "runway_error": error,
+            **site_header(roadmaps, today, NavItem.PROFILE),
+            "header_oob": True,
+        },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
 
@@ -301,22 +312,27 @@ def set_runway(
         runway_end = parse_runway(duration, today)
     except ValueError as exc:
         if htmx:
-            return render_runway(request, roadmaps, str(exc))
+            return render_runway(request, roadmaps, today, str(exc))
         return render_profile(
-            request, roadmaps, models, status.HTTP_422_UNPROCESSABLE_CONTENT, runway_error=str(exc)
+            request,
+            roadmaps,
+            models,
+            today,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            runway_error=str(exc),
         )
     _store_runway(roadmaps, runway_end)
     if htmx:
-        return render_runway(request, roadmaps)
+        return render_runway(request, roadmaps, today)
     return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/runway/clear", response_model=None)
-def clear_runway(request: Request, roadmaps: CurrentRoadmaps) -> Response:
+def clear_runway(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> Response:
     """Delete the runway: roadmaps go back to their optional target date."""
     _store_runway(roadmaps, None)
     if is_htmx(request):
-        return render_runway(request, roadmaps)
+        return render_runway(request, roadmaps, today)
     return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
 
 
@@ -324,6 +340,7 @@ def render_profile(
     request: Request,
     roadmaps: Roadmaps,
     models: ChatModels,
+    today: date,
     status_code: int = status.HTTP_200_OK,
     error: str | None = None,
     runway_error: str | None = None,
@@ -345,7 +362,7 @@ def render_profile(
             "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
             "domain_error": domain_error,
             **goal_panel(request, roadmaps),
-            **active_header(roadmaps),
+            **site_header(roadmaps, today, NavItem.PROFILE),
         },
         status_code=status_code,
     )
@@ -353,9 +370,9 @@ def render_profile(
 
 @router.get("", response_class=HTMLResponse)
 def skill_profile(
-    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels
+    request: Request, roadmaps: CurrentRoadmaps, models: ConfiguredModels, today: Today
 ) -> HTMLResponse:
-    return render_profile(request, roadmaps, models)
+    return render_profile(request, roadmaps, models, today)
 
 
 @router.get("/skill-options", response_class=HTMLResponse)
@@ -371,6 +388,7 @@ def skill_options(
 def add_graph_skill(
     request: Request,
     roadmaps: CurrentRoadmaps,
+    today: Today,
     skill_id: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
@@ -384,15 +402,16 @@ def add_graph_skill(
             skill_id=graph_skill_id(roadmaps.graph, skill_id),
         )
     except ProfileError as exc:
-        return render_skill_list(request, roadmaps, str(exc))
+        return render_skill_list(request, roadmaps, today, str(exc))
     roadmaps.replan_active()
-    return render_skill_list(request, roadmaps)
+    return render_skill_list(request, roadmaps, today)
 
 
 @router.post("/custom-skills", response_class=HTMLResponse)
 def add_custom_skill(
     request: Request,
     roadmaps: CurrentRoadmaps,
+    today: Today,
     name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
@@ -404,15 +423,16 @@ def add_custom_skill(
             roadmaps.session, roadmaps.developer, rating, custom_skill_id=custom_skill.id
         )
     except ProfileError as exc:
-        return render_skill_list(request, roadmaps, str(exc))
+        return render_skill_list(request, roadmaps, today, str(exc))
     roadmaps.replan_active()
-    return render_skill_list(request, roadmaps)
+    return render_skill_list(request, roadmaps, today)
 
 
 @router.put("/skills/{row_id}", response_class=HTMLResponse)
 def edit_skill(
     request: Request,
     roadmaps: CurrentRoadmaps,
+    today: Today,
     row_id: RowId,
     level: Annotated[str, Form()] = "",
     years: Annotated[str, Form()] = "",
@@ -422,18 +442,20 @@ def edit_skill(
     try:
         rating = parse_rating(level, years)
     except ProfileError as exc:
-        return render_skill_list(request, roadmaps, str(exc))
+        return render_skill_list(request, roadmaps, today, str(exc))
     profile_skill.sqlmodel_update(rating.model_dump())
     session.add(profile_skill)
     session.commit()
     roadmaps.replan_active()
-    return render_skill_list(request, roadmaps)
+    return render_skill_list(request, roadmaps, today)
 
 
 @router.delete("/skills/{row_id}", response_class=HTMLResponse)
-def remove_skill(request: Request, roadmaps: CurrentRoadmaps, row_id: RowId) -> HTMLResponse:
+def remove_skill(
+    request: Request, roadmaps: CurrentRoadmaps, today: Today, row_id: RowId
+) -> HTMLResponse:
     session = roadmaps.session
     session.delete(_owned_profile_skill(session, roadmaps.developer, row_id))
     session.commit()
     roadmaps.replan_active()
-    return render_skill_list(request, roadmaps)
+    return render_skill_list(request, roadmaps, today)

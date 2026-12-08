@@ -23,7 +23,7 @@ from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ER
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.product_needs import Purpose
 from app.domain.profile import GoalSource, GoalType, LearningFormat
-from app.domain.progress import Progress, next_step
+from app.domain.progress import Progress
 from app.domain.runway import MAX_BUFFER_WEEKS
 from app.htmx import is_htmx
 from app.models import (
@@ -41,6 +41,7 @@ from app.roadmap_page import (
     roadmap_page_context,
 )
 from app.roadmaps import Roadmaps
+from app.site_header import NavItem, site_header
 from app.web import (
     CurrentRoadmaps,
     GoalTemplates,
@@ -62,15 +63,6 @@ class RoadmapRow:
     roadmap: Roadmap
     progress: Progress
     updated: datetime | None
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveHeader:
-    """The active roadmap as every page's header shows it, with its next step's label
-    (None when every step is done or it was never planned)."""
-
-    roadmap: Roadmap
-    next_label: str | None
 
 
 class RoadmapAnswers(BaseModel):
@@ -149,6 +141,7 @@ def validated_answers(
         return render_goal_panel(
             request,
             roadmaps,
+            today,
             answers=form,
             error=error,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -158,6 +151,7 @@ def validated_answers(
 def render_goal_panel(
     request: Request,
     roadmaps: Roadmaps,
+    today: date,
     *,
     status_code: int = status.HTTP_200_OK,
     ai_unavailable_reason: str | None = None,
@@ -184,7 +178,7 @@ def render_goal_panel(
         {
             **context,
             "developer": roadmaps.developer,
-            **active_header(roadmaps),
+            **site_header(roadmaps, today),
         },
         status_code=status_code,
     )
@@ -265,6 +259,7 @@ def choose_goal_template(
             return render_goal_panel(
                 request,
                 roadmaps,
+                today,
                 answers=form,
                 error=ROADMAPS_CHANGED,
                 status_code=status.HTTP_409_CONFLICT,
@@ -281,17 +276,6 @@ def owned_roadmap(roadmaps: Roadmaps, roadmap_id: int) -> Roadmap:
     if roadmap is None or roadmap.developer_id != roadmaps.developer.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
     return roadmap
-
-
-def active_header(roadmaps: Roadmaps) -> dict[str, ActiveHeader | None]:
-    """Context for the header: the active roadmap and its next step as last planned."""
-    roadmap = roadmaps.active()
-    if roadmap is None:
-        return {"active_header": None}
-    latest = roadmaps.latest_version(roadmap)
-    upcoming = next_step(latest.steps) if latest else None
-    next_label = roadmaps.labeller([upcoming.skill])(upcoming.skill) if upcoming else None
-    return {"active_header": ActiveHeader(roadmap, next_label)}
 
 
 def roadmap_rows(roadmaps: Roadmaps) -> list[RoadmapRow]:
@@ -420,7 +404,7 @@ def render_gap_view(
         {
             **context,
             **({"roadmap_rows": roadmap_rows(roadmaps)} if page else {}),
-            **active_header(roadmaps),
+            **site_header(roadmaps, today, NavItem.ROADMAP if roadmap.is_active else None),
         },
         status_code=error_status
         if error
@@ -431,7 +415,7 @@ def render_gap_view(
 
 
 @router.get("/new", response_class=HTMLResponse)
-def new_goal(request: Request, roadmaps: CurrentRoadmaps) -> HTMLResponse:
+def new_goal(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> HTMLResponse:
     """The goal form, to open another roadmap next to the active one."""
     return templates.TemplateResponse(
         request,
@@ -439,7 +423,7 @@ def new_goal(request: Request, roadmaps: CurrentRoadmaps) -> HTMLResponse:
         {
             "developer": roadmaps.developer,
             **goal_panel(request, roadmaps),
-            **active_header(roadmaps),
+            **site_header(roadmaps, today),
             "choosing": True,
         },
     )
@@ -558,7 +542,7 @@ def set_target_domain(
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)
 def show_path_version(
-    request: Request, roadmaps: CurrentRoadmaps, roadmap_id: RowId, number: RowId
+    request: Request, roadmaps: CurrentRoadmaps, today: Today, roadmap_id: RowId, number: RowId
 ) -> HTMLResponse:
     """One path version of the roadmap, read-only: its steps with their statuses then,
     and its path diff."""
@@ -578,6 +562,6 @@ def show_path_version(
             "version": version,
             "step_rows": [StepRow(step, label(step.skill), False) for step in version.steps],
             "change_rows": change_rows(version, roadmaps.graph, label),
-            **active_header(roadmaps),
+            **site_header(roadmaps, today),
         },
     )

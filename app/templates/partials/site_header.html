@@ -1,0 +1,36 @@
+{# Every signed-in page's header (#186): the nav, the developer, the active roadmap and its
+   next step, and the deadline chip; swapped out of band when a partial re-plans the path.
+   Plain links and a plain form: it works without JavaScript. #}
+{% set h = site_header %}{% set active = h.active.roadmap if h.active else none %}
+{% set item = "rounded px-2 py-1 font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-800" %}
+<div id="site-header" {% if header_oob %}hx-swap-oob="true"{% endif %} class="flex flex-1 flex-wrap items-center gap-x-4 gap-y-2">
+  <nav aria-label="Main" class="flex flex-1 flex-wrap items-center gap-x-1 gap-y-1 text-sm">
+    {% if active %}<a href="/roadmaps/{{ active.id }}" data-nav="roadmap" class="{{ item }}"{% if h.current == "roadmap" %} aria-current="page"{% endif %}>My roadmap</a>{% endif %}
+    <a href="/profile" data-nav="profile" class="{{ item }}"{% if h.current == "profile" %} aria-current="page"{% endif %}>Skill profile</a>
+    <span class="ml-auto px-2 text-sm font-medium text-slate-900" data-developer-name>{{ h.developer.display_name }}</span>
+    <form method="post" action="/developers/switch">
+      <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+      <button type="submit" class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-sm font-medium text-slate-700 hover:bg-slate-50">Switch developer</button>
+    </form>
+  </nav>
+  {% if active or h.chip %}
+  <div class="flex basis-full flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-700">
+    {% if active %}
+    <a href="/roadmaps/{{ active.id }}" data-header-roadmap="/roadmaps/{{ active.id }}" data-goal="{{ active.goal_text }}"
+       data-next="{{ h.active.next_label or '' }}" data-next-link="/roadmaps/{{ active.id }}#next-step"
+       class="font-semibold text-indigo-700 hover:text-indigo-900">{{ active.goal_text }}</a>
+    {% if h.active.next_label %}
+    <a href="/roadmaps/{{ active.id }}#next-step" class="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100">Next step: {{ h.active.next_label }}</a>
+    {% else %}<span class="text-xs text-slate-500">Roadmap complete</span>{% endif %}
+    {% endif %}
+    {% if h.chip %}{% set chip = h.chip %}{% set weeks = chip.weeks_left ~ " week" ~ ("s" if chip.weeks_left != 1 else "") ~ " left" %}
+    <a href="{{ chip.link }}" data-deadline-chip data-date="{{ chip.date.isoformat() }}" data-weeks-left="{{ chip.weeks_left }}"
+       data-on-track="{{ {True: 'yes', False: 'no', None: 'none'}[chip.on_track] }}"
+       class="rounded-full px-2.5 py-0.5 text-xs font-medium {{ 'bg-amber-50 text-amber-900 hover:bg-amber-100' if chip.on_track is false else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">
+      {%- if chip.on_track is none %}Runway ends {{ chip.date.day }} {{ chip.date.strftime("%b") }} · {{ weeks }}
+      {%- else %}Learning deadline {{ chip.date.day }} {{ chip.date.strftime("%b") }} · {{ weeks }} · {{ "on track" if chip.on_track else "behind" }}{% endif -%}
+    </a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
