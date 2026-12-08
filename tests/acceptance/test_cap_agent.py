@@ -3051,6 +3051,8 @@ def test_the_market_answer_swaps_only_the_market_panel_and_the_step_list(
     assert swapped_out_of_band(response, "market")
     assert swapped_out_of_band(response, "path")
     assert swapped_out_of_band(response, "what-changed-slot")
+    assert swapped_out_of_band(response, "roadmap-summary")  # progress and next step (#192)
+    assert swapped_out_of_band(response, "history-slot")  # the new version, last on the page
     assert 'id="gap-view"' not in response and 'id="gap"' not in response
     for gap_form in ("/additions", "/exclusions", "/adjustments"):
         assert gap_form not in response
@@ -3755,6 +3757,8 @@ def test_the_product_needs_answer_swaps_only_its_panel_and_the_step_list(
     assert swapped_out_of_band(response, "product-needs")
     assert swapped_out_of_band(response, "path")
     assert swapped_out_of_band(response, "what-changed-slot")
+    assert swapped_out_of_band(response, "roadmap-summary")  # progress and next step (#192)
+    assert swapped_out_of_band(response, "history-slot")  # the new version, last on the page
     assert 'id="gap-view"' not in response and 'id="gap"' not in response
     assert 'id="ai-notice"' not in response
     assert "data-needs-auto" not in response  # never asks again by itself: no loop

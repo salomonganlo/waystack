@@ -709,8 +709,9 @@ def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
         page = client.delete(undo, headers=HTMX).text
     assert len(stored_versions(client, roadmap)) == 7
 
-    shown = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[0])
-    folded = re.findall(r'data-version-link="(\d+)"', page.split("<details", 1)[1])
+    history = page[page.index('id="version-history"') :]  # last on the page (#192)
+    shown = re.findall(r'data-version-link="(\d+)"', history.split("<details", 1)[0])
+    folded = re.findall(r'data-version-link="(\d+)"', history.split("<details", 1)[1])
 
     assert shown == ["7", "6", "5", "4", "3"]
     assert folded == ["2", "1"]
@@ -871,19 +872,19 @@ def test_my_roadmaps_lists_each_goal_with_its_progress_last_update_and_the_activ
     client.post(url.group(1), headers=HTMX)  # Git done
     second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
 
-    for page in (client.get("/profile").text, client.get(second).text):
-        listed = roadmap_list(page)
-        assert list(listed) == [second, first]  # the latest update first
-        assert {k: listed[first][k] for k in ("goal", "done", "total", "active")} == {
-            "goal": "Python backend",
-            "done": "1",
-            "total": "7",
-            "active": "false",
-        }
-        assert listed[second]["goal"] == "AI engineer"
-        assert listed[second]["active"] == "true"
-        assert listed[second]["done"] == "0"
-        assert date.fromisoformat(listed[first]["updated"][:10]) <= date.today()
+    listed = roadmap_list(client.get("/profile").text)
+    assert list(listed) == [second, first]  # the latest update first
+    assert {k: listed[first][k] for k in ("goal", "done", "total", "active")} == {
+        "goal": "Python backend",
+        "done": "1",
+        "total": "7",
+        "active": "false",
+    }
+    assert listed[second]["goal"] == "AI engineer"
+    assert listed[second]["active"] == "true"
+    assert listed[second]["done"] == "0"
+    assert date.fromisoformat(listed[first]["updated"][:10]) <= date.today()
+    assert "data-roadmap=" not in client.get(second).text  # not on the roadmap page (#192)
 
 
 def test_switching_back_shows_the_earlier_roadmap_as_it_was_left(
@@ -898,7 +899,7 @@ def test_switching_back_shows_the_earlier_roadmap_as_it_was_left(
     assert response.status_code == 200
     assert response.url.path == first
     assert active_roadmap(client.get("/profile").text) == first
-    assert roadmap_list(response.text)[second]["active"] == "false"
+    assert roadmap_list(client.get("/profile").text)[second]["active"] == "false"
     assert rows(response.text, "data-step") == rows(before, "data-step")
     assert stored_versions(client, first) == [V1]
     assert "What changed" not in response.text
@@ -1206,11 +1207,12 @@ def test_late_steps_stay_in_order_below_a_deadline_line_with_the_hours_that_woul
     assert list(steps) == V1_ROWS  # same order
     # Weeks 12, 13 and 14 (the baseline step) pass week 11.
     assert after_deadline(page) == [POSTGRESQL, DOCKER, AI_CODING]
+    step_list = page.index('id="step-list"')  # past the gap, which names the skills too
     line = page.index("data-deadline-line")
     assert (
-        page.index(f'data-skill-id="{FASTAPI}"')
+        page.index(f'data-skill-id="{FASTAPI}"', step_list)
         < line
-        < page.index(f'data-skill-id="{POSTGRESQL}"')
+        < page.index(f'data-skill-id="{POSTGRESQL}"', step_list)
     )
     assert "after the deadline" in page
     (shortfall,) = rows_without_skill(page, "data-shortfall")
@@ -2589,6 +2591,49 @@ def test_without_js_the_goal_form_and_its_questions_post_full_pages(
 
     assert response.status_code == 200  # the redirect to the roadmap, followed
     assert "<html" in response.text and "data-step" in response.text
+
+
+# --- The roadmap page: summary first, gap before path (#192) --------------------------------
+
+
+def element_at(page: str, element_id: str) -> int:
+    """Where the element with this id opens in `page`."""
+    found = re.search(rf'<[a-z]+ [^>]*\bid="{element_id}"', page)
+    assert found, f"no element with id {element_id}"
+    return found.start()
+
+
+def jump_links(page: str) -> list[tuple[str, str]]:
+    """The page's jump links: (target id, text)."""
+    start = element_at(page, "jump-links")
+    nav = page[start : page.index("</nav>", start)]
+    return re.findall(r'href="#([a-z-]+)"[^>]*>([^<]+)<', nav)
+
+
+def test_the_roadmap_page_shows_summary_links_changes_gap_path_market_then_history(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)  # version 2
+
+    page = client.get(roadmap).text
+
+    order = [
+        "roadmap-summary",
+        "jump-links",
+        "what-changed",
+        "gap",
+        "path",
+        "market",
+        "target-companies",
+        "version-history",
+    ]
+    places = [element_at(page, element_id) for element_id in order]
+    assert places == sorted(places)
+    links = jump_links(page)
+    assert [text for _, text in links] == ["Gap", "Path", "Market", "History"]
+    for target, _ in links:
+        element_at(page, target)  # each link lands on an element of the page
 
 
 # --- The questions page asks for a target domain only where it counts (#191) ------------

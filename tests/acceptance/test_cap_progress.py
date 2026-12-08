@@ -875,3 +875,119 @@ def test_a_refused_submission_keeps_the_typed_fields_preserved(client: TestClien
 
     assert response.status_code == 422
     assert all("hx-preserve" in tag for tag in field_tags(response.text, 1))
+
+
+# --- The roadmap summary follows progress (#192) --------------------------------------------
+
+
+def summary(page: str) -> dict[str, str]:
+    """The summary's progress, next step and deadline status."""
+    (progress,) = rows_without_skill(page, "data-summary-progress")
+    (upcoming,) = rows_without_skill(page, "data-summary-next")
+    (deadline,) = rows_without_skill(page, "data-summary-deadline")
+    return {
+        "progress": f"{progress['done']} / {progress['total']}",
+        "next": upcoming["summary-next"],
+        "deadline": deadline["summary-deadline"],
+    }
+
+
+def test_the_summary_shows_progress_the_linked_next_step_and_the_deadline_status(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client, target_date=date(today.year + 2, 1, 1).isoformat())
+    page = client.get(path).text
+    assert summary(page) == {"progress": "0 / 7", "next": "Git", "deadline": "on-track"}
+    assert 'href="#next-step" data-summary-next="Git"' in page
+
+    response = complete(client, page, 1).text  # an HTMX answer: the summary comes with it
+
+    assert summary(response) == {"progress": "1 / 7", "next": "API", "deadline": "on-track"}
+    assert "my-roadmaps" not in client.get(path).text  # no second, stale progress (#192)
+
+
+# --- Only the next step is open (#192) -------------------------------------------------------
+
+
+def step_cards(page: str) -> dict[str, str]:
+    """Each step's markup, by position."""
+    chunks = re.split(
+        r"(?=<li [^>]*\bdata-step\b)", page[: page.index("</ol>", page.index('id="step-list"'))]
+    )
+    found = {}
+    for chunk in chunks[1:]:
+        position = re.search(r'data-position="(\d+)"', chunk)
+        assert position
+        found[position[1]] = chunk
+    return found
+
+
+def folded_line(card: str) -> str | None:
+    """The one-line summary of a folded (closed) step, or None for an open card."""
+    if "<details" not in card:
+        return None
+    assert re.search(r"<details(?![^>]*\bopen\b)", card), "a folded step starts closed"
+    line = re.search(r"<summary[^>]*>(.*?)</summary>", card, re.S)
+    assert line
+    shown = re.sub(r'<span [^>]*aria-hidden="true"[^>]*>.*?</span>', " ", line[1])  # the chevron
+    return " ".join(re.sub(r"<[^>]+>", " ", shown).split())
+
+
+def test_only_the_next_step_is_open_the_others_fold_to_a_one_line_summary(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = complete(client, client.get(roadmap).text, 1).text  # Git done: API is next
+
+    cards = step_cards(page)
+
+    assert folded_line(cards["2"]) is None  # the next step: its whole card
+    assert 'data-evidence-for="2"' in cards["2"]
+    assert (
+        folded_line(cards["1"])
+        == "1. Git Done · self-reported Beginner → Intermediate · 20 h · about 2 weeks"
+    )
+    assert (
+        folded_line(cards["3"])
+        == "3. API › REST API To do none → Intermediate · 30 h · about 3 weeks"
+    )
+    assert all(folded_line(cards[p]) for p in "134567")
+
+
+def test_a_roadmap_with_every_step_done_has_no_step_open(client: TestClient) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    for done in range(1, 8):
+        page = complete(client, page, done).text
+
+    cards = step_cards(client.get(roadmap).text)
+
+    assert len(cards) == 7 and all(folded_line(card) for card in cards.values())
+
+
+def test_a_refused_submission_on_a_folded_step_comes_back_open_with_its_error(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 3, "Too short.")
+
+    assert response.status_code == 422
+    card = step_cards(response.text)["3"]
+    assert re.search(r"<details[^>]*\bopen\b", card)  # the error is not hidden
+    assert 'data-evidence-error="3"' in card
+    assert folded_line(step_cards(response.text)["4"])  # the others stay folded
+
+
+def test_a_folded_step_keeps_its_skill_map_anchor_in_its_summary_line(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    cards = step_cards(page)
+
+    for position in "234567":  # folded: a link to it lands inside its <details> (#190)
+        assert folded_line(cards[position])
+        line = re.search(r"<summary[^>]*>(.*?)</summary>", cards[position], re.S)
+        assert line and f'<h4 id="step-{position}"' in line[1]
+    assert '<h4 id="step-1"' in cards["1"]  # the open next step too

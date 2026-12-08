@@ -1,15 +1,12 @@
 {% import "_ui.html" as ui %}
-{# The learning path: version label, forecast, steps, progress and history. `path_oob` swaps it alone (the market answer, #141). #}
+{# The learning path: version label, forecast, progress and steps. `path_oob` swaps it alone (the market answer, #141). #}
 {% set on_track = {True: "yes", False: "no", None: "unknown"}[forecast.on_track] %}
-{% set due = "learning deadline" if deadline.uses_runway else "target date" %}
 <section id="path"{% if path_oob %} hx-swap-oob="true"{% endif %} class="{{ ui.card }}">
   <h3 class="{{ ui.heading }}">Learning path <span class="{{ ui.muted }}">· <span data-path-version="{{ version.number }}">version {{ version.number }}</span> · {{ step_rows | length }} step{{ "s" if step_rows | length != 1 }} at {{ roadmap.hours_per_week }} hours a week</span></h3>
   <p data-finish="{{ forecast.finish_date.isoformat() }}" data-weeks="{{ forecast.weeks }}" data-on-track="{{ on_track }}"
      class="mb-6 flex flex-wrap items-center gap-3 text-sm text-slate-700">
     <span>Expected finish: <strong class="font-semibold text-slate-900">{{ forecast.finish_date.day }} {{ forecast.finish_date.strftime("%b %Y") }}</strong> ({{ forecast.weeks }} week{{ "s" if forecast.weeks != 1 }})</span>
-    {% if forecast.on_track is none %}<span class="{{ ui.muted }}">No target date</span>
-    {% elif forecast.on_track %}<span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">On track for your {{ due }} ({{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }})</span>
-    {% else %}<span class="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Behind your {{ due }} ({{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }})</span>{% endif %}
+    {{ ui.deadline_status(forecast, deadline) }}
   </p>
   {% if deadline.uses_runway %}
   <div id="learning-deadline" data-learning-deadline="{{ deadline.date.isoformat() }}" class="mb-6 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
@@ -35,13 +32,15 @@
      the first attempt, then only on request, so a failure never loops. Its id names the
      version and htmx keeps it in place when another answer redraws the path, so a version
      is asked for once per page. The answer replaces the gap view by id, out of band
-     (hx-swap="none" here): another action may have redrawn it meanwhile (#184). #}
+     (hx-swap="none" here): another action may have redrawn it meanwhile (#184). After a gap
+     change it asks to keep "What changed" under the gap form, where the click was (#192). #}
+  {% set placement = {"gap_change": "true"} | tojson if changed_under_gap else none %}
   {% if auto_enrich %}
-  <p id="enrichment-{{ roadmap.id }}-{{ version.number }}" hx-preserve="true" data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load" hx-swap="none"
+  <p id="enrichment-{{ roadmap.id }}-{{ version.number }}" hx-preserve="true" data-enrichment hx-post="{{ enrichment_url }}"{% if placement %} hx-vals='{{ placement }}'{% endif %} hx-trigger="load" hx-swap="none"
      class="mb-4 flex items-center gap-2 text-sm text-slate-500">{{ ui.working("AI is writing your steps… you can keep working.") }}</p>
   {% else %}
   <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some AI additions could not be made.
-    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" hx-swap="none" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Retry AI</button>
+    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}"{% if placement %} hx-vals='{{ placement }}'{% endif %} hx-swap="none" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Retry AI</button>
     {{ ui.busy("AI is writing your steps… you can keep working.") }}</p>
   {% endif %}
   {% endif %}
@@ -62,23 +61,5 @@
   {% include "partials/step_list.html" %}
   {% else %}
   <p class="{{ ui.muted }}">No steps: your skill profile already covers this goal.</p>
-  {% endif %}
-  {% if version_numbers | length > 1 %}
-  <nav id="version-history" class="mt-6 border-t border-slate-100 pt-4 text-sm" aria-label="Path versions">
-    <h4 class="mb-2 font-medium text-slate-900">Version history</h4>
-    {% macro version_link(number) %}<li><a href="/roadmaps/{{ roadmap.id }}/versions/{{ number }}" data-version-link="{{ number }}"
-             class="rounded-full px-2.5 py-1 text-xs {{ 'bg-indigo-600 font-semibold text-white' if number == version.number else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">version {{ number }}{{ " (current)" if number == version.number }}</a></li>{% endmacro %}
-    <ul class="flex flex-wrap gap-2">
-      {% for number in version_numbers[:5] %}{{ version_link(number) }}{% endfor %}
-    </ul>
-    {% if version_numbers | length > 5 %}
-    <details class="mt-2">
-      <summary class="cursor-pointer text-xs text-indigo-700 underline">Show all versions ({{ version_numbers | length }})</summary>
-      <ul class="mt-2 flex flex-wrap gap-2">
-        {% for number in version_numbers[5:] %}{{ version_link(number) }}{% endfor %}
-      </ul>
-    </details>
-    {% endif %}
-  </nav>
   {% endif %}
 </section>

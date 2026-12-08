@@ -34,3 +34,11 @@ hx-sync="{{ sync }}" hx-disabled-elt="{{ disable }}" hx-indicator="{{ indicator 
 {% macro busy(text, text_id="") -%}
 <span data-busy role="status" class="htmx-indicator inline-flex items-center gap-2 text-sm text-slate-500">{{ working(text, text_id) }}</span>
 {%- endmacro %}
+{# Whether the path ends by the roadmap's deadline (the learning deadline, else the target
+   date), as a badge; `marker` names a data attribute set to none, on-track or behind. #}
+{% macro deadline_status(forecast, deadline, marker="") -%}
+{% set due = "learning deadline" if deadline.uses_runway else "target date" %}
+{%- if forecast.on_track is none %}<span {% if marker %}{{ marker }}="none" {% endif %}class="{{ muted }}">No target date</span>
+{%- elif forecast.on_track %}<span {% if marker %}{{ marker }}="on-track" {% endif %}class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">On track for your {{ due }} ({{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }})</span>
+{%- else %}<span {% if marker %}{{ marker }}="behind" {% endif %}class="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Behind your {{ due }} ({{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }})</span>{% endif %}
+{%- endmacro %}
