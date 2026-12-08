@@ -5,7 +5,7 @@
 | Interface (API, CLI, UI, other) | Server-rendered web UI: FastAPI + Jinja2 + HTMX (HTML fragments, no JSON API)        |
 | Coding agent(s) and model(s)    | Claude Code with Claude Opus 5.5                                                     |
 | LLM used in the agent feature   | Configurable: Ollama, OpenAI, Anthropic, Google Gemini or OpenRouter, with fallbacks |
-| Extensions built, if any        | GitHub import of detected skills (D3, D13); several roadmaps per developer, with switching (D5); preferred model with the model switch notice (D23, D25, D26) |
+| Extensions built, if any        | GitHub import of detected skills (D3, D13); several roadmaps per developer, with switching (D5); preferred model with the model switch notice (D23, D25, D26); runway and learning deadline, with the header deadline chip (D28, D41); domains (D27); market demand: snapshot order and suggested skills (D30, D36, D38); target companies (D39); product needs for a project goal (D40) |
 ## Decisions
 ### D1. Python-only stack, and rules enforced by agent hooks rather than only by instructions
 - **When:** day 1 · **Area:** agent setup, architecture · **Looking back:** held up: later guards (merge markers, a second Alembic head, the async-DB check) were added as hooks the same way (D9; #48 in D15). · **Context:** the challenge has many rules that are easy to break by accident (no secrets, no history rewrites, decision trailers, clean logs, assigned stack only). A coding agent forgets instructions over a long week. **Options considered:** rules written only in CLAUDE.md; CLAUDE.md plus Claude Code hooks, path-scoped rules, skills and git hooks; a Next.js frontend with a Python API vs. a Python-only app.
