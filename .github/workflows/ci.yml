@@ -44,7 +44,7 @@ jobs:
 
       # All tests, slow ones included; `network` tests skip themselves (tests/conftest.py).
       # The wall-clock deadline tests (test_cap_agent.py) need no CI bound: a request must be
-      # back within IN_TIME = 3 s, against a deadline of 0.3-2 s and slow fakes that take 5 s.
+      # back within IN_TIME = 10 s, against deadlines of 1-3 s and slow fakes that take 30 s.
       - name: Tests
         run: uv run pytest
 
