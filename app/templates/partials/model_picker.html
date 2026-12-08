@@ -1,12 +1,16 @@
 {% import "_ui.html" as ui %}
-<form id="model-picker" action="/profile/preferred-model" method="post" hx-post="/profile/preferred-model" hx-trigger="change, submit" hx-swap="outerHTML" class="flex flex-col gap-2">
-  {% if model_error %}<p class="{{ ui.error }}" role="alert">{{ model_error }}</p>{% endif %}
-  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
-  <label class="{{ ui.label }}">Model
-    <select name="preferred_model" class="{{ ui.field }}">
-      <option value="">Default order</option>
-      {% for choice in model_choices %}<option value="{{ choice.name }}"{% if choice.name == developer.preferred_model %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}
-    </select>
-  </label>
-  <button type="submit" class="self-start {{ ui.button_secondary }}">Save model</button>
-</form>
+{% set preferred = model_choices | selectattr("name", "equalto", developer.preferred_model) | first %}
+{% call ui.settings_card("preferred-model", "Preferred model", preferred.label if preferred else "Default order", open=open_card == "model" or model_error) %}
+  <p class="{{ ui.muted }}">The model that answers first; the others stay as fallbacks.</p>
+  <form id="model-picker" action="/profile/preferred-model" method="post" hx-post="/profile/preferred-model" hx-trigger="change, submit" hx-target="#preferred-model" hx-swap="outerHTML" class="flex flex-col gap-2">
+    {% if model_error %}<p class="{{ ui.error }}" role="alert">{{ model_error }}</p>{% endif %}
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <label class="{{ ui.label }}">Model
+      <select name="preferred_model" class="{{ ui.field }}">
+        <option value="">Default order</option>
+        {% for choice in model_choices %}<option value="{{ choice.name }}"{% if choice.name == developer.preferred_model %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit" class="self-start {{ ui.button_secondary }}">Save model</button>
+  </form>
+{% endcall %}

@@ -9,60 +9,59 @@
 </label>
 <label class="{{ ui.label }}">Years of experience <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="1" required class="{{ ui.field }}"></label>
 {% endmacro %}
+{% macro skills_card(title) %}
+<section class="{{ ui.card }} space-y-6">
+  <h2 class="{{ ui.heading }}">{{ title }}</h2>
+  {% include "partials/skill_list.html" %}
+  <section class="border-t border-slate-200 pt-6">
+    <h3 class="{{ ui.heading }}">Import from GitHub</h3>
+    <p class="mb-4 {{ ui.muted }}">Enter a public GitHub username to get suggested skills from its public repositories (languages, topics, manifest files). Nothing is added until you confirm it.</p>
+    <form hx-post="/profile/github-import" hx-target="#detected-skills" hx-swap="outerHTML" hx-indicator="#github-import-busy" class="mb-4 flex flex-wrap items-end gap-3">
+      <label class="{{ ui.label }}">GitHub username <input name="username" required maxlength="39" pattern="[A-Za-z0-9](-?[A-Za-z0-9])*" placeholder="e.g. octocat" autocomplete="off" class="{{ ui.field }}"></label>
+      <button type="submit" class="{{ ui.button }}">Import</button>
+      <span id="github-import-busy" class="htmx-indicator {{ ui.muted }}">Reading public repositories…</span>
+    </form>
+    {% include "partials/detected_skills.html" %}
+  </section>
+  <div class="grid gap-8 border-t border-slate-200 pt-6 md:grid-cols-2">
+    <section>
+      <h3 class="{{ ui.heading }}">Add a skill from the skill graph</h3>
+      <form hx-post="/profile/skills" hx-target="#skill-list" hx-swap="outerHTML" class="flex flex-col gap-4">
+        <label class="{{ ui.label }}">Search
+          <input type="search" name="q" placeholder="e.g. Next.js" autocomplete="off" class="{{ ui.field }}"
+                 hx-get="/profile/skill-options" hx-trigger="input changed delay:200ms" hx-target="#skill-options" hx-swap="innerHTML">
+        </label>
+        <select id="skill-options" name="skill_id" size="8" required aria-label="Skill" class="{{ ui.field }}">
+          {% include "partials/skill_options.html" %}
+        </select>
+        {{ rating_fields() }}
+        <div><button type="submit" class="{{ ui.button }}">Add skill</button></div>
+      </form>
+    </section>
+    <section>
+      <h3 class="{{ ui.heading }}">Add a custom skill</h3>
+      <p class="mb-4 {{ ui.muted }}">For a skill that is not in the skill graph, e.g. Rust or Elixir.</p>
+      <form hx-post="/profile/custom-skills" hx-target="#skill-list" hx-swap="outerHTML" class="flex flex-col gap-4">
+        <label class="{{ ui.label }}">Name <input name="name" required maxlength="60" placeholder="e.g. Rust" class="{{ ui.field }}"></label>
+        {{ rating_fields() }}
+        <div><button type="submit" class="{{ ui.button }}">Add custom skill</button></div>
+      </form>
+    </section>
+  </div>
+</section>
+{% endmacro %}
 {% block content %}
+{# While the profile is empty, skills come first as numbered steps (#191); then the goal or
+   the active roadmap leads, as the page is mostly visited to follow a path. #}
+{% if first_steps %}{{ skills_card("1 · Your skills") }}{% endif %}
 {% include "partials/goal_panel.html" %}
 {% if roadmap_rows %}{% include "partials/roadmap_list.html" %}{% endif %}
-<section class="{{ ui.card }}">
-  <h2 class="{{ ui.heading }}">Skill profile</h2>
-  {% include "partials/skill_list.html" %}
-</section>
-<section id="domain-experience-card" class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Domain experience</h3>
+{% if not first_steps %}{{ skills_card("Skill profile") }}{% endif %}
+{# Settings fold away (#191): each card is closed until opened, or after a save or an error. #}
+<section aria-labelledby="settings-heading" class="space-y-4">
+  <h2 id="settings-heading" class="{{ ui.heading }}">Settings</h2>
   {% include "partials/domain_list.html" %}
-</section>
-<section class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Runway</h3>
-  <p class="mb-4 {{ ui.muted }}">How long you can keep going before you need income from your new path: for example 6 months when you are between jobs, 3 months when you are leaving a job, or 10 weeks when you are launching your own product. Optional; it only sets the learning deadline of your roadmaps and never leaves this app.</p>
   {% include "partials/runway.html" %}
-</section>
-<section class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Preferred model</h3>
-  <p class="mb-4 {{ ui.muted }}">The model that answers first; the others stay as fallbacks.</p>
   {% include "partials/model_picker.html" %}
 </section>
-<section class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Import from GitHub</h3>
-  <p class="mb-4 {{ ui.muted }}">Enter a public GitHub username to get suggested skills from its public repositories (languages, topics, manifest files). Nothing is added until you confirm it.</p>
-  <form hx-post="/profile/github-import" hx-target="#detected-skills" hx-swap="outerHTML" hx-indicator="#github-import-busy" class="mb-4 flex flex-wrap items-end gap-3">
-    <label class="{{ ui.label }}">GitHub username <input name="username" required maxlength="39" pattern="[A-Za-z0-9](-?[A-Za-z0-9])*" placeholder="e.g. octocat" autocomplete="off" class="{{ ui.field }}"></label>
-    <button type="submit" class="{{ ui.button }}">Import</button>
-    <span id="github-import-busy" class="htmx-indicator {{ ui.muted }}">Reading public repositories…</span>
-  </form>
-  {% include "partials/detected_skills.html" %}
-</section>
-<div class="grid gap-8 md:grid-cols-2">
-  <section class="{{ ui.card }}">
-    <h3 class="{{ ui.heading }}">Add a skill from the skill graph</h3>
-    <form hx-post="/profile/skills" hx-target="#skill-list" hx-swap="outerHTML" class="flex flex-col gap-4">
-      <label class="{{ ui.label }}">Search
-        <input type="search" name="q" placeholder="e.g. Next.js" autocomplete="off" class="{{ ui.field }}"
-               hx-get="/profile/skill-options" hx-trigger="input changed delay:200ms" hx-target="#skill-options" hx-swap="innerHTML">
-      </label>
-      <select id="skill-options" name="skill_id" size="8" required aria-label="Skill" class="{{ ui.field }}">
-        {% include "partials/skill_options.html" %}
-      </select>
-      {{ rating_fields() }}
-      <div><button type="submit" class="{{ ui.button }}">Add skill</button></div>
-    </form>
-  </section>
-  <section class="{{ ui.card }}">
-    <h3 class="{{ ui.heading }}">Add a custom skill</h3>
-    <p class="mb-4 {{ ui.muted }}">For a skill that is not in the skill graph, e.g. Rust or Elixir.</p>
-    <form hx-post="/profile/custom-skills" hx-target="#skill-list" hx-swap="outerHTML" class="flex flex-col gap-4">
-      <label class="{{ ui.label }}">Name <input name="name" required maxlength="60" placeholder="e.g. Rust" class="{{ ui.field }}"></label>
-      {{ rating_fields() }}
-      <div><button type="submit" class="{{ ui.button }}">Add custom skill</button></div>
-    </form>
-  </section>
-</div>
 {% endblock %}

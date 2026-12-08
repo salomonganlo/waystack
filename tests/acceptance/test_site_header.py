@@ -166,7 +166,7 @@ def test_with_a_runway_and_no_roadmap_the_chip_shows_the_runway_end(
     saved = client.post("/profile/runway", data={"duration": "10 weeks"}, headers=HTMX)
 
     expected = {
-        "href": "/profile#runway",
+        "href": "/profile?open=runway#runway",
         "data-date": "2027-02-15",  # 70 days from 7 Dec 2026
         "data-weeks-left": "10",
         "data-on-track": "none",

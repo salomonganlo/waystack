@@ -63,7 +63,7 @@ def deadline_chip(
         return None
     if active is None:
         end = developer.runway_end
-        return DeadlineChip(end, _weeks_left(end, today), None, "/profile#runway")
+        return DeadlineChip(end, _weeks_left(end, today), None, "/profile?open=runway#runway")
     deadline = roadmap_deadline(developer, active, steps, today)
     assert deadline.date is not None  # a runway always gives a learning deadline
     on_track = path_forecast(active, steps, today, deadline.date).on_track

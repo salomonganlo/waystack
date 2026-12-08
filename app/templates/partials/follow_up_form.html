@@ -5,6 +5,7 @@
 <section id="goal-panel" class="{{ ui.card }}">
   <h2 class="{{ ui.heading }}">A few questions about your goal</h2>
   <p class="mb-4 text-lg font-semibold text-slate-900">{{ goal_text }}</p>
+  {% if answers_error %}<p class="{{ ui.error }}" role="alert">{{ answers_error }}</p>{% endif %}
   {% set action = "/roadmaps" if template_id else "/roadmaps/free-text" %}
   <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#goal-panel" hx-swap="outerHTML" {{ ui.busy_attrs(disable="find button", indicator="find [data-busy]") }} class="space-y-6">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
@@ -14,6 +15,7 @@
     <input type="hidden" name="goal_text" value="{{ goal_text }}">
     <input type="hidden" name="goal_type" value="{{ goal_type }}">
     {% endif %}
+    {% set given = given_answers or {} %}
     {% if questions %}
     <div class="space-y-3">
       <p class="{{ ui.muted }}">AI asks about your goal so your path fits it. Every answer is optional.</p>
@@ -23,10 +25,10 @@
         {% if question.options %}
         <select name="follow_up_answer" class="{{ ui.field }}">
           <option value="">Skip this question</option>
-          {% for option in question.options %}<option value="{{ option }}">{{ option }}</option>{% endfor %}
+          {% for option in question.options %}<option value="{{ option }}"{% if given[question.text] == option %} selected{% endif %}>{{ option }}</option>{% endfor %}
         </select>
         {% else %}
-        <input name="follow_up_answer" type="text" maxlength="200" class="{{ ui.field }}">
+        <input name="follow_up_answer" type="text" maxlength="200" value="{{ given[question.text] }}" class="{{ ui.field }}">
         {% endif %}
       </label>
       {% endfor %}
@@ -36,8 +38,8 @@
     <fieldset class="space-y-2" data-job-or-build>
       <legend class="{{ ui.label }}">For a job, or to build something?</legend>
       <p class="{{ ui.muted }}">A job orders your path by what recent job posts ask for and keeps a job-search buffer; building orders it by what your first version cannot ship without and keeps a launch buffer.</p>
-      <label class="mr-4 inline-flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="purpose" value="job" checked> For a job</label>
-      <label class="inline-flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="purpose" value="build"> To build something</label>
+      <label class="mr-4 inline-flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="purpose" value="job"{% if answers.purpose != "build" %} checked{% endif %}> For a job</label>
+      <label class="inline-flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="purpose" value="build"{% if answers.purpose == "build" %} checked{% endif %}> To build something</label>
     </fieldset>
     {% endif %}
     {% include "partials/fixed_questions.html" %}
