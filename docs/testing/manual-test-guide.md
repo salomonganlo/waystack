@@ -103,8 +103,8 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #47, #56, #72 (PR); decisions D
 
 ### 1.2 Add, edit and remove skills
 
-1. As Sam Newcomer, under "Add a skill from the skill graph", type `Next` in Search. Expected: the list filters as you type (Next.js shows).
-2. Pick it, choose a level, set years `2`, click "Add skill". Expected: the row appears in the table with Source `manual` and years `2` (a whole number, no `.0`).
+1. As Sam Newcomer, under "Add a skill from the skill graph", type `Next` in Search. Expected: the list filters as you type (Next.js shows) and stays a selectable list; then pick Next.js from the filtered list and add it (next step).
+2. Pick it, choose a level, set years `2`, click "Add skill". Expected: the row appears in the table with Source `manual` and years `2` (a whole number, no `.0`); no "not in the skill graph" error (#185).
 3. Change its level and years in the row and click "Save"; reload. Expected: the change is kept.
 4. Under "Add a custom skill", add `Rust`. Expected: a row "Rust (custom)".
 5. Add `  RUST ` again at another level. Expected: still one Rust row, with the new level (no duplicate).
