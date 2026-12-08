@@ -576,12 +576,15 @@ def test_confirming_several_detected_skills_at_once_makes_one_version_with_every
     )
 
     assert response.status_code == 200
-    assert stored_versions(client, roadmap) == [V1, [API, REST_API, FASTAPI, POSTGRESQL, None]]
+    assert stored_versions(client, roadmap) == [
+        V1,
+        [GIT, API, REST_API, FASTAPI, POSTGRESQL, None],
+    ]
     page = client.get(roadmap).text
     assert path_version(page) == "2"
     changes = diff(page)
     assert changes[DOCKER] == ("dropped", "already at target level in your profile")
-    assert changes[GIT] == ("dropped", "already at target level in your profile")
+    assert changes[GIT] == STILL_NEEDED  # already in the profile: skipped, kept at Beginner
     assert changes[FASTAPI] == STILL_NEEDED
 
 
@@ -626,7 +629,7 @@ def profile_skill_names(client: TestClient) -> list[str]:
         ),
         (  # nothing selected
             {"key": [f"id:{DOCKER}"], "level": ["Beginner"], "years": ["1"]},
-            "Select at least one skill.",
+            "Select at least one skill",
         ),
         (  # the parallel lists differ in length
             {
