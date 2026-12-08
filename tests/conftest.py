@@ -214,15 +214,16 @@ def use_chat_models(
     choices: tuple[ModelChoice, ...] = (),
     tracing: LangSmithTracing | None = None,
     outage: bool | None = None,
-) -> None:
+) -> ChatModels:
     """Serve `models` as the configured chat models, primary first; none = no key set.
     `callbacks` record runs, `tracing` is LangSmith's, `choices` name each model; `outage`
-    is the switch, by default the one the app was built with (`AI_OUTAGE`)."""
+    is the switch, by default the one the app was built with (`AI_OUTAGE`). Every request
+    is served the one instance returned, as the app serves its own `app.state.chat_models`."""
     app = cast(FastAPI, client.app)
     switched: bool = app.state.chat_models.outage if outage is None else outage
-    app.dependency_overrides[get_chat_models] = lambda: ChatModels(
-        models, callbacks, choices, tracing, switched
-    )
+    chat_models = ChatModels(models, callbacks, choices, tracing, switched)
+    app.dependency_overrides[get_chat_models] = lambda: chat_models
+    return chat_models
 
 
 def write_at_once(engine: Engine) -> None:
