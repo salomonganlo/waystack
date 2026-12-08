@@ -1,4 +1,5 @@
-{# The fixed questions asked for every roadmap, filled with the `answers` given so far. #}
+{# The fixed questions asked for every roadmap of a `goal_type`, filled with the `answers`
+   given so far. #}
 <div class="flex flex-wrap items-end gap-3">
   <label class="{{ ui.label }}">Hours per week
     <input name="hours_per_week" type="number" min="1" max="60" value="{{ answers.hours_per_week }}" required class="{{ ui.field }} w-28">
@@ -6,9 +7,13 @@
   <label class="{{ ui.label }}">Target date <span class="font-normal text-slate-500">(optional)</span>
     <input name="target_date" type="date" value="{{ answers.target_date }}" class="{{ ui.field }}">
   </label>
-  <label class="{{ ui.label }}">Target domain <span class="font-normal text-slate-500">(optional)</span>
+  {# A target domain counts for a job only: never for a project; for a new stack, the
+     script hides it while "To build something" is chosen (#191). #}
+  {% if goal_type != "project" %}
+  <label class="{{ ui.label }}"{% if goal_type == "new stack" %} data-for-a-job{% endif %}>Target domain <span class="font-normal text-slate-500">(optional)</span>
     <input name="target_domain" list="domain-options" maxlength="40" value="{{ answers.target_domain }}" placeholder="e.g. fintech" autocomplete="off" class="{{ ui.field }}">
   </label>
+  {% endif %}
   <label class="{{ ui.label }}">Preferred format
     <select name="preferred_format" class="{{ ui.field }}">
       {% for format in formats %}<option value="{{ format }}"{% if answers.preferred_format == format %} selected{% endif %}>{{ format }}</option>{% endfor %}
