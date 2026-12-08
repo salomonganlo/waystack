@@ -186,8 +186,9 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 
 ### 3.2 Target date and the on-track flag
 
-1. As Sam Newcomer, click a goal template, then on the questions page set "Target date" a few weeks ahead and click "Build my roadmap". Expected on the roadmap: "Behind your target date (…)", or "On track for your target date (…)" for a far date.
-2. Do the same with a date in the past. Expected on the questions page: "The target date must be a date in the future.", your answers kept.
+1. As Sam Newcomer, click "New goal" and pick a template Sam has no roadmap for yet, e.g. "Data engineer" (a template you already have reopens its roadmap with no questions page).
+2. On the questions page set "Target date" in the past and click "Build my roadmap". Expected: "The target date must be a date in the future." on the same page, your answers kept, no roadmap made.
+3. Change the date to a few weeks ahead and click "Build my roadmap". Expected on the roadmap: "Behind your target date (…)", or "On track for your target date (…)" for a far date.
 
 - [ ] 3.2 passes · checks #6
 
@@ -212,7 +213,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 
 1. As Maya Python, click "Skill map" in the header. Expected: "The skill graph by where you stand against your active roadmap, Python backend." (the goal links to the roadmap), a count "… known · … to learn · … done" and the legend "Known", "To learn", "Done", "Not needed".
 2. Expected: one card per tree of the skill graph with her skills: Python "Intermediate" (known), Git "Intermediate · done", SQL "Beginner → Intermediate" with a "Step 3" link; AI-assisted coding under "Outside the graph"; the trees with nothing known or needed folded under "Rest of the graph (N trees, nothing known or needed)".
-3. Click "Step 3". Expected: the roadmap opens at step 3 (SQL); a folded step opens by itself.
+3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step lands on its one-line summary and leaves it folded until you click it (#219).
 4. As Sam Newcomer (empty profile), expected: no "Skill map" link in the header; opening `/skill-map` says "Your map is empty for now. Add your skills to your skill profile to see where you stand."
 
 - [ ] 3.5 passes · checks #190
@@ -436,7 +437,7 @@ Issue #112; decision D40.
 
 ### 10.1 A project goal
 
-1. As Sam Newcomer, free-text goal `Build an LLM agent that answers support tickets` (not the 5.1 text: a goal you already have reopens its roadmap), "It is a" `project`. Click "Find the skills for this project", then on the questions page "Build my roadmap".
+1. As Sam Newcomer, free-text goal `Build an LLM agent that answers support tickets` (not the 5.1 text, so the two roadmaps are easy to tell apart in "My roadmaps"), "It is a" `project`. Click "Find the skills for this project", then on the questions page "Build my roadmap".
 2. Expected: "Product needs · what the first working version of your project cannot ship without", first "Ranking what your project needs first…". No market panel.
 3. **[AI]** Expected: "Your path starts with these, most needed first; parents still come before their children." with the ranked list; the path follows it; "Your project also needs, outside your goal" with "Add to gap at Beginner".
 4. **[AI]** Change "Your project" text and click "Change it". Expected: a new ranking; What changed says "project description changed, product needs: moved from #X to #Y for your first version" (or "#N for your first version").
