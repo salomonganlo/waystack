@@ -266,6 +266,48 @@ def test_undoing_adjustments_restores_the_previous_gap_and_persists(client: Test
         assert rows(page, "data-adjustment") == {}
 
 
+def adjustment_entries(page: str) -> list[str]:
+    """Each "Your adjustments" entry as its text, in page order."""
+    entries = re.findall(r"<li data-adjustment.*?<span>(.*?)</span>", page, re.DOTALL)
+    return [re.sub(r"<[^>]+>", "", entry) for entry in entries]
+
+
+def test_your_adjustments_lists_one_entry_per_skill_with_its_net_effect(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, "Docker", "Intermediate")
+
+    response = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+
+    for page in (response.text, client.get(roadmap).text):
+        assert adjustment_entries(page) == ["Excluded Docker"]
+
+
+def test_undoing_a_skills_entry_goes_back_to_its_adjustment_before(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, "Docker", "Intermediate")
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    page = client.post(undo_url(page, "exclude", DOCKER), headers=HTMX).text
+
+    assert adjustment_entries(page) == ["Added Docker at Intermediate"]
+    assert rows(page, "data-gap-item")[DOCKER] == gap_item("missing", "none", "Intermediate")
+    page = client.post(undo_url(page, "add", DOCKER), headers=HTMX).text
+    assert adjustment_entries(page) == []
+    assert rows(page, "data-gap-item")[DOCKER] == gap_item("missing", "none", "Beginner")
+
+
+def test_adding_a_skill_again_lists_only_its_latest_level(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, "Docker", "Intermediate")
+
+    page = add_to_gap(client, roadmap, "Docker", "Advanced").text
+
+    assert adjustment_entries(page) == ["Added Docker at Advanced"]
+    assert rows(page, "data-gap-item")[DOCKER] == gap_item("missing", "none", "Advanced")
+
+
 def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
     roadmap = open_roadmap(client)
     page = add_to_gap(client, roadmap, "Rust").text
