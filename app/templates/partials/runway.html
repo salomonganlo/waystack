@@ -12,7 +12,7 @@
   <form action="/profile/runway" method="post" hx-post="/profile/runway" hx-target="#runway" hx-swap="outerHTML" class="flex flex-wrap items-end gap-3">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     <label class="{{ ui.label }}">{{ "Change it" if runway_end else "Runway" }} (a duration from today)
-      <input name="duration" required maxlength="20" placeholder="e.g. 6 months or 10 weeks" class="{{ ui.field }}">
+      <input name="duration"{% if runway_duration %} value="{{ runway_duration }}"{% endif %} required maxlength="20" placeholder="e.g. 6 months or 10 weeks" class="{{ ui.field }}">
     </label>
     <button type="submit" class="{{ ui.button_secondary }}">Save runway</button>
   </form>
