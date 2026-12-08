@@ -2413,15 +2413,26 @@ def test_every_goal_button_disables_all_of_them_and_a_double_click_sends_one_req
         assert 'hx-disabled-elt="#goal-panel button"' in button
 
 
-def test_every_goal_button_validates_the_form_before_it_sends_it(client: TestClient) -> None:
+def test_a_goal_button_sends_invalid_answers_and_the_panel_shows_the_servers_error(
+    client: TestClient,
+) -> None:
     create_developer(client)
-
     page = client.get("/profile").text
-
     buttons = goal_buttons(page)
-    assert len(buttons) == 7
-    for button in buttons:  # htmx reads hx-validate on the element that sends the request
-        assert 'hx-validate="true"' in button
+    # htmx 2.0.4 never shows the browser's bubble: a halted validation would show nothing.
+    assert len(buttons) == 7 and not any("hx-validate" in button for button in buttons)
+    button = opening_tags(page, 'value="python-backend"')[0]
+    url = re.search(r'hx-post="([^"]+)"', button)
+    target = re.search(r'hx-target="([^"]+)"', page[: page.index(button)].rsplit("<form", 1)[1])
+    assert url is not None and target is not None and target[1] == "#goal-panel"
+
+    response = client.post(
+        url[1], data={"template_id": "python-backend", "hours_per_week": "0"}, headers=HTMX
+    )
+
+    assert response.status_code == 422
+    assert response.text.lstrip().startswith('<section id="goal-panel"')
+    assert "Hours per week must be a whole number from 1 to 60." in response.text
 
 
 def test_a_goal_template_says_the_ai_is_reading_the_goal_while_it_runs(
