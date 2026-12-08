@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Skill map · Waystack{% endblock %}
+{# The skill graph by where the developer stands (#190): one card per tree, coloured by
+   state; trees with nothing known, to learn or done fold into "Rest of the graph". #}
+{% set styles = {
+  "known": "border-sky-200 bg-sky-50 text-sky-900",
+  "to learn": "border-amber-300 bg-amber-50 text-amber-900",
+  "done": "border-emerald-300 bg-emerald-50 text-emerald-900",
+  "not needed": "border-slate-200 bg-white text-slate-400",
+} %}
+{% macro chip(mark, name, skill_id=none) %}
+<span data-map-skill {% if skill_id is not none %}data-skill-id="{{ skill_id }}"{% else %}data-custom-skill="{{ name }}"{% endif %} data-state="{{ mark.state }}" data-level="{{ mark.level or 'none' }}" data-target="{{ mark.target or 'none' }}"
+      class="inline-flex flex-wrap items-baseline gap-x-1.5 rounded-md border px-2 py-0.5 text-sm {{ styles[mark.state] }}">
+  <span class="font-medium">{{ name }}</span>
+  {%- if mark.state == "known" %} <span class="text-xs">{{ mark.level }}</span>
+  {%- elif mark.state == "to learn" %} <span class="text-xs">{{ mark.level or "none" }} → {{ mark.target }}</span>
+  <a href="/roadmaps/{{ roadmap.id }}#step-{{ mark.step }}" data-step-link class="text-xs font-semibold underline hover:text-amber-700">Step {{ mark.step }}</a>
+  {%- elif mark.state == "done" %} <span class="text-xs">{{ mark.target }} · done</span>{% endif %}
+</span>
+{% endmacro %}
+{% macro tree_card(root) %}
+<section data-tree data-root="{{ root.skill.id }}" class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+  <ul class="space-y-1.5">
+    {%- for node in [root] recursive %}
+    <li>{{ chip(node.mark, node.skill.name, node.skill.id) }}
+      {%- if node.children %}<ul class="mt-1.5 space-y-1.5 border-l border-slate-200 pl-3">{{ loop(node.children) }}</ul>{% endif %}</li>
+    {%- endfor %}
+  </ul>
+</section>
+{% endmacro %}
+{% block content %}
+{% set counts = map.counts %}
+<section class="{{ ui.card }}">
+  <h2 class="{{ ui.heading }}">Skill map</h2>
+  {% if counts["known"] + counts["to learn"] + counts["done"] == 0 %}
+  <p data-map-empty class="text-sm text-slate-700">Your map is empty for now. <a href="/profile" class="font-medium text-indigo-700 underline hover:text-indigo-900">Add your skills</a> to your skill profile to see where you stand.</p>
+  {% else %}
+  <p class="mb-3 {{ ui.muted }}">The skill graph by where you stand{% if roadmap %} against your active roadmap, <a href="/roadmaps/{{ roadmap.id }}" class="font-medium text-indigo-700 underline hover:text-indigo-900">{{ roadmap.goal_text }}</a>{% else %}. Choose a goal to see what it needs{% endif %}.</p>
+  {% endif %}
+  <p data-counts data-known="{{ counts['known'] }}" data-to-learn="{{ counts['to learn'] }}" data-done="{{ counts['done'] }}" class="mb-3 font-semibold text-slate-900">
+    {{ counts["known"] }} known · {{ counts["to learn"] }} to learn · {{ counts["done"] }} done</p>
+  <ul aria-label="Legend" class="flex flex-wrap gap-2 text-xs">
+    {% for state, style in styles.items() %}<li class="rounded-md border px-2 py-0.5 font-medium {{ style }}">{{ state | capitalize }}</li>{% endfor %}
+  </ul>
+</section>
+{% if map.trees or map.custom %}
+<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  {% for root in map.trees %}{{ tree_card(root) }}{% endfor %}
+  {% if map.custom %}
+  <section data-outside-graph class="rounded-xl border border-dashed border-slate-300 bg-white p-4 shadow-sm">
+    <h3 class="mb-2 text-sm font-semibold text-slate-900">Outside the graph</h3>
+    <ul class="space-y-1.5">
+      {% for skill, mark in map.custom %}
+      <li>{{ chip(mark, custom_label(skill)) }}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</div>
+{% endif %}
+{% if map.rest %}
+<details data-rest class="{{ ui.card }}">
+  <summary class="cursor-pointer font-semibold text-slate-900">Rest of the graph <span class="{{ ui.muted }}">({{ map.rest | length }} trees, nothing known or needed)</span></summary>
+  <div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    {% for root in map.rest %}{{ tree_card(root) }}{% endfor %}
+  </div>
+</details>
+{% endif %}
+{% endblock %}
