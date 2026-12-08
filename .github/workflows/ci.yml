@@ -1,0 +1,67 @@
+# The project's checks on every pull request and push to develop and main (#172).
+# Python only (uv; the Tailwind CLI is the standalone binary from pytailwindcss). No secrets:
+# the suite runs on fakes and no step reads an API key.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the worklog checks read the Decision trailers in the history
+
+      # setup-uv publishes no floating major tag (only vX.Y.Z), so it is pinned to a release.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true # keyed on uv.lock and pyproject.toml
+
+      - name: Install (Python from .python-version, exact lockfile)
+        run: uv sync --frozen
+
+      - name: Ruff lint
+        run: uv run ruff check
+
+      - name: Ruff format
+        run: uv run ruff format --check
+
+      - name: Pyright
+        run: uv run pyright
+
+      # All tests, slow ones included; `network` tests skip themselves (tests/conftest.py).
+      # The wall-clock deadline tests (test_cap_agent.py) need no CI bound: a request must be
+      # back within IN_TIME = 3 s, against a deadline of 0.3-2 s and slow fakes that take 5 s.
+      - name: Tests
+        run: uv run pytest
+
+      - name: Schema has one head, upgrades cleanly and matches the models
+        env:
+          DATABASE_URL: sqlite:///${{ runner.temp }}/ci.db # throwaway, never a developer database
+        run: |
+          test "$(uv run alembic heads | grep -c '(head)')" -eq 1
+          uv run alembic upgrade head
+          uv run alembic check
+
+      - name: Worklog and rules
+        run: |
+          python3 scripts/check_submission.py
+          python3 scripts/sync_decision_commits.py --check
+
+      - name: Committed stylesheet is up to date
+        run: |
+          uv run python scripts/build_css.py
+          git diff --exit-code -- app/static/css/app.css
