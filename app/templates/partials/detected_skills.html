@@ -7,7 +7,7 @@
   <p class="{{ ui.muted }}" role="status">No skills could be detected from this user's public repositories. You can add your skills by hand.</p>
   {% else %}
   {% if not complete %}<p class="{{ ui.notice }}" role="status">Some repositories could not be read (GitHub limits requests without sign-in), so a few skills may be missing.</p>{% endif %}
-  <p class="{{ ui.muted }}">Untick the skills that are wrong, edit a level or years if needed, then add them. Only the ticked skills enter your profile.</p>
+  <p class="{{ ui.muted }}">Untick the skills that are wrong, edit a level or years if needed, then add them. Only the ticked skills enter your profile. A skill already in your profile keeps your rating unless you pick "Use suggested".</p>
   {# One form, one request: every ticked row is added and the path re-planned once (#189).
      Without JS it posts as a plain form; detected-skills.js counts the ticks and shows the toggle. #}
   {% set add_bar -%}
@@ -23,31 +23,59 @@
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     {{ add_bar }}
     <ul class="divide-y divide-slate-100">
-      {% for skill in detected %}
+      {% for row in detected %}
+      {% set skill, mine = row.skill, row.mine %}
       {% set custom = skill.skill_id is none %}
-      {% set owned = skill.name in owned_custom_names if custom else skill.skill_id in owned_skill_ids %}
-      {% set key = 'custom:' ~ skill.name if custom else 'id:' ~ skill.skill_id %}
+      {% set badges -%}
+      {% if custom %}<small class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-600">(custom)</small>{% endif %}
+      {% if mine %}<small class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-normal text-amber-800">already in profile</small>{% endif %}
+      {%- endset %}
+      {% set fields -%}
+      <div class="flex flex-wrap items-end gap-3">
+        <input type="hidden" name="key" value="{{ row.key }}">
+        <label class="{{ ui.label }}">Level
+          <select name="level" class="{{ ui.field }}">
+            {% for level in levels %}<option{% if level == skill.level %} selected{% endif %}>{{ level }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="{{ ui.label }}">Years <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="{{ skill.years }}" class="w-24 {{ ui.field }}"></label>
+      </div>
+      {%- endset %}
       <li class="detected-skill" data-skill-id="{{ '' if custom else skill.skill_id }}"
           data-custom-name="{{ skill.name if custom else '' }}" data-level="{{ skill.level }}" data-years="{{ skill.years }}">
         <div class="flex flex-col gap-3 py-3">
+          {% if mine %}
+          <p class="flex items-center gap-2 font-medium text-slate-900">{{ skill.name }} {{ badges }}</p>
+          {% else %}
           <label class="flex items-center gap-2 font-medium text-slate-900">
-            <input type="checkbox" name="selected" value="{{ key }}"{% if not owned %} checked{% endif %} class="size-4">
-            {{ skill.name }}
-            {% if custom %}<small class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-600">(custom)</small>{% endif %}
-            {% if owned %}<small class="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-normal text-amber-800">already in profile</small>{% endif %}
+            <input type="checkbox" name="selected" value="{{ row.key }}" checked class="size-4">
+            {{ skill.name }} {{ badges }}
           </label>
+          {% endif %}
           <ul aria-label="Clues" class="list-disc pl-5 {{ ui.muted }}">
             {% for clue in skill.clues %}<li>{{ clue }}</li>{% endfor %}
           </ul>
-          <div class="flex flex-wrap items-end gap-3">
-            <input type="hidden" name="key" value="{{ key }}">
-            <label class="{{ ui.label }}">Level
-              <select name="level" class="{{ ui.field }}">
-                {% for level in levels %}<option{% if level == skill.level %} selected{% endif %}>{{ level }}</option>{% endfor %}
-              </select>
-            </label>
-            <label class="{{ ui.label }}">Years <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="{{ skill.years }}" class="w-24 {{ ui.field }}"></label>
-          </div>
+          {% if mine %}
+          {# Keep mine posts nothing; Use suggested replaces level and years only (#28). #}
+          {% set my_rating = mine.level ~ ", " ~ mine.years ~ (" year" if mine.years == 1 else " years") %}
+          <fieldset class="grid gap-3 sm:grid-cols-2">
+            <legend class="sr-only">{{ skill.name }}: keep your rating or use the suggested one</legend>
+            <div class="space-y-2 rounded-md border border-slate-200 p-3">
+              <label class="flex items-center gap-2 text-sm font-medium text-slate-900">
+                <input type="radio" name="{{ row.choice }}" value="mine" checked class="size-4"> Keep mine
+              </label>
+              <p data-mine="{{ my_rating }}" class="{{ ui.muted }}">{{ my_rating }}</p>
+            </div>
+            <div class="space-y-2 rounded-md border border-slate-200 p-3">
+              <label class="flex items-center gap-2 text-sm font-medium text-slate-900">
+                <input type="radio" name="{{ row.choice }}" value="suggested" class="size-4"> Use suggested
+              </label>
+              {{ fields }}
+            </div>
+          </fieldset>
+          {% else %}
+          {{ fields }}
+          {% endif %}
         </div>
       </li>
       {% endfor %}

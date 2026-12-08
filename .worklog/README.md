@@ -196,4 +196,4 @@
 - **When:** day 5 · **Area:** data, interface · **Looking back:** — · **Context:** confirming a detected skill already in the profile overwrote its level, years and `source` (#28). **Options considered:** overwrite on confirm; suggested values side by side, "Keep mine" by default; merge the higher values.
 - **Choice:** "Keep mine" posts nothing; "Use suggested" replaces level and years only; `source` (`manual`, `github`, `cv`, `github_cv`, `progress`) never changes after creation; bulk confirm adds new skills only. · **Why:** the developer's own rating wins unless they choose otherwise; one import rule for GitHub and CV.
 - **Agent's role:** I decided it in the v0.0.2/v0.0.3 grilling (Q26); the implementer built it test-first (#114).
-- **Commits:** `8f58c0c`, `a1c2b08`
+- **Commits:** `8f58c0c`, `a1c2b08`, `b00497f`
