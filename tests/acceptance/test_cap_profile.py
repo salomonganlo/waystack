@@ -891,10 +891,14 @@ def test_another_request_can_write_while_github_is_scanned(
     assert held == [0]  # no pooled connection kept during the scan either
 
 
-def confirm_detected(client: TestClient, level: str, years: str, **skill: str):
+def confirm_detected(
+    client: TestClient, level: str, years: str, *, skill_id: str = "", custom_name: str = ""
+):
+    """Add one detected skill, ticked alone, as the Add button posts it."""
+    key = f"id:{skill_id}" if skill_id else f"custom:{custom_name}"
     return client.post(
-        "/profile/github-import/confirm",
-        data={"level": level, "years": years, **skill},
+        CONFIRM_SELECTED,
+        data={"key": key, "level": level, "years": years, "selected": key},
         headers=HTMX,
     )
 
@@ -923,7 +927,7 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
     response = confirm_detected(client, "Advanced", "3", skill_id=str(PYTHON))
 
     assert response.status_code == 200
-    assert "Added to your profile" in response.text
+    assert "1 skill added to your profile." in response.text
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
     for shown in ('data-level="Advanced"', 'data-years="3"', 'data-source="github"'):
         assert shown in row

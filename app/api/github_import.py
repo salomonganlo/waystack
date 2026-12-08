@@ -1,7 +1,7 @@
-"""Import from GitHub: detected skills from a public username, confirmed one by one.
+"""Import from GitHub: detected skills from a public username, added in one click.
 
 Nothing read from GitHub is stored: the detected skills live only in the page, and a
-confirmed one is posted back like a manual entry, with source "github".
+ticked one is posted back like a manual entry, with source "github".
 """
 
 from collections.abc import Sequence, Set
@@ -169,83 +169,23 @@ def _store(
 MISMATCHED_ENTRIES = "The detected skills could not be read: reload the list and try again."
 
 
-def _refused(request: Request, roadmaps: Roadmaps, today: date, message: str) -> HTMLResponse:
+def _refused(
+    request: Request, roadmaps: Roadmaps, models: ChatModels, today: date, message: str
+) -> HTMLResponse:
+    """`message` in the skill list: swapped out of band, the detected list left editable;
+    for a plain form post (no JS), the whole profile page."""
+    if not is_htmx(request):
+        return render_profile(
+            request,
+            roadmaps,
+            models,
+            today,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            skill_error=message,
+        )
     refused = render_skill_list(request, roadmaps, today, message, out_of_band=True)
     refused.headers["HX-Reswap"] = "none"
     return refused
-
-
-def _confirm_keys(
-    request: Request,
-    roadmaps: Roadmaps,
-    today: date,
-    ratings: Sequence[tuple[str, str, str]],
-    template: str,
-    models: ChatModels | None = None,
-) -> Response:
-    """Check every (key, level, years), then store them all, re-plan the active roadmap
-    once, and render `template`; a plain form post (no JS, `models` given) is redirected
-    to the skill list instead.
-
-    A refusal names the offending skill, shows in the skill list, and stores nothing.
-    """
-    plain_post = models is not None and not is_htmx(request)
-    try:
-        if not ratings:
-            raise ProfileError("Select at least one skill.")
-        checked = [_checked(roadmaps.graph, *entry) for entry in ratings]
-    except ProfileError as exc:
-        if plain_post:
-            return render_profile(
-                request,
-                roadmaps,
-                models,
-                today,
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                skill_error=str(exc),
-            )
-        return _refused(request, roadmaps, today, str(exc))
-    for confirmation in checked:
-        _store(roadmaps.session, roadmaps.graph, roadmaps.developer, confirmation)
-    roadmaps.replan_active()
-    if plain_post:
-        return RedirectResponse("/profile#skill-list", status.HTTP_303_SEE_OTHER)
-    return templates.TemplateResponse(
-        request,
-        template,
-        {
-            "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
-            "levels": list(Level),
-            "count": len(checked),
-            **site_header(roadmaps, today, NavItem.PROFILE),
-            "header_oob": True,
-        },
-    )
-
-
-@router.post("/confirm", response_class=HTMLResponse)
-def confirm_detected_skill(
-    request: Request,
-    roadmaps: CurrentRoadmaps,
-    today: Today,
-    skill_id: Annotated[str, Form()] = "",
-    custom_name: Annotated[str, Form()] = "",
-    level: Annotated[str, Form()] = "",
-    years: Annotated[str, Form()] = "",
-) -> HTMLResponse:
-    """Add (or update) a confirmed detected skill with source "github".
-
-    The detected entry becomes an "added" note and the skill list is swapped out of band.
-    A refusal leaves the entry in place and shows the message in the skill list.
-    """
-    key = f"id:{skill_id}" if skill_id else f"custom:{custom_name}"
-    return _confirm_keys(
-        request,
-        roadmaps,
-        today,
-        [(key, level, years)],
-        "partials/detected_confirmed.html",
-    )
 
 
 @router.post("/confirm-selected", response_model=None)
@@ -258,16 +198,39 @@ def confirm_selected_skills(
     level: Annotated[list[str] | None, Form()] = None,
     years: Annotated[list[str] | None, Form()] = None,
     selected: Annotated[list[str] | None, Form()] = None,
-) -> HTMLResponse:
-    """Confirm the `selected` detected skills at once: one re-plan, so one path version.
+) -> Response:
+    """Add the `selected` detected skills (source "github") at once: every one is checked
+    before any is stored, then the active roadmap is re-planned once, so one path version.
 
-    `key`, `level` and `years` list every detected entry in the same order.
+    `key`, `level` and `years` list every detected entry in the same order. HTMX replaces
+    the detected list with a count and swaps the skill list out of band; a plain form post
+    (no JS) is redirected to the skill list. A refusal names the offending skill, shows in
+    the skill list, and stores nothing.
     """
     keys, levels, all_years = key or [], level or [], years or []
     if not len(keys) == len(levels) == len(all_years):
-        return _refused(request, roadmaps, today, MISMATCHED_ENTRIES)
+        return _refused(request, roadmaps, models, today, MISMATCHED_ENTRIES)
     chosen = set(selected or ())
     ratings = [entry for entry in zip(keys, levels, all_years, strict=True) if entry[0] in chosen]
-    return _confirm_keys(
-        request, roadmaps, today, ratings, "partials/detected_bulk_confirmed.html", models
+    try:
+        if not ratings:
+            raise ProfileError("Select at least one skill.")
+        checked = [_checked(roadmaps.graph, *entry) for entry in ratings]
+    except ProfileError as exc:
+        return _refused(request, roadmaps, models, today, str(exc))
+    for confirmation in checked:
+        _store(roadmaps.session, roadmaps.graph, roadmaps.developer, confirmation)
+    roadmaps.replan_active()
+    if not is_htmx(request):
+        return RedirectResponse("/profile#skill-list", status.HTTP_303_SEE_OTHER)
+    return templates.TemplateResponse(
+        request,
+        "partials/detected_bulk_confirmed.html",
+        {
+            "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
+            "levels": list(Level),
+            "count": len(checked),
+            **site_header(roadmaps, today, NavItem.PROFILE),
+            "header_oob": True,
+        },
     )
