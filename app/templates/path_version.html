@@ -5,7 +5,14 @@
 <section class="{{ ui.card }}">
   <p class="text-xs font-semibold tracking-wide text-slate-500 uppercase">Goal · {{ roadmap.goal_type }}</p>
   <h2 class="text-2xl font-bold text-slate-900">{{ roadmap.goal_text }}</h2>
-  <p class="mt-2 {{ ui.muted }}"><a href="/roadmaps/{{ roadmap.id }}" class="font-medium text-indigo-700 hover:text-indigo-900">Current path</a> · <span data-path-version="{{ version.number }}">Path version {{ version.number }}</span>, made {{ version.created_at.strftime("%d %b %Y %H:%M") }} UTC · <span class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">Read-only</span></p>
+  {% set link = "font-medium text-indigo-700 hover:text-indigo-900" %}
+  <nav aria-label="Path versions" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+    {% if previous_number is not none %}<a href="/roadmaps/{{ roadmap.id }}/versions/{{ previous_number }}" data-version-nav="previous" class="{{ link }}">← Version {{ previous_number }}</a>{% endif %}
+    {% if next_number is not none %}<a href="/roadmaps/{{ roadmap.id }}/versions/{{ next_number }}" data-version-nav="next" class="{{ link }}">Version {{ next_number }} →</a>{% endif %}
+    <a href="/roadmaps/{{ roadmap.id }}" data-version-nav="current" class="{{ link }}">Current path</a>
+    <a href="/profile" data-version-nav="profile" class="{{ link }}">Skill profile</a>
+  </nav>
+  <p class="mt-2 {{ ui.muted }}"><span data-path-version="{{ version.number }}">Path version {{ version.number }}</span>, made {{ version.created_at.strftime("%d %b %Y %H:%M") }} UTC · <span class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">Read-only</span></p>
 </section>
 {% if change_rows %}
 <section class="{{ ui.card }}">
@@ -23,8 +30,7 @@
         data-position="{{ step.position }}" data-current="{{ step.current_level or 'none' }}" data-target="{{ step.target_level }}" data-status="{{ step.status }}"
         class="flex flex-wrap items-baseline justify-between gap-2 py-2">
       <span class="font-medium text-slate-900">{{ step.position }}. {{ row.label }}
-        {% if step.is_self_reported %}<small class="ml-1 rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-800">Done · self-reported</small>
-        {% elif step.is_done %}<small class="ml-1 rounded bg-emerald-600 px-1.5 py-0.5 text-xs font-semibold text-white">Done</small>{% endif %}
+        {{ ui.step_status(step) }}
       </span>
       <span class="{{ ui.muted }}">{{ step.current_level or "none" }} → {{ step.target_level }} · {{ step.estimate_hours }} h</span>
     </li>
