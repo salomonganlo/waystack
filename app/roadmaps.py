@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from enum import StrEnum
 
+import sqlalchemy as sa
 from sqlalchemy import func, literal, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -261,19 +262,26 @@ class Roadmaps:
             )
         )
 
-    def add_target_company(self, roadmap: Roadmap, name: str, domain: str | None) -> str | None:
-        """Name a target company (a checked name and domain), or say why not: a sixth is
-        refused. A company already named, in any spelling, is kept as it is. The limit is
-        checked inside the insert, one statement: of two adds at once, at most five stand."""
+    def add_target_company(
+        self, roadmap: Roadmap, name: str, domain: str | None, board: str | None = None
+    ) -> str | None:
+        """Name a target company (a checked name, domain and job-board key), or say why
+        not: a sixth is refused. A company already named, in any spelling, is kept as it is.
+        The limit is checked inside the insert, one statement: of two adds at once, at most
+        five stand."""
         key, roadmap_id = company_key(name), roadmap.id
         named = select(func.count()).where(TargetCompany.roadmap_id == roadmap_id)
         added = self.session.exec(
             sqlite_insert(TargetCompany)
             .from_select(
-                ["roadmap_id", "name", "name_key", "domain"],
-                select(literal(roadmap_id), literal(name), literal(key), literal(domain)).where(
-                    named.scalar_subquery() < MAX_TARGET_COMPANIES
-                ),
+                ["roadmap_id", "name", "name_key", "domain", "board"],
+                sa.select(  # sqlmodel's `select` takes at most four columns
+                    literal(roadmap_id),
+                    literal(name),
+                    literal(key),
+                    literal(domain),
+                    literal(board),
+                ).where(named.scalar_subquery() < MAX_TARGET_COMPANIES),
             )
             .on_conflict_do_nothing(
                 index_elements=[col(TargetCompany.roadmap_id), col(TargetCompany.name_key)]
@@ -337,7 +345,7 @@ class Roadmaps:
             experience_domain=experience,
             minimum=self.market_minimum(roadmap),
             skill_names=self.skill_names(),
-            companies=tuple(company.name for company in self.target_companies(roadmap)),
+            companies=tuple(company.named() for company in self.target_companies(roadmap)),
         )
 
     def skill_names(self) -> dict[SkillKey, str]:

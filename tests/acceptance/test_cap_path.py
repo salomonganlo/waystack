@@ -14,6 +14,7 @@ from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
 from app.api.free_text_goals import GOAL_TEXT_ERROR
+from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.market import PostSearch
 from app.domain.path import StepStatus
@@ -525,7 +526,7 @@ def test_undoing_an_adjustment_re_plans_into_one_new_version(
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
     (undo,) = re.findall(r'data-undo="([^"]+)"', page)
 
-    page = client.delete(undo, headers=HTMX).text
+    page = client.post(undo, headers=HTMX).text
 
     assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER, V1]
     assert path_version(page) == "3"
@@ -707,7 +708,7 @@ def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
     for _ in range(3):  # exclude, undo: versions 2 to 7
         page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
         (undo,) = re.findall(r'data-undo="([^"]+)"', page)
-        page = client.delete(undo, headers=HTMX).text
+        page = client.post(undo, headers=HTMX).text
     assert len(stored_versions(client, roadmap)) == 7
 
     history = page[page.index('id="version-history"') :]  # last on the page (#192)
@@ -751,7 +752,7 @@ def test_a_version_links_to_the_versions_either_side_only_when_they_exist(
     roadmap = open_python_backend(client)
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
     (undo,) = re.findall(r'data-undo="([^"]+)"', page)
-    client.delete(undo, headers=HTMX)  # versions 1 to 3
+    client.post(undo, headers=HTMX)  # versions 1 to 3
 
     first = version_nav(client.get(f"{roadmap}/versions/1").text)
     middle = version_nav(client.get(f"{roadmap}/versions/2").text)
@@ -783,6 +784,46 @@ def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, toda
     assert stored_versions(client, roadmap) == [V1]
     assert path_version(page) == "1"
     assert "What changed" not in page
+
+
+def store_pre_baseline_path(client: TestClient, roadmap: str) -> None:
+    """What a roadmap made before #106 left behind: no baseline step, and AI-written steps
+    with no pairing tip and checkpoints that do not say AI help is allowed."""
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        version = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == int(roadmap.rsplit("/", 1)[1]))
+        ).one()
+        for step in version.steps:
+            if step.skill_id is None:  # the baseline
+                session.delete(step)
+                continue
+            step.text_source = step.resources_source = TextSource.AI
+            step.checkpoint = f"Older AI checkpoint {step.position}."
+            step.ai_tip = None
+            session.add(step)
+        session.commit()
+
+
+def test_a_roadmap_from_before_the_baseline_shows_fixed_tips_and_re_plans_to_add_it(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    store_pre_baseline_path(client, roadmap)
+
+    response = client.get(roadmap)
+
+    assert response.status_code == 200
+    page = response.text
+    assert stored_versions(client, roadmap) == [V1[:-1], V1]
+    assert path_version(page) == "2"
+    assert diff(page) == {
+        **dict.fromkeys(V1_ROWS[:-1], STILL_NEEDED),
+        AI_CODING: ("added", "needed for your goal"),
+    }
+    assert list(rows(page, "data-step")) == V1_ROWS
+    assert re.findall(r'data-ai-tip="(\w+)"', page) == ["fixed"] * len(V1_ROWS)
+    assert "Write your own attempt first" in page  # the fixed tip for Intermediate
+    assert "Older AI checkpoint 1." in page  # the AI's text is kept as it was
 
 
 def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) -> None:
@@ -2242,6 +2283,104 @@ def test_a_company_name_and_a_post_title_with_markup_are_shown_escaped(
     assert payload not in page
     assert "&lt;img src=x onerror=alert(1)&gt;" in page
     assert len(rows_without_skill(page, "data-company-post")) == 1
+
+
+# --- Matching a company's posts when its job-board address differs from its name (#170) ---
+
+
+def test_a_job_board_slug_that_starts_the_typed_name_finds_the_company_s_posts(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink Health")  # its board is boards.greenhouse.io/carelink
+    search_companies(client)
+
+    refresh_market(client, path)
+
+    listed = companies(market_page(client, path))
+    assert listed["CareLink Health"]["status"] == "found"
+    assert listed["CareLink Health"]["posts"] == "3"
+
+
+@pytest.mark.parametrize(
+    ("named", "owner", "other"),
+    [
+        (("Care", "CareLink Health"), "CareLink Health", "Care"),  # 8 characters beat 4
+        (("CareLink Health", "CareLink"), "CareLink", "CareLink Health"),  # the same key wins
+    ],
+)
+def test_two_named_companies_never_claim_the_same_post_and_the_longest_match_wins(
+    client: TestClient, today: date, named: tuple[str, str], owner: str, other: str
+) -> None:
+    path = open_python_backend(client)
+    for name in named:
+        add_company(client, path, name)
+    # Both companies' searches find CareLink's posts at boards.greenhouse.io/carelink.
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            job_post_results(26, DEMAND),
+            by_query={"Care": hiring_page_results("CareLink", 3, ["FastAPI"])},
+        ),
+    )
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    listed = companies(page)
+    assert listed[owner]["posts"] == "3"
+    assert listed[other]["status"] == "none"
+    posts = rows_without_skill(page, "data-company-post")
+    assert [post["company"] for post in posts] == [owner] * 3
+
+
+@pytest.mark.parametrize(
+    "board",
+    ["https://boards.greenhouse.io/pw-health/jobs/12", "jobs.lever.co/pwhealth", "pwhealth"],
+)
+def test_a_job_board_given_with_a_company_matches_its_posts_instead_of_its_name(
+    client: TestClient, today: date, board: str
+) -> None:
+    path = open_python_backend(client)
+    added = client.post(
+        f"{path}/target-companies", data={"name": "Pulsewise", "board": board}, headers=HTMX
+    )
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            job_post_results(26, DEMAND),
+            by_query={"Pulsewise": hiring_page_results("PWHealth", 2, ["FastAPI"])},
+        ),
+    )
+
+    refresh_market(client, path)
+
+    assert added.status_code == 200
+    listed = companies(market_page(client, path))
+    assert listed["Pulsewise"]["board"] == "pwhealth"
+    assert listed["Pulsewise"]["status"] == "found" and listed["Pulsewise"]["posts"] == "2"
+
+
+@pytest.mark.parametrize(
+    "board",
+    [
+        "https://careers.example.com/pwhealth",  # not an ATS host
+        "https://boards.greenhouse.io/",  # no board named
+        "https://boards.greenhouse.io/embed/job_board?for=pwhealth",
+        "p" * 61,  # longer than a company name
+        "https://boards.greenhouse.io/" + "p" * 200,
+    ],
+)
+def test_a_job_board_off_the_ats_hosts_or_too_long_is_refused(
+    client: TestClient, board: str
+) -> None:
+    path = open_python_backend(client)
+
+    refused = client.post(f"{path}/target-companies", data={"name": "Pulsewise", "board": board})
+
+    assert refused.status_code == 422
+    assert "Enter a job-board address on greenhouse.io, lever.co or ashbyhq.com" in refused.text
+    assert companies(refused.text) == {}
 
 
 # --- Product needs: a project goal follows what its first version cannot ship without ------
