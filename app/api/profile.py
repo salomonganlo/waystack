@@ -195,6 +195,24 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
     return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
 
 
+def profile_skill_of(
+    session: Session,
+    developer: Developer,
+    *,
+    skill_id: int | None = None,
+    custom_skill_id: int | None = None,
+) -> ProfileSkill | None:
+    """The developer's profile row for this graph skill (or custom skill), if any."""
+    same_skill = (
+        ProfileSkill.skill_id == skill_id
+        if skill_id is not None
+        else ProfileSkill.custom_skill_id == custom_skill_id
+    )
+    return session.exec(
+        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id, same_skill)
+    ).first()
+
+
 def upsert_profile_skill(
     session: Session,
     developer: Developer,
@@ -204,22 +222,19 @@ def upsert_profile_skill(
     custom_skill_id: int | None = None,
     source: SkillSource = SkillSource.MANUAL,
 ) -> None:
-    """Add a skill to the profile, or update it when the developer already has it."""
-    same_skill = (
-        ProfileSkill.skill_id == skill_id
-        if skill_id is not None
-        else ProfileSkill.custom_skill_id == custom_skill_id
+    """Add a skill to the profile, or update its level and years when the developer already
+    has it: `source` is who first added the skill and never changes (#28)."""
+    existing = profile_skill_of(
+        session, developer, skill_id=skill_id, custom_skill_id=custom_skill_id
     )
-    existing = session.exec(
-        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id, same_skill)
-    ).first()
     profile_skill = existing or ProfileSkill(
         developer_id=developer.id or 0,
         skill_id=skill_id,
         custom_skill_id=custom_skill_id,
+        source=source,
         **rating.model_dump(),
     )
-    profile_skill.sqlmodel_update(rating.model_dump() | {"source": source})
+    profile_skill.sqlmodel_update(rating.model_dump())
     session.add(profile_skill)
     session.commit()
 
