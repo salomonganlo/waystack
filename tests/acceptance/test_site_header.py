@@ -214,6 +214,23 @@ def test_with_an_active_roadmap_the_chip_shows_its_learning_deadline_as_the_road
     assert chip(client.get("/profile").text) == found  # the same chip on every page
 
 
+def max_widths(opening_tag: str) -> set[str]:
+    """The max-width classes of an element, responsive variants included."""
+    (classes,) = re.findall(r'class="([^"]*)"', opening_tag)
+    return {name for name in classes.split() if name.split(":")[-1].startswith("max-w-")}
+
+
+def test_the_header_and_the_page_content_share_one_width(client: TestClient) -> None:
+    picker = client.get("/").text
+    profile = create_developer(client).text
+
+    for page in (picker, profile):
+        header = re.search(r"<header[^>]*>\s*(<div [^>]*>)", page)
+        main = re.search(r"<main [^>]*>", page)
+        assert header and main
+        assert max_widths(header[1]) == max_widths(main[0]) == {"max-w-4xl", "lg:max-w-5xl"}
+
+
 def test_the_header_is_one_row_the_nav_then_the_chip_the_name_and_switch_developer(
     client: TestClient, today: date
 ) -> None:
