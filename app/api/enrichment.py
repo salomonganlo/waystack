@@ -136,28 +136,46 @@ def _store(version: PathVersion, enrichment: Enrichment, search_on: bool) -> Non
         if step.text_source is TextSource.PENDING:
             if text := enrichment.texts.get(step.position):
                 step.store_text(text)
-            elif enrichment.text_final:
+            elif (failure := enrichment.text_failures.get(step.position)) and failure.final:
                 step.store_text(None)
         if step.resources_source is TextSource.PENDING:
             if links := enrichment.resources.get(step.position):
                 step.store_resources(links)
             elif step.position in enrichment.no_resources:
                 step.store_resources(None)
+    summary_failure = enrichment.summary_failure
     if version.summary_source is TextSource.PENDING:
         if enrichment.summary:
             version.summary, version.summary_source = enrichment.summary, TextSource.AI
-        elif enrichment.summary_final:
+        elif summary_failure and summary_failure.final:
             version.summary_source = TextSource.FALLBACK
-    reasons = (*enrichment.failures, *_kept_fallbacks(version, search_on))
-    version.ai_unavailable_reason = "; ".join(dict.fromkeys(reasons)) or None
+    reasons = (
+        _step_text_reason(version.steps, enrichment.text_reasons),
+        enrichment.search_failure,
+        summary_failure and summary_failure.reason,
+        *_kept_fallbacks(version, search_on),
+    )
+    version.ai_unavailable_reason = "; ".join(dict.fromkeys(filter(None, reasons))) or None
+
+
+def _step_text_reason(steps: list[Step], reasons: tuple[str, ...]) -> str | None:
+    """Why steps show their template text: this attempt's `reasons`, and an unusable
+    answer kept for good from any attempt; when only some steps do, how many of all (#184)."""
+    kept_for_good = any(step.text_source is TextSource.FALLBACK for step in steps)
+    why = tuple(dict.fromkeys((*reasons, *[UNUSABLE_ANSWER] * kept_for_good)))
+    if not why:
+        return None
+    kept = sum(step.text_source is not TextSource.AI for step in steps)
+    if kept == len(steps):
+        return "; ".join(why)
+    return f"{kept} of {len(steps)} steps kept their standard text ({', '.join(why)})"
 
 
 def _kept_fallbacks(version: PathVersion, search_on: bool) -> list[str]:
-    """Why the version still shows a fallback kept for good from an earlier attempt; doc
-    links kept without a Tavily key are no failure."""
-    steps = version.steps
-    unusable = version.summary_source is TextSource.FALLBACK or any(
-        step.text_source is TextSource.FALLBACK for step in steps
+    """Why the version still shows a summary or doc links kept for good from an earlier
+    attempt; doc links kept without a Tavily key are no failure."""
+    no_links = search_on and any(
+        step.resources_source is TextSource.FALLBACK for step in version.steps
     )
-    no_links = search_on and any(step.resources_source is TextSource.FALLBACK for step in steps)
+    unusable = version.summary_source is TextSource.FALLBACK
     return [UNUSABLE_ANSWER] * unusable + [SEARCH_UNAVAILABLE] * no_links
