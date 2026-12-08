@@ -2259,6 +2259,104 @@ def test_a_company_name_and_a_post_title_with_markup_are_shown_escaped(
     assert len(rows_without_skill(page, "data-company-post")) == 1
 
 
+# --- Matching a company's posts when its job-board address differs from its name (#170) ---
+
+
+def test_a_job_board_slug_that_starts_the_typed_name_finds_the_company_s_posts(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink Health")  # its board is boards.greenhouse.io/carelink
+    search_companies(client)
+
+    refresh_market(client, path)
+
+    listed = companies(market_page(client, path))
+    assert listed["CareLink Health"]["status"] == "found"
+    assert listed["CareLink Health"]["posts"] == "3"
+
+
+@pytest.mark.parametrize(
+    ("named", "owner", "other"),
+    [
+        (("Care", "CareLink Health"), "CareLink Health", "Care"),  # 8 characters beat 4
+        (("CareLink Health", "CareLink"), "CareLink", "CareLink Health"),  # the same key wins
+    ],
+)
+def test_two_named_companies_never_claim_the_same_post_and_the_longest_match_wins(
+    client: TestClient, today: date, named: tuple[str, str], owner: str, other: str
+) -> None:
+    path = open_python_backend(client)
+    for name in named:
+        add_company(client, path, name)
+    # Both companies' searches find CareLink's posts at boards.greenhouse.io/carelink.
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            job_post_results(26, DEMAND),
+            by_query={"Care": hiring_page_results("CareLink", 3, ["FastAPI"])},
+        ),
+    )
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    listed = companies(page)
+    assert listed[owner]["posts"] == "3"
+    assert listed[other]["status"] == "none"
+    posts = rows_without_skill(page, "data-company-post")
+    assert [post["company"] for post in posts] == [owner] * 3
+
+
+@pytest.mark.parametrize(
+    "board",
+    ["https://boards.greenhouse.io/pw-health/jobs/12", "jobs.lever.co/pwhealth", "pwhealth"],
+)
+def test_a_job_board_given_with_a_company_matches_its_posts_instead_of_its_name(
+    client: TestClient, today: date, board: str
+) -> None:
+    path = open_python_backend(client)
+    added = client.post(
+        f"{path}/target-companies", data={"name": "Pulsewise", "board": board}, headers=HTMX
+    )
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            job_post_results(26, DEMAND),
+            by_query={"Pulsewise": hiring_page_results("PWHealth", 2, ["FastAPI"])},
+        ),
+    )
+
+    refresh_market(client, path)
+
+    assert added.status_code == 200
+    listed = companies(market_page(client, path))
+    assert listed["Pulsewise"]["board"] == "pwhealth"
+    assert listed["Pulsewise"]["status"] == "found" and listed["Pulsewise"]["posts"] == "2"
+
+
+@pytest.mark.parametrize(
+    "board",
+    [
+        "https://careers.example.com/pwhealth",  # not an ATS host
+        "https://boards.greenhouse.io/",  # no board named
+        "https://boards.greenhouse.io/embed/job_board?for=pwhealth",
+        "p" * 61,  # longer than a company name
+        "https://boards.greenhouse.io/" + "p" * 200,
+    ],
+)
+def test_a_job_board_off_the_ats_hosts_or_too_long_is_refused(
+    client: TestClient, board: str
+) -> None:
+    path = open_python_backend(client)
+
+    refused = client.post(f"{path}/target-companies", data={"name": "Pulsewise", "board": board})
+
+    assert refused.status_code == 422
+    assert "Enter a job-board address on greenhouse.io, lever.co or ashbyhq.com" in refused.text
+    assert companies(refused.text) == {}
+
+
 # --- Product needs: a project goal follows what its first version cannot ship without ------
 # Ana's clinic booking app at 10 h/week; no chat model at creation, so the goal falls back to
 # the Python backend template, whose priority starts with Git.

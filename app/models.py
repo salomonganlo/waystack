@@ -41,7 +41,7 @@ from app.domain.profile import (
 )
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
-from app.domain.target_companies import MAX_COMPANY_NAME, company_key
+from app.domain.target_companies import MAX_COMPANY_NAME, NamedCompany, company_key
 
 DEFAULT_HOURS_PER_WEEK = 5
 
@@ -200,6 +200,12 @@ class TargetCompany(SQLModel, table=True):
     name: str = Field(max_length=MAX_COMPANY_NAME)
     name_key: str  # company_key(name): one row per key and roadmap
     domain: str | None = None
+    # The key of its job board, if the developer gave one (#170): matched in place of the name.
+    board: str | None = Field(default=None, max_length=MAX_COMPANY_NAME)
+
+    def named(self) -> NamedCompany:
+        """The company as its search needs it."""
+        return NamedCompany(self.name, self.board or self.name_key)
 
 
 class MarketSnapshot(SQLModel, table=True):
