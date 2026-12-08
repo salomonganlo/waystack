@@ -244,7 +244,7 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 
 ### 5.1 Free-text goal
 
-1. As Sam Newcomer, under "Or describe your own goal" type `Build a RAG chatbot for my team's docs`, choose "It is a" `role`, click "Turn my goal into skills", answer the questions and click "Build my roadmap".
+1. As Sam Newcomer, under "Or describe your own goal" type `Build a RAG chatbot for my team's docs`, choose "It is a" `role`, click "Find the skills for this role", answer the questions and click "Build my roadmap".
 2. **[AI]** Expected: "Interpreted by AI Target skills for your goal:" with skills chosen for the text; no notice.
 3. **AI off** expected: "AI is unavailable right now — showing a standard result. Reason: AI switched off." and "Matched to the goal template AI engineer. Target skills:" (the closest template by keyword). The notice shows once.
 4. **AI off:** try `Write poems about gardens`. Expected: back on the goal form with "We could not turn your goal into skills: pick one of the goal templates.", the notice, and your text kept.
@@ -263,7 +263,7 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 
 ### 5.3 AI-enriched path (step text, resources, re-plan summary)
 
-1. Open a new roadmap. Expected first: "Personalising your steps with AI…" in the path, then the answer replaces it.
+1. Open a new roadmap. Expected first: "AI is writing your steps… you can keep working." with a spinner in the path, then the answer replaces it.
 2. **[AI]** Expected: steps marked "Written by AI for you", AI pairing tips and checkpoints written for the goal, the same step order; after a re-plan, "AI summary" above "What changed".
 3. **[AI] [Tavily]** Expected: resources found by search for new steps.
 4. **AI off, no Tavily key** expected: template text, official docs links, "Some AI additions could not be made." with "Retry AI", and "Reason: AI switched off; search unavailable.".

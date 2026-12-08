@@ -1,6 +1,7 @@
 """Evidence: the developer submits evidence for a step's checkpoint, and it is reviewed.
 
-The route answers HTMX with the recomputed gap view, showing the step's feedback.
+The route answers HTMX with the recomputed gap view, showing the step's feedback, and a
+plain form post (no JavaScript) with the whole roadmap page.
 """
 
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from app.api.progress import render_conflict, roadmap_step
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.evidence import EVIDENCE_ERRORS, Evidence, Verdict
 from app.domain.path import StepStatus
+from app.htmx import is_htmx
 from app.llm.failures import AIResult
 from app.models import EvidenceSubmission, Roadmap, Step
 from app.roadmap_page import EvidenceFeedback
@@ -83,7 +85,9 @@ def _pending_review(
     assert step.id is not None  # a stored step
     # Only a pending step of the latest version is reviewed: no AI call for the others.
     if refusal := roadmaps.can_complete(step):
-        return render_conflict(request, roadmaps, roadmap, today, refusal)
+        return render_conflict(
+            request, roadmaps, roadmap, today, refusal, page=not is_htmx(request)
+        )
     try:
         evidence = Evidence.model_validate({"text": text, "link": link, "ai_use": ai_use})
     except ValidationError as exc:
@@ -93,6 +97,7 @@ def _pending_review(
             roadmaps,
             roadmap,
             today,
+            page=not is_htmx(request),
             feedback=EvidenceFeedback(step.id, text, link, ai_use, errors),
         )
     checkpoint = Checkpoint(roadmaps.skill_label(step), step.checkpoint, step.target_level)
@@ -119,7 +124,9 @@ def _store_review(
     roadmaps.session.commit()  # the attempt is kept whatever happens to the completion
     done = review is not None and review.verdict is Verdict.DONE
     if done and (refusal := roadmaps.complete(step, StepStatus.DONE)):
-        return render_conflict(request, roadmaps, roadmap, today, refusal)
+        return render_conflict(
+            request, roadmaps, roadmap, today, refusal, page=not is_htmx(request)
+        )
     # Without a verdict: the notice, and the step can still be self-reported.
     # An empty feedback: the step's form comes back blank and unpreserved (#152).
     assert step.id is not None  # a stored step
@@ -128,6 +135,7 @@ def _store_review(
         roadmaps,
         roadmap,
         today,
+        page=not is_htmx(request),
         feedback=EvidenceFeedback(step.id),
         ai_unavailable_reason=result.reason,
     )

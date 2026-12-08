@@ -30,10 +30,13 @@ from tests.acceptance.test_cap_profile import (
 )
 from tests.conftest import (
     TODAY,
+    CsrfTestClient,
     FakeChatModel,
     FakeMarketSearch,
+    busy_text,
     hiring_page_results,
     job_post_results,
+    opening_tags,
     timeout_error,
     use_chat_models,
     use_market_search,
@@ -2379,3 +2382,143 @@ def test_only_a_new_stack_keeps_an_answer_to_job_or_build(
         (roadmap,) = session.exec(select(Roadmap)).all()
     assert roadmap.goal_type == GoalType(goal_type)
     assert roadmap.purpose is None
+
+
+# --- Slow buttons show they are working (#188) ------------------------------------------
+
+GOAL_BUSY_TEXTS = {"role": "role", "project": "project", "new stack": "stack"}
+
+
+def goal_buttons(page: str) -> list[str]:
+    return opening_tags(page, 'hx-post="/roadmaps/questions"')
+
+
+def free_text_button(page: str) -> str:
+    (button,) = [tag for tag in goal_buttons(page) if "template_id" not in tag]
+    return button
+
+
+def test_every_goal_button_disables_all_of_them_and_a_double_click_sends_one_request(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    buttons = goal_buttons(page)
+    assert len(buttons) == 7  # six goal templates and the free-text goal
+    for button in buttons:
+        assert button.startswith("<button")
+        assert 'hx-sync="closest form:drop"' in button
+        assert 'hx-disabled-elt="#goal-panel button"' in button
+
+
+def test_a_goal_template_says_the_ai_is_reading_the_goal_while_it_runs(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    templates = opening_tags(page, 'name="template_id"')
+    assert len(templates) == 6
+    assert {busy_text(page, button) for button in templates} == {"AI is reading your goal…"}
+
+
+def test_the_free_text_goal_button_follows_the_goal_type_rendered_by_default(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    button = free_text_button(page)
+    label = page[page.index(button) + len(button) :].split("</button>")[0]
+    assert label.strip() == "Find the skills for this role"
+    assert busy_text(page, button) == "AI is reading your role…"
+
+
+@pytest.mark.parametrize("goal_type", ["project", "new stack"])
+def test_the_free_text_goal_button_follows_the_goal_type_given_back(
+    client: TestClient, goal_type: str
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions",
+        data={"goal_text": NEW_STACK, "goal_type": goal_type, "hours_per_week": "0"},
+        headers=HTMX,
+    ).text
+
+    word = GOAL_BUSY_TEXTS[goal_type]
+    button = free_text_button(page)
+    label = page[page.index(button) + len(button) :].split("</button>")[0]
+    assert label.strip() == f"Find the skills for this {word}"
+    assert busy_text(page, button) == f"AI is reading your {word}…"
+
+
+def test_each_goal_type_carries_the_label_and_busy_text_the_script_swaps_in(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    options = re.findall(
+        r'<option value="([^"]+)"[^>]*data-goal-label="([^"]+)"'
+        r'[^>]*data-goal-busy="([^"]+)"',
+        page,
+    )
+    assert options == [
+        (goal_type, f"Find the skills for this {word}", f"AI is reading your {word}…")
+        for goal_type, word in GOAL_BUSY_TEXTS.items()
+    ]
+    script = re.search(r'<script src="([^"]*goal-label[^"]*)"', page)
+    assert script is not None
+    assert client.get(script.group(1)).status_code == 200
+
+
+def test_build_my_roadmap_disables_itself_and_says_it_is_building_the_roadmap(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    page = client.post(
+        "/roadmaps/questions", data={"template_id": "python-backend"}, headers=HTMX
+    ).text
+
+    (form,) = opening_tags(page, 'hx-post="/roadmaps"')
+    assert 'hx-sync="this:drop"' in form
+    assert 'hx-disabled-elt="find button"' in form
+    assert busy_text(page, form) == "Building your roadmap…"
+
+
+def form_fields(form: str) -> dict[str, str]:
+    """The hidden fields of `form`, as a browser without JavaScript sends them."""
+    return dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+
+
+@pytest.mark.parametrize(
+    "goal", [NO_JS_GOAL, {"template_id": "python-backend"}], ids=["free-text", "template"]
+)
+def test_without_js_the_goal_form_and_its_questions_post_full_pages(
+    client: CsrfTestClient, goal: dict[str, str]
+) -> None:
+    create_developer(client)
+    page = client.get("/profile").text
+    goal_form = re.search(
+        r'<form method="post" action="(/roadmaps/questions)".*?</form>', page, re.S
+    )
+    assert goal_form is not None
+    client.send_token = False  # the browser sends only the form's own fields
+
+    questions = client.post(
+        goal_form[1], data={**form_fields(goal_form[0]), **goal, "hours_per_week": "6"}
+    ).text
+    assert "<html" in questions and "Build my roadmap" in questions
+    form = re.search(r'<form method="post" action="([^"]+)".*?</form>', questions, re.S)
+    assert form is not None
+    response = client.post(form[1], data={**form_fields(form[0]), "hours_per_week": "6"})
+
+    assert response.status_code == 200  # the redirect to the roadmap, followed
+    assert "<html" in response.text and "data-step" in response.text
