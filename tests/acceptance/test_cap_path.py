@@ -15,10 +15,11 @@ from sqlmodel import Session, col, select
 
 from app.api.free_text_goals import GOAL_TEXT_ERROR
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
+from app.domain.market import PostSearch
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType, Level
-from app.models import PathVersion, Roadmap, RoadmapTarget, Step
+from app.models import PathVersion, Roadmap, RoadmapTarget, Step, TargetCompany
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_profile import (
@@ -2169,6 +2170,31 @@ def test_a_company_removed_and_named_again_is_new_and_asks_for_a_new_snapshot(
     assert companies(answer.text)["CareLink"]["status"] == "pending"
     assert rows_without_skill(answer.text, "data-company-post") == []
     assert f'hx-post="{path}/market" hx-trigger="load"' in answer.text
+
+
+def test_a_company_removed_during_the_market_check_has_no_posts_and_named_again_is_new(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    fake = search_companies(client)
+    engine = cast(FastAPI, client.app).state.engine
+
+    async def removed_meanwhile(search: PostSearch) -> object:
+        if "CareLink" in search.query:  # removed in another tab while its search runs
+            with Session(engine) as other:
+                company = other.exec(select(TargetCompany)).one()
+                other.delete(company)
+                other.commit()
+        return await fake(search)
+
+    use_market_search(client, removed_meanwhile)
+    refresh_market(client, path)
+
+    answer = add_company(client, path, "CareLink")
+
+    assert companies(answer.text)["CareLink"]["status"] == "pending"
+    assert rows_without_skill(answer.text, "data-company-post") == []
 
 
 def test_long_post_titles_are_cut_to_120_characters_for_market_and_company_posts(
