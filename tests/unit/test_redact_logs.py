@@ -92,3 +92,26 @@ def test_the_committed_session_logs_hold_no_home_path_or_hostname() -> None:
     ]
 
     assert offenders == []
+
+
+NOREPLY = "@users.noreply.github.com"
+
+
+@pytest.mark.parametrize("login", ["jdoe-dev", "<user>"])
+def test_a_github_account_id_in_a_noreply_address_is_replaced(login: str) -> None:
+    text = f"git config user.email 98765432+{login}{NOREPLY}"
+
+    redacted = leaks.redact_text(text)
+
+    assert "98765432" not in redacted
+    assert f"<id>+{login}{NOREPLY}" in leaks.redact_text(f"98765432+{login}{NOREPLY}")
+    assert leaks.find_leaks(text)
+    assert leaks.find_leaks(redacted) == []
+
+
+@pytest.mark.parametrize(
+    "text", [f"12345678+username{NOREPLY}", f"<id>+login{NOREPLY}", f"login{NOREPLY}"]
+)
+def test_a_placeholder_noreply_address_is_kept(text: str) -> None:
+    assert leaks.redact_text(text) == text
+    assert leaks.find_leaks(text) == []
