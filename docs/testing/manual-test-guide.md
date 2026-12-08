@@ -195,7 +195,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 ### 3.3 Version history and read-only versions
 
 1. On Maya Python's roadmap, click the "History" jump link: "Version history", last on the page, lists "version 3 (current)", "version 2", "version 1".
-2. Open "version 1". Expected: "Path version 1, made … UTC · Read-only", its steps with levels and hours (e.g. "Beginner → Intermediate · … h" for Git), no badges (nothing was done yet in version 1), and a "Current path" link back. Open "version 3" from the history: steps 1 and 2 badged "Done" and "Done · self-reported"; a step still to do has no badge.
+2. Open "version 1". Expected: "Path version 1, made … UTC · Read-only", its steps with levels and hours (e.g. "Beginner → Intermediate · … h" for Git), every step badged "To do" (nothing was done yet in version 1), and the links "Version 2 →", "Current path" and "Skill profile" (no "← Version 0"). Click "Version 2 →", then "Version 3 →": version 3 shows "← Version 2" and no next link; steps 1 and 2 badged "Done" and "Done · self-reported", the others "To do". "Skill profile" opens the profile (#197).
 3. Make more than 5 versions (exclude and undo a few times). Expected: 5 links and "Show all versions (N)" for the rest.
 
 - [ ] 3.3 passes · checks #8, #47, D5
