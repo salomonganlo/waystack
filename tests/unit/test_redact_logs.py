@@ -138,7 +138,7 @@ def identity(monkeypatch: pytest.MonkeyPatch) -> Iterator[pytest.MonkeyPatch]:
 def use_identity(monkeypatch: pytest.MonkeyPatch, user: str, git_name: str) -> None:
     monkeypatch.setenv("USER", user)
     monkeypatch.setenv("HOME", "/" + f"home/{user}")
-    monkeypatch.setattr(leaks, "_git_user_name", lambda: git_name)
+    monkeypatch.setattr(leaks, "_git_identity", lambda: (git_name, ""))
 
 
 def test_on_github_actions_the_runner_identity_is_not_personal(
@@ -164,4 +164,4 @@ def test_off_ci_the_developer_s_runtime_user_name_is_still_a_leak(
 
     found = leaks.find_leaks("Written by quillfeather.")
 
-    assert found == ["personal identifier (home path, username or name)"]
+    assert found == ["personal identifier (home path, username or name) (line 1)"]
