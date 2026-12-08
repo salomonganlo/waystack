@@ -128,7 +128,9 @@ def _store_enrichment(
         if claimed.rowcount == 1:
             _store(session.get_one(PathVersion, pending.version_id), enrichment, search_on)
         session.commit()
-    return render_gap_view(request, roadmaps, pending.roadmap, today, enrichment_notice=True)
+    return render_gap_view(
+        request, roadmaps, pending.roadmap, today, enrichment_notice=True, out_of_band=True
+    )
 
 
 def _store(version: PathVersion, enrichment: Enrichment, search_on: bool) -> None:

@@ -3181,6 +3181,28 @@ def test_an_answer_that_redraws_the_same_version_does_not_ask_for_its_enrichment
     assert trigger_id(response) == trigger_id(page)
 
 
+def test_the_enrichment_answer_replaces_the_gap_view_by_id_wherever_it_now_is(
+    client: TestClient,
+) -> None:
+    """While the AI writes, another action may redraw the gap view: the element the request
+    started from is then gone. Neither the trigger nor Retry AI swaps into it; the answer
+    replaces the gap view by id when it arrives, with the notice beside it (#184 review)."""
+    page = client.get(open_python_backend(client)).text
+    (trigger,) = AUTO_TRIGGER.findall(page)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+    response = enrich(client, page).text
+
+    assert 'hx-swap="none"' in trigger
+    (retry,) = re.findall(rf"<button[^>]*{RETRY}[^>]*>", response)
+    assert 'hx-swap="none"' in retry
+    assert swapped_out_of_band(response, "gap-view")
+    assert swapped_out_of_band(response, "ai-notice")
+    assert response.index('id="ai-notice"') < response.index('id="gap-view"')  # not inside it
+    assert "the AI service timed out" in notice(response)
+
+
 def test_a_new_version_brought_by_an_answer_asks_for_its_own_enrichment(
     client: TestClient, today: date
 ) -> None:
