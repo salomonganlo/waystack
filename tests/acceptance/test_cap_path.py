@@ -211,10 +211,11 @@ def test_without_js_the_full_page_follow_up_form_completes_the_goal_and_lands_on
     assert "<html" in page
 
     # The browser submits the form's own fields and follows the redirect.
-    form = re.search(r"<form[^>]*>(.*?)</form>", page, re.S)
+    main = page[page.index("<main") :]  # past the header's Switch developer form
+    form = re.search(r"<form[^>]*>(.*?)</form>", main, re.S)
     assert form is not None
     fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form[1]))
-    action = re.search(r'<form method="post" action="([^"]+)"', page)
+    action = re.search(r'<form method="post" action="([^"]+)"', main)
     assert action is not None
     response = client.post(
         action[1],

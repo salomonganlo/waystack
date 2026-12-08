@@ -1,14 +1,11 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
 {% block title %}{{ roadmap.goal_text }} · version {{ version.number }} · Waystack{% endblock %}
-{% block header %}
-<p class="text-sm font-medium text-slate-700">{{ developer.display_name }} · <a href="/roadmaps/{{ roadmap.id }}" class="text-indigo-700 hover:text-indigo-900">Current path</a></p>
-{% endblock %}
 {% block content %}
 <section class="{{ ui.card }}">
   <p class="text-xs font-semibold tracking-wide text-slate-500 uppercase">Goal · {{ roadmap.goal_type }}</p>
   <h2 class="text-2xl font-bold text-slate-900">{{ roadmap.goal_text }}</h2>
-  <p class="mt-2 {{ ui.muted }}"><span data-path-version="{{ version.number }}">Path version {{ version.number }}</span>, made {{ version.created_at.strftime("%d %b %Y %H:%M") }} UTC · <span class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">Read-only</span></p>
+  <p class="mt-2 {{ ui.muted }}"><a href="/roadmaps/{{ roadmap.id }}" class="font-medium text-indigo-700 hover:text-indigo-900">Current path</a> · <span data-path-version="{{ version.number }}">Path version {{ version.number }}</span>, made {{ version.created_at.strftime("%d %b %Y %H:%M") }} UTC · <span class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">Read-only</span></p>
 </section>
 {% if change_rows %}
 <section class="{{ ui.card }}">

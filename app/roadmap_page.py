@@ -25,7 +25,7 @@ from app.domain.market import (
     sample_explanation,
     whole,
 )
-from app.domain.path import forecast
+from app.domain.path import Forecast, forecast
 from app.domain.product_needs import Need, NeedsView, PrioritySource
 from app.domain.profile import GoalSource, Level
 from app.domain.progress import Progress, next_step
@@ -253,6 +253,15 @@ def roadmap_deadline(
         line,
         frozenset(step.id for step in late),
     )
+
+
+def path_forecast(
+    roadmap: Roadmap, steps: Sequence[Step], today: date, deadline: date | None
+) -> Forecast:
+    """When the path's remaining `steps` end at the roadmap's hours a week, and whether
+    that is by `deadline` (None without one)."""
+    remaining = sum(step.estimate_hours for step in steps if not step.is_done)
+    return forecast(remaining, roadmap.hours_per_week, today, deadline)
 
 
 def _reason(change: PathChange, graph: SkillGraph) -> str:
@@ -552,12 +561,7 @@ def roadmap_page_context(
                 "goal_template_name": goal_template_name,
             }
         ),
-        "forecast": forecast(
-            sum(step.estimate_hours for step in steps if not step.is_done),
-            roadmap.hours_per_week,
-            today,
-            deadline.date,
-        ),
+        "forecast": path_forecast(roadmap, steps, today, deadline.date),
         "deadline": deadline,
         "market": market_panel(
             roadmap,
