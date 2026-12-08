@@ -6,7 +6,7 @@
   <h2 class="{{ ui.heading }}">A few questions about your goal</h2>
   <p class="mb-4 text-lg font-semibold text-slate-900">{{ goal_text }}</p>
   {% set action = "/roadmaps" if template_id else "/roadmaps/free-text" %}
-  <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
+  <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#goal-panel" hx-swap="outerHTML" {{ ui.busy_attrs(disable="find button", indicator="find [data-busy]") }} class="space-y-6">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     {% if template_id %}
     <input type="hidden" name="template_id" value="{{ template_id }}">
@@ -44,6 +44,7 @@
     <div class="flex flex-wrap items-center gap-3">
       <button type="submit" class="{{ ui.button }}">Build my roadmap</button>
       <a href="/profile" class="{{ ui.button_secondary }}">Change the goal</a>
+      {{ ui.busy("Building your roadmap…") }}
     </div>
   </form>
 </section>

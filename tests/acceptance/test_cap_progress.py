@@ -50,7 +50,7 @@ from tests.acceptance.test_cap_profile import (
     profile_row,
     profile_skill_id,
 )
-from tests.conftest import CsrfTestClient, FakeChatModel, use_chat_models
+from tests.conftest import CsrfTestClient, FakeChatModel, busy_text, opening_tags, use_chat_models
 
 
 def completion_url(page: str, position: int) -> str:
@@ -637,11 +637,6 @@ def test_reviewing_evidence_updates_the_header_in_place(client: TestClient) -> N
 # One request at a time (#46): a double click sends one request, not a second that answers 409.
 
 
-def opening_tags(page: str, marker: str) -> list[str]:
-    """Every opening tag of `page` that carries the attribute `marker`."""
-    return re.findall(rf"<[a-z]+\b[^>]*\b{marker}\b[^>]*>", page)
-
-
 def test_every_completion_button_disables_itself_and_drops_a_second_request(
     client: TestClient,
 ) -> None:
@@ -668,6 +663,40 @@ def test_evidence_and_completion_of_a_step_drop_each_other_while_one_runs(
         assert 'hx-sync="this:drop"' in form
         assert 'hx-disabled-elt="find button"' in form
         assert 'hx-sync="closest form:drop"' in button
+
+
+def test_submitting_evidence_says_the_ai_is_reviewing_it_and_self_reporting_does_not(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    forms = opening_tags(page, "data-evidence-for")
+    buttons = opening_tags(page, "data-completes")
+
+    assert len(forms) == len(buttons) > 1
+    for form, button in zip(forms, buttons, strict=True):
+        assert 'hx-indicator="find [data-busy]"' in form
+        assert busy_text(page, form) == "AI is reviewing your evidence…"
+        assert 'hx-indicator="this"' in button  # not the review's text
+
+
+def test_without_js_the_evidence_form_posts_a_full_page_with_the_review(
+    client: CsrfTestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
+    form = re.search(
+        r'<form method="post" action="([^"]+)"[^>]*data-evidence-for="1".*?</form>', page, re.S
+    )
+    assert form is not None
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form[0]))
+    client.send_token = False  # the browser sends only the form's own fields
+
+    response = client.post(form[1], data={**fields, "text": EVIDENCE})
+
+    assert response.status_code == 200, response.text
+    assert "<html" in response.text
+    assert rows(response.text, "data-step")[GIT]["status"] == "done"
 
 
 class FormButtons(HTMLParser):
