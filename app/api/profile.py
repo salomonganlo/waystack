@@ -288,16 +288,22 @@ def set_preferred_model(
 
 
 def render_runway(
-    request: Request, roadmaps: Roadmaps, today: date, error: str | None = None
+    request: Request,
+    roadmaps: Roadmaps,
+    today: date,
+    error: str | None = None,
+    duration: str = "",
 ) -> HTMLResponse:
-    """The runway form with its current value; a refused duration shows `error` with 422.
-    The header is swapped out of band, as its deadline chip follows the runway."""
+    """The runway form with its current value; a refused `duration` shows `error` with 422
+    and stays in the field to fix. The header is swapped out of band, as its deadline chip
+    follows the runway."""
     return templates.TemplateResponse(
         request,
         "partials/runway.html",
         {
             "developer": roadmaps.developer,
             "runway_error": error,
+            "runway_duration": duration,
             "open_card": SettingsCard.RUNWAY,
             **site_header(roadmaps, today, NavItem.PROFILE),
             "header_oob": True,
@@ -327,7 +333,7 @@ def set_runway(
         runway_end = parse_runway(duration, today)
     except ValueError as exc:
         if htmx:
-            return render_runway(request, roadmaps, today, str(exc))
+            return render_runway(request, roadmaps, today, str(exc), duration)
         return render_profile(
             request,
             roadmaps,
@@ -335,6 +341,7 @@ def set_runway(
             today,
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             runway_error=str(exc),
+            runway_duration=duration,
         )
     _store_runway(roadmaps, runway_end)
     if htmx:
@@ -359,14 +366,15 @@ def render_profile(
     status_code: int = status.HTTP_200_OK,
     error: str | None = None,
     runway_error: str | None = None,
+    runway_duration: str = "",
     domain_error: str | None = None,
     open_card: SettingsCard | None = None,
     skill_error: str | None = None,
 ) -> HTMLResponse:
     """The whole skill profile page; `error` shows in the model picker, `runway_error` in
-    the runway form, `domain_error` in the domain experience form, each opening its
-    settings card; `open_card` (domains, runway or model) opens that one too;
-    `skill_error` shows in the skill list."""
+    the runway form (keeping the refused `runway_duration`), `domain_error` in the domain
+    experience form, each opening its settings card; `open_card` (domains, runway or model)
+    opens that one too; `skill_error` shows in the skill list."""
     return templates.TemplateResponse(
         request,
         "profile.html",
@@ -375,6 +383,7 @@ def render_profile(
             "model_choices": models.distinct_choices,
             "model_error": error,
             "runway_error": runway_error,
+            "runway_duration": runway_duration,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),
