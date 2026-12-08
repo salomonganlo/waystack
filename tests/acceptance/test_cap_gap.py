@@ -21,11 +21,14 @@ from app.main import create_app
 from app.models import CustomSkill, GapAdjustment, PathVersion, Roadmap, RoadmapTarget
 from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
 from tests.conftest import (
+    FakeChatModel,
     FakeMarketSearch,
     FakePostReader,
     demand_readings,
     job_post_results,
+    opening_tags,
     server_error,
+    timeout_error,
     use_chat_models,
     use_market_search,
 )
@@ -942,11 +945,38 @@ def test_after_a_gap_change_what_changed_shows_under_the_gap_form_before_the_pat
         response = add_to_gap(client, roadmap, "Elixir")
     else:
         response = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
-    page = response.text
+    assert_changes_under_the_gap_form(response.text, roadmap)
 
+
+def assert_changes_under_the_gap_form(page: str, roadmap: str) -> None:
     gap_form = page.index(f'hx-post="{roadmap}/additions"')
     assert gap_form < page.index('id="what-changed"') < page.index('id="path"')
     assert page.index('id="gap"') < gap_form
+
+
+def post_as_htmx_would(client: TestClient, page: str, marker: str) -> str:
+    """Post the request of the element carrying `marker`, with its hx-vals, as htmx would."""
+    (tag,) = opening_tags(page, marker)
+    url = re.search(r'hx-post="([^"]+)"', tag)
+    assert url
+    values = re.search(r"hx-vals='([^']*)'", tag)
+    response = client.post(url[1], data=json.loads(values[1]) if values else {}, headers=HTMX)
+    assert response.status_code == 200
+    return response.text
+
+
+def test_the_enrichment_answer_after_a_gap_change_keeps_what_changed_under_the_gap_form(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))  # the AI fails: a retry
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    answer = post_as_htmx_would(client, page, "data-enrichment")  # fired on load
+
+    assert_changes_under_the_gap_form(answer, roadmap)
+    retried = post_as_htmx_would(client, answer, "data-retry-enrichment")
+    assert_changes_under_the_gap_form(retried, roadmap)
 
 
 def gap_row_text(page: str, marker: str) -> str:

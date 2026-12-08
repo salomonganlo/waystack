@@ -11,8 +11,9 @@ held while they are awaited (D15).
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from sqlalchemy import update
@@ -50,15 +51,18 @@ async def enrich_path_version(
     enricher: Enricher,
     roadmap_id: RowId,
     number: RowId,
+    gap_change: Annotated[bool, Form()] = False,
 ) -> HTMLResponse:
     """Enrich what is still to do of the path version and answer with the gap view: AI
     text for its steps not yet written, resources for those not yet searched, and the
-    re-plan summary; each part that fell back shows in the AI unavailable notice."""
+    re-plan summary; each part that fell back shows in the AI unavailable notice. With
+    `gap_change` (the version came from a gap change), "What changed" stays under the gap
+    form (#192)."""
     pending = await run_in_threadpool(_pending_enrichment, roadmaps, roadmap_id, number)
     enrichment = (await enrich_path(pending.path, enricher)).value if pending.path else None
     search_on = enricher.search is not None
     return await run_in_threadpool(
-        _store_enrichment, request, roadmaps, today, pending, enrichment, search_on
+        _store_enrichment, request, roadmaps, today, pending, enrichment, search_on, gap_change
     )
 
 
@@ -105,9 +109,11 @@ def _store_enrichment(
     pending: _PendingEnrichment,
     enrichment: Enrichment | None,
     search_on: bool,
+    gap_change: bool,
 ) -> HTMLResponse:
     """Store the enrichment, unless a concurrent request stored one first, and render the
-    gap view with the notice brought up to date.
+    gap view with the notice brought up to date ("What changed" under the gap form after
+    a `gap_change`).
 
     Claiming the version's next attempt is the first write, so of two requests only one
     stores. A step takes the AI's text or resources, keeps its fallback for good after an
@@ -129,7 +135,13 @@ def _store_enrichment(
             _store(session.get_one(PathVersion, pending.version_id), enrichment, search_on)
         session.commit()
     return render_gap_view(
-        request, roadmaps, pending.roadmap, today, enrichment_notice=True, out_of_band=True
+        request,
+        roadmaps,
+        pending.roadmap,
+        today,
+        enrichment_notice=True,
+        out_of_band=True,
+        gap_change=gap_change,
     )
 
 
