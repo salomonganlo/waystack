@@ -1321,6 +1321,52 @@ def test_an_unusable_runway_duration_is_refused_and_keeps_the_old_runway(
     assert stored_runway(client) == date(2027, 6, 5)
 
 
+def duration_field(page: str) -> str:
+    """The runway duration input's tag."""
+    found = re.search(r'<input name="duration"[^>]*>', page)
+    assert found is not None
+    return found[0]
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
+def test_a_refused_runway_keeps_the_typed_value_in_the_field_next_to_its_error(
+    client: TestClient, runway_today: date, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    refused = client.post("/profile/runway", data={"duration": "soon"}, headers=headers)
+
+    assert refused.status_code == 422
+    assert 'value="soon"' in duration_field(refused.text)
+    assert 'role="alert"' in refused.text
+    assert is_open(settings_card(refused.text, "runway")[0])
+    assert stored_runway(client) is None
+
+
+def test_a_refused_runway_value_is_escaped_in_the_field(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    refused = client.post("/profile/runway", data={"duration": '"><b>x'}, headers=HTMX)
+
+    assert refused.status_code == 422
+    assert 'value="&#34;&gt;&lt;b&gt;x"' in duration_field(refused.text)
+    assert "<b>x" not in refused.text
+
+
+def test_after_a_saved_runway_the_field_is_empty_again(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    saved = client.post("/profile/runway", data={"duration": "6 months"}, headers=HTMX)
+
+    assert saved.status_code == 200
+    assert "value=" not in duration_field(saved.text)
+    assert stored_runway(client) == date(2027, 6, 5)
+
+
 def test_no_employment_status_is_asked_or_stored(client: TestClient) -> None:
     page = create_developer(client).text
 
