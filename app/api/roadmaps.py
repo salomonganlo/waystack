@@ -604,7 +604,7 @@ def show_path_version(
     request: Request, roadmaps: CurrentRoadmaps, today: Today, roadmap_id: RowId, number: RowId
 ) -> HTMLResponse:
     """One path version of the roadmap, read-only: its steps with their statuses then,
-    and its path diff."""
+    its path diff, and links to the versions either side of it."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     version = roadmaps.version(roadmap, number)
     if version is None:
@@ -612,6 +612,7 @@ def show_path_version(
     label = roadmaps.labeller(
         [step.skill for step in version.steps] + [change.skill for change in version.changes]
     )
+    numbers = roadmaps.version_numbers(roadmap)
     return templates.TemplateResponse(
         request,
         "path_version.html",
@@ -619,6 +620,8 @@ def show_path_version(
             "developer": roadmaps.developer,
             "roadmap": roadmap,
             "version": version,
+            "previous_number": max((n for n in numbers if n < number), default=None),
+            "next_number": min((n for n in numbers if n > number), default=None),
             "step_rows": [StepRow(step, label(step.skill), False) for step in version.steps],
             "change_rows": change_rows(version, roadmaps.graph, label),
             **site_header(roadmaps, today),
