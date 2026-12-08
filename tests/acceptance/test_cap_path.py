@@ -214,10 +214,11 @@ def test_without_js_the_full_page_follow_up_form_completes_the_goal_and_lands_on
     assert "<html" in page
 
     # The browser submits the form's own fields and follows the redirect.
-    form = re.search(r"<form[^>]*>(.*?)</form>", page, re.S)
+    main = page[page.index("<main") :]  # past the header's Switch developer form
+    form = re.search(r"<form[^>]*>(.*?)</form>", main, re.S)
     assert form is not None
     fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form[1]))
-    action = re.search(r'<form method="post" action="([^"]+)"', page)
+    action = re.search(r'<form method="post" action="([^"]+)"', main)
     assert action is not None
     response = client.post(
         action[1],
@@ -2538,7 +2539,9 @@ def test_without_js_the_goal_form_and_its_questions_post_full_pages(
         goal_form[1], data={**form_fields(goal_form[0]), **goal, "hours_per_week": "6"}
     ).text
     assert "<html" in questions and "Build my roadmap" in questions
-    form = re.search(r'<form method="post" action="([^"]+)".*?</form>', questions, re.S)
+    form = re.search(
+        r'<form method="post" action="(/roadmaps(?:/free-text)?)".*?</form>', questions, re.S
+    )
     assert form is not None
     response = client.post(form[1], data={**form_fields(form[0]), "hours_per_week": "6"})
 

@@ -12,7 +12,7 @@
     {% else %}<span class="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-800">Behind your {{ due }} ({{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }})</span>{% endif %}
   </p>
   {% if deadline.uses_runway %}
-  <div data-learning-deadline="{{ deadline.date.isoformat() }}" class="mb-6 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+  <div id="learning-deadline" data-learning-deadline="{{ deadline.date.isoformat() }}" class="mb-6 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
     <p>Learning deadline: <strong class="font-semibold text-slate-900">{{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }}</strong>, your runway's end minus the {{ "launch" if deadline.buffer_kind == "launch" else "job-search" }} buffer.</p>
     <form hx-post="/roadmaps/{{ roadmap.id }}/buffer" class="mt-2 flex flex-wrap items-end gap-3">
       <label class="{{ ui.label }}"><span data-buffer-weeks="{{ deadline.buffer_weeks }}" data-buffer-kind="{{ deadline.buffer_kind }}">{{ "Launch buffer" if deadline.buffer_kind == "launch" else "Job-search buffer" }} (weeks)</span>

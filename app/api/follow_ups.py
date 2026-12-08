@@ -18,7 +18,6 @@ from app.api.free_text_goals import goal_error
 from app.api.profile import profile_rows
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
-    active_header,
     open_roadmap,
     render_goal_panel,
     template_roadmap,
@@ -28,6 +27,7 @@ from app.domain.goal_templates import GoalTemplate
 from app.domain.profile import GoalType, LearningFormat, RatedSkill
 from app.htmx import is_htmx
 from app.roadmaps import Roadmaps
+from app.site_header import site_header
 from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection, templates
 
 router = APIRouter(prefix="/roadmaps")
@@ -76,10 +76,12 @@ async def ask_questions(
         "ai_unavailable": not result.ai_available,
         "ai_unavailable_reason": result.reason,
     }
-    return await run_in_threadpool(_follow_up_page, request, roadmaps, context)
+    return await run_in_threadpool(_follow_up_page, request, roadmaps, today, context)
 
 
-def _follow_up_page(request: Request, roadmaps: Roadmaps, context: dict[str, Any]) -> Response:
+def _follow_up_page(
+    request: Request, roadmaps: Roadmaps, today: date, context: dict[str, Any]
+) -> Response:
     """The follow-up form alone for HTMX, with the AI unavailable notice swapped out of
     band; a plain form post (no JS) gets the whole page, with the notice in its own slot."""
     if is_htmx(request):
@@ -93,7 +95,7 @@ def _follow_up_page(request: Request, roadmaps: Roadmaps, context: dict[str, Any
             **context,
             "ai_notice_oob": False,
             "developer": roadmaps.developer,
-            **active_header(roadmaps),
+            **site_header(roadmaps, today),
         },
     )
 
@@ -122,6 +124,7 @@ def _goal_to_ask_about(
             return render_goal_panel(
                 request,
                 roadmaps,
+                today,
                 answers=form,
                 error=error,
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

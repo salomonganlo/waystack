@@ -15,10 +15,10 @@
 {# htmx sends the token as a header on every request it makes (hx-headers is inherited). #}
 <body class="min-h-screen bg-slate-50 text-slate-800 antialiased" hx-headers='{{ {csrf_header: csrf_token}|tojson }}'>
   <header class="border-b border-slate-200 bg-white">
-    <div class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-4">
+    <div class="mx-auto flex max-w-4xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-4">
+      {# Home: the active roadmap, else the skill profile; signed out, the picker. #}
       <h1 class="text-xl font-bold tracking-tight"><a href="/" class="text-indigo-700 hover:text-indigo-900">Waystack</a></h1>
-      {% if active_header %}{% with header_oob=False %}{% include "partials/active_header.html" %}{% endwith %}{% endif %}
-      {% block header %}{% endblock %}
+      {% if site_header %}{% with header_oob=False %}{% include "partials/site_header.html" %}{% endwith %}{% endif %}
     </div>
   </header>
   <main class="mx-auto max-w-4xl space-y-8 px-4 py-8">
