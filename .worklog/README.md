@@ -1,5 +1,4 @@
-# Work log
-Real choices that shaped Waystack, and why. Each decision Dn is logged in or before its first commit, and every commit carrying it out ends with a `Decision: Dn` trailer (`git log --grep="Decision: D4" --oneline`); history is never squashed, rebased or force-pushed.
+# Work log: real choices that shaped Waystack, and why (each Dn's commits end with a `Decision: Dn` trailer; history is never rewritten)
 ## About your build
 | Stack you built in              | Python: FastAPI, SQLModel, LangChain, LangGraph, LangSmith                           |
 | ------------------------------- | ------------------------------------------------------------------------------------ |
@@ -193,3 +192,8 @@ Real choices that shaped Waystack, and why. Each decision Dn is logged in or bef
 - **Choice:** the chip calls `roadmap_deadline` and a shared `path_forecast` on the latest path version, on every render, never stored; `today` (the `Today` dependency) is passed explicitly to every helper that renders the header. **Why:** the header and the roadmap page can never disagree, and tests fix the date in one place. Trade-off: more helper signatures carry `today`.
 - **Agent's role:** a subagent built issue #186 test-first and proposed this choice; the user approved logging it.
 - **Commits:** `565472a`
+### D42. Parallel issue lanes in worktrees, with an `in-progress` claim, for the v0.0.3 push
+- **When:** day 5 · **Area:** agent setup, tooling · **Looking back:** — · **Context:** the v0.0.3 milestone had more ready issues than a strictly serial `/work-issues` run could finish before the deadline. **Options considered:** strictly one issue at a time (safe, too slow); parallel lanes, each implementer in its own git worktree (faster; costs more develop merges, shared-file conflicts, decision-ID and worklog-line contention).
+- **Choice:** one lane per code area that rarely conflicts (UI, AI/search, header, isolated), each implementer in its own worktree; the orchestrator keeps the spec review and Chrome check serial, on separate ports and databases; every PR is merged up to date with develop (never rebased) before review and push; an `in-progress` label claims an issue so no two agents take it (#213). **Why:** the deadline needed throughput, and lanes by code area keep merges mostly clean. Trade-off: more merge rounds and ID checks per PR.
+- **Agent's role:** the agent proposed the lanes and the claim; the user chose parallel under deadline pressure and asked for the claim label.
+- **Commits:** `537c3d2`
