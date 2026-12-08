@@ -37,12 +37,12 @@ from app.domain.github_import import Repo
 from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
+from app.llm.tavily import SearchPosts
 from app.main import create_app
 from app.web import (
     get_chat_models,
     get_github_client,
     get_link_reader,
-    get_market_search,
     get_resource_search,
     get_today,
 )
@@ -499,10 +499,12 @@ def demand_readings(count: int, mentions: dict[str, int]) -> dict[str, PostSkill
     }
 
 
-def use_market_search(client: TestClient, search: FakeMarketSearch | None) -> None:
-    """Serve `search` in place of the Tavily job post search; None = no Tavily key set."""
-    app = cast(FastAPI, client.app)
-    app.dependency_overrides[get_market_search] = lambda: search
+def use_market_search(client: TestClient, search: SearchPosts | None) -> None:
+    """Serve `search` in place of the Tavily job post search; None = no Tavily key set.
+
+    It replaces the app's own (as a key at startup would), not the dependency: the page
+    reads it too, to say when the market search is off (#193)."""
+    cast(FastAPI, client.app).state.market_search = search
 
 
 @pytest.fixture
