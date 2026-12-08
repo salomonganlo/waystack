@@ -284,6 +284,30 @@ def test_your_adjustments_lists_one_entry_per_skill_with_its_net_effect(
         assert adjustment_entries(page) == ["Excluded Docker"]
 
 
+def test_undoing_a_skills_entry_goes_back_to_its_adjustment_before(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, "Docker", "Intermediate")
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+
+    page = client.delete(undo_url(page, "exclude", DOCKER), headers=HTMX).text
+
+    assert adjustment_entries(page) == ["Added Docker at Intermediate"]
+    assert rows(page, "data-gap-item")[DOCKER] == gap_item("missing", "none", "Intermediate")
+    page = client.delete(undo_url(page, "add", DOCKER), headers=HTMX).text
+    assert adjustment_entries(page) == []
+    assert rows(page, "data-gap-item")[DOCKER] == gap_item("missing", "none", "Beginner")
+
+
+def test_adding_a_skill_again_lists_only_its_latest_level(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, "Docker", "Intermediate")
+
+    page = add_to_gap(client, roadmap, "Docker", "Advanced").text
+
+    assert adjustment_entries(page) == ["Added Docker at Advanced"]
+    assert rows(page, "data-gap-item")[DOCKER] == gap_item("missing", "none", "Advanced")
+
+
 def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
     roadmap = open_roadmap(client)
     page = add_to_gap(client, roadmap, "Rust").text
