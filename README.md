@@ -1,5 +1,7 @@
 # Waystack
 
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
 **The problem.** A developer who moves into an unfamiliar stack (say, from frontend work to Python backends, or into AI engineering) rarely knows what to learn, in what order, or whether they are getting anywhere.
 
 **What Waystack does.** It compares what you already know with where you want to go, turns the difference into a step-by-step learning path, and keeps that path up to date as you make progress or change your mind.
@@ -66,4 +68,5 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 - **Schema:** change `app/models.py`, then `uv run alembic revision --autogenerate -m "<change>"`, review the file, and `uv run alembic check`. Agents use their own database file (`waystack-agent.db`, via `DATABASE_URL`), so they never touch yours.
 - **Styles:** the compiled `app/static/css/app.css` is committed; after changing classes in `app/templates/`, run `make css` (or `uv run python scripts/build_css.py --watch`).
 - **AI evaluation:** `uv run python -m evals.goal_interpretation` scores how well goals are turned into skills.
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the worklog checks, and a CSS rebuild that must leave `app/static/css/app.css` unchanged.
 - **Agent setup:** the Claude Code configuration lives in `CLAUDE.md`, `.claude/`, `.githooks/` and `scripts/`; redacted session logs are in `agent-logs/`.
