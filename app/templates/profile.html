@@ -57,18 +57,11 @@
 {% include "partials/goal_panel.html" %}
 {% if roadmap_rows %}{% include "partials/roadmap_list.html" %}{% endif %}
 {% if not first_steps %}{{ skills_card("Skill profile") }}{% endif %}
-<section id="domain-experience-card" class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Domain experience</h3>
+{# Settings fold away (#191): each card is closed until opened, or after a save or an error. #}
+<section aria-labelledby="settings-heading" class="space-y-4">
+  <h2 id="settings-heading" class="{{ ui.heading }}">Settings</h2>
   {% include "partials/domain_list.html" %}
-</section>
-<section class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Runway</h3>
-  <p class="mb-4 {{ ui.muted }}">How long you can keep going before you need income from your new path: for example 6 months when you are between jobs, 3 months when you are leaving a job, or 10 weeks when you are launching your own product. Optional; it only sets the learning deadline of your roadmaps and never leaves this app.</p>
   {% include "partials/runway.html" %}
-</section>
-<section class="{{ ui.card }}">
-  <h3 class="{{ ui.heading }}">Preferred model</h3>
-  <p class="mb-4 {{ ui.muted }}">The model that answers first; the others stay as fallbacks.</p>
   {% include "partials/model_picker.html" %}
 </section>
 {% endblock %}
