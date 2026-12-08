@@ -18,6 +18,7 @@ Git flow: `main` is the production branch, `develop` the integration branch. Eve
 4. Drop from the queue, and note for the final report:
    - issues labelled `needs-triage`, `needs-info`, `ready-for-human` or `wontfix`;
    - issues that already have an open PR (`gh pr list --state open --search "<number> in:body"`);
+   - issues labelled `in-progress`: **active elsewhere**, another session or agent is implementing them;
    - **parent/spec issues**, whatever their labels: an issue that open issues name under their `## Parent` heading, or whose body is a slice checklist of other issues (e.g. #1, #104, #113). They are specs, never implemented directly.
 5. Find each remaining issue's **blockers**: the issues its body or comments name as `Blocked by #x`, `Depends on #x` or `After #x`. An issue is **ready** when every blocker is closed, and **waiting** otherwise.
 6. Show the user the queue grouped by milestone, in pick order (rule below), each issue marked ready or waiting (with its open blockers), plus the dropped issues and their reason. Then start.
@@ -66,6 +67,10 @@ Take the next issue by the pick order. Let `N` be its number and `slug` a 3–5 
 
 `git switch develop && git pull --ff-only && git switch -c feature/N-slug`. The branch exists before the subagent starts.
 
+Then **claim** the issue, so no other session or agent picks it: `gh issue edit N --add-label in-progress` and `gh issue comment N --body "Started on feature/N-slug."`. If the label is missing, create it once: `gh label create in-progress --description "An agent is implementing this issue"`.
+
+**Release** the claim when the run gives the issue up (review FAIL after the last fix round, BLOCKED, or the branch abandoned): `gh issue edit N --remove-label in-progress` and a comment saying why (e.g. `Released: spec review FAIL after 2 fix rounds.`). The claim stays while the PR is open; closing the issue ends it. Comments carry project content only (no names, paths or account IDs).
+
 ### 2b. Implement (subagent)
 
 Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits Opus 5.5) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack-dev.db`).
@@ -84,7 +89,7 @@ Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits
 
 Fill in `<head>` from `uv run alembic heads` on `develop`. Keep the agent's ID: fixes go back to it via SendMessage, so it keeps its context.
 
-If it reports BLOCKED, record the question for the final report, run 2e, and go to the next issue.
+If it reports BLOCKED, record the question for the final report, release the claim, run 2e, and go to the next issue.
 
 ### 2c. Review gate (spec-reviewer)
 
@@ -93,7 +98,7 @@ Reviews run on Opus, set in the reviewer agents' frontmatter: never pass a `mode
 First ask the implementer to bring the branch **up to date with develop** (procedure above), so the review sees what will be merged. Then dispatch the `spec-reviewer` agent with: issue number `N`, base branch `develop`. It returns `STATUS: PASS` or `FAIL`.
 
 - **PASS** → 2c-live.
-- **FAIL** → send the BLOCKING FINDINGS verbatim to the implementer via SendMessage, ask it to fix them test-first and commit, then dispatch a **fresh** `spec-reviewer` again. At most **2 fix rounds**. Still FAIL after that: leave the branch unpushed, record the findings for the final report, run 2e, go to the next issue.
+- **FAIL** → send the BLOCKING FINDINGS verbatim to the implementer via SendMessage, ask it to fix them test-first and commit, then dispatch a **fresh** `spec-reviewer` again. At most **2 fix rounds**. Still FAIL after that: leave the branch unpushed, record the findings for the final report, release the claim, run 2e, go to the next issue.
 
 A FAIL never reaches a PR.
 
@@ -152,4 +157,4 @@ Keep every proposal and its outcome (created as #x / comment on #x / declined / 
 
 ## 3. Final report
 
-One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `live check FAIL` / `BLOCKED` / `waiting on #x` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on, the PRs not yet up to date with `develop` (merge none of them until it is), then a **Proposed tickets** table: every proposal from the run with priority, title, source and outcome (created as #x / comment on #x / declined / pending).
+One table, one row per issue from the fetched list: number, title, outcome (`PR #x` / `review FAIL` / `live check FAIL` / `BLOCKED` / `waiting on #x` / `active elsewhere` / `skipped`), and the reason or PR link. Below it, the open questions and review findings the user must act on, the PRs not yet up to date with `develop` (merge none of them until it is), then a **Proposed tickets** table: every proposal from the run with priority, title, source and outcome (created as #x / comment on #x / declined / pending).
