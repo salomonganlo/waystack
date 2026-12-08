@@ -23,7 +23,7 @@ from app.domain.github_import import Repo
 from app.domain.profile import YEARS_ERROR
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
-from app.models import CustomSkill, Developer
+from app.models import CustomSkill, Developer, PathVersion
 from app.web import get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,
@@ -31,6 +31,7 @@ from tests.conftest import (
     CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
+    busy_text,
     use_chat_models,
     write_at_once,
 )
@@ -633,7 +634,88 @@ def test_importing_a_username_lists_detected_skills_with_evidence_level_and_year
     assert 'data-custom-name="Rust"' in response.text
 
 
-def test_the_detected_list_offers_to_confirm_the_selected_skills_at_once(
+class DetectedForm(HTMLParser):
+    """The detected skills form as a browser reads it: its attributes, its buttons, and
+    every field it would send, each checkbox with its ticked state."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.form: dict[str, str | None] = {}
+        self.buttons: list[tuple[dict[str, str | None], str]] = []
+        self.hidden: list[tuple[str, str]] = []
+        self.ticked: dict[str, bool] = {}  # checkbox value -> ticked
+        self.fields: list[list[str]] = []  # [name, value] of each level select / years input
+        self._in_form = False
+        self._button: dict[str, str | None] | None = None
+        self._text = ""
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        found = dict(attrs)
+        if tag == "form" and found.get("action") == CONFIRM_SELECTED:
+            self.form, self._in_form = found, True
+        if not self._in_form:
+            return
+        name, value = found.get("name") or "", found.get("value") or ""
+        if tag == "button":
+            self._button, self._text = found, ""
+        elif tag == "input" and found.get("type") == "hidden":
+            self.hidden.append((name, value))
+        elif tag == "input" and found.get("type") == "checkbox" and name == "selected":
+            self.ticked[value] = "checked" in found
+        elif tag == "input" and name == "years":
+            self.fields.append([name, value])
+        elif tag == "select":
+            self.fields.append([name, ""])
+        elif tag == "option" and "selected" in found:
+            self.fields[-1][1] = "<selected>"
+
+    def handle_data(self, data: str) -> None:
+        if self._button is not None:
+            self._text += data
+        elif self.fields and self.fields[-1][1] == "<selected>":
+            self.fields[-1][1] = data
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "button" and self._button is not None:
+            self.buttons.append((self._button, self._text.strip()))
+            self._button = None
+        if tag == "form":
+            self._in_form = False
+
+
+CONFIRM_SELECTED = "/profile/github-import/confirm-selected"
+
+
+def detected_form(page: str) -> DetectedForm:
+    parser = DetectedForm()
+    parser.feed(page)
+    assert parser.form, "no detected skills form"
+    return parser
+
+
+def test_detected_skills_arrive_ticked_except_those_already_in_the_profile(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    form = detected_form(page)
+    assert form.ticked == {
+        f"id:{PYTHON}": False,
+        "id:430": True,
+        "id:13": True,
+        "custom:Rust": True,
+    }
+    assert "Confirm" not in page and "Reject" not in page  # no per-row buttons
+    fastapi = detected_item(page, "FastAPI")
+    assert "<option selected>Beginner</option>" in fastapi
+    assert 'name="years"' in fastapi and 'value="0"' in fastapi
+
+
+def test_one_add_button_above_and_below_the_list_posts_the_whole_form(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
     create_developer(client)
@@ -641,10 +723,152 @@ def test_the_detected_list_offers_to_confirm_the_selected_skills_at_once(
 
     page = import_github(client).text
 
-    assert f'<input type="hidden" name="key" value="id:{PYTHON}">' in page
-    assert '<input type="hidden" name="key" value="custom:Rust">' in page
-    assert f'name="selected" value="id:{PYTHON}"' in page
-    assert 'hx-post="/profile/github-import/confirm-selected"' in page
+    form = detected_form(page)
+    assert form.form["method"] == "post"
+    assert form.form["hx-post"] == CONFIRM_SELECTED
+    adds = [text for attrs, text in form.buttons if attrs.get("type") == "submit"]
+    assert adds == ["Add the selected skills"] * 2  # the label without JS
+    first_add = page.index("Add the selected skills")
+    assert first_add < page.index('<li class="detected-skill"')
+    assert page.rindex("Add the selected skills") > page.rindex('<li class="detected-skill"')
+    assert '/static/js/detected-skills.js" defer>' in client.get("/profile").text
+
+
+def submit_detected(
+    client: TestClient,
+    page: str,
+    untick: tuple[str, ...] = (),
+    edits: dict[str, tuple[str, str]] | None = None,
+    *,
+    htmx: bool = True,
+):
+    """Post the detected skills form of `page` as a browser would, after unticking the rows
+    keyed in `untick` and setting the (level, years) of those in `edits`. Without `htmx`
+    it is a plain form post: the token travels in its hidden field, not a header."""
+    form = detected_form(page)
+    keys = [value for name, value in form.hidden if name == "key"]
+    levels = [value for name, value in form.fields if name == "level"]
+    years = [value for name, value in form.fields if name == "years"]
+    for key, (level, year) in (edits or {}).items():
+        levels[keys.index(key)], years[keys.index(key)] = level, year
+    selected = [key for key, ticked in form.ticked.items() if ticked and key not in untick]
+    data = {
+        **dict(pair for pair in form.hidden if pair[0] != "key"),
+        "key": keys,
+        "level": levels,
+        "years": years,
+        "selected": selected,
+    }
+    if htmx:
+        return client.post(str(form.form["hx-post"]), data=data, headers=HTMX)
+    plain = cast(CsrfTestClient, client)
+    plain.send_token = False
+    try:
+        return client.post(str(form.form["action"]), data=data, follow_redirects=False)
+    finally:
+        plain.send_token = True
+
+
+def path_version_count(client: TestClient) -> int:
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        return len(session.exec(select(PathVersion)).all())
+
+
+def open_roadmap(client: TestClient) -> None:
+    response = client.post(
+        "/roadmaps",
+        data={"template_id": "python-backend", "hours_per_week": "10", "preferred_format": ""},
+    )
+    assert response.status_code == 200
+
+
+DOCKER = 13
+FASTAPI = 430
+
+
+def test_the_add_buttons_show_they_are_working_and_send_one_request(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    form = detected_form(page).form
+    assert form["hx-sync"] == "this:drop"
+    assert form["hx-disabled-elt"] == "#detected-skills button"
+    assert form["hx-indicator"] == "#detected-skills [data-busy]"
+    for button in re.findall(r"<button [^>]*data-add-selected[^>]*>", page):
+        assert busy_text(page, button) == "Adding your skills…"
+
+
+def test_one_add_click_adds_every_ticked_row_as_edited_and_makes_one_path_version(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    open_roadmap(client)
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+    versions = path_version_count(client)
+
+    response = submit_detected(
+        client, page, untick=(f"id:{DOCKER}",), edits={f"id:{FASTAPI}": ("Advanced", "3")}
+    )
+
+    assert response.status_code == 200
+    assert "3 skills added to your profile" in response.text
+    assert response.text.startswith('<section id="detected-skills"')  # replaces the list
+    assert 'class="detected-skill"' not in response.text
+    profile = client.get("/profile").text
+    fastapi = profile_row(profile, f'data-skill-id="{FASTAPI}"')
+    assert 'data-level="Advanced"' in fastapi and 'data-years="3"' in fastapi
+    assert 'data-source="github"' in profile_row(profile, f'data-skill-id="{PYTHON}"')
+    assert 'data-source="github"' in profile_row(profile, 'data-custom="true"')  # Rust
+    assert f'data-skill-id="{DOCKER}"' not in profile  # unticked: left out
+    assert path_version_count(client) == versions + 1
+
+
+def test_without_js_the_add_form_posts_and_works_the_same(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    open_roadmap(client)
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+    versions = path_version_count(client)
+
+    response = submit_detected(
+        client,
+        page,
+        untick=(f"id:{DOCKER}",),
+        edits={f"id:{FASTAPI}": ("Advanced", "3")},
+        htmx=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/profile#skill-list"
+    profile = client.get("/profile").text
+    fastapi = profile_row(profile, f'data-skill-id="{FASTAPI}"')
+    assert 'data-level="Advanced"' in fastapi and 'data-source="github"' in fastapi
+    assert f'data-skill-id="{DOCKER}"' not in profile
+    assert path_version_count(client) == versions + 1
+
+
+def test_without_js_a_refused_add_shows_the_profile_page_with_the_reason(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+
+    response = submit_detected(
+        client, page, edits={f"id:{FASTAPI}": ("Advanced", "51")}, htmx=False
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert f"FastAPI: {WHOLE_NUMBER_MESSAGE}" in response.text
+    assert "No skills yet" in response.text  # nothing stored
 
 
 def test_another_request_can_write_while_github_is_scanned(
@@ -667,10 +891,14 @@ def test_another_request_can_write_while_github_is_scanned(
     assert held == [0]  # no pooled connection kept during the scan either
 
 
-def confirm_detected(client: TestClient, level: str, years: str, **skill: str):
+def confirm_detected(
+    client: TestClient, level: str, years: str, *, skill_id: str = "", custom_name: str = ""
+):
+    """Add one detected skill, ticked alone, as the Add button posts it."""
+    key = f"id:{skill_id}" if skill_id else f"custom:{custom_name}"
     return client.post(
-        "/profile/github-import/confirm",
-        data={"level": level, "years": years, **skill},
+        CONFIRM_SELECTED,
+        data={"key": key, "level": level, "years": years, "selected": key},
         headers=HTMX,
     )
 
@@ -699,7 +927,7 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
     response = confirm_detected(client, "Advanced", "3", skill_id=str(PYTHON))
 
     assert response.status_code == 200
-    assert "Added to your profile" in response.text
+    assert "1 skill added to your profile." in response.text
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
     for shown in ('data-level="Advanced"', 'data-years="3"', 'data-source="github"'):
         assert shown in row
@@ -776,22 +1004,6 @@ def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
     confirm_detected(client, "Beginner", "0", custom_name="Rust")
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-source="github"' in row
-
-
-def test_each_detected_skill_offers_confirm_with_editable_level_and_years_and_reject(
-    client: TestClient, fake_github: FakeGitHub
-) -> None:
-    create_developer(client)
-    fake_github.repos = DEMO_REPOS
-
-    fastapi = detected_item(import_github(client).text, "FastAPI")
-
-    assert 'hx-post="/profile/github-import/confirm"' in fastapi
-    assert 'name="skill_id" value="430"' in fastapi
-    assert "<option selected>Beginner</option>" in fastapi
-    assert 'name="years"' in fastapi and 'value="0"' in fastapi
-    assert "Confirm" in fastapi
-    assert "Reject" in fastapi  # discards the entry in the page; nothing is sent or stored
 
 
 @pytest.mark.parametrize(

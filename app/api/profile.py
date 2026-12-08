@@ -361,10 +361,12 @@ def render_profile(
     runway_error: str | None = None,
     domain_error: str | None = None,
     open_card: SettingsCard | None = None,
+    skill_error: str | None = None,
 ) -> HTMLResponse:
     """The whole skill profile page; `error` shows in the model picker, `runway_error` in
     the runway form, `domain_error` in the domain experience form, each opening its
-    settings card; `open_card` (domains, runway or model) opens that one too."""
+    settings card; `open_card` (domains, runway or model) opens that one too;
+    `skill_error` shows in the skill list."""
     return templates.TemplateResponse(
         request,
         "profile.html",
@@ -379,6 +381,7 @@ def render_profile(
             "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
             "domain_error": domain_error,
             "open_card": open_card,
+            "skill_error": skill_error,
             **goal_panel(request, roadmaps),
             **site_header(roadmaps, today, NavItem.PROFILE),
         },

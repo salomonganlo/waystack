@@ -45,7 +45,7 @@ def test_the_profile_page_links_the_same_stylesheet(client: TestClient) -> None:
 HOOK_CLASSES = {
     "graph-skill-option",
     "detected-skill",
-    "detected-skill-confirmed",
+    "detected-skills-confirmed",
     "htmx-indicator",
 }
 
@@ -98,9 +98,9 @@ def rendered_pages(client: TestClient, fake_github: FakeGitHub) -> dict[str, str
     fake_github.repos = DEMO_REPOS
     fake_github.complete = False
     pages["detected skills"] = import_github(client).text
-    pages["detected skill confirmed"] = client.post(
-        "/profile/github-import/confirm",
-        data={"custom_name": "Rust", "level": "Beginner", "years": "1"},
+    pages["detected skills added"] = client.post(
+        "/profile/github-import/confirm-selected",
+        data={"key": "custom:Rust", "level": "Beginner", "years": "1", "selected": "custom:Rust"},
         headers=htmx,
     ).text
     pages["import refused"] = import_github(client, "-bad-").text
