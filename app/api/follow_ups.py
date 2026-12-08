@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
+from app.api.profile import profile_rows
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
     active_header,
@@ -24,7 +25,7 @@ from app.api.roadmaps import (
     validated_answers,
 )
 from app.domain.goal_templates import GoalTemplate
-from app.domain.profile import GoalType, LearningFormat
+from app.domain.profile import GoalType, LearningFormat, RatedSkill
 from app.htmx import is_htmx
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection, templates
@@ -63,8 +64,8 @@ async def ask_questions(
     )
     if isinstance(goal, Response):
         return goal
-    text, kind = goal
-    result = await ask_follow_ups(text, kind, planner)
+    text, kind, profile = goal
+    result = await ask_follow_ups(text, kind, planner, profile)
     context = {
         "template_id": template_id,
         "goal_text": text,
@@ -104,9 +105,10 @@ def _goal_to_ask_about(
     today: date,
     template_id: str,
     form: dict[str, str],
-) -> tuple[str, GoalType] | Response:
-    """The goal's text and type, or the page that answers without questions: the earlier
-    roadmap of a goal template, or the goal panel with the error."""
+) -> tuple[str, GoalType, list[RatedSkill]] | Response:
+    """The goal's text and type with the developer's skill profile, or the page that
+    answers without questions: the earlier roadmap of a goal template, or the goal panel
+    with the error."""
     if template_id:
         template = goal_templates.get(template_id)
         if template is None:
@@ -128,5 +130,9 @@ def _goal_to_ask_about(
     answers = validated_answers(request, roadmaps, form, today)
     if isinstance(answers, HTMLResponse):
         return answers
+    profile = [
+        RatedSkill(row.label, row.level, row.years)
+        for row in profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer)
+    ]
     release_connection(roadmaps.session)
-    return text, kind
+    return text, kind, profile

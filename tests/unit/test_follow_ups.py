@@ -3,6 +3,7 @@ answers turned into context for later LLM calls. Pure functions, no LLM."""
 
 import pytest
 
+from app.agent.follow_ups import follow_up_input
 from app.domain.follow_ups import (
     MAX_QUESTION_LENGTH,
     FollowUp,
@@ -15,6 +16,7 @@ from app.domain.follow_ups import (
     answers_context,
     validated_questions,
 )
+from app.domain.profile import GoalType, Level, RatedSkill
 
 CHOICE, TEXT = QuestionKind.SINGLE_CHOICE, QuestionKind.SHORT_TEXT
 
@@ -143,3 +145,17 @@ def test_answers_become_context_lines_for_later_llm_calls() -> None:
 
     assert answers_context(answers) == "- Which kind? Q&A over docs\n- Cloud? AWS"
     assert answers_context(()) == "none"
+
+
+def test_the_question_prompt_gets_the_profile_as_an_untrusted_block() -> None:
+    profile = (
+        RatedSkill("Python", Level.INTERMEDIATE, 2),
+        RatedSkill("Rust", Level.BEGINNER, 1),
+    )
+
+    variables = follow_up_input("Python backend", GoalType.ROLE, profile)
+
+    assert variables["profile"] == (
+        "<<<CURRENT_SKILLS\n- Python: Intermediate, 2 years\n- Rust: Beginner, 1 year\n"
+        "CURRENT_SKILLS>>>"
+    )

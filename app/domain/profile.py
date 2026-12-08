@@ -2,6 +2,7 @@
 came from."""
 
 import math
+from dataclasses import dataclass
 from enum import StrEnum
 
 MAX_DISPLAY_NAME = 80  # characters; the Developer column and the form validation share it
@@ -22,6 +23,18 @@ class Level(StrEnum):
 
 
 _LEVEL_RANK = {level: rank for rank, level in enumerate(Level)}
+
+
+@dataclass(frozen=True, slots=True)
+class RatedSkill:
+    """A skill of the profile as a prompt reads it: its name, level and whole years."""
+
+    name: str
+    level: Level
+    years: int
+
+    def __str__(self) -> str:
+        return f"{self.name}: {self.level.value}, {self.years} year{'' if self.years == 1 else 's'}"
 
 
 class GoalType(StrEnum):
