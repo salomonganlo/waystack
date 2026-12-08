@@ -5,6 +5,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, date, datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import cast
 
@@ -178,6 +179,64 @@ def test_the_skill_select_can_be_searched(client: TestClient) -> None:
     assert "JavaScript › Node.js" in options
     assert "JavaScript › Node.js › Next.js" in options
     assert "Python" not in options
+
+
+VOID_TAGS = {"area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
+
+
+class SkillSearchForm(HTMLParser):
+    """The search input of the graph-skill form, the attributes it inherits, and the form."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open: list[dict[str, str | None]] = []
+        self.search: list[dict[str, str | None]] = []  # the input, then its ancestors
+        self.form: dict[str, str | None] = {}
+        self.selects: dict[str, dict[str, str | None]] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        found = dict(attrs)
+        if found.get("hx-get") == "/profile/skill-options":
+            self.search = [found, *reversed(self.open)]
+            self.form = next(a for a in reversed(self.open) if a.get("hx-post"))
+        if tag == "select" and found.get("id"):
+            self.selects[found["id"] or ""] = found
+        if tag not in VOID_TAGS:
+            self.open.append(found)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag not in VOID_TAGS and self.open:
+            self.open.pop()
+
+    def inherited(self, attribute: str, default: str) -> str:
+        """The value htmx uses for `attribute` on the search input (own, else nearest ancestor)."""
+        return next((a[attribute] or "" for a in self.search if attribute in a), default)
+
+
+def test_searching_then_adding_a_graph_skill_keeps_the_select_and_stores_it(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    form = SkillSearchForm()
+    form.feed(client.get("/profile").text)
+    target = form.inherited("hx-target", "this").removeprefix("#")
+
+    # The search fills the select in place, so the select (and its skill_id name) survives.
+    assert form.inherited("hx-swap", "innerHTML") == "innerHTML"
+    assert form.selects[target]["name"] == "skill_id"
+
+    options = client.get(form.search[0]["hx-get"] or "", params={"q": "Next"}, headers=HTMX).text
+    picked = re.search(r'value="(\d+)">[^<]*› Next\.js<', options)
+    assert picked, options
+    response = client.post(
+        form.form["hx-post"] or "",
+        data={"skill_id": picked[1], "level": "Intermediate", "years": "2"},
+        headers=HTMX,
+    )
+
+    assert response.status_code == 200
+    row = profile_row(client.get("/profile").text, f'data-skill-id="{NEXT_JS}"')
+    assert 'data-source="manual"' in row
 
 
 def test_adding_a_graph_skill_stores_level_years_and_manual_source(client: TestClient) -> None:

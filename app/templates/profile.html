@@ -46,7 +46,7 @@
     <form hx-post="/profile/skills" hx-target="#skill-list" hx-swap="outerHTML" class="flex flex-col gap-4">
       <label class="{{ ui.label }}">Search
         <input type="search" name="q" placeholder="e.g. Next.js" autocomplete="off" class="{{ ui.field }}"
-               hx-get="/profile/skill-options" hx-trigger="input changed delay:200ms" hx-target="#skill-options">
+               hx-get="/profile/skill-options" hx-trigger="input changed delay:200ms" hx-target="#skill-options" hx-swap="innerHTML">
       </label>
       <select id="skill-options" name="skill_id" size="8" required aria-label="Skill" class="{{ ui.field }}">
         {% include "partials/skill_options.html" %}
