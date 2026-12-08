@@ -1,6 +1,8 @@
 {% import "_ui.html" as ui %}
 {# Domain experience: the list and its add form, swapped as one. `domain_error` shows above. #}
-<div id="domain-experience">
+{% set summary = [] %}
+{% for row in domain_rows %}{% set _ = summary.append(row.domain ~ " (" ~ row.years ~ (" year)" if row.years == 1 else " years)")) %}{% endfor %}
+{% call ui.settings_card("domain-experience", "Domain experience", summary | join(", ") or "none yet", open=open_card == "domains" or domain_error) %}
   {% if domain_error %}<p class="{{ ui.error }}" role="alert">{{ domain_error }}</p>{% endif %}
   {% if domain_rows %}
   <table class="mb-4 w-full text-left text-sm">
@@ -39,4 +41,4 @@
     <label class="{{ ui.label }}">Years <input name="years" type="number" min="0" max="50" step="1" inputmode="numeric" value="1" required class="w-24 {{ ui.field }}"></label>
     <button type="submit" class="{{ ui.button }}">Add domain</button>
   </form>
-</div>
+{% endcall %}

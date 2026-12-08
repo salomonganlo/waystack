@@ -94,12 +94,13 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #47, #56, #72 (PR); decisions D
 
 1. Open the app with no session (a private window).
 2. Expected: "Choose your profile" lists the three demo developers with their emails, and "New profile" has "Display name", "Email" and "Create profile".
-3. Create a profile with a new `@example.com` email. Expected: you land on its skill profile; "No skills yet. Add your first one below."
-4. Back on `/` (new private window), create a profile with `python.dev@example.com`. Expected: "A profile with the email python.dev@example.com already exists: pick it from the list."
-5. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
-6. Pick "Maya Python". Expected: her skill profile with the header link to her active roadmap and "Next step: SQL".
+3. Create a profile with a new `@example.com` email. Expected: you land on its skill profile; "No skills yet. Add your first one below." The page reads as two numbered steps: "1 · Your skills" (the skill table, "Import from GitHub", "Add a skill from the skill graph" and "Add a custom skill" in one card) above "2 · Your goal" with "Add a few skills first, so your path skips what you already know." (not locked). "Settings" is last, its three cards closed (#191).
+4. Add one skill and reload. Expected: no numbered steps; "Choose a goal" on top, then "Skill profile", then "Settings".
+5. Back on `/` (new private window), create a profile with `python.dev@example.com`. Expected: "A profile with the email python.dev@example.com already exists: pick it from the list."
+6. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
+7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, the header link to her active roadmap and "Next step: SQL".
 
-- [ ] 1.1 passes · checks #2, #20, D3
+- [ ] 1.1 passes · checks #2, #20, #191, D3
 
 ### 1.2 Add, edit and remove skills
 
@@ -136,12 +137,12 @@ Capability 2. Issues #4, #5, #106, #136; decisions D4, D29 + D35.
 
 ### 2.1 Goal template → gap and "Already covered"
 
-1. As Sam Newcomer (add Python at Intermediate first), on the profile under "Choose a goal", set "Hours per week" `6` and click the "Python backend" button.
-2. Expected: "A few questions about your goal" (follow-up questions, see 5.2), then click "Build my roadmap".
+1. As Sam Newcomer (add Python at Intermediate first), on the profile under "Choose a goal", click the "Python backend" button. Expected: the goal step has no hours, date, domain or format fields; it says "Next: a few questions about your time and format."
+2. Expected: "A few questions about your goal" (follow-up questions, see 5.2); set "Hours per week" `6` there and click "Build my roadmap".
 3. Expected on the roadmap page, top to bottom: the goal card, a summary ("Progress N / M", "Next step: …" linking to the step, the deadline status) with jump links "Gap · Path · Market · History" (Product needs instead of Market for a project; History once there are two versions), then the gap, the path, the market panel with target companies, and the version history. In the goal card: "Goal · role" (shown in capitals by the page style), "Matched to the goal template Python backend. Target skills:" with the target skills and levels; a "Gap · N skills to learn" table with Current level, Target level and Gap (`missing` or `level up`); each row badged "target skill", "implied skill" (a graph parent needed at Beginner) or "always part of the path · capped at Beginner".
 4. Expected: "Already covered" lists Python at Intermediate.
 
-- [ ] 2.1 passes · checks #4, D4
+- [ ] 2.1 passes · checks #4, #191, D4
 
 ### 2.2 Exclude, add and undo
 
@@ -244,22 +245,24 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 
 ### 5.1 Free-text goal
 
-1. As Sam Newcomer, under "Or describe your own goal" type `Build a RAG chatbot for my team's docs`, choose "It is a" `role`, click "Find the skills for this role", answer the questions and click "Build my roadmap".
+1. As Sam Newcomer, under "Or describe your own goal": "It is a" is hidden until you type (always shown without JavaScript, #191). Type `Build a RAG chatbot for my team's docs`; "It is a" appears; choose `role`, click "Find the skills for this role", answer the questions and click "Build my roadmap".
 2. **[AI]** Expected: "Interpreted by AI Target skills for your goal:" with skills chosen for the text; no notice.
 3. **AI off** expected: "AI is unavailable right now — showing a standard result. Reason: AI switched off." and "Matched to the goal template AI engineer. Target skills:" (the closest template by keyword). The notice shows once.
 4. **AI off:** try `Write poems about gardens`. Expected: back on the goal form with "We could not turn your goal into skills: pick one of the goal templates.", the notice, and your text kept.
 5. Submit an empty goal. Expected: "Describe your goal in 1 to 300 characters." (no AI call).
 
-- [ ] 5.1 passes · checks #10, #37, #78, D4, D21
+- [ ] 5.1 passes · checks #10, #37, #78, #191, D4, D21
 
 ### 5.2 Follow-up questions
 
 1. Choose any goal (template or free text). Expected: "A few questions about your goal".
 2. **[AI]** Expected: "AI asks about your goal so your path fits it. Every answer is optional." with up to 3 questions (a select has "Skip this question"); none about hours, dates or format.
-3. **AI off** expected: only the fixed questions (Hours per week, Target date, Target domain, Preferred format), and the notice with "Reason: AI switched off.".
-4. Skip every question and click "Build my roadmap". Expected: the roadmap is made; given answers are listed on the roadmap page under the goal.
+3. **AI off** expected: only the fixed questions (Hours per week, Target date, Target domain, Preferred format), each asked once on this page only, and the notice with "Reason: AI switched off.".
+4. Target domain (#191): absent for a project goal; shown for a role; for a new stack shown with "For a job" and hidden with "To build something" (always shown without JavaScript).
+5. Set "Hours per week" `0` (or a past target date) and submit. Expected: the error on this page, with your goal and answers kept.
+6. Skip every question and click "Build my roadmap". Expected: the roadmap is made; given answers are listed on the roadmap page under the goal.
 
-- [ ] 5.2 passes · checks #11, D6
+- [ ] 5.2 passes · checks #11, #191, D6
 
 ### 5.3 AI-enriched path (step text, resources, re-plan summary)
 
@@ -306,8 +309,8 @@ The live check asked for in PR #161 (#159).
 
 ### 5.7 Choose your model **[AI]**
 
-1. On the profile, "Preferred model" lists "Default order" and only the configured models ("Anthropic · claude-haiku-5-5" form).
-2. Pick one. Expected: saved at once (htmx); reload keeps it. "Save model" does the same.
+1. On the profile under "Settings", open "Preferred model · Default order". Expected: "Default order" and only the configured models ("Anthropic · claude-haiku-5-5" form), each once even when `LLM_FALLBACKS` repeats the main model (#191).
+2. Pick one. Expected: saved at once (htmx), the card stays open and its summary names the model; reload keeps it, card closed. "Save model" does the same.
 
 - [ ] 5.7 passes · checks #89, D23 + D25 + D26
 
@@ -326,29 +329,29 @@ The live check asked for in PR #161 (#159).
 
 Issue #105; decision D28.
 
-1. As Sam Newcomer, under "Runway", type `soon` and click "Save runway". Expected: "Enter a duration such as 6 months or 10 weeks."
-2. Type `10 weeks`. Expected: "Your runway ends on … ." and "Clear runway".
+1. As Sam Newcomer, under "Settings", the card reads "Runway · not set", closed. Open it, type `soon` and click "Save runway". Expected: "Enter a duration such as 6 months or 10 weeks." with the card open.
+2. Type `10 weeks`. Expected: "Your runway ends on … ." and "Clear runway"; the card stays open and reads "Runway · ends …". Reload: closed with the same summary. The header chip opens the card.
 3. Open a role roadmap. Expected: "Learning deadline: …, your runway's end minus the job-search buffer.", "Job-search buffer (weeks)" at `8`, and "8 weeks is our guess for the time you need after learning to apply and interview: change it if you know better."
 4. On a project roadmap (see 10.1) expected: "launch buffer", "Launch buffer (weeks)" at `4`, "…to ship and find first users…".
 5. With a path longer than the runway, expected: "Behind your learning deadline (…)", a line "Learning deadline: …. Steps below end after it." in the step list, the steps below marked "after the deadline" in the same order, and "This path does not fit before your learning deadline. N hours a week would fit." (or "A lower target level for the steps after the line would fit too.", or "Neither more hours nor a lower level closes it: you need a longer runway or a smaller buffer.").
 6. Change the buffer to `0` and click "Change it". Expected: the deadline moves.
 7. Click "Clear runway". Expected: "No runway set." and the roadmap is back to the target date or "No target date".
 
-- [ ] 6 passes · checks #105, D28
+- [ ] 6 passes · checks #105, #191, D28
 
 ## 7. Domains
 
 Issue #107; decision D27.
 
-1. On the profile, under "Domain experience": "No domain experience yet. It is shared by all your roadmaps and never changes your step estimates."
-2. Add `healthtech`, years `3` ("Add domain"). Expected: a row with "Save" and "Remove".
+1. On the profile under "Settings", the closed card "Domain experience · none yet"; open it: "No domain experience yet. It is shared by all your roadmaps and never changes your step estimates."
+2. Add `healthtech`, years `3` ("Add domain"). Expected: a row with "Save" and "Remove"; the card stays open and reads "Domain experience · healthtech (3 years)".
 3. Add `HEALTHTECH` again with `5`. Expected: still one row, now 5 years.
 4. Add a free-text domain (e.g. `space`). Expected: a row; the field offers the fixed list (fintech, healthtech, e-commerce, edtech, gaming, logistics, media, energy, telecom, public sector).
 5. On a roadmap, set "Target domain (optional; blank clears it)" to `fintech` and click "Save". Expected: kept on reload; on a role roadmap "Checking the job market for this domain…" then a new market answer (section 8).
 6. Clear it (blank, "Save"). Expected: no target domain.
 7. Check step estimates before and after: unchanged.
 
-- [ ] 7 passes · checks #107, D27
+- [ ] 7 passes · checks #107, #191, D27
 
 ## 8. Market snapshot and market suggestions
 
@@ -538,3 +541,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #155 | AI-off switch: LLM only | 0.4, 5.3, 5.5, 8.1 |
 | #156 | LLM-found skills as custom suggestions | 8.2 |
 | #159 | Step skill and checkpoint out of the system message | 5.4 |
+| #191 | Onboarding: skills first, goal step asks only the goal, settings fold away | 1.1, 2.1, 5.1, 5.2, 5.7, 6, 7 |

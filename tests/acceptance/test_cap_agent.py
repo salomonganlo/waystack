@@ -2438,7 +2438,7 @@ def test_the_model_switch_notice_links_to_the_model_picker_on_the_profile_page(
     response = ask_questions(client)
 
     assert re.search(
-        r'<a href="/profile#model-picker"[^>]*>Change it in your profile</a>',
+        r'<a href="/profile\?open=model#model-picker"[^>]*>Change it in your profile</a>',
         notice(response.text),
     )
     assert 'id="model-picker"' in client.get("/profile").text  # the anchor exists

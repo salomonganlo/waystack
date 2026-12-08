@@ -924,6 +924,27 @@ def test_the_model_picker_lists_only_the_configured_models_and_saves_a_choice(
     assert '<option value="openai:gpt-x" selected>' in client.get("/profile").text
 
 
+def test_the_model_picker_lists_a_model_the_fallbacks_repeat_once(client: TestClient) -> None:
+    use_chat_models(
+        client,
+        FakeChatModel(),
+        FakeChatModel(),
+        FakeChatModel(),
+        choices=(OPENAI, ANTHROPIC, OPENAI),  # LLM_FALLBACKS repeats the main model
+    )
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    picker = re.search(r'<form id="model-picker".*?</form>', page, re.DOTALL)
+    assert picker is not None
+    assert re.findall(r'<option value="([^"]*)"', picker[0]) == [
+        "",
+        "openai:gpt-x",
+        "anthropic:claude-haiku-5-5",
+    ]
+
+
 def test_the_default_order_choice_clears_the_preferred_model(client: TestClient) -> None:
     use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
     create_developer(client)
@@ -945,7 +966,7 @@ def test_a_plain_form_post_stores_the_model_and_redirects_to_the_picker(
     )
 
     assert saved.status_code == 303
-    assert saved.headers["location"] == "/profile#model-picker"
+    assert saved.headers["location"] == "/profile?open=model#model-picker"
     assert stored_preferred_model(client) == "openai:gpt-x"
 
 
@@ -1070,7 +1091,7 @@ def test_a_plain_form_post_stores_the_runway_and_redirects_to_it(
     saved = client.post("/profile/runway", data={"duration": "10 weeks"}, follow_redirects=False)
 
     assert saved.status_code == 303
-    assert saved.headers["location"] == "/profile#runway"
+    assert saved.headers["location"] == "/profile?open=runway#runway"
     assert stored_runway(client) == date(2027, 2, 15)
 
 
@@ -1309,3 +1330,149 @@ def test_two_identical_domain_submits_at_once_store_one_row_with_the_last_years(
     assert raced
     assert response.status_code == 200
     assert domain_rows(client.get("/profile").text) == {"fintech": "5"}
+
+
+# --- Onboarding (#191): skills first while the profile is empty --------------------------
+
+
+def headings(page: str) -> list[str]:
+    """The text of the page's h2 headings, in order."""
+    return [
+        re.sub(r"<[^>]+>|\s+", " ", h).strip()
+        for h in re.findall(r"<h2[^>]*>(.*?)</h2>", page, re.S)
+    ]
+
+
+def test_an_empty_profile_asks_for_skills_first_then_the_goal(client: TestClient) -> None:
+    page = create_developer(client).text
+
+    steps = [h for h in headings(page) if "·" in h]
+    assert steps == ["1 · Your skills", "2 · Your goal"]
+    skills_step = page[page.index("1 · Your skills") : page.index("2 · Your goal")]
+    for form in ("/profile/github-import", "/profile/skills", "/profile/custom-skills"):
+        assert f'hx-post="{form}"' in skills_step
+    assert "Add a few skills first, so your path skips what you already know." in page
+
+
+def test_with_one_skill_the_goal_comes_first_and_no_steps_are_numbered(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, NEXT_JS)
+
+    page = client.get("/profile").text
+
+    titles = headings(page)
+    assert not [h for h in titles if "·" in h]
+    assert titles.index("Choose a goal") < titles.index("Skill profile")
+    assert "Add a few skills first" not in page
+
+
+# --- Settings fold away (#191) -----------------------------------------------------------
+
+SETTINGS = {"domains": "domain-experience", "runway": "runway", "model": "preferred-model"}
+
+
+def settings_card(page: str, card: str) -> tuple[str, str]:
+    """The opening tag and the summary text of a settings card."""
+    found = re.search(
+        rf'(<details id="{SETTINGS[card]}"[^>]*>)\s*<summary[^>]*>(.*?)</summary>', page, re.S
+    )
+    assert found is not None, card
+    return found[1], " ".join(re.sub(r"<[^>]+>", "", found[2]).split())
+
+
+def is_open(tag: str) -> bool:
+    return re.search(r"\sopen(?=[\s>])", tag) is not None
+
+
+def test_the_settings_render_closed_at_the_bottom_with_a_summary_of_each_value(
+    client: TestClient, runway_today: date
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    assert headings(page)[-1] == "Settings"
+    assert page.index("1 · Your skills") < page.index(">Settings<")
+    summaries = {card: settings_card(page, card) for card in SETTINGS}
+    assert not any(is_open(tag) for tag, _ in summaries.values())
+    assert {card: summary for card, (_, summary) in summaries.items()} == {
+        "domains": "Domain experience · none yet",
+        "runway": "Runway · not set",
+        "model": "Preferred model · Default order",
+    }
+
+
+def test_a_settings_card_opens_after_a_save_with_its_new_summary(
+    client: TestClient, runway_today: date
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    saved = {
+        "domains": add_domain(client, "fintech", "3", headers=HTMX).text,
+        "runway": client.post("/profile/runway", data={"duration": "10 weeks"}, headers=HTMX).text,
+        "model": client.post(
+            "/profile/preferred-model", data={"preferred_model": "openai:gpt-x"}, headers=HTMX
+        ).text,
+    }
+
+    expected = {
+        "domains": "Domain experience · fintech (3 years)",
+        "runway": "Runway · ends 15 Feb 2027",
+        "model": "Preferred model · OpenAI · gpt-x",
+    }
+    for card, page in saved.items():
+        tag, summary = settings_card(page, card)
+        assert is_open(tag) and summary == expected[card], card
+    page = client.get("/profile").text
+    for card in SETTINGS:
+        tag, summary = settings_card(page, card)
+        assert not is_open(tag) and summary == expected[card], card
+
+
+@pytest.mark.parametrize(
+    ("card", "url", "data"),
+    [
+        ("domains", "/profile/domains", {"domain": "fintech", "years": "3"}),
+        ("runway", "/profile/runway", {"duration": "10 weeks"}),
+        ("model", "/profile/preferred-model", {"preferred_model": "openai:gpt-x"}),
+    ],
+)
+def test_without_js_a_save_comes_back_to_its_settings_card_open(
+    client: TestClient, card: str, url: str, data: dict[str, str]
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    saved = client.post(url, data=data, follow_redirects=False)
+    page = client.get(saved.headers["location"]).text
+
+    assert saved.status_code == 303
+    assert saved.headers["location"].startswith(f"/profile?open={card}#")
+    for other in SETTINGS:
+        assert is_open(settings_card(page, other)[0]) is (other == card), other
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
+@pytest.mark.parametrize(
+    ("card", "url", "data"),
+    [
+        ("domains", "/profile/domains", {"domain": "fintech", "years": "-1"}),
+        ("runway", "/profile/runway", {"duration": "soon"}),
+        ("model", "/profile/preferred-model", {"preferred_model": "garbage"}),
+    ],
+)
+def test_a_refused_setting_shows_its_card_open_with_the_error(
+    client: TestClient, headers: dict[str, str], card: str, url: str, data: dict[str, str]
+) -> None:
+    use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
+    create_developer(client)
+
+    refused = client.post(url, data=data, headers=headers)
+
+    assert refused.status_code == 422
+    assert 'role="alert"' in refused.text
+    assert is_open(settings_card(refused.text, card)[0])
