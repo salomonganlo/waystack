@@ -1,5 +1,5 @@
-"""The header of every signed-in page (#186): the developer, the nav, the active roadmap
-with its next step, and the deadline chip. Built on each render from stored data, never
+"""The header of every signed-in page (#186, #225): the nav (the active roadmap once, by its
+goal), the deadline chip and the developer. Built on each render from stored data, never
 stored itself."""
 
 from collections.abc import Sequence
@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
-from app.domain.progress import next_step
 from app.models import Developer, Roadmap, Step
 from app.roadmap_page import path_forecast, roadmap_deadline
 from app.roadmaps import Roadmaps
@@ -19,15 +18,6 @@ class NavItem(StrEnum):
     ROADMAP = "roadmap"
     PROFILE = "profile"
     SKILL_MAP = "skill-map"
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveHeader:
-    """The active roadmap with its next step's label (None when every step is done or it
-    was never planned)."""
-
-    roadmap: Roadmap
-    next_label: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +34,7 @@ class DeadlineChip:
 @dataclass(frozen=True, slots=True)
 class SiteHeader:
     developer: Developer
-    active: ActiveHeader | None
+    active: Roadmap | None  # linked as "My roadmap", named by its goal
     chip: DeadlineChip | None
     current: NavItem | None
     has_skills: bool  # the skill map is linked once the profile has a skill
@@ -79,17 +69,12 @@ def deadline_chip(
 def site_header(
     roadmaps: Roadmaps, today: date, current: NavItem | None = None
 ) -> dict[str, SiteHeader]:
-    """Context for the header, with the active roadmap's next step and deadline as last
-    planned; `current` is the nav item the page is."""
+    """Context for the header, with the active roadmap's deadline as last planned;
+    `current` is the nav item the page is."""
     roadmap = roadmaps.active()
     latest = roadmaps.latest_version(roadmap) if roadmap else None
     steps = latest.steps if latest else []
-    active = None
-    if roadmap is not None:
-        upcoming = next_step(steps)
-        label = roadmaps.labeller([upcoming.skill])(upcoming.skill) if upcoming else None
-        active = ActiveHeader(roadmap, label)
     developer = roadmaps.developer
     chip = deadline_chip(developer, roadmap, steps, today)
     has_skills = bool(roadmaps.profile_levels())
-    return {"site_header": SiteHeader(developer, active, chip, current, has_skills)}
+    return {"site_header": SiteHeader(developer, roadmap, chip, current, has_skills)}
