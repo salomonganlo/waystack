@@ -48,6 +48,28 @@ from app.web import (
 )
 
 FAKE_SESSION_KEY = "test-key"
+
+
+# A slow request shows it is working (#188): the element that sends it drops a second
+# request and disables buttons while it runs, and its indicator (the next `data-busy`
+# element) shows a spinner and a line of text.
+
+
+def opening_tags(page: str, marker: str) -> list[str]:
+    """Every opening tag of `page` that carries `marker` (an attribute or `name="value"`)."""
+    return re.findall(rf"<[a-z]+\b[^>]*{marker}[^>]*>", page)
+
+
+def busy_text(page: str, tag: str) -> str:
+    """The text of the first busy indicator after the opening `tag` in `page`, with its
+    spinner checked."""
+    after = page[page.index(tag) + len(tag) :]
+    found = re.search(r"\sdata-busy(?=[\s>=])(.*?)\sdata-busy-text[^>]*>([^<]*)<", after, re.S)
+    assert found is not None, f"no busy indicator after {tag}"
+    assert "animate-spin" in found.group(1)
+    return found.group(2)
+
+
 TODAY = date(2026, 12, 7)
 TOKEN_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
 
