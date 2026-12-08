@@ -365,3 +365,26 @@ def test_upgrading_adds_a_nullable_preferred_model_that_existing_developers_lack
         stored = connection.execute(text("SELECT preferred_model FROM developer")).scalar_one()
 
     assert stored is None
+
+
+def test_an_existing_runway_counts_its_age_from_the_upgrade_that_stores_it(
+    engine: Engine,
+) -> None:
+    """When a runway stored before #131 was set is unknown: it is taken as the upgrade day."""
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "1d628d858639")
+        connection.execute(
+            text(
+                INSERT_DEVELOPER + "(1, 'Ada Example', 'ada@example.com'),"
+                " (2, 'Bo Example', 'bo@example.com')"
+            )
+        )
+        connection.execute(text("UPDATE developer SET runway_end = '2027-06-05' WHERE id = 1"))
+        command.upgrade(_config(connection), "53662056a21c")
+
+        set_on = dict(
+            connection.execute(text("SELECT id, runway_set_on FROM developer")).tuples().all()
+        )
+        upgrade_day = connection.execute(text("SELECT date('now')")).scalar_one()
+
+    assert set_on == {1: upgrade_day, 2: None}
