@@ -148,12 +148,22 @@ def _personal_re() -> re.Pattern[str] | None:
     return re.compile("|".join(_token_re(t) for t in toks), re.IGNORECASE)
 
 
+# Case-insensitive matching also pairs a few letters with other characters (`s` with the
+# long s, `i` with the dotless and dotted i), whose lower case is no token's: such a match
+# still counts, as a plain personal value.
+FOLDED_MATCH = Personal("<redacted>", PERSONAL)
+
+
+def _personal_of(match: re.Match[str]) -> Personal:
+    lookup = {k.lower(): v for k, v in personal_tokens().items()}
+    return lookup.get(match.group(0).lower(), FOLDED_MATCH)
+
+
 def _personal_hits(text: str) -> Iterator[tuple[re.Match[str], Personal]]:
     if (pat := _personal_re()) is None:
         return
-    lookup = {k.lower(): v for k, v in personal_tokens().items()}
     for m in pat.finditer(text):
-        yield m, lookup[m.group(0).lower()]
+        yield m, _personal_of(m)
 
 
 def _email_allowed(email: str) -> bool:
@@ -170,8 +180,7 @@ def redact_text(text: str) -> str:
     text = HOME_PATH_RE.sub("~", text)
     text = LOCAL_HOST_RE.sub("<host>", text)
     if (pat := _personal_re()) is not None:
-        lookup = {k.lower(): v.replacement for k, v in personal_tokens().items()}
-        text = pat.sub(lambda m: lookup[m.group(0).lower()], text)
+        text = pat.sub(lambda m: _personal_of(m).replacement, text)
     return text
 
 

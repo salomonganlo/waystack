@@ -163,3 +163,26 @@ def test_on_github_actions_the_runner_s_git_identity_is_not_a_leak(
     scripts.set_identity("Runner Bot", "runner@example.com")
 
     assert scripts.leaks.find_leaks("The runner bot mails runner@example.com.") == []
+
+
+# Case-insensitive matching pairs a few ASCII letters with other characters (long s,
+# dotless and dotted i, the Kelvin sign) whose lower case is not the token's.
+@pytest.mark.parametrize(
+    ("token", "text"),
+    [
+        ("Jessica", "hello Je\N{LATIN SMALL LETTER LONG S}sica"),
+        ("Jessica", "hello Jess\N{LATIN SMALL LETTER DOTLESS I}ca"),
+        ("Jessica", "hello Jess\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}ca"),
+        ("Kirk", "hello \N{KELVIN SIGN}irk"),
+    ],
+)
+def test_a_case_folded_match_is_still_redacted_and_reported(
+    scripts: Scripts, monkeypatch: pytest.MonkeyPatch, token: str, text: str
+) -> None:
+    monkeypatch.setenv("WAYSTACK_REDACT_EXTRA", token)
+    scripts.set_identity(NAME, EMAIL)
+
+    assert scripts.leaks.redact_text(text) == "hello <redacted>"
+    assert scripts.leaks.find_leaks(text) == [
+        "personal identifier (home path, username or name) (line 1)"
+    ]
