@@ -3,6 +3,9 @@
    hiring pages and the skills they ask for. They never set the order. #}
 <div id="target-companies" class="mt-6">
   <h4 class="text-sm font-semibold text-slate-900">Your target companies ask for</h4>
+  {% if not market.search_on %}
+  <p data-company-search-off class="mt-1 {{ ui.muted }}">Target company search is off: set TAVILY_API_KEY to turn it on.</p>
+  {% endif %}
   <ul class="mt-2 divide-y divide-slate-100 text-sm">
     {% for row in target_companies %}
     {% set company = row.company %}

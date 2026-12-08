@@ -67,5 +67,5 @@ def _store_market(
         today,
         ai_unavailable_reason=result.reason if result else None,
         market_only=True,
-        companies_searched=not (result and result.value is None),
+        companies_searched=not (result and result.value is None and result.failure),
     )

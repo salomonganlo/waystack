@@ -51,7 +51,7 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 
 ### 0.3 Optional keys (names only, from `.env.example`)
 
-Put them in your own env file (copy `.env.example`); never in the repo. With none set, every AI-backed screen shows its fallback and the "AI is unavailable" notice.
+Put them in your own env file (copy `.env.example`); never in the repo. With no LLM key, every AI-backed screen shows its fallback and the "AI is unavailable" notice ("Reason: no AI provider is configured."). With no Tavily key, nothing fails: there is no notice for it, the market panel and target companies say in a grey line that their search is off ("…: set TAVILY_API_KEY to turn it on."), and steps keep their official docs links (#193).
 
 | Name | Unlocks |
 | --- | --- |
@@ -240,7 +240,7 @@ Capability 4. Issues #7, #8, #46; decisions D5, D15.
 
 Capability 5. Issues #10, #11, #12, #13, #36, #37, #38, #78, #87, #89, #98, #99, #137, #146, #155, #159; decisions D6, D16, D17, D21, D23 + D25 + D26, D32.
 
-Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4). The notice must never appear on the AI run, and must appear on the AI-off run.
+Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4). The notice must never appear on the AI run, and must appear on the AI-off run. A missing Tavily key never brings the notice or "search unavailable" (only a failing or refused key does, #193); run the AI run once with `TAVILY_API_KEY=` empty to check it.
 
 ### 5.1 Free-text goal
 
@@ -266,7 +266,8 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 1. Open a new roadmap. Expected first: "AI is writing your steps… you can keep working." with a spinner in the path, then the answer replaces it.
 2. **[AI]** Expected: steps marked "Written by AI for you", AI pairing tips and checkpoints written for the goal, the same step order; after a re-plan, "AI summary" above "What changed".
 3. **[AI] [Tavily]** Expected: resources found by search for new steps.
-4. **AI off, no Tavily key** expected: template text, official docs links, "Some AI additions could not be made." with "Retry AI", and "Reason: AI switched off; search unavailable.".
+4. **AI off, no Tavily key** expected: template text, official docs links, "Some AI additions could not be made." with "Retry AI", and "Reason: AI switched off." (no "search unavailable": no key is a setting, #193).
+   **[AI], no Tavily key** expected: AI text, official docs links and no notice at all. A Tavily key that is refused or fails still adds "search unavailable".
 5. **AI off with [Tavily]** expected: template text but found resources, "Reason: AI switched off." (the switch turns off the LLM only).
 6. With the AI still off, click "Retry AI". Expected: the notice again, template text, and resources are not searched again.
 7. Turn the AI back on and click "Retry AI" (or reload). Expected: AI text appears on the existing steps; resources are not searched again.
@@ -367,7 +368,8 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 
 - AI off variant (Tavily key set): the search runs; the answer shows "AI is unavailable right now — showing a standard result. Reason: AI switched off: counted by keyword match.".
 - No LLM key: "Reason: No AI provider configured: counted by keyword match.". A slow model: "Reason: AI unavailable: N of M posts counted by keyword match." (M = the posts the model was asked to read, at most 20), or "Reason: AI unavailable: counted by keyword match." when every post fell back.
-- No Tavily key: "Reason: search unavailable." and "The job market could not be checked yet." with "Retry market search"; the template order stays.
+- No Tavily key (start the app with `TAVILY_API_KEY=` empty): no notice; the grey line "Job market search is off: set TAVILY_API_KEY to turn it on.", no "Checking the job market…" and no retry button; the template order stays (#193).
+- A failing or refused Tavily key: "Reason: search unavailable." and "The job market could not be checked yet." with "Retry market search"; the template order stays.
 
 - [ ] 8.1 passes · checks #108, #109, #155, D30
 
@@ -404,7 +406,8 @@ Demo naming (PR #169 review): a company's posts are found only when its Greenhou
 6. Add 5 companies. Expected: the add form disappears (a 6th is refused: "Up to 5 target companies per roadmap.").
 7. "Remove" one. Expected: gone with its posts.
 
-- Failure variant: no Tavily key or a failing search shows "· could not search its hiring pages" and the notice with "target company search unavailable"; the rest of the page works.
+- No Tavily key: the grey line "Target company search is off: set TAVILY_API_KEY to turn it on.", each company "· not searched yet", and no notice (#193).
+- Failure variant: a failing search shows "· could not search its hiring pages" and the notice with "target company search unavailable"; the rest of the page works.
 
 - [ ] 9 passes · checks #111, D39
 
