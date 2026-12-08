@@ -18,6 +18,10 @@ _Avoid_: Taxonomy, skill tree, catalogue
 One node of the skill graph.
 _Avoid_: Technology, competency, topic
 
+**Skill map**:
+The skill graph shown by where one developer stands on each skill: known, to learn, done, or not needed for the active roadmap.
+_Avoid_: Skill tree view, graph view
+
 **Custom skill**:
 A skill a developer has or wants that is not in the skill graph (e.g. Rust). It has no parent.
 _Avoid_: Unlisted skill, extra skill, free-text skill
