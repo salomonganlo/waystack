@@ -49,7 +49,7 @@ from app.domain.skill_graph import load_skill_graph
 from app.llm.factory import ChatModels, build_chat_models
 from app.main import create_app
 from app.models import Developer, EvidenceSubmission, PathVersion, Roadmap
-from app.web import get_chat_models, get_github_client, get_market_search
+from app.web import get_chat_models, get_github_client
 from evals.goal_interpretation import (
     Dataset,
     Example,
@@ -1096,9 +1096,8 @@ def test_after_the_outage_switch_is_turned_off_the_existing_steps_get_ai_text(
         (FakeSearch({"error": RuntimeError("raw Tavily text")}), False),
         (FakeSearch("Error: ToolException('No results')"), True),  # no results
         (FakeSearch(found([("Only a script", "javascript:alert(1)")])), True),  # no http link
-        (None, True),  # no Tavily key: configuration, not a blip
     ],
-    ids=["raises", "error-object", "no-results", "no-http-link", "no-key"],
+    ids=["raises", "error-object", "no-results", "no-http-link"],
 )
 def test_ai_text_with_failing_search_keeps_the_official_docs_and_names_only_search(
     client: TestClient, search: FakeSearch | None, final: bool
@@ -1542,7 +1541,7 @@ def test_a_re_plan_after_a_transient_failure_asks_again_for_the_carried_steps(
     assert "1: Git" in prompt and "5: SQL > PostgreSQL" in prompt  # "›" reads as ">" in a block
     assert text_sources(response) == {"ai"}
     assert resource_sources(response) == {"fallback"}  # no key: official docs, for good
-    assert "Reason: search unavailable." in notice(response)
+    assert notice(response) == ""  # no key is a setting, not a failure
 
 
 def test_without_a_tavily_key_the_official_docs_are_kept_and_nothing_is_asked_again(
@@ -1555,11 +1554,67 @@ def test_without_a_tavily_key_the_official_docs_are_kept_and_nothing_is_asked_ag
 
     assert resource_sources(response) == {"fallback"}
     assert 'href="https://git-scm.com/doc"' in response
-    assert "Reason: search unavailable." in notice(response)
+    assert notice(response) == ""  # no key is a setting, not a failure (#193)
     assert RETRY not in response
     page = client.get(roadmap).text
     assert ENRICHMENT_URL.search(page) is None  # no background request on every view
-    assert "Reason: search unavailable." in notice(page)
+    assert notice(page) == ""
+
+
+SEARCH_OFF = "Job market search is off: set TAVILY_API_KEY to turn it on."
+
+
+def test_without_a_tavily_key_a_role_roadmap_shows_no_notice_and_says_market_search_is_off(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)  # no Tavily key: no resource or market search
+    use_chat_models(client, FakeChatModel(answer=step_texts(range(1, STEPS + 1))))
+
+    page = client.get(roadmap).text
+    response = enrich(client, page).text
+
+    for markup in (page, response, client.get(roadmap).text):
+        assert notice(markup) == ""
+        assert "search unavailable" not in markup
+    assert SEARCH_OFF in page
+    assert "data-market-auto" not in page and "data-retry-market" not in page
+    assert resource_sources(response) == {"fallback"}
+    assert 'href="https://git-scm.com/doc"' in response
+
+
+def test_without_an_llm_or_a_tavily_key_the_notice_names_only_the_missing_ai_provider(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)  # no chat model, no Tavily key
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert NOTICE in notice(response)
+    assert notice(response).count("Reason:") == 1
+    assert "Reason: no AI provider is configured." in notice(response)
+    assert "search unavailable" not in response
+    assert "Reason: no AI provider is configured." in notice(client.get(roadmap).text)
+
+
+COMPANY_SEARCH_OFF = "Target company search is off: set TAVILY_API_KEY to turn it on."
+
+
+def test_without_a_tavily_key_target_companies_and_a_market_request_stay_quiet(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)  # no Tavily key
+
+    added = client.post(f"{roadmap}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    response = client.post(f"{roadmap}/market", headers=HTMX)  # e.g. from a tab opened before
+
+    for markup in (added.text, response.text):
+        assert COMPANY_SEARCH_OFF in markup
+        assert "could not search its hiring pages" not in markup
+        assert f'hx-post="{roadmap}/market"' not in markup  # nothing to ask for
+    assert response.status_code == 200
+    assert NOTICE not in response.text and "search unavailable" not in response.text
+    assert SEARCH_OFF in response.text
+    assert notice(client.get(roadmap).text) == ""
 
 
 RETRY_WORDING = "Some AI additions could not be made."
@@ -2700,18 +2755,7 @@ def test_an_error_answer_from_the_search_is_a_failure_too(client: TestClient, to
     async def bad_key(search: PostSearch) -> object:
         return {"error": "Unauthorized: invalid api key"}
 
-    cast(FastAPI, client.app).dependency_overrides[get_market_search] = lambda: bad_key
-
-    response = client.post(f"{path}/market", headers=HTMX)
-
-    assert response.status_code == 200
-    assert "search unavailable" in notice(response.text)
-
-
-def test_without_a_tavily_key_the_market_search_falls_back_with_the_notice(
-    client: TestClient, today: date
-) -> None:
-    path = open_python_backend(client)  # the client fixture serves no market search
+    use_market_search(client, bad_key)
 
     response = client.post(f"{path}/market", headers=HTMX)
 

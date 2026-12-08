@@ -191,7 +191,7 @@ What a re-plan changed: steps kept, added and dropped, each with its reason.
 _Avoid_: Changelog, delta
 
 **AI unavailable notice**:
-The visible message shown whenever an answer came from the fixed fallback instead of the AI.
+The visible message shown whenever an answer came from the fixed fallback because an AI or search call was tried and failed (timeout, refused key, outage), or no AI provider is configured at all. It is never shown for an optional service that is not configured, such as search without a Tavily key: that is a quiet line where the service matters.
 _Avoid_: Error banner, degraded mode
 
 **Market data notice**:

@@ -47,6 +47,7 @@ from app.web import (
     RowId,
     Today,
     get_goal_templates,
+    get_market_search,
     templates,
 )
 
@@ -398,6 +399,7 @@ def render_gap_view(
         market_posts=roadmaps.market_posts(snapshot) if snapshot else (),
         market_minimum=roadmaps.market_minimum(roadmap),
         market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
+        market_search_on=get_market_search(request) is not None,
         market_suggestions=suggestions,
         product_needs=needs,
         auto_needs=page or auto_needs,
