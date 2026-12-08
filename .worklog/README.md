@@ -192,4 +192,4 @@ Real choices that shaped Waystack, and why. Each decision Dn is logged in or bef
 - **When:** day 5 · **Area:** interface, architecture · **Looking back:** — · **Context:** issue #186: every page's header shows the learning deadline (or runway end) with on track or behind, and needs today's date. **Options considered:** reuse the roadmap page's deadline and forecast functions vs. a separate header calculation; store the chip vs. compute it on render; pass `today` through the render helpers vs. store it on `Roadmaps`.
 - **Choice:** the chip calls `roadmap_deadline` and a shared `path_forecast` on the latest path version, on every render, never stored; `today` (the `Today` dependency) is passed explicitly to every helper that renders the header. **Why:** the header and the roadmap page can never disagree, and tests fix the date in one place. Trade-off: more helper signatures carry `today`.
 - **Agent's role:** a subagent built issue #186 test-first and proposed this choice; the user approved logging it.
-- **Commits:** filled in the next commit
+- **Commits:** `565472a`
