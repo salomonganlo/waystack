@@ -79,7 +79,7 @@ def scan(http: Handler, *, token: str | None = None, username: str = "dev-exampl
     return asyncio.run(run())
 
 
-def test_reads_languages_topics_and_evidence_files_of_each_repo() -> None:
+def test_reads_languages_topics_and_clue_files_of_each_repo() -> None:
     http = FakeGitHubHttp([repo_meta("shop-api")])
     http.trees["shop-api"] = tree(
         "pyproject.toml", "Dockerfile", ".github/workflows/ci.yml", "src/app.py", "docs/README.md"

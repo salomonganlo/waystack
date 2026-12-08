@@ -1,7 +1,7 @@
 """add developer runway set on
 
 Revision ID: 53662056a21c
-Revises: 1d628d858639
+Revises: a7c3e91f5b20
 Create Date: 2026-12-08 19:56:03.176509
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "53662056a21c"
-down_revision: str | Sequence[str] | None = "1d628d858639"
+down_revision: str | Sequence[str] | None = "a7c3e91f5b20"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

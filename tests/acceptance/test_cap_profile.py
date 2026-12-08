@@ -634,6 +634,19 @@ def test_importing_a_username_lists_detected_skills_with_evidence_level_and_year
     assert 'data-custom-name="Rust"' in response.text
 
 
+def test_detected_skills_show_their_clues_not_evidence(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """A clue is a hint, never proof: "evidence" is kept for checkpoints."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    detected = import_github(client).text
+
+    assert 'aria-label="Clues"' in detected_item(detected, "FastAPI")
+    assert "evidence" not in detected.lower()
+
+
 class DetectedForm(HTMLParser):
     """The detected skills form as a browser reads it: its attributes, its buttons, and
     every field it would send, each checkbox with its ticked state."""
@@ -644,6 +657,7 @@ class DetectedForm(HTMLParser):
         self.buttons: list[tuple[dict[str, str | None], str]] = []
         self.hidden: list[tuple[str, str]] = []
         self.ticked: dict[str, bool] = {}  # checkbox value -> ticked
+        self.choices: dict[str, dict[str, bool]] = {}  # radio name -> {value: checked}
         self.fields: list[list[str]] = []  # [name, value] of each level select / years input
         self._in_form = False
         self._button: dict[str, str | None] | None = None
@@ -662,6 +676,8 @@ class DetectedForm(HTMLParser):
             self.hidden.append((name, value))
         elif tag == "input" and found.get("type") == "checkbox" and name == "selected":
             self.ticked[value] = "checked" in found
+        elif tag == "input" and found.get("type") == "radio":
+            self.choices.setdefault(name, {})[value] = "checked" in found
         elif tag == "input" and name == "years":
             self.fields.append([name, value])
         elif tag == "select":
@@ -703,8 +719,7 @@ def test_detected_skills_arrive_ticked_except_those_already_in_the_profile(
     page = import_github(client).text
 
     form = detected_form(page)
-    assert form.ticked == {
-        f"id:{PYTHON}": False,
+    assert form.ticked == {  # Python is in the profile: no tick, see "Keep mine"
         "id:430": True,
         "id:13": True,
         "custom:Rust": True,
@@ -740,10 +755,12 @@ def submit_detected(
     untick: tuple[str, ...] = (),
     edits: dict[str, tuple[str, str]] | None = None,
     *,
+    use_suggested: tuple[str, ...] = (),
     htmx: bool = True,
 ):
     """Post the detected skills form of `page` as a browser would, after unticking the rows
-    keyed in `untick` and setting the (level, years) of those in `edits`. Without `htmx`
+    keyed in `untick`, setting the (level, years) of those in `edits`, and picking
+    "Use suggested" for the existing skills keyed in `use_suggested`. Without `htmx`
     it is a plain form post: the token travels in its hidden field, not a header."""
     form = detected_form(page)
     keys = [value for name, value in form.hidden if name == "key"]
@@ -759,6 +776,13 @@ def submit_detected(
         "years": years,
         "selected": selected,
     }
+    for name, values in form.choices.items():
+        key = name.removeprefix("choice:")
+        data[name] = (
+            "suggested"
+            if key in use_suggested
+            else next(value for value, checked in values.items() if checked)
+        )
     if htmx:
         return client.post(str(form.form["hx-post"]), data=data, headers=HTMX)
     plain = cast(CsrfTestClient, client)
@@ -933,6 +957,27 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
         assert shown in row
 
 
+def test_adding_an_imported_skill_again_by_hand_updates_it_and_keeps_its_source(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """`source` is who first added the skill: it never changes after creation (#28)."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+    confirm_detected(client, "Beginner", "1", skill_id=str(PYTHON))
+    confirm_detected(client, "Beginner", "0", custom_name="Rust")
+
+    add_graph_skill(client, PYTHON, "Advanced", "5")
+    add_custom_skill(client, "Rust", "Intermediate", "2")
+
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Advanced"', 'data-years="5"', 'data-source="github"'):
+        assert shown in python
+    rust = profile_row(profile, 'data-custom="true"')
+    assert 'data-level="Intermediate"' in rust and 'data-source="github"' in rust
+
+
 def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
@@ -969,26 +1014,48 @@ def test_a_refused_confirmation_keeps_the_detected_skill_and_stores_nothing(
     assert "No skills yet" in client.get("/profile").text
 
 
-def test_a_detected_skill_already_in_the_profile_is_labelled_and_kept_until_confirmed(
+def test_bulk_confirm_skips_a_detected_skill_already_in_the_profile(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """Even posted as ticked, an existing skill is skipped: only new skills are added."""
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    response = client.post(
+        CONFIRM_SELECTED,
+        data={
+            "key": [f"id:{PYTHON}", f"id:{DOCKER}"],
+            "level": ["Intermediate", "Beginner"],
+            "years": ["2", "1"],
+            "selected": [f"id:{PYTHON}", f"id:{DOCKER}"],
+        },
+        headers=HTMX,
+    )
+
+    assert "1 skill added to your profile." in response.text
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Expert"', 'data-years="8"', 'data-source="manual"'):
+        assert shown in python
+    assert 'data-source="github"' in profile_row(profile, f'data-skill-id="{DOCKER}"')
+
+
+def test_bulk_confirm_with_only_existing_skills_ticked_changes_nothing(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
     create_developer(client)
     add_graph_skill(client, PYTHON, "Expert", "8")
     fake_github.repos = DEMO_REPOS
+    import_github(client)
 
-    page = import_github(client).text
+    response = confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
 
-    assert "already in profile" in detected_item(page, f'data-skill-id="{PYTHON}"')
-    assert "already in profile" not in detected_item(page, "FastAPI")
+    assert response.status_code == 422
+    assert "Select at least one skill" in response.text
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    assert 'data-level="Expert"' in row
-    assert 'data-source="manual"' in row
-
-    confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
-
-    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    for shown in ('data-level="Intermediate"', 'data-years="2"', 'data-source="github"'):
-        assert shown in row
+    assert 'data-level="Expert"' in row and 'data-source="manual"' in row
 
 
 def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
@@ -1003,7 +1070,102 @@ def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
     assert "already in profile" in detected_item(page, 'data-custom-name="Rust"')
     confirm_detected(client, "Beginner", "0", custom_name="Rust")
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
-    assert 'data-source="github"' in row
+    assert 'data-level="Advanced"' in row and 'data-source="manual"' in row
+
+
+def test_a_detected_skill_in_the_profile_shows_mine_and_suggested_side_by_side(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    python = detected_item(page, f'data-skill-id="{PYTHON}"')
+    assert "already in profile" in python
+    assert 'data-mine="Expert, 8 years"' in python
+    assert "<option selected>Intermediate</option>" in python  # the suggested level
+    assert detected_form(page).choices == {
+        f"choice:id:{PYTHON}": {"mine": True, "suggested": False}  # Keep mine by default
+    }
+    assert "Keep mine" in python and "Use suggested" in python
+    fastapi = detected_item(page, "FastAPI")
+    assert "already in profile" not in fastapi and "Keep mine" not in fastapi
+
+
+@pytest.mark.parametrize("htmx", [True, False], ids=["htmx", "no-js"])
+def test_keep_mine_by_default_leaves_an_existing_skill_unchanged(
+    client: TestClient, fake_github: FakeGitHub, htmx: bool
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+
+    response = submit_detected(client, page, htmx=htmx)
+
+    assert response.status_code == (200 if htmx else 303)
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Expert"', 'data-years="8"', 'data-source="manual"'):
+        assert shown in python
+    assert 'data-source="github"' in profile_row(profile, f'data-skill-id="{FASTAPI}"')
+
+
+@pytest.mark.parametrize("htmx", [True, False], ids=["htmx", "no-js"])
+def test_use_suggested_replaces_level_and_years_and_keeps_the_source(
+    client: TestClient, fake_github: FakeGitHub, htmx: bool
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    add_custom_skill(client, "Rust", "Advanced", "4")
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+
+    response = submit_detected(
+        client,
+        page,
+        untick=(f"id:{FASTAPI}", f"id:{DOCKER}"),
+        edits={"custom:Rust": ("Intermediate", "2")},
+        use_suggested=(f"id:{PYTHON}", "custom:Rust"),
+        htmx=htmx,
+    )
+
+    assert response.status_code == (200 if htmx else 303)
+    if htmx:
+        assert "2 skills updated with the suggested values." in response.text
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Intermediate"', 'data-years="1"', 'data-source="manual"'):
+        assert shown in python
+    rust = profile_row(profile, 'data-custom="true"')
+    for shown in ('data-level="Intermediate"', 'data-years="2"', 'data-source="manual"'):
+        assert shown in rust
+    assert f'data-skill-id="{FASTAPI}"' not in profile
+
+
+def test_use_suggested_for_a_skill_not_in_the_profile_adds_nothing(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """Only "Add" creates a skill: a stray "Use suggested" is ignored."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    response = client.post(
+        CONFIRM_SELECTED,
+        data={
+            "key": f"id:{PYTHON}",
+            "level": "Beginner",
+            "years": "1",
+            f"choice:id:{PYTHON}": "suggested",
+        },
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert "No skills yet" in client.get("/profile").text
 
 
 @pytest.mark.parametrize(

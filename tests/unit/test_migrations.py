@@ -372,7 +372,7 @@ def test_an_existing_runway_counts_its_age_from_the_upgrade_that_stores_it(
 ) -> None:
     """When a runway stored before #131 was set is unknown: it is taken as the upgrade day."""
     with engine.begin() as connection:
-        command.upgrade(_config(connection), "1d628d858639")
+        command.upgrade(_config(connection), "a7c3e91f5b20")
         connection.execute(
             text(
                 INSERT_DEVELOPER + "(1, 'Ada Example', 'ada@example.com'),"

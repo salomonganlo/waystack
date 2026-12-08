@@ -1,4 +1,4 @@
-"""The public GitHub API, read without a token: a developer's repos as detection evidence."""
+"""The public GitHub API, read without a token: a developer's repos, read for detection clues."""
 
 import asyncio
 import logging
@@ -10,7 +10,7 @@ from typing import Protocol
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from app.domain.github_import import READ_MANIFESTS, Repo, is_evidence_file
+from app.domain.github_import import READ_MANIFESTS, Repo, is_clue_file
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ class GitHubScan:
 
 class GitHubClient(Protocol):
     async def scan(self, username: str) -> GitHubScan:
-        """Read the user's public repos as evidence; raise a `GitHubError` when GitHub fails."""
+        """Read the user's public repos for clues; raise a `GitHubError` when GitHub fails."""
         ...
 
 
@@ -149,7 +149,7 @@ class PublicGitHubClient:
             files = {
                 entry.path: await self._manifest(meta, entry)
                 for entry in entries
-                if entry.type == "blob" and is_evidence_file(entry.path)
+                if entry.type == "blob" and is_clue_file(entry.path)
             }
         if meta.pushed_at is None:  # never pushed: `scan` leaves these out
             raise _EmptyRepo

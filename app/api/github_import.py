@@ -4,24 +4,26 @@ Nothing read from GitHub is stored: the detected skills live only in the page, a
 ticked one is posted back like a manual entry, with source "github".
 """
 
-from collections.abc import Sequence, Set
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Form, Request, status
+from fastapi import APIRouter, Depends, Form, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.api.profile import (
     ProfileError,
+    ProfileRow,
     SkillRating,
     checked_custom_name,
     custom_skill_named,
     graph_skill_id,
     parse_rating,
     profile_rows,
+    profile_skill_of,
     render_profile,
     render_skill_list,
     upsert_profile_skill,
@@ -32,7 +34,7 @@ from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.github import GitHubError, GitHubScan
 from app.htmx import is_htmx
 from app.llm.factory import ChatModels
-from app.models import Developer
+from app.models import CustomSkill, Developer, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.web import (
@@ -55,27 +57,41 @@ INVALID_USERNAME = (
 )
 
 
+CHOICE = "choice:"  # the radio group of a detected skill already in the profile
+
+
+@dataclass(frozen=True, slots=True)
+class DetectedRow:
+    """A detected skill as the import form lists it, beside the developer's own rating
+    when the skill is already in their profile."""
+
+    skill: DetectedSkill
+    mine: ProfileRow | None = None
+
+    @property
+    def key(self) -> str:
+        """The form key that names the skill: "id:<n>", or "custom:<name>"."""
+        skill = self.skill
+        return f"custom:{skill.name}" if skill.skill_id is None else f"id:{skill.skill_id}"
+
+    @property
+    def choice(self) -> str:
+        """The name of the "Keep mine" / "Use suggested" radio group."""
+        return CHOICE + self.key
+
+
 def _render_detected(
     request: Request,
     *,
-    detected: Sequence[DetectedSkill] = (),
+    detected: Sequence[DetectedRow] = (),
     complete: bool = True,
-    owned_skill_ids: Set[int | None] = frozenset(),
-    owned_custom_names: Set[str] = frozenset(),
     error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "partials/detected_skills.html",
-        {
-            "detected": detected,
-            "complete": complete,
-            "owned_skill_ids": owned_skill_ids,
-            "owned_custom_names": owned_custom_names,
-            "error": error,
-            "levels": list(Level),
-        },
+        {"detected": detected, "complete": complete, "error": error, "levels": list(Level)},
         status_code=status_code,
     )
 
@@ -105,19 +121,20 @@ async def import_from_github(
 def _render_scan(
     request: Request, session: Session, graph: SkillGraph, developer: Developer, scan: GitHubScan
 ) -> HTMLResponse:
-    """The detected skills of `scan`, marking those already in the profile."""
+    """The detected skills of `scan`, each beside the developer's own rating if they have it."""
     rows = profile_rows(session, graph, developer)
-    owned_custom_keys = {skill_name_key(row.label) for row in rows if row.is_custom}
-    detected = detect_skills(scan.repos, graph)
-    return _render_detected(
-        request,
-        detected=detected,
-        complete=scan.complete,
-        owned_skill_ids={row.skill_id for row in rows if not row.is_custom},
-        owned_custom_names={
-            skill.name for skill in detected if skill_name_key(skill.name) in owned_custom_keys
-        },
-    )
+    graph_rows = {row.skill_id: row for row in rows if not row.is_custom}
+    custom_rows = {skill_name_key(row.label): row for row in rows if row.is_custom}
+    detected = [
+        DetectedRow(
+            skill,
+            custom_rows.get(skill_name_key(skill.name))
+            if skill.skill_id is None
+            else graph_rows.get(skill.skill_id),
+        )
+        for skill in detect_skills(scan.repos, graph)
+    ]
+    return _render_detected(request, detected=detected, complete=scan.complete)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +162,20 @@ def _checked(graph: SkillGraph, key: str, level: str, years: str) -> _Confirmati
         raise ProfileError(f"{label}: {exc}") from exc
 
 
+def _existing(
+    session: Session, developer: Developer, confirmation: _Confirmation
+) -> ProfileSkill | None:
+    """The profile row of the confirmed skill, when the developer already has it."""
+    if confirmation.skill_id is not None:
+        return profile_skill_of(session, developer, skill_id=confirmation.skill_id)
+    custom = session.exec(
+        select(CustomSkill).where(CustomSkill.name_key == skill_name_key(confirmation.custom_name))
+    ).first()
+    if custom is None:
+        return None
+    return profile_skill_of(session, developer, custom_skill_id=custom.id)
+
+
 def _store(
     session: Session, graph: SkillGraph, developer: Developer, confirmation: _Confirmation
 ) -> None:
@@ -166,6 +197,10 @@ def _store(
         )
 
 
+NOTHING_SELECTED = (
+    "Select at least one skill that is not in your profile yet,"
+    " or use the suggested values of one that is."
+)
 MISMATCHED_ENTRIES = "The detected skills could not be read: reload the list and try again."
 
 
@@ -188,6 +223,20 @@ def _refused(
     return refused
 
 
+async def _use_suggested(request: Request) -> frozenset[str]:
+    """The keys of the existing skills whose "Use suggested" radio is picked: the radio
+    groups are named per skill, so they are read from the parsed form."""
+    form = await request.form()
+    return frozenset(
+        name.removeprefix(CHOICE)
+        for name, value in form.multi_items()
+        if name.startswith(CHOICE) and value == "suggested"
+    )
+
+
+UseSuggested = Annotated[frozenset[str], Depends(_use_suggested)]
+
+
 @router.post("/confirm-selected", response_model=None)
 def confirm_selected_skills(
     request: Request,
@@ -198,27 +247,40 @@ def confirm_selected_skills(
     level: Annotated[list[str] | None, Form()] = None,
     years: Annotated[list[str] | None, Form()] = None,
     selected: Annotated[list[str] | None, Form()] = None,
+    use_suggested: UseSuggested = frozenset(),
 ) -> Response:
-    """Add the `selected` detected skills (source "github") at once: every one is checked
+    """Add the `selected` detected skills that are new, and give the existing skills picked
+    for "Use suggested" their suggested level and years, at once: every one is checked
     before any is stored, then the active roadmap is re-planned once, so one path version.
+    A skill's `source` stays who first added it (#28): "github" for the new ones.
 
-    `key`, `level` and `years` list every detected entry in the same order. HTMX replaces
-    the detected list with a count and swaps the skill list out of band; a plain form post
-    (no JS) is redirected to the skill list. A refusal names the offending skill, shows in
-    the skill list, and stores nothing.
+    `key`, `level` and `years` list every detected entry in the same order. A selected skill
+    already in the profile is skipped, and "Use suggested" never adds one. HTMX replaces
+    the detected list with the counts and swaps the skill list out of band; a plain form
+    post (no JS) is redirected to the skill list. A refusal names the offending skill,
+    shows in the skill list, and stores nothing.
     """
     keys, levels, all_years = key or [], level or [], years or []
     if not len(keys) == len(levels) == len(all_years):
         return _refused(request, roadmaps, models, today, MISMATCHED_ENTRIES)
     chosen = set(selected or ())
-    ratings = [entry for entry in zip(keys, levels, all_years, strict=True) if entry[0] in chosen]
+    added: list[_Confirmation] = []
+    updated: list[_Confirmation] = []
     try:
-        if not ratings:
-            raise ProfileError("Select at least one skill.")
-        checked = [_checked(roadmaps.graph, *entry) for entry in ratings]
+        for entry in zip(keys, levels, all_years, strict=True):
+            if entry[0] not in chosen | use_suggested:
+                continue
+            confirmation = _checked(roadmaps.graph, *entry)
+            owned = _existing(roadmaps.session, roadmaps.developer, confirmation) is not None
+            if entry[0] in chosen and not owned:
+                added.append(confirmation)
+            elif entry[0] in use_suggested and owned:
+                updated.append(confirmation)
+        if not added and not updated:
+            raise ProfileError(NOTHING_SELECTED)
     except ProfileError as exc:
         return _refused(request, roadmaps, models, today, str(exc))
-    for confirmation in checked:
+    for confirmation in added + updated:  # an update keeps the skill's source
         _store(roadmaps.session, roadmaps.graph, roadmaps.developer, confirmation)
     roadmaps.replan_active()
     if not is_htmx(request):
@@ -229,7 +291,8 @@ def confirm_selected_skills(
         {
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
-            "count": len(checked),
+            "count": len(added),
+            "updated": len(updated),
             **site_header(roadmaps, today, NavItem.PROFILE),
             "header_oob": True,
         },

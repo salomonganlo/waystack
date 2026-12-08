@@ -2,12 +2,15 @@
 
 Each change is stored as a gap adjustment of the roadmap; every route answers HTMX with
 the recomputed gap view. A refused change re-renders it with a message and status 422.
+Plain form posts work without JavaScript (#153): a redirect back to the roadmap page, or
+the whole page with the message.
 """
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import RedirectResponse, Response
 from sqlmodel import Session
 
 from app.api.profile import ProfileError, custom_skill_named
@@ -16,7 +19,8 @@ from app.domain import gap
 from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.htmx import is_htmx
-from app.models import GapAdjustment
+from app.models import GapAdjustment, Roadmap
+from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
@@ -58,7 +62,23 @@ def _is_id(raw: str) -> bool:
     return raw.isascii() and raw.isdecimal()
 
 
-@router.post("/exclusions", response_class=HTMLResponse)
+def _answer(
+    request: Request,
+    roadmaps: Roadmaps,
+    roadmap: Roadmap,
+    today: date,
+    error: str | None = None,
+) -> Response:
+    """The recomputed gap view for HTMX; for a plain form post, a redirect back to the
+    roadmap page, or the whole page with the `error` (422)."""
+    if is_htmx(request):
+        return render_gap_view(request, roadmaps, roadmap, today, gap_change=True, error=error)
+    if error:
+        return render_gap_view(request, roadmaps, roadmap, today, page=True, error=error)
+    return RedirectResponse(f"/roadmaps/{roadmap.id}", status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/exclusions", response_model=None)
 def exclude_skill(
     request: Request,
     roadmaps: CurrentRoadmaps,
@@ -66,7 +86,7 @@ def exclude_skill(
     roadmap_id: RowId,
     skill_id: Annotated[str, Form()] = "",
     custom_skill_id: Annotated[str, Form()] = "",
-) -> HTMLResponse:
+) -> Response:
     """Exclude a gap item: a graph skill by `skill_id`, or a custom skill by its id."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     session = roadmaps.session
@@ -74,24 +94,15 @@ def exclude_skill(
     skill = _posted_skill(skill_id, custom_skill_id)
     current = roadmaps.gap(roadmap)
     if any(item.mandatory and item.skill == skill for item in (*current.items, *current.covered)):
-        return render_gap_view(
-            request,
-            roadmaps,
-            roadmap,
-            today,
-            page=not is_htmx(request),
-            gap_change=True,
-            error=MANDATORY_ERROR,
-        )
+        return _answer(request, roadmaps, roadmap, today, MANDATORY_ERROR)
     if skill is None or skill not in {item.skill for item in current.items}:
-        error = "That skill is not in this gap."
-        return render_gap_view(request, roadmaps, roadmap, today, gap_change=True, error=error)
+        return _answer(request, roadmaps, roadmap, today, "That skill is not in this gap.")
     session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill)))
     session.commit()
-    return render_gap_view(request, roadmaps, roadmap, today, gap_change=True)
+    return _answer(request, roadmaps, roadmap, today)
 
 
-@router.post("/additions", response_class=HTMLResponse)
+@router.post("/additions", response_model=None)
 def add_skill(
     request: Request,
     roadmaps: CurrentRoadmaps,
@@ -99,7 +110,7 @@ def add_skill(
     roadmap_id: RowId,
     name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
-) -> HTMLResponse:
+) -> Response:
     """Add a graph skill (its parents follow) or a custom skill to the gap, at a level."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     session = roadmaps.session
@@ -109,20 +120,21 @@ def add_skill(
             _skill_named(session, roadmaps.graph, name), _target_level(level)
         )
     except ProfileError as exc:
-        return render_gap_view(request, roadmaps, roadmap, today, gap_change=True, error=str(exc))
+        return _answer(request, roadmaps, roadmap, today, str(exc))
     session.add(GapAdjustment.storing(roadmap.id, adjustment))
     session.commit()
-    return render_gap_view(request, roadmaps, roadmap, today, gap_change=True)
+    return _answer(request, roadmaps, roadmap, today)
 
 
-@router.delete("/adjustments/{adjustment_id}", response_class=HTMLResponse)
+@router.post("/adjustments/{adjustment_id}/delete", response_model=None)
 def undo_adjustment(
     request: Request,
     roadmaps: CurrentRoadmaps,
     today: Today,
     roadmap_id: RowId,
     adjustment_id: RowId,
-) -> HTMLResponse:
+) -> Response:
+    """Undo one adjustment of the roadmap (a POST, so a plain form can send it)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     session = roadmaps.session
     adjustment = session.get(GapAdjustment, adjustment_id)
@@ -130,4 +142,4 @@ def undo_adjustment(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such gap adjustment.")
     session.delete(adjustment)
     session.commit()
-    return render_gap_view(request, roadmaps, roadmap, today, gap_change=True)
+    return _answer(request, roadmaps, roadmap, today)
