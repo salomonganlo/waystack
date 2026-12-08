@@ -5,14 +5,17 @@ Blocks an alembic (upgrade, downgrade, stamp, revision, merge), seed, migrate or
 command whose effective DATABASE_URL is unset or names `waystack-dev.db` (or the old
 `waystack.db`). The URL is the inline `VAR=x` / `env VAR=x` of the command, else an
 earlier `export` in the same command, else the session's environment; `uv run --env-file`
-counts as unset unless the URL is inline, and `env -i` drops the session's. Only real
-command words are inspected: quoted text and heredoc bodies (commit messages, PR bodies)
-are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`…), `eval`,
-`$(...)` and backticks outside single quotes, an `echo`/`printf` piped into a shell, and
-the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`, `caffeinate`, `xargs`,
-`env`) or a reserved word (`if`, `do`, `{`, `!`…). Read-only commands, pytest (its tests
-use temporary files) and `make -n` (also bundled, `-nB`) pass. Input the guard cannot read
-or a command it cannot parse (it crashes) is blocked.
+counts as unset unless the URL is inline, and `env -i` and `sudo` (without `-E` or
+`--preserve-env`) drop the session's. Only real command words are inspected: quoted text
+and heredoc bodies (commit messages, PR bodies) are data, while these are read as commands:
+`bash -c "..."` (also `-lc`, `-ec`…), `eval`, `$(...)` and backticks outside single quotes,
+`<(...)` and `>(...)` outside quotes, an `echo`/`printf` piped into a shell, a heredoc fed
+to a shell, the string of `env -S`, and the command behind a wrapper (`timeout`, `nohup`,
+`nice`, `time`, `caffeinate`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word
+(`if`, `do`, `{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh |
+bash`, `curl … | sh`), since the hook cannot see what they send. Read-only commands, pytest
+(its tests use temporary files), `command -v` and `make -n` (also bundled, `-nB`) pass.
+Input the guard cannot read or a command it cannot parse (it crashes) is blocked.
 """
 
 from __future__ import annotations
@@ -60,6 +63,9 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
 }
 SEPARATORS = set(";&|\n()")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
+PROCESS = {"<(", ">("}  # process substitution, a command like `$(...)` outside quotes
+HEREDOC_MARK = "\x01"
+HEREDOC_WORD = re.compile(rf"{HEREDOC_MARK}([0-9a-f]*){HEREDOC_MARK}")
 PLACEHOLDER_MARK = "\x00"  # never in a command typed in a terminal
 PLACEHOLDER = re.compile(rf"{PLACEHOLDER_MARK}(\d+){PLACEHOLDER_MARK}")
 SHELL_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
@@ -81,20 +87,37 @@ def basename(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
-def strip_heredocs(cmd: str) -> str:
-    """The command without the bodies of its heredocs (their delimiter lines go too)."""
+def fold_heredocs(cmd: str) -> str:
+    """The command with each heredoc (its `<<EOF`, body and delimiter line) folded into one
+    word that carries the body, so that only a shell reading it runs the body."""
     kept: list[str] = []
-    delimiter: str | None = None
+    opened: tuple[int, re.Match[str], list[str]] | None = None
     for line in cmd.split("\n"):
-        if delimiter is not None:
-            if line.strip() == delimiter:
-                delimiter = None
-            continue
-        kept.append(line)
-        match = HEREDOC.search(line)
-        if match:
-            delimiter = match.group(2)
+        if opened is None:
+            kept.append(line)
+            match = HEREDOC.search(line)
+            opened = (len(kept) - 1, match, []) if match else None
+        elif line.strip() != opened[1].group(2):
+            opened[2].append(line)
+        else:
+            fold(kept, *opened)
+            opened = None
+    if opened is not None:
+        fold(kept, *opened)
     return "\n".join(kept)
+
+
+def fold(lines: list[str], index: int, heredoc: re.Match[str], body: list[str]) -> None:
+    """Replace the `<<EOF` of `lines[index]` with a word that carries `body`."""
+    word = f"{HEREDOC_MARK}{'\n'.join(body).encode().hex()}{HEREDOC_MARK}"
+    line = lines[index]
+    lines[index] = f"{line[: heredoc.start()]} {word} {line[heredoc.end() :]}"
+
+
+def heredoc_body(word: str) -> str | None:
+    """The body a word made by `fold_heredocs` carries, or None for any other word."""
+    match = HEREDOC_WORD.fullmatch(word)
+    return bytes.fromhex(match[1]).decode() if match else None
 
 
 def substitution_end(text: str, start: int) -> int:
@@ -122,9 +145,9 @@ def substitution_end(text: str, start: int) -> int:
 
 
 def substitutions(text: str) -> tuple[str, list[str]]:
-    """`text` with each `$(...)` and backtick substitution outside single quotes replaced by a
-    placeholder and its comments (a `#` that starts a word) dropped, and the commands the
-    substitutions run."""
+    """`text` with each `$(...)` and backtick substitution outside single quotes, and each
+    `<(...)` and `>(...)` outside quotes, replaced by a placeholder and its comments (a `#`
+    that starts a word) dropped, and the commands the substitutions run."""
     out: list[str] = []
     inner: list[str] = []
     quote: str | None = None
@@ -145,7 +168,11 @@ def substitutions(text: str) -> tuple[str, list[str]]:
             stop = text.find("\n", i)  # a comment: dropped, its newline kept
             i = len(text) if stop < 0 else stop
             continue
-        elif char == "`" or text.startswith("$(", i):
+        elif (
+            char == "`"
+            or text.startswith("$(", i)
+            or (quote is None and text[i : i + 2] in PROCESS)
+        ):
             end = substitution_end(text, i)
             inner.append(text[i + (1 if char == "`" else 2) : end])
             out.append(f"{PLACEHOLDER_MARK}{len(inner) - 1}{PLACEHOLDER_MARK}")
@@ -317,18 +344,25 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
 
 def shell_script(args: list[str], piped: list[str]) -> str | None:
     """The command string a shell runs: the first operand after a `-c` flag (`-lc`, `-ec`…),
-    else, when it reads its standard input, what an `echo` or `printf` piped into it prints."""
+    else, when it reads its standard input, a heredoc's body or what an `echo` or `printf`
+    piped into it prints."""
+    heredocs = [body for body in map(heredoc_body, args) if body is not None]
+    args = [arg for arg in args if heredoc_body(arg) is None]
     for i, arg in enumerate(args):
         if SHELL_C.fullmatch(arg):
             operands = [word for word in args[i + 1 :] if not word.startswith("-")]
             return operands[0] if operands else None
-    if positional(args, SHELL_VALUE_OPTIONS) or not piped or basename(piped[0]) not in PRINTERS:
-        return None  # a script file, or input the hook cannot see
+    if positional(args, SHELL_VALUE_OPTIONS):
+        return None  # a script file
+    if heredocs:
+        return heredocs[-1]
+    if not piped or basename(piped[0]) not in PRINTERS:
+        return None  # input the hook cannot see
     return " ".join(positional(piped[1:], set())).replace("\\n", "\n")
 
 
 def check(cmd: str, url: str) -> None:
-    text, inner = substitutions(strip_heredocs(cmd))
+    text, inner = substitutions(fold_heredocs(cmd))
     producer: list[str] = []
     for operator, toks in segments(text):
         for token in toks:

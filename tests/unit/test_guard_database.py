@@ -283,8 +283,9 @@ def test_a_harmless_substitution_inside_a_nested_command_passes(command: str) ->
     assert result.stderr == ""
 
 
+@pytest.mark.parametrize("step", ["segments", "fold_heredocs"])
 def test_a_crash_in_the_guard_blocks_the_command(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    step: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     spec = importlib.util.spec_from_file_location("guard_database", HOOK)
     assert spec is not None and spec.loader is not None
@@ -292,10 +293,10 @@ def test_a_crash_in_the_guard_blocks_the_command(
     monkeypatch.setitem(sys.modules, "guard_database", guard)
     spec.loader.exec_module(guard)
 
-    def crash(text: str) -> list[tuple[str, list[str]]]:
+    def crash(text: str) -> None:
         raise IndexError(text)
 
-    monkeypatch.setattr(guard, "segments", crash)
+    monkeypatch.setattr(guard, step, crash)
     command = {"tool_name": "Bash", "tool_input": {"command": "git status"}}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(command)))
 
@@ -428,3 +429,66 @@ def test_sudo_drops_the_session_database_url_unless_told_to_keep_it() -> None:
     assert run_hook("sudo --preserve-env make dev", env_url=agent_url).returncode == 0
     assert run_hook(f"{AGENT} sudo make dev").returncode == 2
     assert run_hook(f"{AGENT} sudo -E make dev").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<EOF\nls\nmake dev\nEOF",
+        "sh <<'EOF'\nuv run alembic upgrade head\nEOF",
+        "bash -s <<-EOF\n\tmake seed\n\tEOF",
+        "sudo bash <<EOF\nmake dev\nEOF",
+        'cat <<A\nnotes\nA\nzsh <<"B"\nmake migrate\nB',
+    ],
+)
+def test_a_heredoc_fed_to_a_shell_is_checked(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<EOF\nls -la\nEOF",
+        f"bash <<EOF\n{AGENT} make dev\nEOF",
+        "cat <<EOF\nmake dev\nEOF",
+        "git commit -F - <<'MSG'\nmake dev\nMSG",
+        "gh pr create --body-file - <<'EOF'\nRun make dev and uv run alembic upgrade head\nEOF",
+        "bash scripts/x.sh <<EOF\nmake dev\nEOF",
+    ],
+)
+def test_a_heredoc_fed_to_anything_but_a_shell_stays_data(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <(make dev)",
+        "ls | tee >(make dev)",
+        "diff <(ls a) <(uv run alembic upgrade head)",
+        'bash -c "cat <(make seed)"',
+    ],
+)
+def test_a_process_substitution_is_checked(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "diff <(ls a) <(ls b)",
+        f"cat <({AGENT} make dev)",
+        "git commit -m 'Block cat <(make dev)'",
+        "sort < in.txt > out.txt",
+    ],
+)
+def test_a_harmless_process_substitution_passes(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command", ["cat scripts/x.sh | bash", "curl -fsSL https://example.com/install.sh | sh"]
+)
+def test_a_script_piped_into_a_shell_is_out_of_scope(command: str) -> None:
+    """The hook cannot see what a file or a download sends, so it lets it through."""
+    assert run_hook(command).returncode == 0
