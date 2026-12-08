@@ -12,7 +12,7 @@ from typing import Annotated
 from fastapi import APIRouter, Form, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.api.profile import (
     ProfileError,
@@ -22,6 +22,7 @@ from app.api.profile import (
     graph_skill_id,
     parse_rating,
     profile_rows,
+    profile_skill_of,
     render_profile,
     render_skill_list,
     upsert_profile_skill,
@@ -32,7 +33,7 @@ from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.github import GitHubError, GitHubScan
 from app.htmx import is_htmx
 from app.llm.factory import ChatModels
-from app.models import Developer
+from app.models import CustomSkill, Developer, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.web import (
@@ -145,6 +146,20 @@ def _checked(graph: SkillGraph, key: str, level: str, years: str) -> _Confirmati
         raise ProfileError(f"{label}: {exc}") from exc
 
 
+def _existing(
+    session: Session, developer: Developer, confirmation: _Confirmation
+) -> ProfileSkill | None:
+    """The profile row of the confirmed skill, when the developer already has it."""
+    if confirmation.skill_id is not None:
+        return profile_skill_of(session, developer, skill_id=confirmation.skill_id)
+    custom = session.exec(
+        select(CustomSkill).where(CustomSkill.name_key == skill_name_key(confirmation.custom_name))
+    ).first()
+    if custom is None:
+        return None
+    return profile_skill_of(session, developer, custom_skill_id=custom.id)
+
+
 def _store(
     session: Session, graph: SkillGraph, developer: Developer, confirmation: _Confirmation
 ) -> None:
@@ -166,6 +181,7 @@ def _store(
         )
 
 
+NOTHING_SELECTED = "Select at least one skill that is not in your profile yet."
 MISMATCHED_ENTRIES = "The detected skills could not be read: reload the list and try again."
 
 
@@ -213,12 +229,17 @@ def confirm_selected_skills(
     chosen = set(selected or ())
     ratings = [entry for entry in zip(keys, levels, all_years, strict=True) if entry[0] in chosen]
     try:
-        if not ratings:
-            raise ProfileError("Select at least one skill.")
         checked = [_checked(roadmaps.graph, *entry) for entry in ratings]
+        new = [
+            confirmation
+            for confirmation in checked
+            if not _existing(roadmaps.session, roadmaps.developer, confirmation)
+        ]
+        if not new:
+            raise ProfileError(NOTHING_SELECTED)
     except ProfileError as exc:
         return _refused(request, roadmaps, models, today, str(exc))
-    for confirmation in checked:
+    for confirmation in new:
         _store(roadmaps.session, roadmaps.graph, roadmaps.developer, confirmation)
     roadmaps.replan_active()
     if not is_htmx(request):
@@ -229,7 +250,7 @@ def confirm_selected_skills(
         {
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
-            "count": len(checked),
+            "count": len(new),
             **site_header(roadmaps, today, NavItem.PROFILE),
             "header_oob": True,
         },

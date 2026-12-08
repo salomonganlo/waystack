@@ -946,6 +946,27 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
         assert shown in row
 
 
+def test_adding_an_imported_skill_again_by_hand_updates_it_and_keeps_its_source(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """`source` is who first added the skill: it never changes after creation (#28)."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+    confirm_detected(client, "Beginner", "1", skill_id=str(PYTHON))
+    confirm_detected(client, "Beginner", "0", custom_name="Rust")
+
+    add_graph_skill(client, PYTHON, "Advanced", "5")
+    add_custom_skill(client, "Rust", "Intermediate", "2")
+
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Advanced"', 'data-years="5"', 'data-source="github"'):
+        assert shown in python
+    rust = profile_row(profile, 'data-custom="true"')
+    assert 'data-level="Intermediate"' in rust and 'data-source="github"' in rust
+
+
 def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
@@ -982,26 +1003,48 @@ def test_a_refused_confirmation_keeps_the_detected_skill_and_stores_nothing(
     assert "No skills yet" in client.get("/profile").text
 
 
-def test_a_detected_skill_already_in_the_profile_is_labelled_and_kept_until_confirmed(
+def test_bulk_confirm_skips_a_detected_skill_already_in_the_profile(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """Even posted as ticked, an existing skill is skipped: only new skills are added."""
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    response = client.post(
+        CONFIRM_SELECTED,
+        data={
+            "key": [f"id:{PYTHON}", f"id:{DOCKER}"],
+            "level": ["Intermediate", "Beginner"],
+            "years": ["2", "1"],
+            "selected": [f"id:{PYTHON}", f"id:{DOCKER}"],
+        },
+        headers=HTMX,
+    )
+
+    assert "1 skill added to your profile." in response.text
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Expert"', 'data-years="8"', 'data-source="manual"'):
+        assert shown in python
+    assert 'data-source="github"' in profile_row(profile, f'data-skill-id="{DOCKER}"')
+
+
+def test_bulk_confirm_with_only_existing_skills_ticked_changes_nothing(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
     create_developer(client)
     add_graph_skill(client, PYTHON, "Expert", "8")
     fake_github.repos = DEMO_REPOS
+    import_github(client)
 
-    page = import_github(client).text
+    response = confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
 
-    assert "already in profile" in detected_item(page, f'data-skill-id="{PYTHON}"')
-    assert "already in profile" not in detected_item(page, "FastAPI")
+    assert response.status_code == 422
+    assert "Select at least one skill" in response.text
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    assert 'data-level="Expert"' in row
-    assert 'data-source="manual"' in row
-
-    confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
-
-    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    for shown in ('data-level="Intermediate"', 'data-years="2"', 'data-source="github"'):
-        assert shown in row
+    assert 'data-level="Expert"' in row and 'data-source="manual"' in row
 
 
 def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
@@ -1016,7 +1059,7 @@ def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
     assert "already in profile" in detected_item(page, 'data-custom-name="Rust"')
     confirm_detected(client, "Beginner", "0", custom_name="Rust")
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
-    assert 'data-source="github"' in row
+    assert 'data-level="Advanced"' in row and 'data-source="manual"' in row
 
 
 @pytest.mark.parametrize(
