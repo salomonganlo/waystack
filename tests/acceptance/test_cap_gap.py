@@ -2,19 +2,33 @@
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 from typing import cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.config import Settings
+from app.domain import gap
+from app.domain.gap import CustomSkillRef
 from app.domain.goal_templates import GoalTemplateError
+from app.domain.market import PostSkill, PostSkills, Requirement
+from app.domain.skill_graph import skill_name_key
 from app.main import create_app
-from app.models import Roadmap, RoadmapTarget
+from app.models import CustomSkill, GapAdjustment, PathVersion, Roadmap, RoadmapTarget
 from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
+from tests.conftest import (
+    FakeMarketSearch,
+    FakePostReader,
+    demand_readings,
+    job_post_results,
+    server_error,
+    use_chat_models,
+    use_market_search,
+)
 
 
 def test_the_app_does_not_start_with_an_invalid_goal_template(
@@ -52,6 +66,7 @@ def test_without_a_roadmap_the_profile_offers_every_goal_template(client: TestCl
     assert "Python backend" in page
 
 
+AI_CODING = "AI-assisted coding"  # the baseline skill, a custom skill in every gap
 GIT, PYTHON, SQL, API, REST_API, FASTAPI, POSTGRESQL, DOCKER = 233, 75, 92, 221, 377, 430, 14, 13
 
 
@@ -97,6 +112,7 @@ def test_choosing_a_template_shows_the_gap_and_the_already_covered_skills(
         FASTAPI: gap_item("missing", "none", "Intermediate"),
         POSTGRESQL: gap_item("missing", "none", "Intermediate"),
         DOCKER: gap_item("missing", "none", "Beginner"),
+        AI_CODING: gap_item("missing", "none", "Beginner"),
     }
     assert rows(page, "data-covered-item") == {
         PYTHON: {"current": "Advanced", "target": "Intermediate", "role": "target"},
@@ -193,7 +209,7 @@ def test_adding_a_name_from_the_skill_graph_adds_that_skill_with_its_implied_par
     assert gap[NEXT_JS] == gap_item("missing", "none", "Advanced")
     assert gap[NODE_JS] == gap_item("missing", "none", "Beginner", role="implied")
     assert gap[JAVASCRIPT] == gap_item("missing", "none", "Beginner", role="implied")
-    assert not any(isinstance(key, str) for key in gap)  # no custom skill was made
+    assert not any(isinstance(key, str) and key != AI_CODING for key in gap)  # none made
 
 
 @pytest.mark.parametrize(
@@ -250,7 +266,8 @@ def test_undoing_adjustments_restores_the_previous_gap_and_persists(client: Test
 def test_an_added_custom_skill_can_be_excluded_too(client: TestClient) -> None:
     roadmap = open_roadmap(client)
     page = add_to_gap(client, roadmap, "Rust").text
-    (custom_skill_id,) = re.findall(r"""hx-vals='\{"custom_skill_id": (\d+)\}'""", page)
+    # The baseline's button comes first; Rust, added after it, is the last custom skill.
+    custom_skill_id = re.findall(r"""hx-vals='\{"custom_skill_id": (\d+)\}'""", page)[-1]
 
     page = client.post(
         f"{roadmap}/exclusions", data={"custom_skill_id": custom_skill_id}, headers=HTMX
@@ -384,6 +401,527 @@ def test_adding_the_same_custom_skill_in_another_case_reuses_it(client: TestClie
     page = add_to_gap(client, roadmap, "ärlang", "Advanced").text
 
     custom = {
-        key: item for key, item in rows(page, "data-gap-item").items() if isinstance(key, str)
+        key: item
+        for key, item in rows(page, "data-gap-item").items()
+        if isinstance(key, str) and key != AI_CODING
     }
     assert custom == {"Ärlang": gap_item("missing", "none", "Advanced")}
+
+
+def baseline_id(client: TestClient) -> int:
+    """The stored id of the baseline custom skill."""
+    app = cast(FastAPI, client.app)
+    with Session(app.state.engine) as session:
+        custom_skill_id = session.exec(
+            select(CustomSkill.id).where(CustomSkill.name_key == skill_name_key(AI_CODING))
+        ).one()
+    assert custom_skill_id is not None  # a stored row
+    return custom_skill_id
+
+
+def baseline_in(page: str) -> dict[str, str] | None:
+    return rows(page, "data-gap-item").get(AI_CODING)
+
+
+def test_every_new_roadmap_gap_has_the_ai_assisted_coding_baseline_at_beginner(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    assert baseline_in(client.get(roadmap).text) == gap_item("missing", "none", "Beginner")
+
+
+@pytest.mark.parametrize("level", ["Beginner", "Advanced"])
+def test_a_profile_at_beginner_or_above_in_ai_assisted_coding_covers_the_baseline(
+    client: TestClient, level: str
+) -> None:
+    create_developer(client)
+    add_custom_skill(client, AI_CODING, level, "1")
+
+    page = choose_template(client).text
+
+    assert baseline_in(page) is None
+    assert rows(page, "data-covered-item")[AI_CODING]["target"] == "Beginner"
+
+
+def test_the_gap_page_offers_no_exclude_for_the_baseline_and_says_it_is_always_part_of_the_path(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    page = client.get(roadmap).text
+
+    assert "custom_skill_id" not in page  # the baseline is the only custom skill: no button
+    assert f'"skill_id": {DOCKER}' in page  # the other rows keep theirs
+    assert "always part of the path" in page
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "plain-form"])
+def test_excluding_the_baseline_is_refused_and_nothing_is_stored(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": str(baseline_id(client))}, headers=headers
+    )
+
+    assert response.status_code == 422
+    assert "always part of the path" in response.text
+    for page in (response.text, client.get(roadmap).text):
+        assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+        assert rows(page, "data-adjustment") == {}
+        assert rows(page, "data-excluded-item") == {}
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "plain-form"])
+@pytest.mark.parametrize("name", [AI_CODING, "AI-Assisted  CODING"])
+@pytest.mark.parametrize("level", ["Intermediate", "Advanced", "Expert"])
+def test_adding_the_baseline_above_beginner_keeps_it_at_beginner_and_says_why(
+    client: TestClient, headers: dict[str, str], name: str, level: str
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/additions", data={"name": name, "level": level}, headers=headers
+    )
+
+    for page in (response.text, client.get(roadmap).text):
+        assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+        assert "capped at Beginner" in page
+
+
+def test_a_re_plan_keeps_the_baseline_capped_after_an_addition_above_beginner(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    add_to_gap(client, roadmap, AI_CODING, "Expert")
+
+    client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)  # a re-plan
+    page = add_to_gap(client, roadmap, "Rust").text
+
+    assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+
+
+# --- Market suggestions: skills the market asks for outside the goal (#110) --------------------
+
+REDIS, KUBERNETES = 19, 88
+MARKET_DEMAND = {"Docker": 21, "Redis": 16, "Kubernetes": 6, "GraphQL": 2}
+
+
+def market_open_roadmap(
+    client: TestClient, today: date, mentions: dict[str, int] | None = None, posts: int = 26
+) -> str:
+    """A Python backend roadmap with a market snapshot of `posts` fake job posts."""
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(posts, mentions or MARKET_DEMAND)))
+    assert client.post(f"{roadmap}/market", headers=HTMX).status_code == 200
+    return roadmap
+
+
+def suggestions(page: str) -> dict[int | str, dict[str, str]]:
+    found = rows(page, "data-market-suggestion")
+    return {
+        skill: {k: v for k, v in row.items() if k != "market-suggestion"}
+        for skill, row in found.items()
+    }
+
+
+def test_a_skill_outside_the_goal_asked_for_in_enough_posts_is_suggested_with_count_and_share(
+    client: TestClient, today: date
+) -> None:
+    roadmap = market_open_roadmap(client, today)
+
+    page = client.get(roadmap).text
+
+    assert "in 16 posts · demand 62%" in page  # keyword-counted: whole numbers
+    assert suggestions(page) == {
+        REDIS: {"count": "16", "percent": "62", "name": "Redis"},
+        KUBERNETES: {"count": "6", "percent": "23", "name": "Kubernetes"},
+    }  # GraphQL (8%) is too rare; Docker is a target skill already
+
+
+def test_the_htmx_market_answer_carries_the_suggestions_in_its_market_panel(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(26, MARKET_DEMAND)))
+
+    answer = client.post(f"{roadmap}/market", headers=HTMX).text
+
+    (panel,) = re.findall(r'<section id="market".*?</section>', answer, re.S)
+    assert set(suggestions(panel)) == {REDIS, KUBERNETES}
+    assert 'id="market" hx-swap-oob="true"' in answer  # swapped out of band
+
+
+def test_the_mandatory_baseline_is_never_suggested(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today, {**MARKET_DEMAND, AI_CODING: 20})
+
+    page = client.get(roadmap).text
+
+    assert AI_CODING in rows(page, "data-gap-item")
+    assert AI_CODING not in suggestions(page)
+    assert REDIS in suggestions(page)
+
+
+def test_suggesting_a_skill_adds_nothing_to_the_gap(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today)
+
+    page = client.get(roadmap).text
+
+    assert REDIS in suggestions(page)
+    assert REDIS not in rows(page, "data-gap-item")
+    assert REDIS not in rows(page, "data-covered-item")
+    assert not rows(page, "data-adjustment")
+
+
+def test_a_target_skill_with_low_demand_stays_in_the_gap(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today, {"Redis": 16})  # nobody asks for Docker
+
+    gap = rows(client.get(roadmap).text, "data-gap-item")
+
+    assert DOCKER in gap
+    assert FASTAPI in gap
+
+
+def test_the_suggestion_click_adds_the_skill_to_the_gap_at_beginner_and_stops_suggesting_it(
+    client: TestClient, today: date
+) -> None:
+    roadmap = market_open_roadmap(client, today)
+    page = client.get(roadmap).text
+    (form,) = re.findall(r'<form[^>]*data-suggestion-form="Redis"[^>]*>(.*?)</form>', page, re.S)
+    assert 'name="level" value="Beginner"' in form
+    assert 'name="name" value="Redis"' in form
+
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    assert rows(page, "data-gap-item")[REDIS] == gap_item("missing", "none", "Beginner")
+    assert REDIS not in suggestions(page)
+    assert KUBERNETES in suggestions(page)
+
+
+def test_undoing_an_added_suggestion_offers_it_again(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today)
+    page = client.post(
+        f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX
+    ).text
+
+    page = client.delete(undo_url(page, "add", REDIS), headers=HTMX).text
+
+    assert REDIS not in rows(page, "data-gap-item")
+    assert REDIS in suggestions(page)
+
+
+def test_an_excluded_skill_is_not_suggested_again(client: TestClient, today: date) -> None:
+    roadmap = market_open_roadmap(client, today)
+    client.post(f"{roadmap}/additions", data={"name": "Redis", "level": "Beginner"}, headers=HTMX)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": REDIS}, headers=HTMX).text
+
+    assert REDIS not in suggestions(page)
+    assert REDIS not in suggestions(client.get(roadmap).text)
+    assert KUBERNETES in suggestions(page)
+
+
+def test_a_skill_the_profile_already_has_is_not_suggested(client: TestClient, today: date) -> None:
+    create_developer(client)
+    add_graph_skill(client, REDIS, "Intermediate", "2")
+    roadmap = choose_template(client, "python-backend").url.path
+    use_market_search(client, FakeMarketSearch(job_post_results(26, MARKET_DEMAND)))
+    client.post(f"{roadmap}/market", headers=HTMX)
+
+    assert REDIS not in suggestions(client.get(roadmap).text)
+
+
+def test_suggestions_are_listed_below_the_minimum_sample_with_the_market_data_notice(
+    client: TestClient, today: date
+) -> None:
+    roadmap = market_open_roadmap(client, today, posts=12)  # the minimum is 20
+
+    page = client.get(roadmap).text
+
+    assert "data-market-notice" in page
+    assert suggestions(page)[REDIS] == {"count": "12", "percent": "100", "name": "Redis"}
+
+
+def store_legacy_baseline_exclusion(client: TestClient, roadmap: str) -> None:
+    """What an older version left behind: the baseline excluded, and a path without it."""
+    app = cast(FastAPI, client.app)
+    roadmap_id = int(roadmap.rsplit("/", 1)[1])
+    with Session(app.state.engine) as session:
+        session.add(
+            GapAdjustment.storing(
+                roadmap_id, gap.GapAdjustment.exclude(CustomSkillRef(baseline_id(client)))
+            )
+        )
+        version = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == roadmap_id)
+        ).one()
+        (baseline_step,) = [s for s in version.steps if s.custom_skill_id == baseline_id(client)]
+        session.delete(baseline_step)
+        session.commit()
+
+
+def test_a_stored_baseline_exclusion_is_ignored_and_the_path_diff_says_why(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+    store_legacy_baseline_exclusion(client, roadmap)
+
+    page = client.get(roadmap).text
+
+    assert baseline_in(page) == gap_item("missing", "none", "Beginner")
+    assert rows(page, "data-excluded-item") == {}
+    changes = rows(page, "data-change")
+    assert changes[AI_CODING] == {"change": "added", "reason": "always part of the path"}
+    assert rows(page, "data-adjustment") == {}  # the ignored exclusion is not listed
+
+
+def test_a_capped_addition_is_listed_as_counting_at_beginner(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+
+    page = add_to_gap(client, roadmap, AI_CODING, "Expert").text
+
+    assert "Added <strong" in page
+    assert "at Expert (counts at Beginner)" in page
+    page = add_to_gap(client, roadmap, "Rust", "Expert").text
+    assert page.count("counts at Beginner") == 1  # not on Rust's line
+
+
+def test_a_plain_form_refusal_to_exclude_the_baseline_is_the_full_page_with_the_error(
+    client: TestClient,
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(
+        f"{roadmap}/exclusions", data={"custom_skill_id": str(baseline_id(client))}
+    )
+
+    assert response.status_code == 422
+    assert "<html" in response.text
+    assert "always part of the path: it cannot be excluded" in response.text
+
+
+# --- Market suggestions: skills the LLM finds outside the graph (#156) ------------------------
+
+
+def llm_market_roadmap(
+    client: TestClient,
+    mentions: dict[str, int],
+    readings: dict[str, PostSkills] | None = None,
+    posts: int = 20,
+) -> str:
+    """A Python backend roadmap whose `posts` fake job posts a fake model reads: post `i`
+    asks for each skill of `mentions` whose number of posts is above `i` (or as `readings`
+    says). Names the graph does not know become candidates."""
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(posts, mentions)))
+    use_chat_models(client, FakePostReader(by_post=readings or demand_readings(posts, mentions)))
+    assert client.post(f"{roadmap}/market", headers=HTMX).status_code == 200
+    return roadmap
+
+
+def suggestion_item(page: str, name: str) -> str:
+    (item,) = re.findall(rf'<li[^>]*data-custom-skill="{re.escape(name)}".*?</li>', page, re.S)
+    return item
+
+
+def test_a_skill_the_llm_finds_outside_the_graph_in_enough_posts_is_suggested_as_a_custom_skill(
+    client: TestClient, today: date
+) -> None:
+    roadmap = llm_market_roadmap(client, {"Redis": 20, "Rust": 10, "Elixir": 3})
+
+    page = client.get(roadmap).text
+
+    found = suggestions(page)
+    assert list(found) == [REDIS, "Rust"]  # ranked with the graph suggestions; Elixir: 15%
+    assert found["Rust"] == {"count": "10", "percent": "50", "name": "Rust", "kind": "custom"}
+    assert "custom skill" in suggestion_item(page, "Rust")
+
+
+def asks_for(*names: str) -> PostSkills:
+    return PostSkills(
+        skills=[PostSkill(name=name, requirement=Requirement.REQUIRED) for name in names]
+    )
+
+
+FULL_WIDTH_RUST = "\uff32\uff35\uff33\uff34"
+FULL_WIDTH_REDIS = "\uff32\uff25\uff24\uff29\uff33"
+
+
+def test_candidate_spellings_are_folded_and_counted_once_per_post(
+    client: TestClient, today: date
+) -> None:
+    readings = {
+        "company0 We use": asks_for("Rust", FULL_WIDTH_RUST),  # one skill, once in a post
+        "company1 We use": asks_for("rust"),
+        "company2 We use": asks_for(" RUST "),
+        "company3 We use": asks_for("Rust"),
+    }  # 4 of 20 posts: 20%; no spelling alone reaches it
+
+    page = client.get(llm_market_roadmap(client, {}, readings)).text
+
+    assert suggestions(page)["Rust"] == {
+        "count": "4",
+        "percent": "20",
+        "name": "Rust",
+        "kind": "custom",
+    }
+
+
+def test_the_click_adds_a_new_skill_as_a_custom_skill_at_beginner_and_undo_offers_it_again(
+    client: TestClient, today: date
+) -> None:
+    roadmap = llm_market_roadmap(client, {"Rust": 10})
+    (form,) = re.findall(
+        r'<form[^>]*hx-post="([^"]*)"[^>]*data-suggestion-form="Rust"[^>]*>(.*?)</form>',
+        client.get(roadmap).text,
+        re.S,
+    )
+    assert form[0] == f"{roadmap}/additions"  # the existing add route
+    fields = dict(re.findall(r'name="([a-z]+)" value="([^"]*)"', form[1]))
+    assert fields == {"name": "Rust", "level": "Beginner"}
+
+    page = client.post(form[0], data=fields, headers=HTMX).text
+
+    assert rows(page, "data-gap-item")["Rust"] == gap_item("missing", "none", "Beginner")
+    assert "Rust" not in suggestions(page)
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        assert session.exec(
+            select(CustomSkill).where(CustomSkill.name_key == skill_name_key("Rust"))
+        ).one()
+    assert "Rust" not in suggestions(client.get(roadmap).text)
+
+    page = client.delete(undo_url(page, "add", "Rust"), headers=HTMX).text
+
+    assert "Rust" not in rows(page, "data-gap-item")
+    assert suggestions(page)["Rust"]["count"] == "10"
+
+
+def store_custom_skill(client: TestClient, name: str) -> None:
+    """A custom skill someone else stored: in the table, not in this developer's profile."""
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        session.add(CustomSkill(name=name, name_key=skill_name_key(name)))
+        session.commit()
+
+
+def test_a_candidate_naming_an_existing_graph_or_custom_skill_is_never_shown_as_new(
+    client: TestClient, today: date
+) -> None:
+    readings = {f"company{i} We use": asks_for(FULL_WIDTH_REDIS, "ELIXIR") for i in range(10)}
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(20, {})))
+    use_chat_models(client, FakePostReader(by_post=readings))
+    client.post(f"{roadmap}/market", headers=HTMX)
+    store_custom_skill(client, "Elixir")  # stored after the check: there, a candidate
+
+    found = suggestions(client.get(roadmap).text)
+
+    assert set(found) == {REDIS, "Elixir"}  # the graph's Redis; the stored Elixir
+    assert found["Elixir"]["name"] == "Elixir"
+    assert found[REDIS] == {"count": "10", "percent": "50", "name": "Redis"}
+
+
+def test_a_candidate_the_profile_already_has_as_a_custom_skill_is_not_suggested(
+    client: TestClient, today: date
+) -> None:
+    create_developer(client)
+    add_custom_skill(client, "Elixir", "Intermediate", "2")
+    roadmap = choose_template(client, "python-backend").url.path
+    readings = {f"company{i} We use": asks_for("elixir", "Rust") for i in range(10)}
+    use_market_search(client, FakeMarketSearch(job_post_results(20, {})))
+    use_chat_models(client, FakePostReader(by_post=readings))
+    client.post(f"{roadmap}/market", headers=HTMX)
+
+    found = suggestions(client.get(roadmap).text)
+
+    assert set(found) == {"Rust"}
+
+
+def test_candidate_names_are_shown_escaped_and_length_limited(
+    client: TestClient, today: date
+) -> None:
+    markup = '<img src=x onerror="alert(1)">'
+    longest, too_long = "L" * 60, "T" * 61
+    readings = {f"company{i} We use": asks_for(markup, longest, too_long) for i in range(10)}
+
+    page = client.get(llm_market_roadmap(client, {}, readings)).text
+
+    assert markup not in page
+    assert "&lt;img src=x onerror=&#34;alert(1)&#34;&gt;" in suggestion_item(
+        page, "&lt;img src=x onerror=&#34;alert(1)&#34;&gt;"
+    )
+    assert longest in suggestions(page)
+    assert too_long not in page
+
+
+@pytest.mark.parametrize(
+    ("models", "outage"),
+    [
+        pytest.param((), False, id="no-llm"),
+        pytest.param(
+            (FakePostReader(by_post=demand_readings(20, {"Rust": 10})),), True, id="outage"
+        ),
+        pytest.param((FakePostReader(error=server_error()),), False, id="failure"),
+    ],
+)
+def test_with_keyword_counting_only_nothing_new_is_suggested(
+    client: TestClient, today: date, models: tuple[FakePostReader, ...], outage: bool
+) -> None:
+    roadmap = open_roadmap(client)
+    use_market_search(client, FakeMarketSearch(job_post_results(20, {"Rust": 10, "Redis": 10})))
+    use_chat_models(client, *models, outage=outage)
+
+    answer = client.post(f"{roadmap}/market", headers=HTMX).text
+
+    assert "counted by keyword match" in answer
+    found = suggestions(client.get(roadmap).text)
+    assert set(found) == {REDIS}  # Redis by keyword; Rust is only text, never a candidate
+
+
+def test_an_added_suggestion_keeps_its_demand_in_the_market_table(
+    client: TestClient, today: date
+) -> None:
+    roadmap = llm_market_roadmap(client, {"Rust": 10})
+
+    page = add_to_gap(client, roadmap, "Rust").text
+
+    rust = rows(page, "data-market-skill")["Rust"]
+    assert (rust["required"], rust["nice"], rust["percent"]) == ("10", "0", "50")
+
+
+def test_a_candidate_naming_a_target_skill_orders_the_path_like_its_name(
+    client: TestClient, today: date
+) -> None:
+    full_width_docker = "".join(chr(ord(letter) + 0xFEE0) for letter in "Docker")
+    readings = {f"company{i} We use": asks_for(full_width_docker) for i in range(20)}
+
+    page = client.get(llm_market_roadmap(client, {}, readings)).text
+
+    assert rows(page, "data-market-skill")[DOCKER]["percent"] == "100"
+    steps = rows(page, "data-step")
+    assert min(steps, key=lambda skill: int(steps[skill]["position"])) == DOCKER  # was 7th
+
+
+def test_a_nice_to_have_name_weighs_half_like_a_nice_to_have_graph_skill(
+    client: TestClient, today: date
+) -> None:
+    nice = Requirement.NICE_TO_HAVE
+    readings = {
+        f"company{i} We use": PostSkills(
+            skills=[
+                PostSkill(name="Rust", requirement=nice),
+                PostSkill(name="Redis", requirement=nice),
+            ]
+        )
+        for i in range(10)
+    }
+    roadmap = llm_market_roadmap(client, {}, readings)
+
+    found = suggestions(client.get(roadmap).text)
+
+    assert found["Rust"] == {"count": "10", "percent": "25", "name": "Rust", "kind": "custom"}
+    assert found[REDIS] == {"count": "10", "percent": "25", "name": "Redis"}
+    rust = rows(add_to_gap(client, roadmap, "Rust").text, "data-market-skill")["Rust"]
+    assert (rust["required"], rust["nice"], rust["percent"]) == ("0", "10", "25")

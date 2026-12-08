@@ -57,7 +57,8 @@ def _parse_fallbacks(raw: object) -> object:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
-    database_url: str = f"sqlite:///{PROJECT_ROOT / 'waystack.db'}"
+    # The developer's own database (D34). Agents set DATABASE_URL to waystack-agent.db.
+    database_url: str = f"sqlite:///{PROJECT_ROOT / 'waystack-dev.db'}"
     # How long a write waits for another one to finish before "database is locked".
     database_busy_timeout_seconds: float = Field(default=15.0, gt=0)
     skill_graph_path: Path = PROJECT_ROOT / "skills.json"
@@ -88,7 +89,9 @@ class Settings(BaseSettings):
     # The most one AI-backed request waits for all its AI calls together (model and
     # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
     llm_deadline_seconds: float = Field(default=DEFAULT_DEADLINE_SECONDS, gt=0, le=120)
-    # Demo and test switch: every LLM and Tavily call fails at once, so the fallbacks show.
+    # Demo and test switch: it turns the LLM off, so every LLM call fails at once and the
+    # fallbacks show. Tavily searches (market posts, step resources) still run; the
+    # linked-page read is skipped, as it only feeds the AI review.
     ai_outage: bool = False
 
     anthropic_api_key: SecretStr | None = None
@@ -102,6 +105,8 @@ class Settings(BaseSettings):
     # evidence text alone) and steps keep their fallback doc links.
     tavily_api_key: SecretStr | None = None
     tavily_timeout_seconds: float = Field(default=5.0, gt=0)
+    # Job posts below this Tavily relevance score are not market data (D30).
+    market_min_score: float = Field(default=0.5, ge=0, le=1)
 
     # Optional LangSmith tracing: on only with both the switch and a key.
     langsmith_tracing: bool = False

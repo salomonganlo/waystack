@@ -10,6 +10,8 @@ from typing import Annotated
 
 from fastapi import Header, HTTPException, Request, status
 
+from app.htmx import is_htmx
+
 SESSION_TOKEN_KEY = "csrf_token"
 HEADER_NAME = "X-CSRF-Token"
 FIELD_NAME = "csrf_token"
@@ -63,5 +65,5 @@ async def verify_csrf(
         and secrets.compare_digest(sent.encode(), expected.encode())
     ):
         return
-    headers = {"HX-Refresh": "true"} if request.headers.get("HX-Request") else None
+    headers = {"HX-Refresh": "true"} if is_htmx(request) else None
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Missing or invalid CSRF token.", headers)

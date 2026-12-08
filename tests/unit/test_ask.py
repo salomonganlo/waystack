@@ -34,9 +34,8 @@ from app.llm.factory import ChatModels
 from app.llm.failures import (
     FAILED,
     NOT_CONFIGURED,
-    OUTAGE,
     REFUSED_KEY,
-    SEARCH_UNAVAILABLE,
+    SWITCHED_OFF,
     TIMED_OUT,
     UNUSABLE_ANSWER,
     AIFailure,
@@ -104,7 +103,7 @@ def reject(answer: Greeting) -> str:
 GOOD = Greeting(text="hi")
 # (models, outage, validate, the reason, whether it is kept for good, the class logged)
 FAILURES = {
-    "outage": ((FakeChatModel(answer=GOOD),), True, shout, OUTAGE, False, "AIOutage"),
+    "outage": ((FakeChatModel(answer=GOOD),), True, shout, SWITCHED_OFF, False, "AIOutage"),
     "no model": ((), False, shout, NOT_CONFIGURED, False, "NoChatModel"),
     "timeout": (
         (FakeChatModel(error=timeout_error()),),
@@ -279,14 +278,14 @@ def enrich_with(models: ChatModels, search: FakeSearch) -> AIResult[Enrichment]:
     return asyncio.run(enrich_path(path, EnricherContext(chat_models=models, search=search)))
 
 
-def test_the_outage_switch_stops_the_resource_search_for_now() -> None:
+def test_the_outage_switch_does_not_stop_the_resource_search() -> None:
     search = FakeSearch(found([("A guide", "https://docs.example.com/guide")]))
 
     result = enrich_with(ChatModels((), outage=True), search)
 
-    assert search.queries == []
-    assert result.reason == SEARCH_UNAVAILABLE
-    assert result.value.no_resources == frozenset()  # for now, not for good
+    assert len(search.queries) == 1
+    assert result.reason is None
+    assert result.value.resources[1][0].url == "https://docs.example.com/guide"
 
 
 def test_without_the_outage_switch_the_resources_are_searched() -> None:

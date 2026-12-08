@@ -233,5 +233,5 @@ def test_a_confirmed_run_on_the_local_database_seeds_it(seeded_url: str) -> None
     assert len(dump(seeded_url)["developer"]) == 3
 
 
-def test_the_default_local_database_is_the_projects_waystack_db() -> None:
+def test_the_default_local_database_is_the_developers_dev_db() -> None:
     assert isolated_settings().database_url == seed.LOCAL_DATABASE_URL

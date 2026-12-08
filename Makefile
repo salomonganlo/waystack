@@ -1,10 +1,22 @@
 .DEFAULT_GOAL := help
-.PHONY: help dev run check-env seed test lint css up down seed-docker
+.PHONY: help prepare setup migrate dev run check-env seed test lint css up down seed-docker seed-docker-test
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
-dev: check-env seed ## Check the env, seed the demo data, start the dev server
+prepare: ## Install, set git hooks, check env, build the CSS (no database; safe to repeat)
+	uv sync
+	git config core.hooksPath .githooks
+	git config pull.rebase false
+	git config pull.ff only
+	$(MAKE) check-env css
+
+setup: prepare migrate ## prepare, then migrate the local database (safe to repeat)
+
+migrate: ## Upgrade the dev database (waystack-dev.db) to the latest revision
+	uv run python scripts/migrate.py
+
+dev: prepare seed ## prepare, seed the demo data (rebuilds the database), start the dev server
 	uv run fastapi dev app/main.py
 
 run: dev ## Alias of dev
@@ -12,7 +24,7 @@ run: dev ## Alias of dev
 check-env: ## Validate the environment like the app does (names only, never values)
 	uv run python scripts/check_env.py
 
-seed: ## Reset the local database to the demo data
+seed: ## Reset the dev database (waystack-dev.db) to the demo data
 	uv run python scripts/seed_demo.py --yes
 
 test: ## Run the tests
@@ -25,12 +37,16 @@ lint: ## Run ruff and pyright
 css: ## Rebuild the Tailwind stylesheet
 	uv run python scripts/build_css.py
 
-up: ## Build and start the app in Docker (http://127.0.0.1:8000)
+up: ## Build and start the dev app in Docker (http://127.0.0.1:8000)
 	docker compose up --build
 
-down: ## Stop the Docker app (the database volume is kept)
-	docker compose down
+down: ## Stop the Docker apps (the database volumes are kept)
+	docker compose --profile test down
 
 seed-docker: ## Reset the Docker database to the demo data, then restart the app
 	docker compose run --rm app python scripts/seed_demo.py --yes --configured-database
 	docker compose restart app
+
+seed-docker-test: ## Reset the Docker test database (volume waystack-test) to the demo data, then restart app-test
+	docker compose --profile test run --rm app-test python scripts/seed_demo.py --yes --configured-database
+	docker compose --profile test restart app-test

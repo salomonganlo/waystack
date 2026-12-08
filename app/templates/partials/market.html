@@ -1,0 +1,69 @@
+{% import "_ui.html" as ui %}
+{# A role roadmap's market panel: the job posts behind the order, the minimum sample and the
+   market data notice. The search itself runs as its own request after the page (D16). #}
+{% if market %}
+{% set market_url = "/roadmaps/" ~ roadmap.id ~ "/market" %}
+<section id="market"{% if market_oob %} hx-swap-oob="true"{% endif %} class="{{ ui.card }}">
+  <h3 class="{{ ui.heading }}">Market demand <span class="{{ ui.muted }}">· recent remote job posts for {{ roadmap.goal_text }}{% if roadmap.target_domain %} in {{ roadmap.target_domain }}{% endif %}</span></h3>
+  {% set view = market.view %}
+  {% if market.needs_refresh %}
+  {% if auto_market %}
+  <p data-market-auto hx-post="{{ market_url }}" hx-trigger="load" hx-swap="none" class="mb-4 text-sm text-slate-500">Checking the job market…</p>
+  {% else %}
+  <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">{% if view and market.new_companies %}This snapshot does not cover your new target company yet.{% elif view %}This snapshot is for another target domain.{% else %}The job market could not be checked yet.{% endif %}
+    <button type="button" data-retry-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }}">{% if view %}Refresh market data{% else %}Retry market search{% endif %}</button></p>
+  {% endif %}
+  {% endif %}
+  {% if view %}
+  <p class="text-sm text-slate-700" data-market-search="{{ view.snapshot.scope.value }}" data-query="{{ view.snapshot.query }}" data-taken="{{ view.snapshot.taken_on.isoformat() }}" data-posts="{{ view.posts | length }}">Searched <strong class="font-semibold text-slate-900">{{ view.snapshot.query }}</strong> ({{ view.snapshot.scope.value }}) on {{ view.snapshot.taken_on.day }} {{ view.snapshot.taken_on.strftime("%b %Y") }}: {{ view.posts | length }} posts kept. {% if view.orders %}Your path follows how often each skill is asked for.{% else %}Your path keeps the template's priority.{% endif %}</p>
+  {% if view.notice %}
+  <p data-market-notice="" data-found="{{ view.posts | length }}" data-minimum="{{ market.minimum }}" data-widened="{{ 'yes' if view.snapshot.widened else 'no' }}" class="{{ ui.notice }} mt-3">{{ view.notice }}</p>
+  {% endif %}
+  {% if view.refresh_offered %}
+  <p data-market-offer="{{ view.age_days }}" class="mt-3 text-sm text-slate-700">This snapshot is {{ view.age_days }} days old. Refresh it to see what employers ask for now.</p>
+  {% endif %}
+  <p data-market-explanation="" data-margin="{{ view.explanation.margin_points }}" data-found="{{ view.explanation.found }}" data-recommended="{{ view.explanation.recommended_minimum }}" class="mt-3 {{ ui.muted }}">At a minimum of {{ market.minimum }} posts, a skill seen in half of them has a margin of about ±{{ view.explanation.margin_points }} points (95% interval). {{ view.explanation.found }} posts found: the highest minimum they reach is {{ view.explanation.recommended_minimum }}.</p>
+  {% endif %}
+  <form hx-post="/roadmaps/{{ roadmap.id }}/market-minimum" class="mt-3 flex flex-wrap items-end gap-3">
+    <label class="{{ ui.label }}"><span data-market-minimum="{{ market.minimum }}">Minimum posts (10 to 50){% if market.minimum_is_default %} · our default{% endif %}</span>
+      <input name="minimum" type="number" min="10" max="50" step="1" inputmode="numeric" value="{{ market.minimum }}" required class="{{ ui.field }}">
+    </label>
+    <button type="submit" class="{{ ui.button_secondary }}">Change it</button>
+  </form>
+  {% include "partials/target_companies.html" %}
+  {% if view %}
+  <button type="button" data-refresh-market hx-post="{{ market_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }} mt-3">Refresh market data</button>
+  <div class="mt-4 overflow-x-auto">
+  <table class="w-full text-left text-sm">
+    <thead class="border-b border-slate-200 text-xs tracking-wide text-slate-500 uppercase">
+      <tr><th class="py-2 pr-4">Skill</th><th class="py-2 pr-4">Required</th><th class="py-2 pr-4">Nice to have</th><th class="py-2 pr-4">Demand</th><th class="py-2">Share</th></tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100">
+      {% for share in view.shares %}
+      <tr data-market-skill="" {% if share.skill is integer %}data-skill-id="{{ share.skill }}"{% else %}data-custom-skill="{{ share.label }}"{% endif %} data-required="{{ share.required }}" data-nice="{{ share.nice }}" data-count="{{ share.count }}" data-percent="{{ share.percent }}">
+        <td class="py-2 pr-4 font-medium text-slate-900">{{ share.label }}</td>
+        <td class="py-2 pr-4">{{ share.required }}</td>
+        <td class="py-2 pr-4">{{ share.nice }}</td>
+        <td class="py-2 pr-4">{{ share.count }}</td>
+        <td class="py-2">{{ share.percent }}%</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p data-market-demand-note="" class="mt-2 {{ ui.muted }}">Demand: required counts 1, nice to have ½. Share = demand ÷ posts.</p>
+  </div>
+  {% include "partials/market_suggestions.html" %}
+  <details class="mt-4"><summary class="cursor-pointer text-sm font-medium text-indigo-700">The {{ view.posts | length }} posts behind the numbers</summary>
+  <ul class="mt-2 divide-y divide-slate-100 text-sm">
+    {% for post in view.posts %}
+    <li data-market-post="" data-company="{{ post.company }}" data-title="{{ post.title }}" data-site="{{ post.site }}" data-published="{{ post.published.isoformat() if post.published else '' }}" class="flex flex-wrap items-baseline gap-2 py-1.5">
+      <span class="font-medium text-slate-900">{{ post.company }}</span>
+      <a href="{{ post.url }}" rel="noopener noreferrer" class="text-indigo-700 hover:text-indigo-900">{{ post.title }}</a>
+      <span class="text-slate-500">· {{ post.site }}{% if post.published %} · {{ post.published.isoformat() }}{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  </details>
+  {% endif %}
+</section>
+{% endif %}

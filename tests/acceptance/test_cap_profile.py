@@ -1,7 +1,10 @@
 """Capability 1 — skill profile, through the HTTP seam (TestClient + temporary SQLite)."""
 
+import logging
 import re
-from datetime import UTC, datetime
+import sqlite3
+from contextlib import closing
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import cast
 
@@ -14,10 +17,13 @@ from sqlmodel import Session, create_engine, delete, select
 
 from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
+from app.domain.gap import BASELINE_SKILL_NAME
 from app.domain.github_import import Repo
+from app.domain.profile import YEARS_ERROR
 from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
 from app.main import create_app
 from app.models import CustomSkill, Developer
+from app.web import get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,
     TOKEN_META,
@@ -271,7 +277,7 @@ def test_adding_the_same_custom_skill_twice_updates_it(
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-level="Intermediate"' in row
     with Session(create_engine(settings.database_url)) as session:
-        assert len(session.exec(select(CustomSkill)).all()) == 1
+        assert len(session.exec(select(CustomSkill)).all()) == 2  # and the seeded baseline
 
 
 def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
@@ -300,7 +306,10 @@ def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-level="Advanced"' in row
     with Session(create_engine(settings.database_url)) as session:
-        assert [skill.name for skill in session.exec(select(CustomSkill))] == ["RUST"]
+        assert [skill.name for skill in session.exec(select(CustomSkill))] == [
+            BASELINE_SKILL_NAME,
+            "RUST",
+        ]
 
 
 @pytest.mark.parametrize("name", ["Next.js", "next.js", "  PYTHON ", FULL_WIDTH_PYTHON])
@@ -941,3 +950,303 @@ def test_an_unknown_preferred_model_is_refused_with_422(client: TestClient, choi
 
     assert refused.status_code == 422
     assert stored_preferred_model(client) is None
+
+
+RUNWAY_TODAY = date(2026, 12, 7)
+
+
+@pytest.fixture
+def runway_today(client: TestClient) -> date:
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: RUNWAY_TODAY
+    return RUNWAY_TODAY
+
+
+def stored_runway(client: TestClient) -> date | None:
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        return session.exec(select(Developer)).one().runway_end
+
+
+def test_a_new_profile_has_no_runway_and_the_form_explains_it_with_examples(
+    client: TestClient, runway_today: date
+) -> None:
+    page = create_developer(client).text
+
+    assert 'name="duration"' in page
+    for example in ("between jobs", "leaving a job", "launching your own product"):
+        assert example in page
+    assert "data-runway-end" not in page
+    assert stored_runway(client) is None
+
+
+def test_a_runway_duration_is_stored_as_a_date_and_shown_on_the_profile(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    saved = client.post("/profile/runway", data={"duration": "6 months"}, headers=HTMX)
+
+    assert saved.status_code == 200
+    assert stored_runway(client) == date(2027, 6, 5)  # 180 days from the fixed today
+    for page in (saved.text, client.get("/profile").text):
+        assert 'data-runway-end="2027-06-05"' in page
+        assert "5 Jun 2027" in page
+
+
+def test_clearing_the_runway_deletes_it(client: TestClient, runway_today: date) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+
+    cleared = client.post("/profile/runway/clear", headers=HTMX)
+
+    assert cleared.status_code == 200
+    assert stored_runway(client) is None
+    assert "data-runway-end" not in client.get("/profile").text
+
+
+def test_a_plain_form_post_stores_the_runway_and_redirects_to_it(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    saved = client.post("/profile/runway", data={"duration": "10 weeks"}, follow_redirects=False)
+
+    assert saved.status_code == 303
+    assert saved.headers["location"] == "/profile#runway"
+    assert stored_runway(client) == date(2027, 2, 15)
+
+
+@pytest.mark.parametrize("duration", ["", "soon", "0 months", "7 years", "-3 weeks"])
+def test_an_unusable_runway_duration_is_refused_and_keeps_the_old_runway(
+    client: TestClient, runway_today: date, duration: str
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+
+    refused = client.post("/profile/runway", data={"duration": duration}, headers=HTMX)
+
+    assert refused.status_code == 422
+    assert "duration such as" in refused.text
+    assert stored_runway(client) == date(2027, 6, 5)
+
+
+def test_no_employment_status_is_asked_or_stored(client: TestClient) -> None:
+    page = create_developer(client).text
+
+    assert not re.search(r'name="[^"]*(employ|status|job)[^"]*"', page, re.IGNORECASE)
+    columns = {column.name for column in Developer.__table__.columns}  # pyright: ignore[reportAttributeAccessIssue]
+    assert not {name for name in columns if re.search("employ|status", name)}
+
+
+def test_a_runway_value_appears_in_no_log_record(
+    client: TestClient, runway_today: date, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    create_developer(client)
+
+    client.post("/profile/runway", data={"duration": "6 months"})
+    client.get("/profile")
+    client.post("/profile/runway/clear")
+
+    assert "2027-06-05" not in caplog.text
+    assert "6 months" not in caplog.text
+
+
+# --- Domain experience: domains the developer has worked in, with whole years -------------
+
+
+def add_domain(client: TestClient, domain: str = "healthtech", years: str = "3", **kwargs):
+    return client.post("/profile/domains", data={"domain": domain, "years": years}, **kwargs)
+
+
+def domain_rows(page: str) -> dict[str, str]:
+    """The domain experience rows of the profile page: domain -> years."""
+    return {
+        m["domain"]: m["years"]
+        for m in re.finditer(
+            r'data-domain-experience="(?P<domain>[^"]*)" data-years="(?P<years>\d+)"', page
+        )
+    }
+
+
+def domain_experience_id(page: str, domain: str) -> int:
+    row = page.split(f'data-domain-experience="{domain}"')[0].rsplit("<tr", 1)[1]
+    return int(row.split('id="domain-experience-', 1)[1].split('"', 1)[0])
+
+
+def test_adding_domain_experience_lists_it_with_its_years_on_the_profile(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    response = add_domain(client, "healthtech", "3", headers=HTMX)
+
+    assert response.status_code == 200
+    assert "<html" not in response.text  # an HTMX partial
+    assert domain_rows(response.text) == {"healthtech": "3"}
+    assert domain_rows(client.get("/profile").text) == {"healthtech": "3"}
+
+
+@pytest.mark.parametrize("years", ["-1", "51", "1.5", "three", "", "1e1", "+3"])
+def test_domain_years_are_validated_like_skill_years_and_nothing_is_stored(
+    client: TestClient, years: str
+) -> None:
+    create_developer(client)
+
+    response = add_domain(client, "fintech", years, headers=HTMX)
+
+    assert response.status_code == 422
+    assert YEARS_ERROR in response.text
+    assert domain_rows(client.get("/profile").text) == {}
+
+
+@pytest.mark.parametrize("years", ["0", "50"])
+def test_domain_years_from_0_to_50_are_stored(client: TestClient, years: str) -> None:
+    create_developer(client)
+
+    assert add_domain(client, "fintech", years, headers=HTMX).status_code == 200
+
+    assert domain_rows(client.get("/profile").text) == {"fintech": years}
+
+
+@pytest.mark.parametrize("domain", ["", "   ", "x" * 41])
+def test_a_blank_or_too_long_domain_is_refused_and_nothing_is_stored(
+    client: TestClient, domain: str
+) -> None:
+    create_developer(client)
+
+    response = add_domain(client, domain, "2", headers=HTMX)
+
+    assert response.status_code == 422
+    assert "Enter a domain of 1 to 40 characters." in response.text
+    assert domain_rows(client.get("/profile").text) == {}
+
+
+def test_a_free_text_domain_is_trimmed_and_its_spaces_collapsed(client: TestClient) -> None:
+    create_developer(client)
+
+    add_domain(client, "  Space   Tech ", "2", headers=HTMX)
+
+    assert domain_rows(client.get("/profile").text) == {"Space Tech": "2"}
+
+
+@pytest.mark.parametrize("spelling", ["FinTech", " FINTECH ", "fintech"])
+def test_a_free_text_domain_matching_the_list_ignoring_case_is_the_list_entry(
+    client: TestClient, spelling: str
+) -> None:
+    create_developer(client)
+    add_domain(client, "fintech", "2", headers=HTMX)
+
+    add_domain(client, spelling, "5", headers=HTMX)
+
+    assert domain_rows(client.get("/profile").text) == {"fintech": "5"}
+
+
+def test_free_text_domains_are_deduplicated_ignoring_case(client: TestClient) -> None:
+    create_developer(client)
+    add_domain(client, "Space Tech", "2", headers=HTMX)
+
+    add_domain(client, "space  tech", "4", headers=HTMX)
+
+    assert domain_rows(client.get("/profile").text) == {"Space Tech": "4"}
+
+
+def test_editing_domain_experience_changes_its_years_in_place(client: TestClient) -> None:
+    create_developer(client)
+    page = add_domain(client, "healthtech", "3", headers=HTMX).text
+    row_id = domain_experience_id(page, "healthtech")
+
+    response = client.post(f"/profile/domains/{row_id}", data={"years": "5"}, headers=HTMX)
+
+    assert response.status_code == 200
+    assert domain_rows(response.text) == {"healthtech": "5"}
+    assert domain_rows(client.get("/profile").text) == {"healthtech": "5"}
+
+
+def test_editing_domain_experience_with_invalid_years_is_refused(client: TestClient) -> None:
+    create_developer(client)
+    row_id = domain_experience_id(
+        add_domain(client, "healthtech", "3", headers=HTMX).text, "healthtech"
+    )
+
+    response = client.post(f"/profile/domains/{row_id}", data={"years": "51"}, headers=HTMX)
+
+    assert response.status_code == 422
+    assert YEARS_ERROR in response.text
+    assert domain_rows(client.get("/profile").text) == {"healthtech": "3"}
+
+
+def test_removing_domain_experience_drops_it_from_the_profile(client: TestClient) -> None:
+    create_developer(client)
+    add_domain(client, "fintech", "1", headers=HTMX)
+    page = add_domain(client, "healthtech", "3", headers=HTMX).text
+
+    response = client.post(
+        f"/profile/domains/{domain_experience_id(page, 'healthtech')}/delete", headers=HTMX
+    )
+
+    assert response.status_code == 200
+    assert domain_rows(response.text) == {"fintech": "1"}
+    assert domain_rows(client.get("/profile").text) == {"fintech": "1"}
+
+
+def test_domain_experience_of_another_developer_is_not_found(client: TestClient) -> None:
+    create_developer(client)
+    row_id = domain_experience_id(add_domain(client, "fintech", "2", headers=HTMX).text, "fintech")
+    client.cookies.clear()
+    create_developer(client, "Bo Example", "bo@example.com")
+
+    edit = client.post(f"/profile/domains/{row_id}", data={"years": "9"}, headers=HTMX)
+    remove = client.post(f"/profile/domains/{row_id}/delete", headers=HTMX)
+
+    assert edit.status_code == remove.status_code == 404
+
+
+def test_domain_experience_works_with_plain_form_posts_and_no_javascript(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+
+    added = add_domain(client, "healthtech", "3", follow_redirects=False)
+    row_id = domain_experience_id(client.get("/profile").text, "healthtech")
+    edited = client.post(f"/profile/domains/{row_id}", data={"years": "4"}, follow_redirects=False)
+    refused = add_domain(client, "fintech", "99")
+    removed = client.post(f"/profile/domains/{row_id}/delete", follow_redirects=False)
+
+    assert (added.status_code, edited.status_code, removed.status_code) == (303, 303, 303)
+    assert added.headers["location"].startswith("/profile")
+    assert refused.status_code == 422
+    assert "<html" in refused.text  # the whole page, with the error
+    assert YEARS_ERROR in refused.text
+    assert domain_rows(client.get("/profile").text) == {}
+
+
+def test_two_identical_domain_submits_at_once_store_one_row_with_the_last_years(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    engine = cast(Engine, cast(FastAPI, client.app).state.engine)
+    raced: list[bool] = []
+
+    def other_request(conn: Connection, *args: object) -> None:
+        """Just before this request inserts the domain it found missing, another request
+        stores it."""
+        statement = str(args[1])
+        if raced or not statement.startswith("INSERT INTO domain_experience"):
+            return
+        raced.append(True)
+        with closing(sqlite3.connect(str(engine.url.database), timeout=0)) as other:
+            other.execute(
+                "INSERT INTO domain_experience (developer_id, domain, domain_key, years)"
+                " VALUES (1, 'fintech', 'fintech', 1)"
+            )
+            other.commit()
+
+    event.listen(engine, "before_cursor_execute", other_request)
+    try:
+        response = add_domain(client, "fintech", "5", headers=HTMX)
+    finally:
+        event.remove(engine, "before_cursor_execute", other_request)
+
+    assert raced
+    assert response.status_code == 200
+    assert domain_rows(client.get("/profile").text) == {"fintech": "5"}

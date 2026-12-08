@@ -13,6 +13,7 @@
     </div>
     <a href="/roadmaps/new" class="{{ ui.button_secondary }}">New goal</a>
   </div>
+  <div class="mt-4">{% include "partials/target_domain.html" %}</div>
   {% if goal_target_rows %}
   <div id="goal-targets" class="mt-4 space-y-2">
     {% if roadmap.goal_source == "ai" %}

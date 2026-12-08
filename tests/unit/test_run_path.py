@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).parents[2]
 TARGETS = [
     "help", "dev", "run", "check-env", "seed", "test", "lint", "css",
-    "up", "down", "seed-docker",
+    "up", "down", "seed-docker", "seed-docker-test",
 ]  # fmt: skip
 
 needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
@@ -65,8 +65,8 @@ def test_compose_reads_the_env_file_and_keeps_the_database_on_a_named_volume() -
     compose = (ROOT / "compose.yaml").read_text()
 
     assert "env_file:" in compose
-    assert re.search(r"^\s+- waystack-data:/data", compose, re.MULTILINE)
-    assert re.search(r"^volumes:\n  waystack-data:", compose, re.MULTILINE)
+    assert re.search(r"^\s+- waystack-dev:/data", compose, re.MULTILINE)
+    assert re.search(r"^volumes:\n  waystack-dev:", compose, re.MULTILINE)
 
 
 @needs_make

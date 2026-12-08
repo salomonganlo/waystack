@@ -29,6 +29,20 @@ class ChangeReason(StrEnum):
     EXCLUDED = "excluded by you"
     AT_TARGET = "already at target level in your profile"
     NOT_IN_GOAL = "no longer in your goal"
+    MARKET = "market demand changed"
+    NEEDS = "product needs changed"
+    DESCRIPTION = "project description changed"  # its product needs were ranked again
+    MANDATORY = "always part of the path"  # a stored exclusion of a mandatory skill is ignored
+
+
+@dataclass(frozen=True, slots=True)
+class Shift:
+    """How a priority refresh moved a skill: its share of the market's posts in whole
+    percent, or its rank in the product needs; None before: no earlier snapshot (or not
+    ranked), None after: not ranked."""
+
+    before: int | None
+    after: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +57,16 @@ class StepChange:
     kind: ChangeKind
     reason: ChangeReason
     implied_for: int | None = None
+    # For a change of priority (MARKET, NEEDS, DESCRIPTION): how the refresh moved the skill.
+    shift: Shift | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Shifts:
+    """What a priority refresh moved, and why: each kept skill's shift, and the reason."""
+
+    reason: ChangeReason
+    moved: Mapping[SkillKey, Shift]
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,9 +96,12 @@ def replan(
     graph: SkillGraph,
     *,
     done: Mapping[int, StepStatus] | None = None,
+    shifts: Shifts | None = None,
 ) -> Replan | None:
     """The next path version after `previous`, whose steps at the positions in `done`
-    are done now; None when it would be identical to `previous`.
+    are done now; None when it would be identical to `previous`. A pending step kept
+    across a priority refresh (`shifts`: market demand or product needs) says how it moved,
+    with the refresh's reason.
 
     A done step is kept while its skill is in the goal (in the gap or covered); a
     pending step while its skill is in the gap. The planned steps a kept done step
@@ -98,7 +125,7 @@ def replan(
 
     pending_before = {step.planned.skill for step in marked if not step.is_done}
     items = {item.skill: item for item in gap.items}
-    changes = [_kept_or_added(step, pending_before, items, gap, graph) for step in steps]
+    changes = [_kept_or_added(step, pending_before, items, gap, graph, shifts) for step in steps]
     kept_positions = {step.planned.position for step in kept_done}
     to_do_skills = {step.skill for step in to_do}
     changes += [
@@ -115,11 +142,15 @@ def _kept_or_added(
     items: Mapping[SkillKey, GapItem],
     gap: Gap,
     graph: SkillGraph,
+    shifts: Shifts | None,
 ) -> StepChange:
     """A step of the new version: a done step kept, a pending one kept, or a new one."""
     if step.is_done:
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.COMPLETED)
     if step.planned.skill in pending_before:
+        if shifts and (shift := shifts.moved.get(step.planned.skill)):
+            kept = _change(step.planned, ChangeKind.KEPT, shifts.reason)
+            return replace(kept, shift=shift)
         return _change(step.planned, ChangeKind.KEPT, ChangeReason.STILL_NEEDED)
     return _added(step.planned, gap, items[step.planned.skill], graph)
 
@@ -148,6 +179,8 @@ def _change(
 
 def _added(step: PlannedStep, gap: Gap, item: GapItem, graph: SkillGraph) -> StepChange:
     """A new step: added by the developer, implied by a child in the gap, or needed."""
+    if item.skill in gap.restored:
+        return _change(step, ChangeKind.ADDED, ChangeReason.MANDATORY)
     if item.added:
         return _change(step, ChangeKind.ADDED, ChangeReason.ADDED_BY_YOU)
     if item.implied:

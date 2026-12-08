@@ -1,0 +1,56 @@
+{% import "_ui.html" as ui %}
+{# A building roadmap's product needs panel (#112): what the project's first working version
+   cannot ship without, ranked by AI, and the project description it was ranked for. The
+   ranking itself runs as its own request after the page (D16). #}
+{% if needs %}
+{% set needs_url = "/roadmaps/" ~ roadmap.id ~ "/product-needs" %}
+{% set view = needs.view %}
+<section id="product-needs"{% if needs_oob %} hx-swap-oob="true"{% endif %} class="{{ ui.card }}">
+  <h3 class="{{ ui.heading }}">Product needs <span class="{{ ui.muted }}">· what the first working version of your project cannot ship without</span></h3>
+  {% if view.needs_refresh %}
+  {% if auto_needs %}
+  <p data-needs-auto hx-post="{{ needs_url }}" hx-trigger="load" hx-swap="none" class="mb-4 text-sm text-slate-500">Ranking what your project needs first…</p>
+  {% else %}
+  <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">{% if view.ranked_for %}These needs are for an earlier project description.{% else %}Your project's needs could not be ranked yet.{% endif %}
+    <button type="button" data-retry-needs hx-post="{{ needs_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }}">Rank them again</button></p>
+  {% endif %}
+  {% endif %}
+  <form hx-post="/roadmaps/{{ roadmap.id }}/description" class="flex flex-wrap items-end gap-3">
+    <label class="{{ ui.label }} grow">Your project
+      <input name="description" required maxlength="300" value="{{ view.description }}" data-project-description="{{ view.description }}" class="{{ ui.field }} w-full">
+    </label>
+    <button type="submit" class="{{ ui.button_secondary }}">Change it</button>
+  </form>
+  {% if needs.ranked %}
+  <p class="mt-3 text-sm text-slate-700">Your path starts with these, most needed first; parents still come before their children.</p>
+  <ol class="mt-2 list-decimal space-y-1 pl-6 text-sm">
+    {% for row in needs.ranked %}
+    <li data-product-need="" {% if row.skill is integer %}data-skill-id="{{ row.skill }}"{% else %}data-custom-skill="{{ row.name }}"{% endif %} data-rank="{{ row.rank }}" class="text-slate-900">{{ row.name }}</li>
+    {% endfor %}
+  </ol>
+  {% elif not view.needs_refresh %}
+  <p class="mt-3 text-sm text-slate-700">Your path keeps the goal's priority.</p>
+  {% endif %}
+  {% if view.ranked_for %}
+  <button type="button" data-refresh-needs hx-post="{{ needs_url }}" hx-sync="this:drop" hx-disabled-elt="this" hx-swap="none" class="{{ ui.button_secondary }} mt-3">Rank product needs again</button>
+  {% endif %}
+  {% if needs.suggestions %}
+  <div id="needs-suggestions" class="mt-4">
+    <h4 class="text-sm font-semibold text-slate-900">Your project also needs, outside your goal</h4>
+    <ul class="mt-2 divide-y divide-slate-100 text-sm">
+      {% for suggestion in needs.suggestions %}
+      <li data-needs-suggestion="" {% if suggestion.is_custom %}data-custom-skill="{{ suggestion.name }}" data-kind="custom"{% else %}data-skill-id="{{ suggestion.skill }}"{% endif %} data-name="{{ suggestion.name }}" class="flex flex-wrap items-center justify-between gap-2 py-2">
+        <span><span class="font-medium text-slate-900">{{ suggestion.name }}</span>{% if suggestion.is_custom %} <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-700">custom skill</span>{% endif %}</span>
+        <form hx-post="/roadmaps/{{ roadmap.id }}/additions">
+          <input type="hidden" name="name" value="{{ suggestion.name }}">
+          <input type="hidden" name="level" value="Beginner">
+          <button type="submit" class="{{ ui.button_secondary }}">Add to gap at Beginner</button>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="mt-2 {{ ui.muted }}">Nothing is added until you click. You can undo an addition under your adjustments.</p>
+  </div>
+  {% endif %}
+</section>
+{% endif %}

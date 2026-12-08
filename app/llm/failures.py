@@ -9,13 +9,14 @@ from pydantic import ValidationError
 from app.config import ModelChoice
 from app.domain.unusable_answer import UnusableAnswer
 
-OUTAGE = "AI calls are switched off"
+SWITCHED_OFF = "AI switched off"  # the one phrase for the outage switch, wherever it shows
 NOT_CONFIGURED = "no AI provider is configured"
 TIMED_OUT = "the AI service timed out"
 REFUSED_KEY = "the AI service refused its key"
 UNUSABLE_ANSWER = "the AI gave an unusable answer"
 FAILED = "the AI service failed"
 SEARCH_UNAVAILABLE = "search unavailable"
+COMPANY_SEARCH_UNAVAILABLE = "target company search unavailable"
 
 
 class NoChatModel(LookupError):
@@ -28,7 +29,8 @@ class NoStructuredAnswer(OutputParserException):
 
 
 class AIOutage(RuntimeError):
-    """The outage switch is on: every LLM and Tavily call fails at once."""
+    """The outage switch is on: every LLM call fails at once. Tavily searches (the market
+    job posts, the step resources) still run; only the linked-page read is skipped."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +95,7 @@ def failure_reason(error: Exception) -> str:
     """
     match error:
         case AIOutage():
-            return OUTAGE
+            return SWITCHED_OFF
         case NoChatModel():
             return NOT_CONFIGURED
         case TimeoutError():

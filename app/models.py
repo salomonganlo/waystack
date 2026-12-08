@@ -3,18 +3,34 @@
 A schema change here needs a migration: `uv run alembic revision --autogenerate -m "..."`.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
-from typing import Self
+from typing import Any, Self
 
 from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
-from app.domain.enrichment import MAX_SUMMARY, TextSource, WrittenText
-from app.domain.evidence import MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
+from app.domain.enrichment import MAX_STEP_TEXT, MAX_SUMMARY, TextSource, WrittenText
+from app.domain.evidence import MAX_AI_USE, MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
-from app.domain.path import PlannedStep, StepStatus
+from app.domain.market import (
+    CompanyPosts,
+    MarketCheck,
+    Post,
+    SearchScope,
+    decode_skill,
+    encode_skill,
+)
+from app.domain.path import AI_TIPS, PlannedStep, StepStatus
+from app.domain.product_needs import (
+    Need,
+    PrioritySource,
+    Purpose,
+    decode_need,
+    encode_need,
+    priority_source,
+)
 from app.domain.profile import (
     MAX_DISPLAY_NAME,
     GoalSource,
@@ -25,6 +41,7 @@ from app.domain.profile import (
 )
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
+from app.domain.target_companies import MAX_COMPANY_NAME, company_key
 
 DEFAULT_HOURS_PER_WEEK = 5
 
@@ -35,6 +52,8 @@ class Developer(SQLModel, table=True):
     email: str = Field(unique=True, index=True)
     # The model to ask first, as `provider:model`: only the name, never a key.
     preferred_model: str | None = None
+    # The date the developer needs income from their path by; only ever date math (D28).
+    runway_end: date | None = None
 
 
 class CustomSkill(SQLModel, table=True):
@@ -63,6 +82,19 @@ class ProfileSkill(SQLModel, table=True):
     level: Level
     years: int
     source: SkillSource = SkillSource.MANUAL
+
+
+class DomainExperience(SQLModel, table=True):
+    """A domain a developer has worked in, with whole years; shared by all their roadmaps."""
+
+    __tablename__ = "domain_experience"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("developer_id", "domain_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    developer_id: int = Field(foreign_key="developer.id", index=True)
+    domain: str
+    domain_key: str  # domain_key(domain): one row per key and developer
+    years: int
 
 
 class Roadmap(SQLModel, table=True):
@@ -96,6 +128,17 @@ class Roadmap(SQLModel, table=True):
     ai_unavailable_reason: str | None = None
     hours_per_week: int = DEFAULT_HOURS_PER_WEEK
     target_date: date | None = None
+    # Weeks kept free before the runway's end; None means the default of the goal type.
+    buffer_weeks: int | None = None
+    # The one domain this roadmap aims at (a fixed-list entry or free text), if any.
+    target_domain: str | None = None
+    # Fewest kept job posts for the market to order the path (10 to 50); None means 20.
+    market_min_posts: int | None = None
+    # A new-stack goal's "for a job, or to build something?" answer; None: not asked (role,
+    # project) or not answered (a job).
+    purpose: Purpose | None = None
+    # What a building roadmap's product needs are asked about; None means the goal text.
+    project_description: str | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
     # resources (doc links) are the same for every format.
     preferred_format: LearningFormat = LearningFormat.HANDS_ON
@@ -103,6 +146,152 @@ class Roadmap(SQLModel, table=True):
     targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
     follow_ups: list["RoadmapFollowUp"] = Relationship(
         back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapFollowUp.position"}
+    )
+
+    @property
+    def priority_source(self) -> PrioritySource:
+        return priority_source(self.goal_type, self.purpose)
+
+    @property
+    def description(self) -> str:
+        """The project a building roadmap's product needs are asked about."""
+        return self.project_description or self.goal_text
+
+
+class ProductNeeds(SQLModel, table=True):
+    """What the last product needs ranking of a building roadmap found: the skills its first
+    working version cannot ship without, most needed first, and the project description it
+    was asked about. One per roadmap; a refresh replaces it and every re-plan reads it
+    instead of asking again (#112)."""
+
+    __tablename__ = "product_needs"  # pyright: ignore[reportAssignmentType]
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", unique=True)
+    taken_on: date
+    description: str  # the roadmap's project description when ranked
+    # [{"skill": token} for a known skill, or {"name": ...} for a new one], most needed first
+    needs: list[dict[str, str]] = Field(sa_type=JSON)
+
+    @classmethod
+    def storing(
+        cls, roadmap_id: int, taken_on: date, description: str, needs: Iterable[Need]
+    ) -> Self:
+        return cls(
+            roadmap_id=roadmap_id,
+            taken_on=taken_on,
+            description=description,
+            needs=[encode_need(need) for need in needs],
+        )
+
+    def ranked(self) -> list[Need]:
+        return [decode_need(stored) for stored in self.needs]
+
+
+class TargetCompany(SQLModel, table=True):
+    """A company the developer would like to work for, named on a roadmap (at most five).
+    Its `domain`, if the developer gives one, can suggest the roadmap's target domain."""
+
+    __tablename__ = "target_company"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (UniqueConstraint("roadmap_id", "name_key"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
+    name: str = Field(max_length=MAX_COMPANY_NAME)
+    name_key: str  # company_key(name): one row per key and roadmap
+    domain: str | None = None
+
+
+class MarketSnapshot(SQLModel, table=True):
+    """What the last market check of a role roadmap found: the kept job posts with the skills
+    each names, and the search that gave them. One per roadmap; a refresh replaces it and
+    every re-plan reads it instead of searching again (D30)."""
+
+    __tablename__ = "market_snapshot"  # pyright: ignore[reportAssignmentType]
+
+    id: int | None = Field(default=None, primary_key=True)
+    roadmap_id: int = Field(foreign_key="roadmap.id", unique=True)
+    taken_on: date
+    scope: SearchScope  # the search the posts came from
+    domain: str | None = None  # the domain that search named, if any
+    target_domain: str | None = None  # the roadmap's target domain when taken
+    query: str
+    widened: bool  # the first search of the plan gave too few posts
+    # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (required, or
+    # keyword-counted: tokens), "nice" (tokens), "candidates" (required names no skill has),
+    # "nice_candidates" (nice to have; missing in older rows: their candidates are required)}]
+    posts: list[dict[str, Any]] = Field(sa_type=JSON)
+    # The target companies' posts, apart from `posts` (#111): [{"company", "failed" (its
+    # search failed), "posts" (as in `posts`)}]; None in a row taken before #111.
+    company_posts: list[dict[str, Any]] | None = Field(default=None, sa_type=JSON)
+
+    @classmethod
+    def storing(
+        cls, roadmap_id: int, taken_on: date, target_domain: str | None, check: MarketCheck
+    ) -> Self:
+        return cls(
+            roadmap_id=roadmap_id,
+            taken_on=taken_on,
+            scope=check.step.scope,
+            domain=check.step.domain,
+            target_domain=target_domain,
+            query=check.query,
+            widened=check.widened,
+            posts=[_post_row(post) for post in check.posts],
+            company_posts=[
+                {
+                    "company": group.company,
+                    "failed": group.failed,
+                    "posts": [_post_row(post) for post in group.posts],
+                }
+                for group in check.companies
+            ],
+        )
+
+    def kept_posts(self) -> list[Post]:
+        return [_post_from_row(row) for row in self.posts]
+
+    def searched_company_groups(self, companies: Iterable["TargetCompany"]) -> list[CompanyPosts]:
+        """The posts of the target `companies` named now, as searched with this snapshot (a
+        failed search has none); a company named since is not among them (none before #111)."""
+        named = {company.name_key for company in companies}
+        return [
+            CompanyPosts(
+                group["company"],
+                tuple(_post_from_row(row) for row in group["posts"]),
+                group["failed"],
+            )
+            for group in self.company_posts or ()
+            if company_key(group["company"]) in named
+        ]
+
+
+def _post_row(post: Post) -> dict[str, Any]:
+    """A kept post as a snapshot stores it: its text and page are never stored."""
+    return {
+        "company": post.company,
+        "title": post.title,
+        "site": post.site,
+        "published": post.published.isoformat() if post.published else None,
+        "url": post.url,
+        "skills": sorted(encode_skill(skill) for skill in post.skills),
+        "nice": sorted(encode_skill(skill) for skill in post.nice),
+        "candidates": list(post.candidates),
+        "nice_candidates": list(post.nice_candidates),
+    }
+
+
+def _post_from_row(row: Mapping[str, Any]) -> Post:
+    return Post(
+        company=row["company"],
+        title=row["title"],
+        site=row["site"],
+        published=date.fromisoformat(row["published"]) if row["published"] else None,
+        url=row["url"],
+        skills=frozenset(decode_skill(token) for token in row["skills"]),
+        nice=frozenset(decode_skill(token) for token in row.get("nice", ())),
+        candidates=tuple(row.get("candidates", ())),
+        nice_candidates=tuple(row.get("nice_candidates", ())),
     )
 
 
@@ -275,6 +464,7 @@ class Step(SQLModel, table=True):
     estimate_hours: int
     estimate_weeks: int
     status: StepStatus = StepStatus.PENDING
+    ai_tip: str | None = Field(default=None, max_length=MAX_STEP_TEXT)  # the AI's pairing tip
     # Where the objective, checkpoint and why-now came from, and where the resources did.
     text_source: TextSource = Field(
         default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
@@ -315,6 +505,7 @@ class Step(SQLModel, table=True):
         if previous.text_source is TextSource.AI:
             self.objective, self.checkpoint = previous.objective, previous.checkpoint
             self.why_now = previous.why_now
+            self.ai_tip = previous.ai_tip
         if previous.resources_source is TextSource.AI:
             self.resources = list(previous.resources)
 
@@ -328,6 +519,7 @@ class Step(SQLModel, table=True):
             text.checkpoint,
             text.why_now,
         )
+        self.ai_tip = text.ai_tip
         self.text_source = TextSource.AI
 
     def store_resources(self, resources: Sequence[Resource] | None) -> None:
@@ -352,6 +544,12 @@ class Step(SQLModel, table=True):
             hours=self.estimate_hours,
             weeks=self.estimate_weeks,
         )
+
+    @property
+    def pairing_tip(self) -> str:
+        """The AI's tip for learning this step with an AI assistant, or the fixed tip for
+        its target level."""
+        return self.ai_tip or AI_TIPS[self.target_level]
 
     @property
     def skill(self) -> gap.SkillKey:
@@ -396,6 +594,12 @@ class PathChange(SQLModel, table=True):
     kind: ChangeKind
     reason: ChangeReason
     implied_for: int | None = None  # id in the skill graph
+    # For a market change: the skill's share of posts before and after a refresh, in percent.
+    before_percent: int | None = None
+    after_percent: int | None = None
+    # For a product needs change: the skill's rank before and after a refresh (None: unranked).
+    before_rank: int | None = None
+    after_rank: int | None = None
 
     @classmethod
     def storing(cls, position: int, change: StepChange) -> Self:
@@ -405,7 +609,7 @@ class PathChange(SQLModel, table=True):
                 skill_id = None
             case skill_id:
                 custom_skill_id = None
-        return cls(
+        row = cls(
             position=position,
             skill_id=skill_id,
             custom_skill_id=custom_skill_id,
@@ -414,6 +618,12 @@ class PathChange(SQLModel, table=True):
             reason=change.reason,
             implied_for=change.implied_for,
         )
+        if (shift := change.shift) is not None:  # a market share, or a product needs rank
+            if change.reason is ChangeReason.MARKET:
+                row.before_percent, row.after_percent = shift.before, shift.after
+            else:
+                row.before_rank, row.after_rank = shift.before, shift.after
+        return row
 
     @property
     def skill(self) -> gap.SkillKey:
@@ -446,6 +656,7 @@ class EvidenceSubmission(SQLModel, table=True):
     text: str = Field(max_length=MAX_TEXT)
     link: str | None = None
     link_read: bool | None = None  # None without a link
+    ai_use: str | None = Field(default=None, max_length=MAX_AI_USE)  # how they used AI
     verdict: Verdict | None = None  # None when the AI was unavailable
     hint: str | None = Field(default=None, max_length=MAX_HINT)
     ai_available: bool
@@ -469,6 +680,7 @@ class EvidenceSubmission(SQLModel, table=True):
             custom_skill_id=step.custom_skill_id,
             text=evidence.text,
             link=evidence.link,
+            ai_use=evidence.ai_use,
             link_read=link_read,
             verdict=review.verdict if review else None,
             hint=review.hint if review else None,

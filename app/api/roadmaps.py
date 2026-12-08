@@ -17,9 +17,15 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
+from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
 from app.domain.follow_ups import answered
+from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
+from app.domain.path import MAX_HOURS_PER_WEEK
+from app.domain.product_needs import Purpose
 from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress, next_step
+from app.domain.runway import MAX_BUFFER_WEEKS
+from app.htmx import is_htmx
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
     Developer,
@@ -70,9 +76,16 @@ class RoadmapAnswers(BaseModel):
     """The fixed questions asked when a roadmap is made; validate with `{"today": date}`
     as context, since a target date must lie in the future."""
 
-    hours_per_week: Annotated[int, Field(ge=1, le=60)]
+    hours_per_week: Annotated[int, Field(ge=1, le=MAX_HOURS_PER_WEEK)]
     target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
     preferred_format: LearningFormat
+    target_domain: str | None = None
+    purpose: Annotated[Purpose | None, BeforeValidator(lambda raw: raw or None)] = None
+
+    @field_validator("target_domain", mode="before")
+    @classmethod
+    def a_domain_or_none(cls, raw: object) -> str | None:
+        return optional_domain(str(raw or ""))
 
     @field_validator("target_date")
     @classmethod
@@ -84,9 +97,11 @@ class RoadmapAnswers(BaseModel):
 
 
 ANSWER_ERRORS = {
-    "hours_per_week": "Hours per week must be a whole number from 1 to 60.",
+    "hours_per_week": f"Hours per week must be a whole number from 1 to {MAX_HOURS_PER_WEEK}.",
     "target_date": "The target date must be a date in the future.",
     "preferred_format": "Choose a preferred format: video, reading or hands-on.",
+    "target_domain": DOMAIN_ERROR,
+    "purpose": "Choose whether this new stack is for a job or to build something.",
 }
 
 ROADMAPS_CHANGED = "Your roadmaps changed meanwhile. Choose your goal again."
@@ -95,6 +110,7 @@ DEFAULT_ANSWERS = {
     "hours_per_week": str(DEFAULT_HOURS_PER_WEEK),
     "target_date": "",
     "preferred_format": LearningFormat.HANDS_ON.value,
+    "target_domain": "",
 }
 
 
@@ -149,7 +165,7 @@ def render_goal_panel(
     """The goal panel alone for HTMX, with an `ai_unavailable_reason` the AI unavailable
     notice too, swapped out of band into the page's notice slot; a plain form post gets the
     whole new-goal page, which shows the notice in its own slot."""
-    htmx = bool(request.headers.get("HX-Request"))
+    htmx = is_htmx(request)
     context = {
         **goal_panel(request, roadmaps, **context),
         "ai_unavailable": ai_unavailable_reason is not None,
@@ -178,7 +194,7 @@ def open_roadmap(request: Request, roadmaps: Roadmaps, roadmap: Roadmap) -> Resp
     redirect, as HTMX or a browser wants. The others stay as they are, only inactive."""
     roadmaps.activate(roadmap)
     location = f"/roadmaps/{roadmap.id}"
-    if request.headers.get("HX-Request"):
+    if is_htmx(request):
         return Response(headers={"HX-Redirect": location})
     return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
 
@@ -205,6 +221,7 @@ def choose_goal_template(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    target_domain: Annotated[str, Form()] = DEFAULT_ANSWERS["target_domain"],
     follow_up_question: Annotated[list[str] | None, Form()] = None,
     follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
@@ -221,6 +238,7 @@ def choose_goal_template(
         "hours_per_week": hours_per_week,
         "target_date": target_date,
         "preferred_format": preferred_format,
+        "target_domain": target_domain,
     }
     answers = validated_answers(request, roadmaps, form, today)
     if isinstance(answers, HTMLResponse):
@@ -251,6 +269,9 @@ def choose_goal_template(
                 status_code=status.HTTP_409_CONFLICT,
             )
         return open_roadmap(request, roadmaps, earlier)
+
+
+BUFFER_ERROR = f"The buffer must be a whole number of weeks from 0 to {MAX_BUFFER_WEEKS}."
 
 
 def owned_roadmap(roadmaps: Roadmaps, roadmap_id: int) -> Roadmap:
@@ -305,6 +326,11 @@ def render_gap_view(
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
+    market_only: bool = False,
+    needs_only: bool = False,
+    auto_needs: bool = False,
+    ask_market: bool = False,
+    companies_searched: bool = True,
     error_status: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
 ) -> HTMLResponse:
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
@@ -315,18 +341,40 @@ def render_gap_view(
     unavailable notice is swapped out of band into the page's notice slot; with
     `enrichment_notice`, the notice of the goal and the path version is, even if empty.
 
+    With `market_only`, the answer holds just the market panel and the step list, swapped
+    out of band (the market check changes nothing else, #141); with `needs_only`, the
+    product needs panel and the step list, the same way. With `auto_needs`, the product
+    needs panel asks for a new ranking by itself when it needs one (as a full page does).
+    With `ask_market`, a market panel whose snapshot is missing or out of date asks for a
+    new one by itself, as on the page (a change of the target companies, #111). Without
+    `companies_searched` (this request's market search failed), every target company says
+    it could not be searched.
+
     A version with enrichment still to do asks for it by itself on a full page, or
     before its first attempt; otherwise it offers a retry, so a failure never loops.
     """
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
     version = roadmaps.current_path(roadmap, gap)
+    companies = roadmaps.target_companies(roadmap)
+    suggestions = roadmaps.market_suggestions(roadmap, gap, companies)
+    snapshot = roadmaps.market_snapshot(roadmap)
+    needs = roadmaps.product_needs_view(roadmap, gap)
+    company_groups = snapshot.searched_company_groups(companies) if snapshot else []
     label = roadmaps.labeller(
         [item.skill for item in (*gap.items, *gap.covered)]
+        + [found.skill for found in suggestions if not isinstance(found.skill, NewSkill)]
+        + (needs.skills if needs else [])
         + [adjustment.skill for adjustment in adjustments]
         + [step.skill for step in version.steps]
         + [change.skill for change in version.changes]
-        + [target.skill for target in roadmap.targets],
+        + [target.skill for target in roadmap.targets]
+        + [
+            skill
+            for group in company_groups
+            for post in group.posts
+            for skill in post.skills | post.nice
+        ],
     )
     template = get_goal_templates(request).get(roadmap.template_id or "")
     context = roadmap_page_context(
@@ -346,10 +394,27 @@ def render_gap_view(
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
         enrichment_notice=enrichment_notice,
+        market_snapshot=snapshot,
+        market_posts=roadmaps.market_posts(snapshot) if snapshot else (),
+        market_minimum=roadmaps.market_minimum(roadmap),
+        market_searchable=roadmaps.market_role(roadmap, get_goal_templates(request)) is not None,
+        market_suggestions=suggestions,
+        product_needs=needs,
+        auto_needs=page or auto_needs,
+        target_companies=companies,
+        company_groups=company_groups,
+        ask_market=ask_market,
+        companies_searched=companies_searched,
     )
     return templates.TemplateResponse(
         request,
-        "roadmap.html" if page else "partials/gap_view.html",
+        "roadmap.html"
+        if page
+        else "partials/market_update.html"
+        if market_only
+        else "partials/needs_update.html"
+        if needs_only
+        else "partials/gap_view.html",
         {
             **context,
             **({"roadmap_rows": roadmap_rows(roadmaps)} if page else {}),
@@ -391,6 +456,102 @@ def switch_roadmap(request: Request, roadmaps: CurrentRoadmaps, roadmap_id: RowI
     """Make one of the developer's roadmaps the active one and go to it; its page
     re-plans it against the profile as it is now."""
     return open_roadmap(request, roadmaps, owned_roadmap(roadmaps, roadmap_id))
+
+
+@router.post("/{roadmap_id}/buffer", response_class=HTMLResponse)
+def set_buffer(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    today: Today,
+    roadmap_id: RowId,
+    buffer_weeks: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Set the roadmap's own job-search or launch buffer, in whole weeks (0 to 52)."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    if not (
+        buffer_weeks.isascii()
+        and buffer_weeks.isdecimal()
+        and int(buffer_weeks) <= MAX_BUFFER_WEEKS
+    ):
+        return render_gap_view(request, roadmaps, roadmap, today, error=BUFFER_ERROR)
+    roadmap.buffer_weeks = int(buffer_weeks)
+    roadmaps.session.add(roadmap)
+    roadmaps.session.commit()
+    return render_gap_view(request, roadmaps, roadmap, today)
+
+
+@router.post("/{roadmap_id}/market-minimum", response_class=HTMLResponse)
+def set_market_minimum(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    today: Today,
+    roadmap_id: RowId,
+    minimum: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """Set the fewest job posts the market needs to order this roadmap (10 to 50)."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    if not (
+        minimum.isascii()
+        and minimum.isdecimal()
+        and MIN_MINIMUM_SAMPLE <= int(minimum) <= MAX_MINIMUM_SAMPLE
+    ):
+        return render_gap_view(request, roadmaps, roadmap, today, error=MINIMUM_ERROR)
+    roadmap.market_min_posts = int(minimum)
+    roadmaps.session.add(roadmap)
+    roadmaps.session.commit()
+    return render_gap_view(request, roadmaps, roadmap, today)
+
+
+def render_target_domain(
+    request: Request, roadmap: Roadmap, error: str | None = None, *, refresh_market: bool = False
+) -> HTMLResponse:
+    """The target domain form alone (HTMX), with the `error` if the change was refused. With
+    `refresh_market`, it asks for a new market snapshot, as the new domain needs one."""
+    return templates.TemplateResponse(
+        request,
+        "partials/target_domain.html",
+        {
+            "roadmap": roadmap,
+            "target_domain_error": error,
+            "refresh_market": refresh_market,
+        },
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+@router.post("/{roadmap_id}/target-domain", response_model=None)
+def set_target_domain(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    goal_templates: GoalTemplates,
+    today: Today,
+    roadmap_id: RowId,
+    domain: Annotated[str, Form()] = "",
+) -> Response:
+    """Set, change or clear (blank) the roadmap's one target domain. It changes no step
+    estimate, so the path is not re-planned; the market snapshot, which depends on it, is
+    refreshed by the page's own request (D30). HTMX swaps the form; a plain form post is
+    redirected back to the roadmap, or gets the whole page with the error (422)."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    htmx = is_htmx(request)
+    try:
+        roadmap.target_domain = optional_domain(domain)
+    except ValueError:
+        if htmx:
+            return render_target_domain(request, roadmap, DOMAIN_ERROR)
+        return render_gap_view(request, roadmaps, roadmap, today, page=True, error=DOMAIN_ERROR)
+    roadmaps.session.add(roadmap)
+    roadmaps.session.commit()
+    if htmx:
+        snapshot = roadmaps.market_snapshot(roadmap)
+        return render_target_domain(
+            request,
+            roadmap,
+            refresh_market=roadmaps.market_role(roadmap, goal_templates) is not None
+            and domain_key(snapshot.target_domain or "" if snapshot else "")
+            != domain_key(roadmap.target_domain or ""),
+        )
+    return RedirectResponse(f"/roadmaps/{roadmap_id}", status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/{roadmap_id}/versions/{number}", response_class=HTMLResponse)

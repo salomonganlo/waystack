@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import socket
@@ -5,7 +6,9 @@ import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
+from sqlite3 import dbapi2
 from typing import Any, cast
 
 import anthropic
@@ -31,6 +34,7 @@ from sqlalchemy import Engine
 from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME, SAFE_METHODS
 from app.domain.github_import import Repo
+from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
 from app.main import create_app
@@ -38,10 +42,13 @@ from app.web import (
     get_chat_models,
     get_github_client,
     get_link_reader,
+    get_market_search,
     get_resource_search,
+    get_today,
 )
 
 FAKE_SESSION_KEY = "test-key"
+TODAY = date(2026, 12, 7)
 TOKEN_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
 
 
@@ -207,15 +214,16 @@ def use_chat_models(
     choices: tuple[ModelChoice, ...] = (),
     tracing: LangSmithTracing | None = None,
     outage: bool | None = None,
-) -> None:
+) -> ChatModels:
     """Serve `models` as the configured chat models, primary first; none = no key set.
     `callbacks` record runs, `tracing` is LangSmith's, `choices` name each model; `outage`
-    is the switch, by default the one the app was built with (`AI_OUTAGE`)."""
+    is the switch, by default the one the app was built with (`AI_OUTAGE`). Every request
+    is served the one instance returned, as the app serves its own `app.state.chat_models`."""
     app = cast(FastAPI, client.app)
     switched: bool = app.state.chat_models.outage if outage is None else outage
-    app.dependency_overrides[get_chat_models] = lambda: ChatModels(
-        models, callbacks, choices, tracing, switched
-    )
+    chat_models = ChatModels(models, callbacks, choices, tracing, switched)
+    app.dependency_overrides[get_chat_models] = lambda: chat_models
+    return chat_models
 
 
 def write_at_once(engine: Engine) -> None:
@@ -225,6 +233,25 @@ def write_at_once(engine: Engine) -> None:
     with closing(sqlite3.connect(engine.url.database, timeout=0)) as other:
         other.execute("UPDATE developer SET display_name = display_name")
         other.commit()
+
+
+DEV_DATABASE_NAME = "waystack-dev.db"
+
+
+@pytest.fixture(autouse=True)
+def never_the_dev_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that opens the developer's `waystack-dev.db` fails (D34): tests use a file
+    of their own under `tmp_path`. Raw sqlite3 calls `sqlite3.connect`; SQLAlchemy and Alembic
+    call `dbapi2.connect`: both are guarded."""
+    real_connect = sqlite3.connect
+
+    def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        if isinstance(database, str | os.PathLike) and Path(database).name == DEV_DATABASE_NAME:
+            raise AssertionError(f"a test opened the developer's {DEV_DATABASE_NAME}")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    monkeypatch.setattr(dbapi2, "connect", connect)  # SQLAlchemy and Alembic
 
 
 @pytest.fixture(autouse=True)
@@ -327,6 +354,7 @@ def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[CsrfTestClie
         use_chat_models(test_client)
         use_link_reader(test_client, None)
         use_resource_search(test_client, None)
+        use_market_search(test_client, None)
         yield test_client
 
 
@@ -337,6 +365,7 @@ def bare_client(settings: Settings) -> Iterator[CsrfTestClient]:
         use_chat_models(test_client)
         use_link_reader(test_client, None)
         use_resource_search(test_client, None)
+        use_market_search(test_client, None)
         yield test_client
 
 
@@ -370,3 +399,163 @@ def use_resource_search(client: TestClient, search: FakeSearch | None) -> None:
     """Serve `search` in place of Tavily Search; None = no Tavily key set."""
     app = cast(FastAPI, client.app)
     app.dependency_overrides[get_resource_search] = lambda: search
+
+
+@dataclass
+class FakeMarketSearch:
+    """Stands in for the Tavily search of job posts: answers each search with the `results`
+    whose host is among its `include_domains` (the fake's results are all on Greenhouse),
+    or raises `error` (or the one of `errors_by_query`), after `delay` seconds. It keeps
+    every `PostSearch` it was asked."""
+
+    results: list[dict[str, object]] = field(default_factory=list[dict[str, object]])
+    # Results for the searches whose query holds a key, in place of `results` (a domain).
+    by_query: dict[str, list[dict[str, object]]] = field(
+        default_factory=dict[str, list[dict[str, object]]]
+    )
+    error: Exception | None = None
+    # The error raised for the searches whose query holds a key (a target company).
+    errors_by_query: dict[str, Exception] = field(default_factory=dict[str, Exception])
+    delay: float = 0.0
+    # The delay of the searches whose query holds a key, in place of `delay`.
+    delays_by_query: dict[str, float] = field(default_factory=dict[str, float])
+    searches: list[PostSearch] = field(default_factory=list[PostSearch])
+
+    async def __call__(self, search: PostSearch) -> object:
+        self.searches.append(search)
+        delay = next(
+            (wait for key, wait in self.delays_by_query.items() if key in search.query),
+            self.delay,
+        )
+        if delay:
+            await asyncio.sleep(delay)
+        if self.error:
+            raise self.error
+        for key, error in self.errors_by_query.items():
+            if key in search.query:
+                raise error
+        return {
+            "query": search.query,
+            "results": [
+                result
+                for result in next(
+                    (found for key, found in self.by_query.items() if key in search.query),
+                    self.results,
+                )
+                if any(domain in str(result["url"]) for domain in search.include_domains)
+            ],
+        }
+
+    @property
+    def queries(self) -> list[str]:
+        return [search.query for search in self.searches]
+
+
+def job_post_results(
+    count: int, mentions: dict[str, int], *, company: str = "company", score: float = 0.9
+) -> list[dict[str, object]]:
+    """`count` Greenhouse job posts by distinct companies; post number `i` names each skill
+    of `mentions` whose number of posts is above `i`."""
+    return [
+        {
+            "title": f"Backend Engineer {company}{i}",
+            "url": f"https://boards.greenhouse.io/{company}{i}/jobs/{i}",
+            "content": "We use " + ", ".join(skill for skill, n in mentions.items() if i < n),
+            "score": score,
+        }
+        for i in range(count)
+    ]
+
+
+def hiring_page_results(
+    company: str, count: int, skills: Sequence[str], *, score: float = 0.9
+) -> list[dict[str, object]]:
+    """`count` posts of `company` on its own Greenhouse hiring page, each asking for
+    `skills`."""
+    return [
+        {
+            "title": f"Job Application for Backend Engineer {i} at {company}",
+            "url": f"https://job-boards.greenhouse.io/{company.casefold()}/jobs/{i}",
+            "content": "We use " + ", ".join(skills),
+            "score": score,
+        }
+        for i in range(count)
+    ]
+
+
+def demand_readings(count: int, mentions: dict[str, int]) -> dict[str, PostSkills]:
+    """What a model that reads `job_post_results(count, mentions)` answers: post `i` asks
+    (required) for each skill of `mentions` whose number of posts is above `i`. Keyed by the
+    start of the post's text, so `by_post` finds each."""
+    return {
+        f"company{i} We use": PostSkills(
+            skills=[
+                PostSkill(name=skill, requirement=Requirement.REQUIRED)
+                for skill, n in mentions.items()
+                if i < n
+            ]
+        )
+        for i in range(count)
+    }
+
+
+def use_market_search(client: TestClient, search: FakeMarketSearch | None) -> None:
+    """Serve `search` in place of the Tavily job post search; None = no Tavily key set."""
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides[get_market_search] = lambda: search
+
+
+@pytest.fixture
+def today(client: TestClient) -> date:
+    """The app's date fixed to `TODAY` (7 Dec 2026)."""
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY
+    return TODAY
+
+
+class FakePostReader(BaseChatModel):
+    """Stands in for the chat model that reads job posts: answers the call whose prompt holds
+    a key of `by_post` with that `PostSkills` (else `default`), raises `error`, or sleeps
+    `slow` seconds first when the prompt holds a key of `slow_for`. `received` keeps every
+    prompt's text."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    default: PostSkills = Field(default_factory=lambda: PostSkills(skills=[]))
+    by_post: dict[str, PostSkills] = Field(default_factory=dict[str, PostSkills])
+    answers: list[BaseModel] = Field(default_factory=list[BaseModel])  # other schemas
+    error: Exception | None = None
+    error_for: dict[str, Exception] = Field(default_factory=dict[str, Exception])
+    slow_for: list[str] = Field(default_factory=list[str])
+    slow: float = 30.0
+    received: list[str] = Field(default_factory=list[str])
+
+    @property
+    def _llm_type(self) -> str:
+        return "fake-post-reader"
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        raise NotImplementedError("only structured output is faked")
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        async def respond(prompt: LanguageModelInput) -> Any:
+            if schema is not PostSkills:
+                return next((a for a in self.answers if isinstance(a, schema)), None)
+            messages = prompt.to_messages() if isinstance(prompt, PromptValue) else prompt
+            text = "\n".join(
+                str(message.content) for message in cast(Sequence[BaseMessage], messages)
+            )
+            self.received.append(text)
+            if any(key in text for key in self.slow_for):
+                await asyncio.sleep(self.slow)
+            if error := next((e for key, e in self.error_for.items() if key in text), None):
+                raise error
+            if self.error is not None:
+                raise self.error
+            return next((a for key, a in self.by_post.items() if key in text), self.default)
+
+        def sync(prompt: LanguageModelInput) -> Any:
+            raise NotImplementedError
+
+        return RunnableLambda(sync, afunc=respond)

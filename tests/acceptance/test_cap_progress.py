@@ -5,6 +5,7 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import date
 from html.parser import HTMLParser
 from typing import Any, cast
 
@@ -15,14 +16,14 @@ from fastapi.testclient import TestClient
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.runnables import Runnable, RunnableLambda
 from sqlalchemy import Connection, event, text
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.csrf import HEADER_NAME
 from app.domain import gap
-from app.domain.evidence import ReviewAnswer, Verdict
+from app.domain.evidence import MAX_AI_USE, ReviewAnswer, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph
-from app.models import Developer, GapAdjustment, Roadmap
+from app.models import Developer, EvidenceSubmission, GapAdjustment, Roadmap
 from app.roadmaps import Roadmaps
 from tests.acceptance.test_cap_gap import PYTHON, rows
 from tests.acceptance.test_cap_path import (
@@ -33,11 +34,14 @@ from tests.acceptance.test_cap_path import (
     HTMX,
     STILL_NEEDED,
     V1,
+    V1_ROWS,
     diff,
     header,
     open_python_backend,
     path_version,
+    refresh_market,
     rows_without_skill,
+    search_posts,
     stored_versions,
 )
 from tests.acceptance.test_cap_profile import (
@@ -75,7 +79,7 @@ def test_completing_the_next_step_marks_it_raises_the_profile_and_moves_next(
     assert steps[API]["next"] == "true"
     assert "self-reported" in response.text
     (progress,) = rows_without_skill(response.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Intermediate"' in git
     assert 'data-years="1"' in git  # years are not changed
@@ -113,7 +117,7 @@ def test_completing_a_step_re_plans_into_one_new_version_that_names_it_completed
 
     assert stored_versions(client, roadmap) == [V1, V1]
     assert path_version(page) == "2"
-    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1[1:], STILL_NEEDED)}
+    assert diff(page) == {GIT: ("kept", "completed"), **dict.fromkeys(V1_ROWS[1:], STILL_NEEDED)}
     assert list(rows(page, "data-next-step")) == [API]  # in the "What changed" panel
 
 
@@ -132,7 +136,7 @@ def test_a_step_of_an_earlier_version_cannot_be_completed_and_the_latest_is_show
     assert STALE in again.text
     assert path_version(again.text) == "2"
     (progress,) = rows_without_skill(again.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     assert f'data-skill-id="{API}"' not in client.get("/profile").text  # not raised
 
 
@@ -175,13 +179,13 @@ def test_progress_counts_up_to_roadmap_complete_with_no_next_step(client: TestCl
     page = client.get(roadmap).text
     assert "Roadmap complete" not in page
 
-    for done in range(1, 7):
+    for done in range(1, 8):
         page = complete(client, page, done).text
         (progress,) = rows_without_skill(page, "data-progress")
-        assert progress == {"done": str(done), "total": "6"}
+        assert progress == {"done": str(done), "total": "7"}
         steps = rows(page, "data-step")
-        assert [step["status"] for step in steps.values()].count("pending") == 6 - done
-        if done < 6:
+        assert [step["status"] for step in steps.values()].count("pending") == 7 - done
+        if done < 7:
             assert list(steps.values())[done]["next"] == "true"  # the first not done
 
     assert "Roadmap complete" in page
@@ -435,10 +439,17 @@ def evidence_url(page: str, position: int) -> str:
 
 
 def submit_evidence(
-    client: TestClient, page: str, position: int, text: str = EVIDENCE, link: str = ""
+    client: TestClient,
+    page: str,
+    position: int,
+    text: str = EVIDENCE,
+    link: str = "",
+    ai_use: str = "",
 ) -> httpx2.Response:
     return client.post(
-        evidence_url(page, position), data={"text": text, "link": link}, headers=HTMX
+        evidence_url(page, position),
+        data={"text": text, "link": link, "ai_use": ai_use},
+        headers=HTMX,
     )
 
 
@@ -523,7 +534,7 @@ def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
         {"evidence-attempt": "1", "verdict": "done", "ai": "true", "link-read": "none"}
     ]
     (progress,) = rows_without_skill(response.text, "data-progress")
-    assert progress == {"done": "1", "total": "6"}
+    assert progress == {"done": "1", "total": "7"}
     git = profile_row(client.get("/profile").text, f'data-skill-id="{GIT}"')
     assert 'data-level="Intermediate"' in git
 
@@ -691,3 +702,147 @@ def test_each_completion_button_sits_inside_its_own_steps_evidence_form(
 
     assert len(parser.all_completes) > 1
     assert parser.inside == {position: [position] for position in parser.all_completes}
+
+
+AI_USE = "I asked the assistant for a first draft, then rewrote the error handling myself."
+AI_QUESTION = "How did you use AI, and what did you change?"
+
+
+def stored_ai_use(client: TestClient) -> list[str | None]:
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        return [attempt.ai_use for attempt in session.exec(select(EvidenceSubmission))]
+
+
+def test_every_evidence_form_asks_how_the_developer_used_ai(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    assert page.count(AI_QUESTION) == 7  # one per step
+    assert page.count('name="ai_use"') == 7
+    assert page.count(f'maxlength="{MAX_AI_USE}"') >= 7  # the limit the server enforces
+
+
+def test_the_answer_about_ai_use_is_stored_with_the_evidence(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, ai_use=f"  {AI_USE}  ")
+
+    assert response.status_code == 200
+    assert stored_ai_use(client) == [AI_USE]
+
+
+def test_the_ai_use_answer_is_optional(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    submit_evidence(client, page, 1, ai_use="   ")
+
+    assert stored_ai_use(client) == [None]
+
+
+def test_a_too_long_ai_use_answer_re_renders_the_step_with_the_error_and_stores_nothing(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, ai_use="x" * 2_001)
+
+    assert response.status_code == 422
+    assert "Write at most 2,000 characters about how you used AI." in response.text
+    assert stored_ai_use(client) == []
+
+
+# --- Half-typed evidence survives the market answer's swap (#152, D37) ----------------------
+
+
+def preserved_fields_by_skill(markup: str) -> dict[str, dict[str, str]]:
+    """Each pending step's evidence fields (name -> id), by skill (graph id or custom name)."""
+    found: dict[str, dict[str, str]] = {}
+    for chunk in re.split(r"(?=<li [^>]*\bdata-step\b)", markup)[1:]:
+        skill = re.search(r'data-(?:skill-id|custom-skill)="([^"]+)"', chunk)
+        assert skill
+        fields = {}
+        for tag in re.findall(r"<(?:textarea|input)\b[^>]*>", chunk):
+            name = re.search(r'\bname="(text|link|ai_use)"', tag)
+            if name:
+                assert "hx-preserve" in tag, f"{name[1]} is not preserved"
+                fields[name[1]] = re.search(r'\bid="([^"]+)"', tag)[1]  # type: ignore[index]
+        if fields:
+            found[skill[1]] = fields
+    return found
+
+
+def test_the_market_answer_keeps_each_steps_evidence_fields_keyed_by_its_skill(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    before = preserved_fields_by_skill(client.get(path).text)
+    search_posts(client)  # a re-plan: Docker first, a new path version with new step ids
+
+    answer = refresh_market(client, path).text
+
+    after = preserved_fields_by_skill(answer)
+    assert set(after) == set(before) and len(after) > 1
+    for skill, fields in after.items():
+        assert set(fields) == {"text", "link", "ai_use"}
+        assert fields == before[skill]  # the same ids, whatever the step's new position
+    ids = [i for fields in after.values() for i in fields.values()]
+    assert len(set(ids)) == len(ids)
+
+
+def test_the_market_replan_reorders_the_steps_but_each_field_stays_with_its_own_skill(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    before = preserved_fields_by_skill(client.get(path).text)
+    search_posts(client)
+
+    refresh_market(client, path)
+
+    after = preserved_fields_by_skill(client.get(path).text)  # the page a reload shows
+    assert list(after) != list(before)  # Docker moved up: the order really changed
+    assert after == before
+
+
+def field_tags(markup: str, position: int) -> list[str]:
+    """The evidence field tags of the pending step at `position`."""
+    (chunk,) = [
+        c
+        for c in re.split(r"(?=<li [^>]*\bdata-step\b)", markup)
+        if f'data-position="{position}"' in c
+    ]
+    return [t for t in re.findall(r"<(?:textarea|input)\b[^>]*>", chunk) if "evidence-" in t]
+
+
+def test_a_custom_skills_step_keys_its_evidence_fields_by_the_custom_skill_id(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    tags = field_tags(page, 7)  # AI-assisted coding, the baseline: a custom skill
+
+    assert len(tags) == 3
+    assert all(re.search(r'id="evidence-[a-z-]+-c\d+"', tag) for tag in tags)
+
+
+def test_a_stored_attempt_comes_back_with_empty_unpreserved_fields_for_its_step_only(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.NOT_YET, hint=HINT)))
+
+    response = submit_evidence(client, page, 1)
+
+    assert response.status_code == 200
+    assert "data-evidence-attempt" in response.text
+    mine = field_tags(response.text, 1)
+    assert len(mine) == 3 and not any("hx-preserve" in tag for tag in mine)
+    for position in (2, 3):
+        assert all("hx-preserve" in tag for tag in field_tags(response.text, position))
+
+
+def test_a_refused_submission_keeps_the_typed_fields_preserved(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    response = submit_evidence(client, page, 1, EVIDENCE, "not a link")
+
+    assert response.status_code == 422
+    assert all("hx-preserve" in tag for tag in field_tags(response.text, 1))

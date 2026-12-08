@@ -14,7 +14,7 @@ fallback doc link. `summarize_changes` asks for a 1 to 3 sentence "what changed 
 for a re-plan; on failure the plain diff shows alone.
 
 Only an unusable answer, or no Tavily key, is final: asking again would give the same.
-Any other failure (outage switch, no model, timeout, provider error, bad key) leaves the
+Any other failure (no model, timeout, provider error, bad key) leaves the
 part to a later attempt.
 
 Order, membership and levels are not the enricher's to change: it only ever answers with
@@ -44,7 +44,17 @@ from app.domain.enrichment import (
     validated_step_texts,
     validated_summary,
 )
-from app.domain.follow_ups import FollowUpAnswer, answers_context
+from app.domain.evidence import (
+    FOLLOW_UP_ANSWERS,
+    GOAL,
+    PATH_CHANGES,
+    PATH_STEPS,
+    PROFILE,
+    untrusted,
+    untrusted_note,
+    untrusted_or,
+)
+from app.domain.follow_ups import FollowUpAnswer, answers_block
 from app.domain.profile import GoalType, LearningFormat, Level
 from app.domain.resources import Resource
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
@@ -137,9 +147,12 @@ STEP_TEXT_PROMPT = ChatPromptTemplate.from_messages(
             " their order and their levels are fixed. For each step id given, write a"
             " learning objective (what the developer will be able to do), a checkpoint"
             " (one small hands-on task that proves the step is done) and why now (one"
-            " short sentence on why the step comes at this point of the path). Answer with"
+            " short sentence on why the step comes at this point of the path) and an AI tip"
+            " (one short tip for using their own AI assistant to learn this step rather than"
+            " skip it). Say in each checkpoint that AI help is allowed. Answer with"
             f" exactly one entry per step id, each text at most {MAX_STEP_TEXT} characters."
-            " Fit the text to the developer's goal, skills and preferred format.",
+            " Fit the text to the developer's goal, skills and preferred format. "
+            + untrusted_note(GOAL, PROFILE, FOLLOW_UP_ANSWERS, PATH_STEPS),
         ),
         (
             "human",
@@ -156,7 +169,7 @@ SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
             "system",
             "A developer's learning path was just re-planned. From its path diff, explain"
             " in 1 to 3 short sentences what changed and why, speaking to the developer."
-            " Mention only changes listed in the diff.",
+            " Mention only changes listed in the diff. " + untrusted_note(GOAL, PATH_CHANGES),
         ),
         ("human", "Goal: {goal_text}\nPath diff:\n{changes}"),
     ]
@@ -175,20 +188,24 @@ def step_text_input(path: PathBrief) -> dict[str, str]:
     """The step-text prompt's variables. Follow-up answers get their block only when there
     are some, so a roadmap without them is asked exactly as before."""
     answers = (
-        f"Follow-up answers:\n{answers_context(path.follow_up_answers)}\n"
+        f"Follow-up answers:\n{answers_block(path.follow_up_answers)}\n"
         if path.follow_up_answers
         else ""
     )
     return {
         "goal_type": path.goal_type.value,
-        "goal_text": path.goal_text,
+        "goal_text": untrusted(GOAL, path.goal_text),
         "preferred_format": path.preferred_format.value,
-        "profile": "\n".join(f"- {skill}: {level.value}" for skill, level in path.profile)
-        or "none",
+        "profile": untrusted_or(
+            PROFILE, "\n".join(f"- {skill}: {level.value}" for skill, level in path.profile)
+        ),
         "follow_up_answers": answers,
-        "steps": "\n".join(
-            f"{step.step_id}: {step.skill}, {_level(step.current_level)} → {step.target_level}"
-            for step in path.to_write
+        "steps": untrusted(
+            PATH_STEPS,
+            "\n".join(
+                f"{step.step_id}: {step.skill}, {_level(step.current_level)} → {step.target_level}"
+                for step in path.to_write
+            ),
         ),
     }
 
@@ -229,8 +246,6 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     path, context = state["path"], runtime.context
     if not path.to_search:
         return {"resources": {}, "search_failure": None}
-    if context.chat_models.outage:  # switched off for now: no call
-        return {"resources": {}, "search_failure": SEARCH_UNAVAILABLE}
     search = context.search
     if search is None:  # no Tavily key: configuration, so the fallback doc links for good
         return {
@@ -279,7 +294,10 @@ async def summarize_changes(state: EnrichState, runtime: Runtime[EnricherContext
         "summarize_changes",
         SUMMARY_PROMPT,
         ChangeSummary,
-        {"goal_text": path.goal_text, "changes": "\n".join(path.changes)},
+        {
+            "goal_text": untrusted(GOAL, path.goal_text),
+            "changes": untrusted(PATH_CHANGES, "\n".join(path.changes)),
+        },
         validate=validated_summary,
         fallback=None,
     )

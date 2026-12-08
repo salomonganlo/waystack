@@ -46,6 +46,7 @@ async def submit_evidence(
     step_id: RowId,
     text: Annotated[str, Form()] = "",
     link: Annotated[str, Form()] = "",
+    ai_use: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     """Review the evidence for a pending step of the latest path version; a done review
     completes it as `Roadmaps.complete` does. Invalid evidence re-renders with errors; a
@@ -55,12 +56,14 @@ async def submit_evidence(
     The DB work runs in the threadpool before and after the review, so no write is open
     while the review is awaited (D15)."""
     pending = await run_in_threadpool(
-        _pending_review, request, roadmaps, today, roadmap_id, step_id, text, link
+        _pending_review, request, roadmaps, today, roadmap_id, step_id, text, link, ai_use
     )
     if isinstance(pending, HTMLResponse):
         return pending
     evidence = pending.evidence
-    result = await review_evidence(pending.checkpoint, evidence.text, evidence.link, reviewer)
+    result = await review_evidence(
+        pending.checkpoint, evidence.text, evidence.link, reviewer, ai_use=evidence.ai_use
+    )
     return await run_in_threadpool(_store_review, request, roadmaps, today, pending, result)
 
 
@@ -72,6 +75,7 @@ def _pending_review(
     step_id: int,
     text: str,
     link: str,
+    ai_use: str,
 ) -> _PendingReview | HTMLResponse:
     """The submission to review, or the page that answers it without a review."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
@@ -81,7 +85,7 @@ def _pending_review(
     if refusal := roadmaps.can_complete(step):
         return render_conflict(request, roadmaps, roadmap, today, refusal)
     try:
-        evidence = Evidence.model_validate({"text": text, "link": link})
+        evidence = Evidence.model_validate({"text": text, "link": link, "ai_use": ai_use})
     except ValidationError as exc:
         errors = tuple(dict.fromkeys(EVIDENCE_ERRORS[str(e["loc"][0])] for e in exc.errors()))
         return render_gap_view(
@@ -89,7 +93,7 @@ def _pending_review(
             roadmaps,
             roadmap,
             today,
-            feedback=EvidenceFeedback(step.id, text, link, errors),
+            feedback=EvidenceFeedback(step.id, text, link, ai_use, errors),
         )
     checkpoint = Checkpoint(roadmaps.skill_label(step), step.checkpoint, step.target_level)
     release_connection(roadmaps.session)
@@ -117,4 +121,13 @@ def _store_review(
     if done and (refusal := roadmaps.complete(step, StepStatus.DONE)):
         return render_conflict(request, roadmaps, roadmap, today, refusal)
     # Without a verdict: the notice, and the step can still be self-reported.
-    return render_gap_view(request, roadmaps, roadmap, today, ai_unavailable_reason=result.reason)
+    # An empty feedback: the step's form comes back blank and unpreserved (#152).
+    assert step.id is not None  # a stored step
+    return render_gap_view(
+        request,
+        roadmaps,
+        roadmap,
+        today,
+        feedback=EvidenceFeedback(step.id),
+        ai_unavailable_reason=result.reason,
+    )

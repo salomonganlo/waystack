@@ -25,7 +25,7 @@ from app.api.roadmaps import (
 )
 from app.domain.follow_ups import FollowUpAnswer, answered
 from app.domain.goal_interpretation import GoalTarget
-from app.domain.profile import GoalSource, GoalType
+from app.domain.profile import MAX_GOAL_TEXT, GoalSource, GoalType
 from app.domain.skill_graph import SkillGraph
 from app.llm.failures import AIResult
 from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
@@ -34,7 +34,6 @@ from app.web import CurrentRoadmaps, Planner, Today, flash_model_switch, release
 
 router = APIRouter(prefix="/roadmaps")
 
-MAX_GOAL_TEXT = 300
 GOAL_TEXT_ERROR = f"Describe your goal in 1 to {MAX_GOAL_TEXT} characters."
 GOAL_TYPE_ERROR = "Choose a goal type: role, project or new stack."
 PICK_A_TEMPLATE = "We could not turn your goal into skills: pick one of the goal templates."
@@ -51,6 +50,8 @@ async def choose_free_text_goal(
     hours_per_week: Annotated[str, Form()] = DEFAULT_ANSWERS["hours_per_week"],
     target_date: Annotated[str, Form()] = DEFAULT_ANSWERS["target_date"],
     preferred_format: Annotated[str, Form()] = DEFAULT_ANSWERS["preferred_format"],
+    target_domain: Annotated[str, Form()] = DEFAULT_ANSWERS["target_domain"],
+    purpose: Annotated[str, Form()] = "",
     follow_up_question: Annotated[list[str] | None, Form()] = None,
     follow_up_answer: Annotated[list[str] | None, Form()] = None,
 ) -> Response:
@@ -61,13 +62,18 @@ async def choose_free_text_goal(
         "hours_per_week": hours_per_week,
         "target_date": target_date,
         "preferred_format": preferred_format,
+        "target_domain": target_domain,
+        "purpose": purpose,
     }
     text = " ".join(goal_text.split())
     answers = await run_in_threadpool(_checked_answers, request, roadmaps, today, text, form)
     if isinstance(answers, HTMLResponse):
         return answers
     follow_ups = answered(follow_up_question or [], follow_up_answer or [])
-    goal = _FreeTextGoal(text, GoalType(goal_type), answers, follow_ups)  # checked above
+    kind = GoalType(goal_type)  # checked above
+    if kind is not GoalType.NEW_STACK:  # only a new stack asks "for a job, or to build?"
+        answers = answers.model_copy(update={"purpose": None})
+    goal = _FreeTextGoal(text, kind, answers, follow_ups)
     result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
     return await run_in_threadpool(_open_planned_roadmap, request, roadmaps, form, goal, result)
 

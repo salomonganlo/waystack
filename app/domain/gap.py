@@ -6,7 +6,7 @@ developer's current level is below the target level; no level counts as below Be
 Custom skills can be targets (added by a gap adjustment); they have no parents.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
@@ -38,6 +38,19 @@ class TargetSkill:
     priority: int
 
 
+BASELINE_SKILL_NAME = "AI-assisted coding"
+"""The one baseline skill: a custom skill every goal's targets include, at Beginner."""
+
+
+def with_baseline(targets: Iterable[TargetSkill], baseline: SkillKey) -> list[TargetSkill]:
+    """The goal's targets plus the baseline skill, last, at Beginner whatever the goal
+    template or the AI asked for it. `compute_gap` keeps it there too: it ignores an
+    exclusion of the baseline and caps an add of it."""
+    others = [target for target in targets if target.skill_id != baseline]
+    last = max((target.priority for target in others), default=0)
+    return [*others, TargetSkill(baseline, Level.BEGINNER, last + 1)]
+
+
 class GapKind(StrEnum):
     MISSING = "missing"
     LEVEL_UP = "level up"
@@ -51,6 +64,7 @@ class GapItem:
     implied: bool
     priority: int
     added: bool = False  # by a gap adjustment, not by the goal
+    mandatory: bool = False  # always in the gap, and never above Beginner
 
     @property
     def kind(self) -> GapKind:
@@ -84,6 +98,7 @@ class Gap:
     items: tuple[GapItem, ...]
     covered: tuple[GapItem, ...]
     excluded: tuple[SkillKey, ...] = ()
+    restored: tuple[SkillKey, ...] = ()  # mandatory skills whose stored exclusion was ignored
 
 
 def compute_gap(
@@ -91,13 +106,16 @@ def compute_gap(
     profile: Mapping[SkillKey, Level],
     graph: SkillGraph,
     adjustments: Sequence[GapAdjustment] = (),
+    mandatory: Collection[SkillKey] = (),
 ) -> Gap:
     """Split the goal's skills, after the developer's adjustments, into the gap and the
     "already covered" list.
 
     Adjustments apply in order: an add sets the skill's target level (a skill new to
     the goal comes after every goal target), an exclude removes the skill and the parents
-    only it implied, and a later add cancels an exclude.
+    only it implied, and a later add cancels an exclude. A `mandatory` skill is the
+    exception: an exclude of it is ignored (it is `restored`), and an add of it stays at
+    Beginner.
 
     The order is deterministic: by priority, then parents before children, then graph
     skills by name, then custom skills by id. A skill's priority is the earliest among its
@@ -110,16 +128,21 @@ def compute_gap(
     added_priority = max((priority for _, priority in wanted.values()), default=0) + 1
     excluded: dict[SkillKey, None] = {}  # an ordered set
     added: dict[SkillKey, None] = {}  # skills new to the goal
+    restored: dict[SkillKey, None] = {}
     for adjustment in adjustments:
         if adjustment.kind is AdjustmentKind.EXCLUDE:
-            excluded[adjustment.skill] = None
+            if adjustment.skill in mandatory:
+                restored[adjustment.skill] = None
+            else:
+                excluded[adjustment.skill] = None
             continue
         excluded.pop(adjustment.skill, None)
         assert adjustment.level is not None  # an add always has its level
+        level = Level.BEGINNER if adjustment.skill in mandatory else adjustment.level
         if adjustment.skill not in wanted:
             added[adjustment.skill] = None
         _, priority = wanted.get(adjustment.skill, (None, added_priority))
-        wanted[adjustment.skill] = (adjustment.level, priority)
+        wanted[adjustment.skill] = (level, priority)
     for skill in excluded:
         wanted.pop(skill, None)
 
@@ -137,6 +160,7 @@ def compute_gap(
             implied=skill not in wanted,
             priority=priority,
             added=skill in added,
+            mandatory=skill in mandatory,
         )
         for skill, priority in priorities.items()
     ]
@@ -145,6 +169,7 @@ def compute_gap(
         items=tuple(item for item in items if _below_target(item)),
         covered=tuple(item for item in items if not _below_target(item)),
         excluded=tuple(excluded),
+        restored=tuple(restored),
     )
 
 

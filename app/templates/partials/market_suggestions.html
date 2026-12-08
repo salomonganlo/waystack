@@ -1,0 +1,21 @@
+{% import "_ui.html" as ui %}
+{# Skills outside the goal that the snapshot's posts often name. Only an offer: the click
+   posts to the ordinary add route, at Beginner, and nothing is added without it. #}
+{% if market_suggestions %}
+<div id="market-suggestions" class="mt-4">
+  <h4 class="text-sm font-semibold text-slate-900">Often asked for, outside your goal</h4>
+  <ul class="mt-2 divide-y divide-slate-100 text-sm">
+    {% for suggestion in market_suggestions %}
+    <li data-market-suggestion="" {% if suggestion.is_custom %}data-custom-skill="{{ suggestion.name }}" data-kind="custom"{% else %}data-skill-id="{{ suggestion.skill }}"{% endif %} data-count="{{ suggestion.count }}" data-percent="{{ suggestion.percent }}"{% if suggestion.companies %} data-companies="{{ suggestion.companies | join(', ') }}"{% endif %} data-name="{{ suggestion.name }}" class="flex flex-wrap items-center justify-between gap-2 py-2">
+      <span><span class="font-medium text-slate-900">{{ suggestion.name }}</span>{% if suggestion.is_custom %} <span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-700">custom skill</span>{% endif %} <span class="{{ ui.muted }}">· in {{ suggestion.count }} posts · demand {{ suggestion.percent }}%{% if suggestion.companies %} · asked for by {{ suggestion.companies | join(', ') }}{% endif %}</span></span>
+      <form hx-post="/roadmaps/{{ roadmap.id }}/additions" data-suggestion-form="{{ suggestion.name }}">
+        <input type="hidden" name="name" value="{{ suggestion.name }}">
+        <input type="hidden" name="level" value="Beginner">
+        <button type="submit" class="{{ ui.button_secondary }}">Add to gap at Beginner</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="mt-2 {{ ui.muted }}">Nothing is added until you click. You can undo an addition under your adjustments.</p>
+</div>
+{% endif %}

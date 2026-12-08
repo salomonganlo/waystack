@@ -11,16 +11,20 @@ from sqlmodel import Session
 
 from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
+from app.agent.market import MarketContext
 from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT
 from app.csrf import csrf_context
+from app.domain.domains import DOMAINS
+from app.domain.evidence import MAX_AI_USE
 from app.domain.goal_templates import GoalTemplate
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
+from app.htmx import is_htmx
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
 from app.llm.switches import recorded_switches
-from app.llm.tavily import ReadLink, SearchResources
+from app.llm.tavily import ReadLink, SearchPosts, SearchResources
 from app.models import Developer
 from app.roadmaps import Roadmaps
 
@@ -45,13 +49,19 @@ def model_switch_context(request: Request) -> dict[str, object]:
     text = model_switch_notice(switches[0]) if switches else flashed
     return {
         "model_switch": text,
-        "model_switch_oob": bool(text and request.headers.get("HX-Request")),
+        "model_switch_oob": bool(text and is_htmx(request)),
     }
+
+
+def domain_context(request: Request) -> dict[str, object]:
+    """The fixed domain list, which every domain field offers, and the evidence form's
+    limit on the AI-use answer."""
+    return {"domain_choices": DOMAINS, "max_ai_use": MAX_AI_USE}
 
 
 templates = Jinja2Templates(
     directory=PROJECT_ROOT / "app" / "templates",
-    context_processors=[csrf_context, model_switch_context],
+    context_processors=[csrf_context, model_switch_context, domain_context],
 )
 
 
@@ -100,6 +110,11 @@ def get_link_reader(request: Request) -> ReadLink | None:
 def get_resource_search(request: Request) -> SearchResources | None:
     """Tavily Search for step resources (None without a key): tests replace it."""
     return request.app.state.resource_search
+
+
+def get_market_search(request: Request) -> SearchPosts | None:
+    """Tavily Search of job posts (None without a key): tests replace it."""
+    return request.app.state.market_search
 
 
 def get_today() -> date:
@@ -200,6 +215,22 @@ def get_enricher_context(
     )
 
 
+def get_market_context(
+    request: Request,
+    chat_models: RequestChatModels,
+    search: Annotated[SearchPosts | None, Depends(get_market_search)],
+    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
+) -> MarketContext:
+    return MarketContext(
+        search=search,
+        chat_models=chat_models,
+        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline_seconds,
+        min_score=request.app.state.market_min_score,
+    )
+
+
 Planner = Annotated[PlannerContext, Depends(get_planner_context)]
 Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
 Enricher = Annotated[EnricherContext, Depends(get_enricher_context)]
+Marketer = Annotated[MarketContext, Depends(get_market_context)]

@@ -2,24 +2,54 @@
 template context. Pure: no request, no session (D20 loads, this builds)."""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
+from enum import StrEnum
 from typing import Any
 
-from app.domain.gap import Gap, GapItem, SkillKey
+from app.domain.domains import domain_key
+from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
+from app.domain.market import (
+    NICE_WEIGHT,
+    STALE_AFTER_DAYS,
+    CompanyPosts,
+    MarketSuggestion,
+    NewSkill,
+    Post,
+    SampleExplanation,
+    SearchScope,
+    mention_counts,
+    nice_counts,
+    percent,
+    required_counts,
+    sample_explanation,
+    whole,
+)
 from app.domain.path import forecast
+from app.domain.product_needs import Need, NeedsView, PrioritySource
 from app.domain.profile import GoalSource, Level
 from app.domain.progress import Progress, next_step
+from app.domain.replan import ChangeReason
+from app.domain.runway import (
+    DeadlineLine,
+    PathStep,
+    deadline_line,
+    default_buffer_weeks,
+    learning_deadline,
+)
 from app.domain.skill_graph import SkillGraph
+from app.domain.target_companies import company_key, shared_domain
 from app.models import (
     Developer,
     EvidenceSubmission,
     GapAdjustment,
+    MarketSnapshot,
     PathChange,
     PathVersion,
     Roadmap,
     RoadmapTarget,
     Step,
+    TargetCompany,
 )
 
 
@@ -39,6 +69,8 @@ class StepRow:
     label: str
     is_next: bool
     attempts: Sequence[EvidenceSubmission] = ()  # newest first
+    after_deadline: bool = False  # ends after the learning deadline
+    deadline_line_above: bool = False  # the first late step: the deadline line sits above it
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +80,7 @@ class EvidenceFeedback:
     step_id: int
     text: str = ""
     link: str = ""
+    ai_use: str = ""
     errors: tuple[str, ...] = ()
 
 
@@ -74,6 +107,200 @@ class AdjustmentRow:
 
     adjustment: GapAdjustment
     label: str
+    capped: bool = False  # an add of a mandatory skill above Beginner: it counts at Beginner
+
+
+@dataclass(frozen=True, slots=True)
+class SuggestionRow:
+    """A market suggestion as the panel shows it; `name` is what the add route takes."""
+
+    skill: SkillKey | NewSkill
+    name: str
+    count: int  # posts that list the skill
+    percent: int  # its demand as a share of the posts
+    companies: tuple[str, ...] = ()  # the target companies whose posts ask for it
+
+    @property
+    def is_custom(self) -> bool:
+        """A custom skill, stored or new: not in the skill graph."""
+        return isinstance(self.skill, CustomSkillRef | NewSkill)
+
+
+class CompanyStatus(StrEnum):
+    """What the last market check found for a target company."""
+
+    PENDING = "pending"  # named since the snapshot was taken: not searched yet
+    FAILED = "failed"  # its search failed
+    FOUND = "found"
+    NONE = "none"  # searched: no current posts found
+
+
+@dataclass(frozen=True, slots=True)
+class CompanySkill:
+    """A skill a target company's posts ask for, and in how many of them."""
+
+    skill: SkillKey
+    label: str
+    posts: int
+
+
+@dataclass(frozen=True, slots=True)
+class CompanyRow:
+    """A target company as the panel shows it: its posts and the skills they ask for."""
+
+    company: TargetCompany
+    status: CompanyStatus
+    posts: tuple[Post, ...]
+    skills: list[CompanySkill]
+
+
+def company_rows(
+    companies: Sequence[TargetCompany],
+    groups: Sequence[CompanyPosts] | None,
+    label: Callable[[SkillKey], str],
+) -> list[CompanyRow]:
+    """Each target company with what the snapshot's search found for it, if anything;
+    `groups` None: this request's search failed, so none could be searched."""
+    searched = {company_key(group.company): group for group in groups or ()}
+    found: list[CompanyRow] = []
+    for company in companies:
+        if groups is None:
+            found.append(CompanyRow(company, CompanyStatus.FAILED, (), []))
+            continue
+        match searched.get(company.name_key):
+            case None:
+                found.append(CompanyRow(company, CompanyStatus.PENDING, (), []))
+            case CompanyPosts(failed=True):
+                found.append(CompanyRow(company, CompanyStatus.FAILED, (), []))
+            case CompanyPosts(posts=()):
+                found.append(CompanyRow(company, CompanyStatus.NONE, (), []))
+            case CompanyPosts(posts=posts):
+                skills = [
+                    CompanySkill(skill, label(skill), count)
+                    for skill, count in mention_counts(posts).items()
+                ]
+                skills.sort(key=lambda asked: (-asked.posts, asked.label.casefold()))
+                found.append(CompanyRow(company, CompanyStatus.FOUND, posts, skills))
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class NeedRow:
+    """A product need as the panel shows it: a ranked target skill (`rank` from 1) or a
+    suggestion (no rank); `name` is what the add route takes."""
+
+    skill: Need
+    name: str
+    rank: int | None = None
+
+    @property
+    def is_custom(self) -> bool:
+        """A custom skill, stored or new: not in the skill graph."""
+        return isinstance(self.skill, CustomSkillRef | NewSkill)
+
+
+@dataclass(frozen=True, slots=True)
+class NeedsPanel:
+    """The product needs panel of a building roadmap."""
+
+    view: NeedsView
+    ranked: list[NeedRow]
+    suggestions: list[NeedRow]
+
+
+@dataclass(frozen=True, slots=True)
+class Deadline:
+    """A roadmap's learning deadline, where its path crosses it, and its buffer."""
+
+    date: date | None
+    uses_runway: bool
+    buffer_weeks: int
+    buffer_is_guess: bool
+    buffer_kind: str  # "job-search" (market demand) or "launch" (product needs)
+    line: DeadlineLine
+    late_step_ids: frozenset[int | None]
+
+
+def roadmap_deadline(
+    developer: Developer, roadmap: Roadmap, steps: Sequence[Step], today: date
+) -> Deadline:
+    """The learning deadline (runway end minus the buffer, else the target date) and the
+    steps of the path that end after it. Done steps are never late."""
+    buffer_weeks = (
+        default_buffer_weeks(roadmap.priority_source)
+        if roadmap.buffer_weeks is None
+        else roadmap.buffer_weeks
+    )
+    deadline = learning_deadline(developer.runway_end, buffer_weeks, roadmap.target_date)
+    remaining = [step for step in steps if not step.is_done]
+    line = (
+        deadline_line(
+            [PathStep(s.estimate_hours, s.current_level, s.target_level) for s in remaining],
+            roadmap.hours_per_week,
+            today,
+            deadline,
+        )
+        if deadline is not None and developer.runway_end is not None
+        else DeadlineLine(None, None)
+    )
+    late = remaining[line.first_late :] if line.first_late is not None else []
+    return Deadline(
+        deadline,
+        developer.runway_end is not None,
+        buffer_weeks,
+        roadmap.buffer_weeks is None,
+        "launch" if roadmap.priority_source is PrioritySource.PRODUCT_NEEDS else "job-search",
+        line,
+        frozenset(step.id for step in late),
+    )
+
+
+def _reason(change: PathChange, graph: SkillGraph) -> str:
+    """The reason of a path diff line in words."""
+    if change.reason is ChangeReason.MARKET:
+        if change.before_percent is None:
+            return f"market demand: in {change.after_percent}% of job posts"
+        return (
+            f"market demand moved from {change.before_percent}% to"
+            f" {change.after_percent}% of job posts"
+        )
+    if change.reason in (ChangeReason.NEEDS, ChangeReason.DESCRIPTION):
+        return _needs_reason(change)
+    if change.implied_for is None:
+        return change.reason
+    return f"{change.reason} {graph[change.implied_for].name}"
+
+
+def _needs_reason(change: PathChange) -> str:
+    """How a product needs refresh moved a skill, after a new project description or not."""
+    before, after = change.before_rank, change.after_rank
+    if after is None:
+        moved = "not needed for your first version"
+    elif before is None:
+        moved = f"#{after} for your first version"
+    else:
+        moved = f"moved from #{before} to #{after} for your first version"
+    prefix = "project description changed, " if change.reason is ChangeReason.DESCRIPTION else ""
+    return f"{prefix}product needs: {moved}"
+
+
+def adjustment_rows(
+    adjustments: Sequence[GapAdjustment], gap: Gap, label: Callable[[SkillKey], str]
+) -> list[AdjustmentRow]:
+    """The stored adjustments the gap applies. A stored exclusion of a mandatory skill is
+    ignored, so it is not listed; an add of one above Beginner is marked as capped."""
+    mandatory = {item.skill for item in (*gap.items, *gap.covered) if item.mandatory}
+    return [
+        AdjustmentRow(
+            adjustment,
+            label(adjustment.skill),
+            capped=adjustment.skill in mandatory
+            and adjustment.level is not None
+            and adjustment.level is not Level.BEGINNER,
+        )
+        for adjustment in adjustments
+        if adjustment.skill not in gap.restored
+    ]
 
 
 def change_rows(
@@ -81,15 +308,128 @@ def change_rows(
 ) -> list[ChangeRow]:
     """The version's path diff, each line with its skill's label and its reason in words."""
     return [
-        ChangeRow(
-            change,
-            label(change.skill),
-            change.reason
-            if change.implied_for is None
-            else f"{change.reason} {graph[change.implied_for].name}",
-        )
-        for change in version.changes
+        ChangeRow(change, label(change.skill), _reason(change, graph)) for change in version.changes
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class SkillShare:
+    """How many of the snapshot's posts name a skill of the gap, and their share."""
+
+    skill: SkillKey
+    label: str
+    required: int  # posts asking for it as a must
+    nice: int  # posts asking for it as nice to have
+    percent: int
+
+    @property
+    def count(self) -> int | float:
+        """The demand: required as 1, nice to have as one half."""
+        return whole(self.required + NICE_WEIGHT * self.nice)
+
+
+@dataclass(frozen=True, slots=True)
+class MarketView:
+    """A role roadmap's market snapshot as the page shows it. `notice` is the market data
+    notice (too few posts, or the search widened): nothing failed, so it is not the AI
+    unavailable notice. `refresh_offered`: older than 30 days."""
+
+    snapshot: MarketSnapshot
+    posts: list[Post]
+    shares: list[SkillShare]
+    orders: bool  # enough posts: the path follows market demand
+    explanation: SampleExplanation
+    notice: str | None
+    too_few: bool
+    age_days: int
+    refresh_offered: bool
+
+
+@dataclass(frozen=True, slots=True)
+class MarketPanel:
+    """The market panel of a role roadmap: its snapshot (None before the first one), the
+    minimum sample, and whether the snapshot is missing, for another target domain, or
+    without a target company named since (`new_companies`)."""
+
+    view: MarketView | None
+    minimum: int
+    minimum_is_default: bool
+    needs_refresh: bool
+    new_companies: bool = False
+
+
+def _widening_words(snapshot: MarketSnapshot) -> str:
+    target = snapshot.target_domain
+    if snapshot.scope is SearchScope.DOMAIN_EXPERIENCE:
+        return f"your domain experience ({snapshot.domain})"
+    return f"the role alone ({target} gave too few posts)" if target else "the role alone"
+
+
+def market_panel(
+    roadmap: Roadmap,
+    snapshot: MarketSnapshot | None,
+    posts: Sequence[Post],
+    minimum: int,
+    rows: Sequence[GapItem],
+    label: Callable[[SkillKey], str],
+    today: date,
+    *,
+    searchable: bool,
+    new_companies: bool = False,
+) -> MarketPanel | None:
+    """The market panel, or None for a goal that is not searched: not a role, or a role
+    with no template to name it. `posts` are the snapshot's, as `Roadmaps.market_posts`
+    reads them."""
+    if not searchable:
+        return None
+    default = roadmap.market_min_posts is None
+    if snapshot is None:
+        return MarketPanel(None, minimum, default, needs_refresh=True)
+    required, nice = required_counts(posts), nice_counts(posts)
+    shares = sorted(
+        (
+            SkillShare(
+                item.skill,
+                label(item.skill),
+                required.get(item.skill, 0),
+                nice.get(item.skill, 0),
+                0,
+            )
+            for item in rows
+        ),
+        key=lambda share: (-share.count, share.label.casefold()),
+    )
+    shares = [replace(share, percent=percent(share.count, len(posts))) for share in shares]
+    too_few = len(posts) < minimum
+    notices: list[str] = []
+    if too_few:
+        notices.append(
+            f"Only {len(posts)} posts were found, below your minimum of {minimum}, so the path"
+            " keeps the template's priority."
+        )
+    if snapshot.widened:
+        notices.append(
+            f"Too few posts for {snapshot.target_domain}, so the search widened to"
+            f" {_widening_words(snapshot)}."
+        )
+    age = (today - snapshot.taken_on).days
+    view = MarketView(
+        snapshot,
+        list(posts),
+        shares,
+        not too_few,
+        sample_explanation(len(posts), minimum),
+        " ".join(notices) or None,
+        too_few,
+        age,
+        age > STALE_AFTER_DAYS,
+    )
+    other_domain = domain_key(snapshot.target_domain or "") != domain_key(
+        roadmap.target_domain or ""
+    )
+    return MarketPanel(
+        view, minimum, default, other_domain or new_companies, new_companies=new_companies
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +479,17 @@ def roadmap_page_context(
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
+    market_snapshot: MarketSnapshot | None = None,
+    market_posts: Sequence[Post] = (),
+    market_minimum: int = 20,
+    market_searchable: bool = False,
+    market_suggestions: Sequence[MarketSuggestion] = (),
+    product_needs: NeedsView | None = None,
+    auto_needs: bool = False,
+    target_companies: Sequence[TargetCompany] = (),
+    company_groups: Sequence[CompanyPosts] = (),
+    ask_market: bool = False,
+    companies_searched: bool = True,
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
@@ -148,6 +499,17 @@ def roadmap_page_context(
     """
     steps = version.steps
     upcoming = next_step(steps)
+    deadline = roadmap_deadline(developer, roadmap, steps, today)
+    first_late = next((step for step in steps if step.id in deadline.late_step_ids), None)
+
+    def suggestion_name(skill: SkillKey | NewSkill) -> str:
+        match skill:
+            case NewSkill(name):
+                return name  # what the add route stores as a custom skill
+            case CustomSkillRef():
+                return label(skill)
+            case int():
+                return graph[skill].name
 
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
@@ -155,17 +517,25 @@ def roadmap_page_context(
     notice = ai_notice(
         roadmap, version if page or enrichment_notice else None, ai_unavailable_reason
     )
+    companies = company_rows(
+        target_companies, company_groups if companies_searched else None, label
+    )
     return {
         "developer": developer,
         "roadmap": roadmap,
         "gap_rows": rows(gap.items),
         "covered_rows": rows(gap.covered),
         "excluded": [(skill, label(skill)) for skill in gap.excluded],
-        "adjustments": [
-            AdjustmentRow(adjustment, label(adjustment.skill)) for adjustment in adjustments
-        ],
+        "adjustments": adjustment_rows(adjustments, gap, label),
         "step_rows": [
-            StepRow(step, label(step.skill), step is upcoming, attempts.get(step.skill, ()))
+            StepRow(
+                step,
+                label(step.skill),
+                step is upcoming,
+                attempts.get(step.skill, ()),
+                step.id in deadline.late_step_ids,
+                step is first_late,
+            )
             for step in steps
         ],
         "progress": Progress.of(steps),
@@ -186,8 +556,46 @@ def roadmap_page_context(
             sum(step.estimate_hours for step in steps if not step.is_done),
             roadmap.hours_per_week,
             today,
-            roadmap.target_date,
+            deadline.date,
         ),
+        "deadline": deadline,
+        "market": market_panel(
+            roadmap,
+            market_snapshot,
+            market_posts,
+            market_minimum,
+            [*gap.items, *gap.covered],
+            label,
+            today,
+            searchable=market_searchable,
+            new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
+        ),
+        "market_suggestions": [
+            SuggestionRow(
+                found.skill,
+                suggestion_name(found.skill),
+                found.count,
+                found.percent,
+                found.companies,
+            )
+            for found in market_suggestions
+        ],
+        "target_companies": companies,
+        "shared_domain": shared_domain(
+            (company.domain for company in target_companies), roadmap.target_domain
+        ),
+        "auto_market": page or ask_market,
+        "needs": None
+        if product_needs is None
+        else NeedsPanel(
+            product_needs,
+            [
+                NeedRow(skill, label(skill), rank)
+                for rank, skill in enumerate(product_needs.ranking, start=1)
+            ],
+            [NeedRow(need, suggestion_name(need)) for need in product_needs.suggestions],
+        ),
+        "auto_needs": auto_needs,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,

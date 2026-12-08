@@ -12,15 +12,19 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.api import (
     developers,
+    domains,
     enrichment,
     evidence,
     follow_ups,
     free_text_goals,
     gap_adjustments,
     github_import,
+    market,
+    product_needs,
     profile,
     progress,
     roadmaps,
+    target_companies,
 )
 from app.config import PROJECT_ROOT, Settings
 from app.csrf import verify_csrf
@@ -31,7 +35,7 @@ from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
-from app.llm.tavily import build_link_reader, build_resource_search
+from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +74,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.llm_deadline_seconds = settings.llm_deadline_seconds
         app.state.link_reader = build_link_reader(settings)
         app.state.resource_search = build_resource_search(settings)
+        app.state.market_search = build_market_search(settings)
+        app.state.market_min_score = settings.market_min_score
         app.state.tavily_timeout_seconds = settings.tavily_timeout_seconds
         try:
             async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
@@ -89,6 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)
     app.include_router(profile.router)
+    app.include_router(domains.router)
     app.include_router(github_import.router)
     app.include_router(roadmaps.router)
     app.include_router(free_text_goals.router)
@@ -97,6 +104,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(progress.router)
     app.include_router(evidence.router)
     app.include_router(enrichment.router)
+    app.include_router(market.router)
+    app.include_router(product_needs.router)
+    app.include_router(target_companies.router)
     return app
 
 

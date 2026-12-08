@@ -5,6 +5,7 @@ change re-renders it with a message and status 422.
 """
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
@@ -14,10 +15,19 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, col, select
 
 from app.api.roadmaps import active_header, goal_panel
-from app.domain.profile import MAX_CUSTOM_NAME, MAX_YEARS, Level, SkillSource
+from app.domain.profile import (
+    MAX_CUSTOM_NAME,
+    MAX_YEARS,
+    YEARS_ERROR,
+    Level,
+    SkillSource,
+    years_input,
+)
+from app.domain.runway import parse_runway
 from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.htmx import is_htmx
 from app.llm.factory import ChatModels
-from app.models import CustomSkill, Developer, ProfileSkill
+from app.models import CustomSkill, Developer, DomainExperience, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.web import (
     ConfiguredModels,
@@ -25,6 +35,7 @@ from app.web import (
     CurrentRoadmaps,
     Graph,
     RowId,
+    Today,
     templates,
 )
 
@@ -38,7 +49,7 @@ class SkillRating(BaseModel):
 
 RATING_ERRORS = {
     "level": "Choose a level: Beginner, Intermediate, Advanced or Expert.",
-    "years": f"Years of experience must be a whole number from 0 to {MAX_YEARS}.",
+    "years": YEARS_ERROR,
 }
 
 
@@ -95,12 +106,18 @@ def profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> l
     return sorted(rows, key=lambda row: row.label.casefold())
 
 
+def domain_rows(session: Session, developer: Developer) -> list[DomainExperience]:
+    """The developer's domain experience, by domain."""
+    rows = session.exec(
+        select(DomainExperience).where(DomainExperience.developer_id == developer.id)
+    ).all()
+    return sorted(rows, key=lambda row: row.domain_key)
+
+
 def parse_rating(level: str, years: str) -> SkillRating:
-    # A strict int refuses text, so plain digits are converted here and nothing else
-    # ("1.5", "1e1", "+3", " 3" and non-ASCII digits stay text and are refused).
-    whole = int(years) if len(years) <= 3 and years.isascii() and years.isdecimal() else years
+    # A strict int refuses text, so only plain digits are converted (see `years_input`).
     try:
-        return SkillRating.model_validate({"level": level, "years": whole})
+        return SkillRating.model_validate({"level": level, "years": years_input(years)})
     except ValidationError as exc:
         raise ProfileError(RATING_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
 
@@ -237,7 +254,7 @@ def set_preferred_model(
     """Store the developer's preferred model (empty: the default order), one of the
     configured models only. HTMX swaps the picker; a plain form post (no JS) is redirected
     back to it, or gets the whole page with the error."""
-    htmx = bool(request.headers.get("HX-Request"))
+    htmx = is_htmx(request)
     if preferred_model and preferred_model not in (choice.name for choice in models.choices):
         if htmx:
             return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
@@ -253,14 +270,67 @@ def set_preferred_model(
     return RedirectResponse("/profile#model-picker", status.HTTP_303_SEE_OTHER)
 
 
+def render_runway(request: Request, roadmaps: Roadmaps, error: str | None = None) -> HTMLResponse:
+    """The runway form with its current value; a refused duration shows `error` with 422."""
+    return templates.TemplateResponse(
+        request,
+        "partials/runway.html",
+        {"developer": roadmaps.developer, "runway_error": error},
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
+    )
+
+
+def _store_runway(roadmaps: Roadmaps, runway_end: date | None) -> None:
+    roadmaps.developer.runway_end = runway_end
+    roadmaps.session.add(roadmaps.developer)
+    roadmaps.session.commit()
+
+
+@router.post("/runway", response_model=None)
+def set_runway(
+    request: Request,
+    roadmaps: CurrentRoadmaps,
+    models: ConfiguredModels,
+    today: Today,
+    duration: Annotated[str, Form()] = "",
+) -> Response:
+    """Store the runway as the date `duration` from today. HTMX swaps the runway form; a
+    plain form post is redirected back to it, or gets the whole page with the error."""
+    htmx = is_htmx(request)
+    try:
+        runway_end = parse_runway(duration, today)
+    except ValueError as exc:
+        if htmx:
+            return render_runway(request, roadmaps, str(exc))
+        return render_profile(
+            request, roadmaps, models, status.HTTP_422_UNPROCESSABLE_CONTENT, runway_error=str(exc)
+        )
+    _store_runway(roadmaps, runway_end)
+    if htmx:
+        return render_runway(request, roadmaps)
+    return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/runway/clear", response_model=None)
+def clear_runway(request: Request, roadmaps: CurrentRoadmaps) -> Response:
+    """Delete the runway: roadmaps go back to their optional target date."""
+    _store_runway(roadmaps, None)
+    if is_htmx(request):
+        return render_runway(request, roadmaps)
+    return RedirectResponse("/profile#runway", status.HTTP_303_SEE_OTHER)
+
+
 def render_profile(
     request: Request,
     roadmaps: Roadmaps,
     models: ChatModels,
     status_code: int = status.HTTP_200_OK,
     error: str | None = None,
+    runway_error: str | None = None,
+    domain_error: str | None = None,
 ) -> HTMLResponse:
-    """The whole skill profile page; `error` shows in the model picker."""
+    """The whole skill profile page; `error` shows in the model picker, `runway_error` in
+    the runway form, `domain_error` in the domain experience form."""
     return templates.TemplateResponse(
         request,
         "profile.html",
@@ -268,9 +338,12 @@ def render_profile(
             "developer": roadmaps.developer,
             "model_choices": models.choices,
             "model_error": error,
+            "runway_error": runway_error,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),
+            "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
+            "domain_error": domain_error,
             **goal_panel(request, roadmaps),
             **active_header(roadmaps),
         },
