@@ -2,11 +2,12 @@
 how their answers are checked before they replace the template text, the fallback doc
 links or the plain diff. Pure: no I/O.
 
-Nothing here can change a step's order, membership or levels: answers are keyed by the
-ids of the steps they were asked about, and only their text and links are taken.
+Nothing here can change a step's order, membership or levels: each step's text is asked
+for in a call of its own, keyed by the id of the step it was asked about, and only text
+and links are taken.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import cast
@@ -34,21 +35,14 @@ class TextSource(StrEnum):
 
 
 class StepText(BaseModel):
-    """The text the chat model writes for one step."""
+    """The text the chat model writes for the one step it was asked about."""
 
-    step_id: int = Field(description="The step's id, exactly as given.")
     objective: str = Field(description="What the developer will be able to do afterwards.")
     checkpoint: str = Field(description="A small hands-on task that proves the step is done.")
     why_now: str = Field(description="One short sentence: why this step comes at this point.")
     ai_tip: str = Field(
         description="One short tip for using their own AI assistant to learn the step."
     )
-
-
-class StepTexts(BaseModel):
-    """The text of every step asked about, one entry per step id."""
-
-    steps: list[StepText] = Field(description="One entry per step id, no other.")
 
 
 class ChangeSummary(BaseModel):
@@ -68,30 +62,24 @@ class WrittenText:
 
 
 class InvalidEnrichment(UnusableAnswer):
-    """An answer breaks a rule: missing or extra step ids, an empty text, an empty or too
-    long summary, or a search without one usable link. The whole answer is a failure, and
-    a final one: asking again would give the same."""
+    """An answer breaks a rule: an empty text, an empty or too long summary, or a search
+    without one usable link. The whole answer is a failure, and a final one: asking
+    again would give the same."""
 
 
 class SearchFailed(RuntimeError):
     """The search answered with an error object: it failed this time, not for good."""
 
 
-def validated_step_texts(answer: StepTexts, step_ids: Collection[int]) -> dict[int, WrittenText]:
-    """The text of each step in `step_ids`, tidied, and cut at a word when too long; raise
-    `InvalidEnrichment` unless the answer has exactly one entry per id and no empty text."""
-    ids = [text.step_id for text in answer.steps]
-    if sorted(ids) != sorted(step_ids):
-        raise InvalidEnrichment("the answer must have exactly one entry per step id")
-    return {
-        text.step_id: WrittenText(
-            _shortened(text.objective),
-            _checkpoint(text.checkpoint),
-            _shortened(text.why_now),
-            _shortened(text.ai_tip),
-        )
-        for text in answer.steps
-    }
+def validated_step_text(answer: StepText) -> WrittenText:
+    """The step's text, tidied, and cut at a word when too long; raise `InvalidEnrichment`
+    when a text is empty."""
+    return WrittenText(
+        _shortened(answer.objective),
+        _checkpoint(answer.checkpoint),
+        _shortened(answer.why_now),
+        _shortened(answer.ai_tip),
+    )
 
 
 def _checkpoint(text: str) -> str:

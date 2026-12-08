@@ -11,9 +11,11 @@
 {% macro skill_attribute(row) -%}
 {% if row.item.skill is integer %}data-skill-id="{{ row.item.skill }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
 {%- endmacro %}
-<div id="gap-view" class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML">
-{% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+{# The notice slot sits outside the gap view: an out-of-band gap view (the enrichment
+   answer) must not carry a second notice inside it. #}
 {% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}
+<div id="gap-view"{% if gap_view_oob %} hx-swap-oob="true"{% endif %} class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML">
+{% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
 {% include "partials/path_view.html" %}
 {% include "partials/market.html" %}
 {% include "partials/product_needs.html" %}

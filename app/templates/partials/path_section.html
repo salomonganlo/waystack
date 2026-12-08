@@ -32,14 +32,16 @@
   {% endif %}
   {% if version.needs_enrichment %}{% set enrichment_url = "/roadmaps/" ~ roadmap.id ~ "/versions/" ~ version.number ~ "/enrichment" %}
   {# The AI's step text, resources and summary: asked for by itself on a full page or before
-     the first attempt, then only on request, so a failure never loops. The answer replaces
-     the gap view. #}
+     the first attempt, then only on request, so a failure never loops. Its id names the
+     version and htmx keeps it in place when another answer redraws the path, so a version
+     is asked for once per page. The answer replaces the gap view by id, out of band
+     (hx-swap="none" here): another action may have redrawn it meanwhile (#184). #}
   {% if auto_enrich %}
-  <p data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load"
+  <p id="enrichment-{{ roadmap.id }}-{{ version.number }}" hx-preserve="true" data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load" hx-swap="none"
      class="mb-4 flex items-center gap-2 text-sm text-slate-500">{{ ui.working("AI is writing your steps… you can keep working.") }}</p>
   {% else %}
   <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some AI additions could not be made.
-    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Retry AI</button>
+    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" hx-swap="none" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Retry AI</button>
     {{ ui.busy("AI is writing your steps… you can keep working.") }}</p>
   {% endif %}
   {% endif %}
