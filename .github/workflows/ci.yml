@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # every push run finishes
 
 jobs:
   checks:
@@ -59,7 +59,9 @@ jobs:
       - name: Worklog and rules
         run: |
           python3 scripts/check_submission.py
-          python3 scripts/sync_decision_commits.py --check
+          # A commit cannot hold its own hash: the newest Decision commit (HEAD, or the
+          # branch merged in by a pull request's merge commit) is filled in by the next one.
+          python3 scripts/sync_decision_commits.py --check --allow-pending-head
 
       - name: Committed stylesheet is up to date
         run: |
