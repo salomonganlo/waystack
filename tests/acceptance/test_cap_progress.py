@@ -306,12 +306,17 @@ def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
     assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
 
 
+HELD = 5.0  # how long the lock is held at most: well inside the busy timeout (15 s)
+
+
 def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
     client: CsrfTestClient,
 ) -> None:
+    """The lock is released only once the picker is served (or after `HELD`, if it never
+    is): the outcome, not the clock, shows that the picker did not wait (#221)."""
     page = client.get(open_python_backend(client)).text
     app = cast(FastAPI, client.app)
-    released = threading.Event()
+    served, released = threading.Event(), threading.Event()
     token_header = {HEADER_NAME: client.page_token()}  # this request skips the test client
 
     async def complete_and_meanwhile_open_the_picker() -> tuple[bool, int, httpx2.Response]:
@@ -324,15 +329,18 @@ def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
             )
             await asyncio.sleep(0.2)  # the completion is now waiting for the lock
             picker = await http.get("/")
-            return released.is_set(), picker.status_code, await completion
+            released_first = released.is_set()  # read before the release can start
+            served.set()
+            return released_first, picker.status_code, await completion
 
     def release(other: Connection) -> None:
+        served.wait(HELD)  # a picker stuck behind the completion is never served
         other.commit()
         released.set()
 
     with app.state.engine.connect() as other:  # another request is writing, and holds the lock
         other.execute(text("UPDATE roadmap SET hours_per_week = hours_per_week"))
-        finish = threading.Timer(1.0, release, args=(other,))
+        finish = threading.Thread(target=release, args=(other,))
         finish.start()
         try:
             released_first, picker_status, completion = asyncio.run(

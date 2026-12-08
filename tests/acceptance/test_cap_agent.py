@@ -1700,12 +1700,15 @@ class SummaryTimesOut(FakeChatModel):
 
 
 # --- One overall deadline per AI-backed request (#36) -----------------------------------
-# The slow fakes sleep far past the deadline, which a test injects as a fraction of a
-# second: an ignored deadline shows as a request that takes seconds, never as a flaky pass.
+# The slow fakes sleep far past the deadline, which a test injects as a second: an ignored
+# deadline shows as a wrong outcome and a request that takes `SLOW` seconds, never as a
+# flaky pass. The margins stand a busy machine (#221): a test times only the request the
+# deadline bounds, `IN_TIME` is many deadlines away, and `SLOW` many `IN_TIME`s; no
+# per-call Tavily timeout can stop a slow fake in place of the deadline.
 
-DEADLINE = 0.3
-SLOW = 5.0  # how long a slow fake takes: far over DEADLINE, and over what a test waits for
-IN_TIME = 3.0  # a request that really stopped at the deadline is back long before this
+DEADLINE = 1.0
+IN_TIME = 10.0  # a request that really stopped at the deadline is back long before this
+SLOW = 30.0  # how long a slow fake takes: far over IN_TIME (a cut-off sleep costs nothing)
 TIMED_OUT = "Reason: the AI service timed out."
 
 
@@ -1751,8 +1754,11 @@ class SlowSearch(FakeSearch):
 
 @pytest.fixture
 def deadline_client(client: TestClient) -> TestClient:
-    """The `client` fixture's app, with the overall AI deadline set to `DEADLINE`."""
-    cast(FastAPI, client.app).state.llm_deadline_seconds = DEADLINE
+    """The `client` fixture's app, with the overall AI deadline set to `DEADLINE` and the
+    Tavily calls' own timeout past `SLOW`: only the deadline can cut a slow fake short."""
+    state = cast(FastAPI, client.app).state
+    state.llm_deadline_seconds = DEADLINE
+    state.tavily_timeout_seconds = 2 * SLOW
     return client
 
 
@@ -1795,9 +1801,10 @@ def test_a_slow_model_cannot_keep_the_goal_interpretation_waiting_past_the_deadl
     assert TIMED_OUT in notice(page)
 
 
-def review_with_link(client: TestClient) -> httpx2.Response:
+def timed_review_with_link(client: TestClient) -> tuple[httpx2.Response, float]:
+    """Submits evidence with a link on a fresh path; times only the review request."""
     page = client.get(open_python_backend(client)).text
-    return submit_evidence(client, page, 1, link="https://example.com/my-repo")
+    return timed(lambda: submit_evidence(client, page, 1, link="https://example.com/my-repo"))
 
 
 def test_a_slow_model_cannot_keep_the_evidence_review_waiting_past_the_deadline(
@@ -1805,11 +1812,9 @@ def test_a_slow_model_cannot_keep_the_evidence_review_waiting_past_the_deadline(
 ) -> None:
     use_chat_models(deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
 
-    response, took = timed(
-        lambda: submit_evidence(
-            deadline_client, deadline_client.get(open_python_backend(deadline_client)).text, 1
-        )
-    )
+    page = deadline_client.get(open_python_backend(deadline_client)).text
+
+    response, took = timed(lambda: submit_evidence(deadline_client, page, 1))
 
     assert took < IN_TIME
     assert NOTICE in notice(response.text)
@@ -1820,16 +1825,18 @@ def test_a_slow_model_cannot_keep_the_evidence_review_waiting_past_the_deadline(
 def test_the_deadline_covers_the_tavily_read_and_the_review_together(
     deadline_client: TestClient,
 ) -> None:
-    """Each call alone fits the deadline (0.8 s and 1.5 s of 2 s); together they do not."""
-    cast(FastAPI, deadline_client.app).state.llm_deadline_seconds = 2.0
+    """Each call alone fits the deadline (0.3 s and 2.8 s of 3 s); together they do not.
+    The read is well inside its budget (half the deadline), however busy the machine; a
+    late read only makes the two calls together later still."""
+    cast(FastAPI, deadline_client.app).state.llm_deadline_seconds = 3.0
     use_link_reader(
-        deadline_client, SlowLinkReader(extracted("https://example.com/my-repo", "page"), delay=0.8)
+        deadline_client, SlowLinkReader(extracted("https://example.com/my-repo", "page"), delay=0.3)
     )
     use_chat_models(
-        deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=1.5)
+        deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=2.8)
     )
 
-    response, took = timed(lambda: review_with_link(deadline_client))
+    response, took = timed_review_with_link(deadline_client)
 
     assert took < IN_TIME
     assert TIMED_OUT in notice(response.text)
@@ -1845,7 +1852,7 @@ def test_a_hanging_tavily_read_still_leaves_the_review_a_budget_for_the_text_alo
         deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=0.05)
     )
 
-    response, took = timed(lambda: review_with_link(deadline_client))
+    response, took = timed_review_with_link(deadline_client)
 
     assert took < IN_TIME
     assert 'id="ai-notice"' not in response.text
@@ -1860,7 +1867,7 @@ def test_a_hanging_tavily_read_still_leaves_the_review_a_budget_for_the_text_alo
 def test_a_slow_primary_model_leaves_the_next_model_its_turn_within_the_deadline(
     deadline_client: TestClient,
 ) -> None:
-    """The primary gives up at its own timeout (0.1 s of 0.3 s), as a provider does."""
+    """The primary gives up at its own timeout (0.1 s of 1 s), as a provider does."""
     create_developer(deadline_client)
     use_chat_models(
         deadline_client,
@@ -1942,11 +1949,12 @@ def test_each_step_s_text_is_its_own_call_so_a_nine_step_path_gets_ai_text_in_ti
     client: TestClient,
 ) -> None:
     """Every call takes well under the deadline, all of them in a row far over it: only
-    calls made side by side write all nine steps in time (#184)."""
-    cast(FastAPI, client.app).state.llm_deadline_seconds = 0.6
+    calls made side by side write all nine steps in time (#184). The margins stand a busy
+    machine (#221): 0.5 s side by side of 2 s, against 4.5 s in a row."""
+    cast(FastAPI, client.app).state.llm_deadline_seconds = 2.0
     page = open_nine_step_path(client)
     model = SlowChatModel(
-        delay=0.25, by_prompt=step_texts(range(1, NINE_STEPS + 1)), answers=[SUMMARY]
+        delay=0.5, by_prompt=step_texts(range(1, NINE_STEPS + 1)), answers=[SUMMARY]
     )
     use_chat_models(client, model)
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
