@@ -329,8 +329,9 @@ def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
             )
             await asyncio.sleep(0.2)  # the completion is now waiting for the lock
             picker = await http.get("/")
+            released_first = released.is_set()  # read before the release can start
             served.set()
-            return released.is_set(), picker.status_code, await completion
+            return released_first, picker.status_code, await completion
 
     def release(other: Connection) -> None:
         served.wait(HELD)  # a picker stuck behind the completion is never served
