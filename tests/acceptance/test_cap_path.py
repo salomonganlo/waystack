@@ -974,31 +974,43 @@ def test_a_refused_answer_for_a_new_goal_shows_the_goal_form_again(
 
 
 def header(page: str) -> dict[str, str]:
-    """The header's active roadmap: its goal and link, and its next step and link."""
-    (found,) = rows_without_skill(page, "data-header-roadmap")
-    return found
+    """The header's "My roadmap" nav item: its link and the goal it names."""
+    (found,) = re.findall(
+        r'<a href="([^"]+)" data-nav="roadmap".*?data-nav-goal title="([^"]*)"', page, re.DOTALL
+    )
+    return {"roadmap": found[0], "goal": found[1]}
 
 
-def test_the_header_shows_the_active_roadmap_and_links_its_next_step_on_every_page(
+def header_html(page: str) -> str:
+    """The page's site header, home link included."""
+    match = re.search(r"<header.*?</header>", page, re.DOTALL)
+    assert match, "no header on the page"
+    return match[0]
+
+
+def test_the_header_names_the_active_goal_once_and_has_no_next_step(
     client: TestClient, today: date
 ) -> None:
     first = open_python_backend(client)
-    expected = {
-        "header-roadmap": first,
-        "goal": "Python backend",
-        "next": "Git",
-        "next-link": f"{first}#next-step",
-    }
 
-    for url in ("/profile", first, f"{first}/versions/1", "/roadmaps/new"):
-        assert header(client.get(url).text) == expected, url
-    assert 'id="next-step"' in client.get(first).text
+    for url in ("/profile", first, f"{first}/versions/1", "/roadmaps/new", "/skill-map"):
+        page = header_html(client.get(url).text)
+        assert header(page) == {"roadmap": first, "goal": "Python backend"}, url
+        links = re.findall(r'href="([^"]+)"', page)
+        assert [link for link in links if link.startswith("/roadmaps/")] == [first], url
+        text = " ".join(re.sub(r"<[^>]+>", " ", page).split())
+        assert text.count("Python backend") == 1, url
+        assert "Next step" not in text and "Roadmap complete" not in text, url
+    summary = client.get(first).text
+    assert 'href="#next-step" data-summary-next="Git"' in summary  # the roadmap's summary
 
     second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
-    assert header(client.get(first).text)["header-roadmap"] == second  # first is inactive
+    inactive = header_html(client.get(first).text)
+    assert header(inactive) == {"roadmap": second, "goal": "AI engineer"}  # first is inactive
+    assert 'aria-current="page"' not in inactive
 
 
-def test_completing_a_step_updates_the_header_s_next_step_in_place(
+def test_completing_a_step_refreshes_the_header_and_the_summary_s_next_step_in_place(
     client: TestClient, today: date
 ) -> None:
     roadmap = open_python_backend(client)
@@ -1009,17 +1021,17 @@ def test_completing_a_step_updates_the_header_s_next_step_in_place(
     response = client.post(url.group(1), headers=HTMX)
 
     assert 'hx-swap-oob="true"' in response.text
-    assert header(response.text)["next"] == "API"
+    assert header(response.text) == {"roadmap": roadmap, "goal": "Python backend"}
+    assert 'data-summary-next="API"' in response.text
 
 
-def test_a_profile_change_updates_the_header_s_next_step_in_place(
-    client: TestClient, today: date
-) -> None:
-    open_python_backend(client)
+def test_a_profile_change_refreshes_the_header_in_place(client: TestClient, today: date) -> None:
+    roadmap = open_python_backend(client)
 
     response = add_graph_skill(client, GIT, "Intermediate", "2")  # Git leaves the path
 
-    assert header(response.text)["next"] == "API"
+    assert 'id="site-header" hx-swap-oob="true"' in response.text
+    assert header(response.text) == {"roadmap": roadmap, "goal": "Python backend"}
 
 
 def test_a_free_text_goal_opens_another_active_roadmap_next_to_the_first(
@@ -1040,15 +1052,15 @@ def test_a_free_text_goal_opens_another_active_roadmap_next_to_the_first(
     assert stored_versions(client, first) == [V1]
 
 
-def test_confirming_a_detected_skill_updates_the_header_s_next_step_in_place(
+def test_confirming_a_detected_skill_refreshes_the_header_in_place(
     client: TestClient, today: date
 ) -> None:
-    open_python_backend(client)
+    roadmap = open_python_backend(client)
 
     response = confirm_detected(client, "Intermediate", "2", skill_id=str(GIT))
 
-    assert 'hx-swap-oob="true"' in response.text
-    assert header(response.text)["next"] == "API"
+    assert 'id="site-header" hx-swap-oob="true"' in response.text
+    assert header(response.text) == {"roadmap": roadmap, "goal": "Python backend"}
 
 
 def test_a_path_is_shown_at_once_with_template_text_and_asks_once_for_its_enrichment(

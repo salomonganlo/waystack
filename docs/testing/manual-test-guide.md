@@ -102,11 +102,11 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #47, #56, #72 (PR); decisions D
 4. Add one skill and reload. Expected: no numbered steps; "Choose a goal" on top, then "Skill profile", then "Settings".
 5. Click "Switch developer" (back on the picker), create a profile with `python.dev@example.com`. Expected: "A profile with the email python.dev@example.com already exists: pick it from the list."
 6. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
-7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page: "My roadmap", "Skill profile" and "Skill map" links, "Maya Python" with "Switch developer", then her active roadmap's goal ("Python backend") and "Next step: SQL" linking to the step.
+7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page, one row at desktop width: "My roadmap · Python backend" (her active roadmap's goal, once), "Skill profile" and "Skill map" links, then on the right the deadline chip (if she has a runway), "Maya Python" and "Switch developer". No "Next step" in the header. As Sam Newcomer (no roadmap, no skills): "Skill profile" only, plus the name and "Switch developer".
 8. Click "Waystack" (top left). Expected: her active roadmap (home is the active roadmap; the skill profile when there is none, as for Sam Newcomer).
 9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too.
 
-- [ ] 1.1 passes · checks #2, #20, #186, #191, D3
+- [ ] 1.1 passes · checks #2, #20, #186, #191, #225, D3
 
 ### 1.2 Add, edit and remove skills
 
@@ -179,7 +179,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 1. As Maya Python, open her roadmap.
 2. Expected: "Learning path · version 3 · 8 steps at 8 hours a week", "Expected finish: … (… weeks)" and "No target date".
 3. Expected: only the next step is a whole card with its evidence form; every other step is folded to one line ("N. Skill", its status ("Done", "Done · self-reported" or "To do"), "current → target · … h · about … weeks"), closed. Click a folded step to open it. Expected per step: "Why now: …" (e.g. "Needed before PostgreSQL"), "Learning objective:", "Checkpoint:", "AI pairing tip:", "Resources:". Parents come before their children.
-4. Expected: the first step not done is marked "Next step"; the header shows "Next step: SQL" and links to it.
+4. Expected: the first step not done is marked "Next step"; the summary at the top shows "Next step: SQL" and links to it (the header names only the goal).
 5. Resource links open; non-official ones are labelled "… guide", never "official documentation".
 
 - [ ] 3.1 passes · checks #6, #35, D5
@@ -203,7 +203,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 ### 3.4 Several roadmaps
 
 1. As Leo Frontend, the profile shows "Active roadmap" (AI engineer) and "My roadmaps" with "N / M steps done · updated …" per roadmap.
-2. Click "Switch to this roadmap" on "React frontend". Expected: it opens as it was left, now marked "Active"; the header follows it.
+2. Click "Switch to this roadmap" on "React frontend". Expected: it opens as it was left, now marked "Active"; the header's "My roadmap" item names "React frontend" and links to it.
 3. Click "New goal", then the "AI engineer" button again and "Build my roadmap". Expected: the existing AI engineer roadmap reopens (no duplicate).
 4. Mark a step done in one roadmap whose skill is also in the other; switch. Expected: the other roadmap re-plans with "What changed" (shared skill profile).
 
@@ -225,7 +225,7 @@ Capability 4. Issues #7, #8, #46; decisions D5, D15.
 ### 4.1 Mark a step done (self-reported)
 
 1. As Maya Python, on step 3 (SQL) click "Mark as done (self-reported)" once.
-2. Expected: the step folds to one line reading "Done · self-reported" and the next step opens; the summary at the top reads "Progress 3 / 8" and "Progress: 3 / 8 steps done" shows above the steps, without a reload; a new path version; "What changed" with "Next step: REST API" (the next not-done step); the header's next step follows.
+2. Expected: the step folds to one line reading "Done · self-reported" and the next step opens; the summary at the top reads "Progress 3 / 8" and "Progress: 3 / 8 steps done" shows above the steps, without a reload; a new path version; "What changed" with "Next step: REST API" (the next not-done step); the summary's "Next step" follows.
 3. Expected on the profile: SQL is now at the step's target level, years unchanged. A skill the profile did not have yet (like API after step 2) appears with Source `progress`.
 4. Double-click the button quickly on another step. Expected: one completion only (the button is disabled while its request runs).
 
@@ -249,7 +249,7 @@ Capability 4. Issues #7, #8, #46; decisions D5, D15.
 ### 4.4 Roadmap complete
 
 1. As Sam Newcomer, choose a small goal (or exclude all but one gap item) and mark every step done.
-2. Expected: "Roadmap complete: every step is done.", "No next step: every step is done." in the summary and in What changed, every step folded and closed, and "Roadmap complete" in the header.
+2. Expected: "Roadmap complete: every step is done.", "No next step: every step is done." in the summary and in What changed, every step folded and closed; the header is unchanged ("My roadmap · …", no "Roadmap complete").
 
 - [ ] 4.4 passes · checks #7
 
@@ -567,3 +567,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #191 | Onboarding: skills first, goal step asks only the goal, settings fold away | 1.1, 2.1, 5.1, 5.2, 5.7, 6, 7 |
 | #192 | Roadmap page: summary, gap before path, folded steps | 2.1, 2.2, 3.1, 4.1, 4.3 |
 | #193 | No Tavily key is a quiet setting | 0.3, 5.3, 8.1, 9 |
+| #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |

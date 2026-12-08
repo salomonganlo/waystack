@@ -69,16 +69,23 @@ def test_switch_developer_then_pick_another_from_the_picker(client: TestClient) 
 
 
 def main_nav(page: str) -> list[tuple[str, str, bool]]:
-    """The header's nav items as (link, label, marked current), in order."""
+    """The header's nav items as (link, text, marked current), in order."""
     match = re.search(r'<nav aria-label="Main".*?</nav>', page, re.DOTALL)
     assert match, "no main nav on the page"
     items = re.findall(
-        r'<a href="([^"]+)" data-nav="[a-z-]+"[^>]*?( aria-current="page")?>([^<]+)</a>', match[0]
+        r'<a href="([^"]+)" data-nav="[a-z-]+"[^>]*?( aria-current="page")?>(.*?)</a>',
+        match[0],
+        re.DOTALL,
     )
     switch = SWITCH_FORM in match[0] and f'name="{FIELD_NAME}"' in match[0]
-    return [(link, label, bool(current)) for link, current, label in items] + (
+    return [(link, text_of(label), bool(current)) for link, current, label in items] + (
         [("/developers/switch", "Switch developer", False)] if switch else []
     )
+
+
+def text_of(html: str) -> str:
+    """The text of an HTML fragment, tags dropped and spaces collapsed."""
+    return " ".join(re.sub(r"<[^>]+>", " ", html).split())
 
 
 def header_name(page: str) -> str:
@@ -100,7 +107,8 @@ def test_every_page_has_the_same_nav_with_the_current_page_marked(
 ) -> None:
     roadmap = open_python_backend(client)
     switch = ("/developers/switch", "Switch developer", False)
-    my_roadmap, profile = (roadmap, "My roadmap"), ("/profile", "Skill profile")
+    my_roadmap = (roadmap, "My roadmap · Python backend")  # the goal, muted
+    profile = ("/profile", "Skill profile")
     skill_map = ("/skill-map", "Skill map")  # Ada has skills
 
     pages = {
@@ -204,3 +212,18 @@ def test_with_an_active_roadmap_the_chip_shows_its_learning_deadline_as_the_road
         f" left · {words}"
     )
     assert chip(client.get("/profile").text) == found  # the same chip on every page
+
+
+def test_the_header_is_one_row_the_nav_then_the_chip_the_name_and_switch_developer(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    client.post("/profile/runway", data={"duration": "12 months"})
+
+    for url in ("/profile", roadmap, "/skill-map"):
+        page = client.get(url).text
+        header = page[page.index('id="site-header"') : page.index("</header>")]
+        markers = ('data-nav="roadmap"', 'data-nav="skill-map"', "data-deadline-chip")
+        positions = [header.index(marker) for marker in (*markers, "data-developer-name")]
+        assert positions == sorted(positions), url
+        assert header.index(SWITCH_FORM) > positions[-1], url
