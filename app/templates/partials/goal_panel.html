@@ -15,12 +15,13 @@
   <p class="mb-4 {{ ui.muted }}">Answer three questions, then pick a ready-made goal or describe your own. AI may ask a few more questions about it before showing your gap and learning path.</p>
   {% if goal_error %}<p class="{{ ui.error }}" role="alert">{{ goal_error }}</p>{% endif %}
   {% if goal_notice %}<p class="{{ ui.notice }}" role="alert">{{ goal_notice }}</p>{% endif %}
-  {# Each goal button sends the form itself, so it can show its own busy text (#188); the
-     form validates first as a submit would, and all goal buttons wait for one request. #}
-  {% set goal_busy = ui.busy_attrs(disable="#goal-panel button", sync="closest form:drop") %}
+  {# Each goal button sends the form itself, so it can show its own busy text (#188). Each
+     button validates the form's fields first, as a submit would, and all goal buttons wait
+     for one request. #}
+  {% set goal_busy = ui.busy_attrs(disable="#goal-panel button", sync="closest form:drop", validate=true) %}
   {% set goal_words = {"role": "role", "project": "project", "new stack": "stack"} %}
   {% set chosen_type = answers.goal_type if answers.goal_type in goal_words else goal_types[0] %}
-  <form method="post" action="/roadmaps/questions" hx-target="#goal-panel" hx-swap="outerHTML" hx-validate="true" class="space-y-6">
+  <form method="post" action="/roadmaps/questions" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     {% include "partials/fixed_questions.html" %}
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

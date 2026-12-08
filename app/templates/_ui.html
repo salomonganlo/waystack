@@ -13,8 +13,10 @@
 {# A slow request shows it is working (#188). The element that sends it gets `busy_attrs`:
    a second request is dropped while one runs, `disable` (a selector) is disabled, and
    `indicator` (by default the next `busy` element) is shown by htmx's `htmx-request` class. #}
-{% macro busy_attrs(disable="this", indicator="next [data-busy]", sync="this:drop") -%}
-hx-sync="{{ sync }}" hx-disabled-elt="{{ disable }}" hx-indicator="{{ indicator }}"
+{# With `validate`, a button that sends its enclosing form validates the form first (htmx
+   reads hx-validate only on the element that sends the request). #}
+{% macro busy_attrs(disable="this", indicator="next [data-busy]", sync="this:drop", validate=false) -%}
+hx-sync="{{ sync }}" hx-disabled-elt="{{ disable }}" hx-indicator="{{ indicator }}"{% if validate %} hx-validate="true"{% endif %}
 {%- endmacro %}
 {# A spinner and a line of text, for a request that runs by itself until its answer replaces them. #}
 {% macro working(text, text_id="") -%}

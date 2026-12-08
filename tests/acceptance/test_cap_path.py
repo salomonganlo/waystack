@@ -2413,6 +2413,17 @@ def test_every_goal_button_disables_all_of_them_and_a_double_click_sends_one_req
         assert 'hx-disabled-elt="#goal-panel button"' in button
 
 
+def test_every_goal_button_validates_the_form_before_it_sends_it(client: TestClient) -> None:
+    create_developer(client)
+
+    page = client.get("/profile").text
+
+    buttons = goal_buttons(page)
+    assert len(buttons) == 7
+    for button in buttons:  # htmx reads hx-validate on the element that sends the request
+        assert 'hx-validate="true"' in button
+
+
 def test_a_goal_template_says_the_ai_is_reading_the_goal_while_it_runs(
     client: TestClient,
 ) -> None:
