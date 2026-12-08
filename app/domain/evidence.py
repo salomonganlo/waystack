@@ -3,6 +3,7 @@ how the LLM's verdict is checked before it counts. Pure: no I/O."""
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated
@@ -18,6 +19,7 @@ from pydantic import (
     ValidationError,
 )
 
+from app.domain.profile import RatedSkill
 from app.domain.unusable_answer import UnusableAnswer
 
 MIN_TEXT, MAX_TEXT = 20, 10_000
@@ -175,6 +177,12 @@ def untrusted_note(*labels: str) -> str:
 def untrusted_or(label: str, text: str, empty: str = "none") -> str:
     """`text` as an untrusted block; the plain `empty` marker when there is no text."""
     return untrusted(label, text) if text else empty
+
+
+def profile_block(profile: Iterable[RatedSkill]) -> str:
+    """The developer's skill profile as every prompt reads it: one "- name: level, years"
+    line per skill in its untrusted block; an empty profile is the plain "none"."""
+    return untrusted_or(PROFILE, "\n".join(f"- {skill}" for skill in profile))
 
 
 def untrusted_page(text: str) -> str:

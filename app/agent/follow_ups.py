@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from langchain_core.prompts import ChatPromptTemplate
 
 from app.agent.graph import PlannerContext
-from app.domain.evidence import GOAL, PROFILE, untrusted, untrusted_note, untrusted_or
+from app.domain.evidence import GOAL, PROFILE, profile_block, untrusted, untrusted_note
 from app.domain.follow_ups import (
     MAX_QUESTION_LENGTH,
     MAX_QUESTIONS,
@@ -45,11 +45,11 @@ def follow_up_input(
     goal_text: str, goal_type: GoalType, profile: Sequence[RatedSkill]
 ) -> dict[str, str]:
     """The question prompt's variables: the goal and the developer's skill profile, each
-    in its untrusted block; an empty profile is the plain "none"."""
+    in its untrusted block (see `profile_block`)."""
     return {
         "goal_type": goal_type.value,
         "goal_text": untrusted(GOAL, goal_text),
-        "profile": untrusted_or(PROFILE, "\n".join(f"- {skill}" for skill in profile)),
+        "profile": profile_block(profile),
     }
 
 
