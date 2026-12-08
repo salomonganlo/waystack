@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from enum import StrEnum
 
-from sqlalchemy import update
+from sqlalchemy import func, literal, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -263,22 +263,29 @@ class Roadmaps:
 
     def add_target_company(self, roadmap: Roadmap, name: str, domain: str | None) -> str | None:
         """Name a target company (a checked name and domain), or say why not: a sixth is
-        refused. A company already named, in any spelling, is kept as it is."""
-        key = company_key(name)
-        named = self.target_companies(roadmap)
-        if any(company.name_key == key for company in named):
-            return None
-        if len(named) >= MAX_TARGET_COMPANIES:
-            return TOO_MANY_COMPANIES
-        self.session.exec(
+        refused. A company already named, in any spelling, is kept as it is. The limit is
+        checked inside the insert, one statement: of two adds at once, at most five stand."""
+        key, roadmap_id = company_key(name), roadmap.id
+        named = select(func.count()).where(TargetCompany.roadmap_id == roadmap_id)
+        added = self.session.exec(
             sqlite_insert(TargetCompany)
-            .values(roadmap_id=roadmap.id, name=name, name_key=key, domain=domain)
+            .from_select(
+                ["roadmap_id", "name", "name_key", "domain"],
+                select(literal(roadmap_id), literal(name), literal(key), literal(domain)).where(
+                    named.scalar_subquery() < MAX_TARGET_COMPANIES
+                ),
+            )
             .on_conflict_do_nothing(
                 index_elements=[col(TargetCompany.roadmap_id), col(TargetCompany.name_key)]
             )
         )
         self.session.commit()
-        return None
+        if added.rowcount == 1:
+            return None
+        already = select(TargetCompany.id).where(
+            TargetCompany.roadmap_id == roadmap_id, TargetCompany.name_key == key
+        )
+        return None if self.session.exec(already).first() else TOO_MANY_COMPANIES
 
     def remove_target_company(self, roadmap: Roadmap, company_id: int) -> bool:
         """Remove one of the roadmap's target companies, and its posts from the market
