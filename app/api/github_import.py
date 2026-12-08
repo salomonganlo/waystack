@@ -11,7 +11,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, Request, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlmodel import Session
 
 from app.api.profile import (
@@ -22,6 +22,7 @@ from app.api.profile import (
     graph_skill_id,
     parse_rating,
     profile_rows,
+    render_profile,
     render_skill_list,
     upsert_profile_skill,
 )
@@ -29,10 +30,13 @@ from app.domain.github_import import DetectedSkill, detect_skills, is_github_use
 from app.domain.profile import Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.github import GitHubError, GitHubScan
+from app.htmx import is_htmx
+from app.llm.factory import ChatModels
 from app.models import Developer
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.web import (
+    ConfiguredModels,
     CurrentDeveloper,
     CurrentRoadmaps,
     DbSession,
@@ -177,21 +181,35 @@ def _confirm_keys(
     today: date,
     ratings: Sequence[tuple[str, str, str]],
     template: str,
-) -> HTMLResponse:
+    models: ChatModels | None = None,
+) -> Response:
     """Check every (key, level, years), then store them all, re-plan the active roadmap
-    once, and render `template`.
+    once, and render `template`; a plain form post (no JS, `models` given) is redirected
+    to the skill list instead.
 
     A refusal names the offending skill, shows in the skill list, and stores nothing.
     """
+    plain_post = models is not None and not is_htmx(request)
     try:
         if not ratings:
             raise ProfileError("Select at least one skill.")
         checked = [_checked(roadmaps.graph, *entry) for entry in ratings]
     except ProfileError as exc:
+        if plain_post:
+            return render_profile(
+                request,
+                roadmaps,
+                models,
+                today,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                skill_error=str(exc),
+            )
         return _refused(request, roadmaps, today, str(exc))
     for confirmation in checked:
         _store(roadmaps.session, roadmaps.graph, roadmaps.developer, confirmation)
     roadmaps.replan_active()
+    if plain_post:
+        return RedirectResponse("/profile#skill-list", status.HTTP_303_SEE_OTHER)
     return templates.TemplateResponse(
         request,
         template,
@@ -230,10 +248,11 @@ def confirm_detected_skill(
     )
 
 
-@router.post("/confirm-selected", response_class=HTMLResponse)
+@router.post("/confirm-selected", response_model=None)
 def confirm_selected_skills(
     request: Request,
     roadmaps: CurrentRoadmaps,
+    models: ConfiguredModels,
     today: Today,
     key: Annotated[list[str] | None, Form()] = None,
     level: Annotated[list[str] | None, Form()] = None,
@@ -249,4 +268,6 @@ def confirm_selected_skills(
         return _refused(request, roadmaps, today, MISMATCHED_ENTRIES)
     chosen = set(selected or ())
     ratings = [entry for entry in zip(keys, levels, all_years, strict=True) if entry[0] in chosen]
-    return _confirm_keys(request, roadmaps, today, ratings, "partials/detected_bulk_confirmed.html")
+    return _confirm_keys(
+        request, roadmaps, today, ratings, "partials/detected_bulk_confirmed.html", models
+    )

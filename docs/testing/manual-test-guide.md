@@ -117,19 +117,19 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #47, #56, #72 (PR); decisions D
 
 ### 1.3 Import from GitHub **[GitHub]**
 
-1. As Sam Newcomer, under "Import from GitHub", enter a public username with a few repositories (e.g. `octocat`) and click "Import". Expected: "Reading public repositories…", then a list of detected skills, each with its clues (language, topic or manifest file), a suggested level and years, "Confirm" and "Reject". Nothing is in the profile yet.
+1. As Sam Newcomer, under "Import from GitHub", enter a public username with a few repositories (e.g. `octocat`) and click "Import". Expected: "Reading public repositories…", then a list of detected skills, each **ticked**, with its clues (language, topic or manifest file), a suggested level and years. No row has its own "Confirm" or "Reject". An "Add the N selected skills" button sits above and below the list (N = the number of rows), with "Select all / none" next to it. Nothing is in the profile yet.
 2. If GitHub limited the read, expected: "Some repositories could not be read (GitHub limits requests without sign-in), so a few skills may be missing."
-3. Click "Reject" on one row. Expected: the row disappears.
-4. Click "Confirm" on one row. Expected: "Added to your profile." and the skill appears in the table with Source `github`.
-5. Tick "Select" on two other rows and click "Confirm selected" once. Expected: "2 skills added to your profile." and both rows in the table.
-6. Repeat step 5 after rejecting a row (the PR #72 review asked for this browser check). Expected: only the ticked rows are added.
-7. A skill already in your profile shows "already in profile" and its button reads "Confirm and update".
-8. With a roadmap active, confirm several skills in one click, then open the roadmap's version history. Expected: one new path version for the whole confirm, not one per skill.
+3. Untick one row. Expected: both buttons now read one fewer ("Add the N selected skills"; "Add the 1 selected skill" for one).
+4. Click "Select all / none". Expected: every row ticked (a second click unticks them all; "Add the 0 selected skills"). Tick them back, then untick one again.
+5. Change the level and years of a ticked row, then click "Add the N selected skills" once. Expected: "Adding your skills…" with a spinner and both buttons disabled while it runs, then "N skills added to your profile." in place of the list; the ticked skills appear in the table with Source `github` and the edited level and years; the unticked one is not added.
+6. With nothing ticked, click the button. Expected: "Select at least one skill." above the skill table; the list stays.
+7. A skill already in your profile arrives **unticked** with "already in profile". Tick it, change its level and add. Expected: its row in the table takes the new level and Source `github`.
+8. With a roadmap active, import again and add several skills in one click, then open the roadmap's version history. Expected: one new path version for the whole click, not one per skill.
 9. Enter a username that does not exist (e.g. `no-such-user-000000000`). Expected: "No public GitHub user has that username. Check the spelling, or add your skills by hand."
 
 - Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand."; offline "GitHub could not be reached. You can still add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
 
-- [ ] 1.3 passes · checks #3, #47, #72 (PR), D13
+- [ ] 1.3 passes · checks #3, #47, #72 (PR), #189, D13
 
 ## 2. Gap analysis
 
@@ -448,8 +448,9 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144; decisions D11, D22, D31
 2. AI off: a free-text goal with no match. Expected: a full page with the goal form, "We could not turn your goal into skills: pick one of the goal templates." and the notice once.
 3. Save a preferred model with "Save model". Expected: back on the profile at the model picker, choice kept.
 4. Add, edit and remove domain experience; set a target domain; set and clear the runway. Expected: each works as a full-page post.
+5. **[GitHub]** Import needs JavaScript, so import a username with it on, then turn JavaScript off without reloading (devtools: Disable JavaScript). Untick a row and click the Add button. Expected: back on the profile at the skill table, the ticked skills added and the unticked one not. With years `51` in a ticked row the browser refuses the field; with the field's limits removed in devtools, a full page with "FastAPI: Years of experience must be a whole number from 0 to 50." (the skill named) above the table, nothing added.
 
-- [ ] 11.1 passes · checks #39, #78, #79, #100, #107
+- [ ] 11.1 passes · checks #39, #78, #79, #100, #107, #189
 
 ### 11.2 Offline page assets and local-only
 
@@ -538,6 +539,7 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #146 | Every typed value untrusted in prompts | 5.4 |
 | #149 | Database guard hook hardening | not visible: tooling |
 | #152 | Half-typed evidence survives the market answer | 8.3 |
+| #189 | Detected skills arrive ticked, one Add button | 1.3, 11.1 |
 | #155 | AI-off switch: LLM only | 0.4, 5.3, 5.5, 8.1 |
 | #156 | LLM-found skills as custom suggestions | 8.2 |
 | #159 | Step skill and checkpoint out of the system message | 5.4 |
