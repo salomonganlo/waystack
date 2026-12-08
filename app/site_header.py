@@ -18,6 +18,7 @@ class NavItem(StrEnum):
 
     ROADMAP = "roadmap"
     PROFILE = "profile"
+    SKILL_MAP = "skill-map"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,7 @@ class SiteHeader:
     active: ActiveHeader | None
     chip: DeadlineChip | None
     current: NavItem | None
+    has_skills: bool  # the skill map is linked once the profile has a skill
 
 
 def _weeks_left(until: date, today: date) -> int:
@@ -89,4 +91,5 @@ def site_header(
         active = ActiveHeader(roadmap, label)
     developer = roadmaps.developer
     chip = deadline_chip(developer, roadmap, steps, today)
-    return {"site_header": SiteHeader(developer, active, chip, current)}
+    has_skills = bool(roadmaps.profile_levels())
+    return {"site_header": SiteHeader(developer, active, chip, current, has_skills)}

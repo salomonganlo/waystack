@@ -24,6 +24,7 @@ from app.api import (
     profile,
     progress,
     roadmaps,
+    skill_map,
     target_companies,
 )
 from app.config import PROJECT_ROOT, Settings
@@ -107,6 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(market.router)
     app.include_router(product_needs.router)
     app.include_router(target_companies.router)
+    app.include_router(skill_map.router)
     return app
 
 
