@@ -12,7 +12,7 @@
   {% else %}
   <h2 class="{{ ui.heading }}">{{ "2 · Your goal" if first_steps else "New goal" if active_roadmap else "Choose a goal" }}</h2>
   {% if first_steps %}<p class="mb-2 {{ ui.muted }}">Add a few skills first, so your path skips what you already know.</p>{% endif %}
-  {% if active_roadmap %}<p class="mb-2 {{ ui.muted }}">A new goal gets its own roadmap and becomes the active one; your other roadmaps keep their progress. A goal you already have reopens its roadmap.</p>{% endif %}
+  {% if active_roadmap %}<p class="mb-2 {{ ui.muted }}">A new goal gets its own roadmap and becomes the active one; your other roadmaps keep their progress. A ready-made goal you already have reopens its roadmap.</p>{% endif %}
   <p class="mb-4 {{ ui.muted }}">Pick a ready-made goal or describe your own. Next: a few questions about your time and format. AI may add a few about your goal before showing your gap and learning path.</p>
   {% if goal_error %}<p class="{{ ui.error }}" role="alert">{{ goal_error }}</p>{% endif %}
   {% if goal_notice %}<p class="{{ ui.notice }}" role="alert">{{ goal_notice }}</p>{% endif %}
