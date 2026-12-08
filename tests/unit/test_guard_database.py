@@ -364,3 +364,67 @@ def test_json_that_is_not_an_object_blocks(payload: str) -> None:
 
     assert result.returncode == 2
     assert "could not parse" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'env -S "make dev"',
+        'env --split-string="make dev"',
+        "env --split-string 'uv run alembic upgrade head'",
+        "env -S'make seed'",
+        'env -S "make" dev',
+    ],
+)
+def test_env_split_string_is_read_as_the_command(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command", ['env -S "ls -la"', f'env -S "{AGENT} make dev"', 'env -S "make -n dev"']
+)
+def test_a_harmless_env_split_string_passes(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "exec make dev",
+        "exec -a name uv run alembic upgrade head",
+        "command make dev",
+        "command -p make seed",
+        "sudo make dev",
+        "sudo -u www -E make migrate",
+        "echo make dev | sudo bash",
+        "echo make dev | sudo -u www sh",
+    ],
+)
+def test_exec_command_and_sudo_do_not_hide_a_database_command(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "exec ls -la",
+        "command ls",
+        "command -v make",
+        "command -V uvicorn",
+        "sudo ls /root",
+        "echo ls | sudo bash",
+        f"sudo {AGENT} make dev",
+    ],
+)
+def test_exec_command_and_sudo_with_a_harmless_command_pass(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
+def test_sudo_drops_the_session_database_url_unless_told_to_keep_it() -> None:
+    agent_url = "sqlite:///waystack-agent.db"
+
+    assert run_hook("sudo make dev", env_url=agent_url).returncode == 2
+    assert run_hook("sudo -E make dev", env_url=agent_url).returncode == 0
+    assert run_hook("sudo --preserve-env make dev", env_url=agent_url).returncode == 0
+    assert run_hook(f"{AGENT} sudo make dev").returncode == 2
+    assert run_hook(f"{AGENT} sudo -E make dev").returncode == 0

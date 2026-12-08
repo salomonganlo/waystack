@@ -39,6 +39,10 @@ SHELLS = {"bash", "sh", "zsh", "dash"}
 SHELL_VALUE_OPTIONS = {"-o", "-O"}
 PRINTERS = {"echo", "printf"}
 RESERVED_WORDS = ("{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until")
+SUDO_VALUE_OPTIONS = {
+    "-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-p", "--prompt",
+    "-r", "--role", "-t", "--type", "-U", "--other-user", "-T", "--command-timeout",
+}  # fmt: skip
 # Commands that run the command after them: (options that take a value, operands before it).
 WRAPPERS: dict[str, tuple[set[str], int]] = {
     "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
@@ -48,6 +52,9 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     "time": (set(), 0),
     "caffeinate": ({"-t", "-w"}, 0),
     "xargs": ({"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, 0),
+    "exec": ({"-a"}, 0),
+    "command": (set(), 0),
+    "sudo": (SUDO_VALUE_OPTIONS, 0),
     # Reserved words of a compound command (`if x; then y; fi`): the command after them runs.
     **dict.fromkeys(RESERVED_WORDS, (set[str](), 0)),
 }
@@ -195,15 +202,36 @@ def unwrap(toks: list[str]) -> tuple[Prefix, list[str]]:
         if head not in WRAPPERS:
             break
         value_options, operands = WRAPPERS[head]
-        args, i = toks[1:], 0
+        args, i, split = toks[1:], 0, []
         while i < len(args) and args[i].startswith("-"):
             if args[i] == "--":
                 i += 1
                 break
-            prefix.cleared |= head == "env" and args[i] in {"-", "-i", "--ignore-environment"}
+            if head == "env":
+                prefix.cleared |= args[i] in {"-", "-i", "--ignore-environment"}
+                value = split_string(args[i : i + 2])
+                if value is not None:
+                    split += shlex.split(value)
             i += 2 if args[i] in value_options else 1
-        toks = args[i + operands :]
+        options = args[:i]
+        if head == "command" and {"-v", "-V"} & set(options):
+            return prefix, []  # `command -v x` only looks `x` up
+        if head == "sudo" and not any(o == "-E" or o.startswith("--preserve-env") for o in options):
+            prefix.cleared = True  # sudo resets the environment unless told to keep it
+            prefix.assigned.pop(VAR, None)
+        toks = split + args[i + operands :]
     return prefix, toks
+
+
+def split_string(args: list[str]) -> str | None:
+    """The string `env -S` (or `--split-string`) splits into words, when `args` starts with it."""
+    option = args[0]
+    if option in {"-S", "--split-string"}:
+        return args[1] if len(args) > 1 else ""
+    for start in ("--split-string=", "-S"):
+        if option.startswith(start):
+            return option.removeprefix(start)
+    return None
 
 
 def positional(args: list[str], value_options: set[str]) -> list[str]:
