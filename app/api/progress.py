@@ -69,13 +69,17 @@ def render_conflict(
     roadmap: Roadmap,
     today: date,
     refusal: Refusal | None,
+    *,
+    page: bool = False,
 ) -> HTMLResponse:
-    """The gap view, with the words for `refusal` (if any) shown and answered with 409."""
+    """The gap view (the whole `page`, for a plain form post), with the words for `refusal`
+    (if any) shown and answered with 409."""
     return render_gap_view(
         request,
         roadmaps,
         roadmap,
         today,
+        page=page,
         error=REFUSALS[refusal] if refusal else None,
         error_status=status.HTTP_409_CONFLICT,
     )

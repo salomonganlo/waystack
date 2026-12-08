@@ -37,10 +37,11 @@
      redraws the path, so a version is asked for once per page (#184). #}
   {% if auto_enrich %}
   <p id="enrichment-{{ roadmap.id }}-{{ version.number }}" hx-preserve="true" data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load"
-     class="mb-4 text-sm text-slate-500">Personalising your steps with AI…</p>
+     class="mb-4 flex items-center gap-2 text-sm text-slate-500">{{ ui.working("AI is writing your steps… you can keep working.") }}</p>
   {% else %}
   <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some AI additions could not be made.
-    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" hx-sync="this:drop" hx-disabled-elt="this" class="{{ ui.button_secondary }}">Retry AI</button></p>
+    <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Retry AI</button>
+    {{ ui.busy("AI is writing your steps… you can keep working.") }}</p>
   {% endif %}
   {% endif %}
   {% if step_rows %}

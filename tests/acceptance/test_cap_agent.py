@@ -87,6 +87,7 @@ from tests.conftest import (
     FakePostReader,
     FakeSearch,
     auth_error,
+    busy_text,
     demand_readings,
     extracted,
     found,
@@ -94,6 +95,7 @@ from tests.conftest import (
     isolated_settings,
     job_post_results,
     malformed_output,
+    opening_tags,
     server_error,
     timeout_error,
     use_chat_models,
@@ -2033,6 +2035,21 @@ def test_the_retry_ai_button_disables_itself_and_drops_a_second_request(
     (button,) = re.findall(rf"<button[^>]*{RETRY}[^>]*>", response)
     assert 'hx-disabled-elt="this"' in button
     assert 'hx-sync="this:drop"' in button
+    assert busy_text(response, button) == ENRICHING  # #188
+
+
+ENRICHING = "AI is writing your steps… you can keep working."
+
+
+def test_the_enrichment_the_page_asks_for_shows_a_spinner_and_says_work_can_go_on(
+    client: TestClient,
+) -> None:
+    page = client.get(open_python_backend(client)).text
+
+    (asking,) = re.findall(r"<p\b[^>]*data-enrichment[^>]*>.*?</p>", page, re.S)
+    assert "animate-spin" in asking
+    text = re.search(r"data-busy-text[^>]*>([^<]*)<", asking)
+    assert text is not None and text[1] == ENRICHING
 
 
 # --- LangSmith: the app setting is the one tracing switch (#41, D19) -------------------
@@ -3748,3 +3765,44 @@ def test_product_needs_keep_the_first_twenty_names_of_an_answer(
     page = client.get(path).text
     assert list(rows(page, "data-product-need")) == [FASTAPI]  # PostgreSQL was name 21
     assert next(iter(rows(page, "data-step"))) == FASTAPI
+
+
+# --- The buttons that search or rank again show they are working (#188) ----------------
+
+
+def assert_busy_buttons(page: str, marker: str, text: str) -> None:
+    buttons = opening_tags(page, marker)
+    assert buttons, f"no {marker} button"
+    for button in buttons:
+        assert 'hx-sync="this:drop"' in button and 'hx-disabled-elt="this"' in button
+        assert busy_text(page, button) == text
+
+
+def test_retrying_or_refreshing_the_market_says_it_is_searching_job_posts(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    use_demand_search(client, error=SEARCH_FAILURES["timeout"]())
+
+    failed = client.post(f"{path}/market", headers=HTMX).text
+    use_demand_search(client)
+    client.post(f"{path}/market", headers=HTMX)
+    page = client.get(path).text
+
+    assert_busy_buttons(failed, "data-retry-market", "Searching recent job posts…")
+    assert_busy_buttons(page, "data-refresh-market", "Searching recent job posts…")
+
+
+def test_ranking_the_product_needs_again_says_it_is_ranking_them(
+    client: TestClient, today: date
+) -> None:
+    path = open_clinic_project(client)
+    use_chat_models(client, FakeChatModel(error=timeout_error()))
+
+    failed = client.post(f"{path}/product-needs", headers=HTMX).text
+    use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["Docker"])))
+    client.post(f"{path}/product-needs", headers=HTMX)
+    page = client.get(path).text
+
+    assert_busy_buttons(failed, "data-retry-needs", "Ranking what your project needs…")
+    assert_busy_buttons(page, "data-refresh-needs", "Ranking what your project needs…")
