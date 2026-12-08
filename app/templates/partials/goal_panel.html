@@ -23,7 +23,7 @@
   {% set goal_busy = ui.busy_attrs(disable="#goal-panel button", sync="closest form:drop") %}
   {% set goal_words = {"role": "role", "project": "project", "new stack": "stack"} %}
   {% set chosen_type = answers.goal_type if answers.goal_type in goal_words else goal_types[0] %}
-  <form method="post" action="/roadmaps/questions" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6">
+  <form method="post" action="/roadmaps/questions" hx-target="#goal-panel" hx-swap="outerHTML" class="space-y-6" data-warn-unsaved>
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {% for template in goal_templates.values() %}
