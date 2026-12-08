@@ -72,6 +72,11 @@ def _git_user_name() -> str:
 def personal_tokens() -> dict[str, str]:
     """Return {token: replacement} for values that identify the person."""
     tokens: dict[str, str] = {}
+    # On GitHub Actions the OS user, home folder and git name are the CI machine's
+    # (`runner`), not the developer's: as tokens they would flag ordinary words.
+    # Every pattern check (home paths, emails, account IDs, keys) still applies.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return _extra_tokens(tokens)
     home = str(Path.home())
     if home and home != "/":
         tokens[home] = "~"
@@ -82,6 +87,11 @@ def personal_tokens() -> dict[str, str]:
     for part in re.split(r"\s+", _git_user_name()):
         if len(part) >= 3:
             tokens[part] = "<name>"
+    return _extra_tokens(tokens)
+
+
+def _extra_tokens(tokens: dict[str, str]) -> dict[str, str]:
+    """Add the values listed in WAYSTACK_REDACT_EXTRA (comma-separated) to `tokens`."""
     extra = os.environ.get("WAYSTACK_REDACT_EXTRA", "")
     for part in filter(None, (p.strip() for p in extra.split(","))):
         tokens[part] = "<redacted>"
