@@ -6,8 +6,8 @@ description: Write a timed script (≤3 minutes, screen recording only) for the 
 # Demo script
 
 1. Read CLAUDE.md, `docs/backlog.md` (built extensions) and the current routes/UI.
-2. Make sure seed data exists and is invented (`uv run python -m app.seed` or similar; `@example.com` users). Add the seed command if missing (test-first).
-3. Write `docs/demo-script.md` with a table: time range → screen → action → what it proves. Budget:
+2. Reset the demo data right before recording, the way the README does: `make seed` (local `waystack-dev.db`), or `make seed-docker` / `make seed-docker-test` (Docker). It loads three invented `@example.com` developers.
+3. Write `docs/demo-script.md` with a table: time range → screen → action → what it proves. Each move to another demo developer is a "Switch developer" click in the header. Budget:
    - 0:00–0:15 intro: what Waystack does, stack (Python)
    - 0:15–0:45 skill profile (skills, levels, experience, goal)
    - 0:45–1:15 gap analysis from the skill graph; add and remove a skill
