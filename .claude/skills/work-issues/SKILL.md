@@ -38,6 +38,8 @@ Within the milestone, weigh, in this order:
 
 Before each pick, tell the user which issue you picked and why in one line, plus the next two in line, so they can reorder.
 
+Right before claiming the pick (2a), re-check its labels with `gh issue view N --json labels`: if another session claimed it since preflight, skip it as active elsewhere and pick again.
+
 Tickets created from proposals (2e) join the queue and are weighed by the same rule as every other issue.
 
 When no ready issue is left, stop: report every still-waiting issue with its open blockers.
@@ -67,9 +69,9 @@ Take the next issue by the pick order. Let `N` be its number and `slug` a 3–5 
 
 `git switch develop && git pull --ff-only && git switch -c feature/N-slug`. The branch exists before the subagent starts.
 
-Then **claim** the issue, so no other session or agent picks it: `gh issue edit N --add-label in-progress` and `gh issue comment N --body "Started on feature/N-slug."`. If the label is missing, create it once: `gh label create in-progress --description "An agent is implementing this issue"`.
+Then **claim** the issue, so no other session or agent picks it. If the label is missing, create it once: `gh label create in-progress --description "An agent is implementing this issue"`. Then `gh issue edit N --add-label in-progress` and `gh issue comment N --body "Started on feature/N-slug."`.
 
-**Release** the claim when the run gives the issue up (review FAIL after the last fix round, BLOCKED, or the branch abandoned): `gh issue edit N --remove-label in-progress` and a comment saying why (e.g. `Released: spec review FAIL after 2 fix rounds.`). The claim stays while the PR is open; closing the issue ends it. Comments carry project content only (no names, paths or account IDs).
+**Release** the claim when the run gives the issue up (review or live check FAIL after the last fix round, BLOCKED, or the branch abandoned: left unpushed with no PR coming): `gh issue edit N --remove-label in-progress` and a comment saying why (e.g. `Released: spec review FAIL after 2 fix rounds.`). The claim stays while the PR is open; closing the issue ends it. A claim left by a crashed or interrupted session is released by hand the same way, once the user confirms nothing works on it. Comments carry project content only (no names, paths or account IDs).
 
 ### 2b. Implement (subagent)
 
@@ -115,7 +117,7 @@ The tests use fakes, so a green suite can still ship a feature that fails in the
 5. Stop the server, and close your tabs.
 
 - **All PASS** → 2d. The table goes in the PR body under **Live check**.
-- **Any FAIL** → send the criterion and its evidence to the implementer via SendMessage as a fix round. The fix needs a test that would have caught it. Then run a fresh `spec-reviewer` and this live check again. These rounds count toward the same limit of **2 fix rounds** as 2c.
+- **Any FAIL** → send the criterion and its evidence to the implementer via SendMessage as a fix round. The fix needs a test that would have caught it. Then run a fresh `spec-reviewer` and this live check again. These rounds count toward the same limit of **2 fix rounds** as 2c. Still FAIL after that: leave the branch unpushed, record the evidence for the final report, release the claim, run 2e, go to the next issue.
 - **The browser is unavailable** (no extension connected, or a tool fails 2–3 times) → stop and ask the user. Never push without the live check unless the user says so for this issue.
 
 ### 2d. Pull request
