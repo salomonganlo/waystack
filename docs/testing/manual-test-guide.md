@@ -64,7 +64,7 @@ Put them in your own env file (copy `.env.example`); never in the repo. With non
 
 ### 0.4 Turn the AI off and back on (`AI_OUTAGE`)
 
-- **Off:** set `AI_OUTAGE=true` in your env file and restart the app, or start it with `AI_OUTAGE=true uv run fastapi dev app/main.py`. With Docker, edit the env file, then `docker compose --profile test up --force-recreate app-test`.
+- **Off:** set `AI_OUTAGE=true` in your env file and restart the app, or start it with `AI_OUTAGE=true uv run fastapi dev app/main.py` (option B: runs against your own dev database). For the Docker test app (option A) the env file is the only way, since `compose.yaml` passes no `AI_OUTAGE` from the shell: edit the env file, then `docker compose --profile test up --force-recreate app-test`.
 - **Expected while off:** every AI-backed screen shows the amber notice "AI is unavailable right now — showing a standard result. Reason: AI switched off." (sometimes with more causes after a `;`, see each scenario) and its fixed fallback. Only the LLM is off: Tavily searches (market posts, target companies, step resources) still run; the evidence link read is skipped (#155, D6, D30).
 - **On again:** remove the line (or set `false`) and restart.
 
@@ -366,7 +366,7 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 9. Click "Refresh market data". Expected: a new search; a reload reuses the snapshot without searching.
 
 - AI off variant (Tavily key set): the search runs; the answer shows "AI is unavailable right now — showing a standard result. Reason: AI switched off: counted by keyword match.".
-- No LLM key: "Reason: No AI provider configured: counted by keyword match.". A slow model: "Reason: AI unavailable: N of M posts counted by keyword match." (M = the posts the model was asked to read, at most 20).
+- No LLM key: "Reason: No AI provider configured: counted by keyword match.". A slow model: "Reason: AI unavailable: N of M posts counted by keyword match." (M = the posts the model was asked to read, at most 20), or "Reason: AI unavailable: counted by keyword match." when every post fell back.
 - No Tavily key: "Reason: search unavailable." and "The job market could not be checked yet." with "Retry market search"; the template order stays.
 
 - [ ] 8.1 passes · checks #108, #109, #155, D30
@@ -425,7 +425,7 @@ Issue #112; decision D40.
 
 ### 10.2 "For a job, or to build something?"
 
-1. Free-text goal `Learn Flutter and Dart`, "It is a" `new stack` (with the AI off it falls back to the Flutter mobile template; a goal that matches no template, such as `Learn Elixir`, needs **[AI]**, or you are sent back to the goal form). Expected on the questions page: "For a job, or to build something?" with "For a job" checked and "To build something".
+1. Free-text goal `Learn Flutter and Dart`, "It is a" `new stack` (with the AI off it falls back to the Flutter mobile template; a goal that matches no template, such as `Learn Elixir`, needs **[AI]**: with the AI off it still reaches the questions page and this question, but "Build my roadmap" sends you back to the goal form with "We could not turn your goal into skills: pick one of the goal templates."). Expected on the questions page: "For a job, or to build something?" with "For a job" checked and "To build something".
 2. "For a job": expected a market panel and a job-search buffer of 8 weeks (with a runway).
 3. "To build something": expected a product needs panel and a launch buffer of 4 weeks.
 4. A role or project goal never shows the question.
