@@ -1,0 +1,21 @@
+{% import "_ui.html" as ui %}
+{# The path's versions, last on the page (#192), in a slot that is always there so an answer
+   that makes a new version can swap it in (`history_oob`). #}
+<div id="history-slot"{% if history_oob %} hx-swap-oob="true"{% endif %} class="empty:hidden">{%- if version_numbers | length > 1 %}
+<nav id="version-history" class="{{ ui.card }} text-sm" aria-label="Path versions">
+  <h3 class="{{ ui.heading }}">Version history</h3>
+  {% macro version_link(number) %}<li><a href="/roadmaps/{{ roadmap.id }}/versions/{{ number }}" data-version-link="{{ number }}"
+           class="rounded-full px-2.5 py-1 text-xs {{ 'bg-indigo-600 font-semibold text-white' if number == version.number else 'bg-slate-100 text-slate-700 hover:bg-slate-200' }}">version {{ number }}{{ " (current)" if number == version.number }}</a></li>{% endmacro %}
+  <ul class="flex flex-wrap gap-2">
+    {% for number in version_numbers[:5] %}{{ version_link(number) }}{% endfor %}
+  </ul>
+  {% if version_numbers | length > 5 %}
+  <details class="mt-2">
+    <summary class="cursor-pointer text-xs text-indigo-700 underline">Show all versions ({{ version_numbers | length }})</summary>
+    <ul class="mt-2 flex flex-wrap gap-2">
+      {% for number in version_numbers[5:] %}{{ version_link(number) }}{% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</nav>
+{% endif -%}</div>

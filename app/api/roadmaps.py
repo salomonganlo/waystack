@@ -312,6 +312,7 @@ def render_gap_view(
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
     out_of_band: bool = False,
+    gap_change: bool = False,
     market_only: bool = False,
     needs_only: bool = False,
     auto_needs: bool = False,
@@ -327,7 +328,8 @@ def render_gap_view(
     unavailable notice is swapped out of band into the page's notice slot; with
     `enrichment_notice`, the notice of the goal and the path version is, even if empty.
     With `out_of_band`, the gap view replaces the page's by id, wherever it now is (the
-    enrichment answer, #184).
+    enrichment answer, #184). With `gap_change`, an HTMX answer shows "What changed" under
+    the gap form, where the click was, rather than at the top (#192).
 
     With `market_only`, the answer holds just the market panel and the step list, swapped
     out of band (the market check changes nothing else, #141); with `needs_only`, the
@@ -407,7 +409,7 @@ def render_gap_view(
         {
             **context,
             "gap_view_oob": out_of_band,
-            **({"roadmap_rows": roadmap_rows(roadmaps)} if page else {}),
+            "changed_under_gap": gap_change and not page,
             **site_header(roadmaps, today, NavItem.ROADMAP if roadmap.is_active else None),
         },
         status_code=error_status

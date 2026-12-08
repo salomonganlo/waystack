@@ -34,7 +34,6 @@
     </label>
     <button type="submit" class="{{ ui.button_secondary }}">Change it</button>
   </form>
-  {% include "partials/target_companies.html" %}
   {% if view and market.search_on %}
   <button type="button" data-refresh-market hx-post="{{ market_url }}" {{ ui.busy_attrs() }} hx-swap="none" class="{{ ui.button_secondary }} mt-3">Refresh market data</button>
   {{ ui.busy("Searching recent job posts…") }}
@@ -70,5 +69,6 @@
   </ul>
   </details>
   {% endif %}
+  {% include "partials/target_companies.html" %}
 </section>
 {% endif %}

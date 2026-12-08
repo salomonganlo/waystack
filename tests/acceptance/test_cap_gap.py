@@ -925,3 +925,43 @@ def test_a_nice_to_have_name_weighs_half_like_a_nice_to_have_graph_skill(
     assert found[REDIS] == {"count": "10", "percent": "25", "name": "Redis"}
     rust = rows(add_to_gap(client, roadmap, "Rust").text, "data-market-skill")["Rust"]
     assert (rust["required"], rust["nice"], rust["percent"]) == ("0", "10", "25")
+
+
+# --- Gap feedback where the click was (#192) -------------------------------------------------
+
+
+@pytest.mark.parametrize("change", ["exclude", "add", "undo"])
+def test_after_a_gap_change_what_changed_shows_under_the_gap_form_before_the_path(
+    client: TestClient, change: str
+) -> None:
+    roadmap = open_roadmap(client)
+    if change == "undo":
+        excluded = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+        response = client.delete(undo_url(excluded.text, "exclude", DOCKER), headers=HTMX)
+    elif change == "add":
+        response = add_to_gap(client, roadmap, "Elixir")
+    else:
+        response = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX)
+    page = response.text
+
+    gap_form = page.index(f'hx-post="{roadmap}/additions"')
+    assert gap_form < page.index('id="what-changed"') < page.index('id="path"')
+    assert page.index('id="gap"') < gap_form
+
+
+def gap_row_text(page: str, marker: str) -> str:
+    """The text of the gap row whose opening tag carries `marker`."""
+    start = page.index(marker, page.index('id="gap"'))
+    row = page[start : page.index("</tr>", start)]
+    return " ".join(re.sub(r"<[^>]+>", " ", row[row.index(">") + 1 :]).split())
+
+
+def test_a_custom_skill_in_the_gap_carries_a_custom_skill_badge(client: TestClient) -> None:
+    roadmap = open_roadmap(client)
+
+    page = add_to_gap(client, roadmap, "Elixir", "Intermediate").text
+
+    assert gap_row_text(page, 'data-custom-skill="Elixir"').startswith(
+        "Elixir target skill custom skill none"
+    )
+    assert "custom skill" not in gap_row_text(page, f'data-skill-id="{FASTAPI}"')

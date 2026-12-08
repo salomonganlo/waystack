@@ -138,17 +138,17 @@ Capability 2. Issues #4, #5, #106, #136; decisions D4, D29 + D35.
 
 1. As Sam Newcomer (add Python at Intermediate first), on the profile under "Choose a goal", set "Hours per week" `6` and click the "Python backend" button.
 2. Expected: "A few questions about your goal" (follow-up questions, see 5.2), then click "Build my roadmap".
-3. Expected on the roadmap page: "Goal · role" (shown in capitals by the page style), "Matched to the goal template Python backend. Target skills:" with the target skills and levels; a "Gap · N skills to learn" table with Current level, Target level and Gap (`missing` or `level up`); each row badged "target skill", "implied skill" (a graph parent needed at Beginner) or "always part of the path · capped at Beginner".
+3. Expected on the roadmap page, top to bottom: the goal card, a summary ("Progress N / M", "Next step: …" linking to the step, the deadline status) with jump links "Gap · Path · Market · History" (Product needs instead of Market for a project; History once there are two versions), then the gap, the path, the market panel with target companies, and the version history. In the goal card: "Goal · role" (shown in capitals by the page style), "Matched to the goal template Python backend. Target skills:" with the target skills and levels; a "Gap · N skills to learn" table with Current level, Target level and Gap (`missing` or `level up`); each row badged "target skill", "implied skill" (a graph parent needed at Beginner) or "always part of the path · capped at Beginner".
 4. Expected: "Already covered" lists Python at Intermediate.
 
 - [ ] 2.1 passes · checks #4, D4
 
 ### 2.2 Exclude, add and undo
 
-1. As Leo Frontend, open "My roadmaps" → "React frontend". Expected: "Excluded by you" lists Docker; "Your adjustments" lists "Excluded Docker" and "Added Rust at Beginner", each with "Undo".
-2. Click "Exclude" on a gap row. Expected: the row moves to "Excluded by you"; a new path version; "What changed" lists it as dropped · "excluded by you".
+1. As Leo Frontend, open "My roadmaps" on the profile → "React frontend". Expected: "Excluded by you" lists Docker; "Your adjustments" lists "Excluded Docker" and "Added Rust at Beginner", each with "Undo".
+2. Click "Exclude" on a gap row. Expected: the row moves to "Excluded by you"; a new path version; "What changed" shows right under the "Add to gap" form (where you clicked, no scrolling) and lists it as dropped · "excluded by you".
 3. Under "Add a skill to the gap" type `Next.js`, level Intermediate, click "Add to gap". Expected: Next.js and its missing parents join the gap; the path diff says "added by you" (and "new implied skill for Next.js" for a parent).
-4. Add `Elixir` the same way. Expected: a custom skill row in the gap.
+4. Add `Elixir` the same way. Expected: a gap row badged "target skill" and "custom skill".
 5. Click "Undo" on an adjustment. Expected: the gap returns to its earlier state.
 6. Reload. Expected: everything above is kept.
 7. Raise a profile skill (on the profile) and reopen the roadmap. Expected: an excluded skill never comes back.
@@ -171,7 +171,7 @@ Capability 3. Issues #6, #8, #9, #35, #47; decisions D5, D7.
 
 1. As Maya Python, open her roadmap.
 2. Expected: "Learning path · version 3 · 8 steps at 8 hours a week", "Expected finish: … (… weeks)" and "No target date".
-3. Expected per step: "N. Skill", "current → target · … h · about … weeks", "Why now: …" (e.g. "Needed before PostgreSQL"), "Learning objective:", "Checkpoint:", "AI pairing tip:", "Resources:". Parents come before their children.
+3. Expected: only the next step is a whole card with its evidence form; every other step is folded to one line ("N. Skill", its status ("Done", "Done · self-reported" or "To do"), "current → target · … h · about … weeks"), closed. Click a folded step to open it. Expected per step: "Why now: …" (e.g. "Needed before PostgreSQL"), "Learning objective:", "Checkpoint:", "AI pairing tip:", "Resources:". Parents come before their children.
 4. Expected: the first step not done is marked "Next step"; the header shows "Next step: SQL" and links to it.
 5. Resource links open; non-official ones are labelled "… guide", never "official documentation".
 
@@ -186,7 +186,7 @@ Capability 3. Issues #6, #8, #9, #35, #47; decisions D5, D7.
 
 ### 3.3 Version history and read-only versions
 
-1. On Maya Python's roadmap, find "Version history": "version 3 (current)", "version 2", "version 1".
+1. On Maya Python's roadmap, click the "History" jump link: "Version history", last on the page, lists "version 3 (current)", "version 2", "version 1".
 2. Open "version 1". Expected: "Path version 1, made … UTC · Read-only", its steps and statuses, and a "Current path" link back.
 3. Make more than 5 versions (exclude and undo a few times). Expected: 5 links and "Show all versions (N)" for the rest.
 
@@ -208,7 +208,7 @@ Capability 4. Issues #7, #8, #46; decisions D5, D15.
 ### 4.1 Mark a step done (self-reported)
 
 1. As Maya Python, on step 3 (SQL) click "Mark as done (self-reported)" once.
-2. Expected: the step reads "Done · self-reported"; "Progress: 3 / 8 steps done"; a new path version; "What changed" with "Next step: REST API" (the next not-done step); the header's next step follows.
+2. Expected: the step folds to one line reading "Done · self-reported" and the next step opens; the summary at the top reads "Progress 3 / 8" and "Progress: 3 / 8 steps done" shows above the steps, without a reload; a new path version; "What changed" with "Next step: REST API" (the next not-done step); the header's next step follows.
 3. Expected on the profile: SQL is now at the step's target level, years unchanged. A skill the profile did not have yet (like API after step 2) appears with Source `progress`.
 4. Double-click the button quickly on another step. Expected: one completion only (the button is disabled while its request runs).
 
@@ -232,7 +232,7 @@ Capability 4. Issues #7, #8, #46; decisions D5, D15.
 ### 4.4 Roadmap complete
 
 1. As Sam Newcomer, choose a small goal (or exclude all but one gap item) and mark every step done.
-2. Expected: "Roadmap complete: every step is done.", "No next step: every step is done." in What changed, and "Roadmap complete" in the header.
+2. Expected: "Roadmap complete: every step is done.", "No next step: every step is done." in the summary and in What changed, every step folded and closed, and "Roadmap complete" in the header.
 
 - [ ] 4.4 passes · checks #7
 
@@ -385,7 +385,7 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 
 The browser-only checks PRs #145 and #158 asked for.
 
-1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in a step's evidence text, link and AI-use fields (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there; the gap's add form keeps what you typed too.
+1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in the next step's evidence text, link and AI-use fields, and in a folded step's (open it first) (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there (a folded step folds again: open it to see it); the gap's add form keeps what you typed too; the summary and the version history follow the new version.
 2. **Market first:** click "Refresh market data", wait for the answer, then type evidence. Expected: the form works and "Submit for review" posts to the new version's step.
 3. **Enrichment and market in either order** **[AI]**: on a fresh role roadmap both run after the page. Expected: in the end you see the AI step text **and** the market order; neither undoes the other.
 4. Submit evidence while a refresh runs. Expected: no error; the attempt is stored.
