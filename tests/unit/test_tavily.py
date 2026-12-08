@@ -1,14 +1,13 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-from langchain_tavily._utilities import TavilySearchAPIWrapper
+from langchain_tavily._utilities import TavilyExtractAPIWrapper, TavilySearchAPIWrapper
 from pydantic import SecretStr
 
 from app.config import Settings
 from app.domain.market import PostSearch
-from app.llm import tavily
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
 from tests.conftest import isolated_settings
 
@@ -40,32 +39,38 @@ def test_with_a_tavily_key_job_posts_are_searched_through_tavily_search() -> Non
 
 
 @pytest.mark.parametrize(
-    ("build", "library_class", "wrapper_of"),
+    ("build", "argument", "wrapper_class"),
     [
-        (build_link_reader, "TavilyExtract", lambda tool: tool.apiwrapper),
-        (build_resource_search, "TavilySearch", lambda tool: tool.api_wrapper),
-        (build_market_search, "TavilySearchAPIWrapper", lambda wrapper: wrapper),
+        (build_link_reader, "https://example.com/post", TavilyExtractAPIWrapper),
+        (build_resource_search, "learn FastAPI", TavilySearchAPIWrapper),
+        (build_market_search, PostSearch("Python backend", ("lever.co",)), TavilySearchAPIWrapper),
     ],
     ids=["link-reader", "resource-search", "market-search"],
 )
 def test_tavily_is_handed_the_real_key_not_its_mask(
     monkeypatch: pytest.MonkeyPatch,
-    build: Callable[[Settings], object],
-    library_class: str,
-    wrapper_of: Callable[[Any], Any],
+    build: Callable[[Settings], Callable[..., Awaitable[object]] | None],
+    argument: object,
+    wrapper_class: type[TavilySearchAPIWrapper | TavilyExtractAPIWrapper],
 ) -> None:
-    built: list[object] = []
-    real_class = getattr(tavily, library_class)
+    keys_sent: list[str] = []
 
-    def spy(**kwargs: Any) -> object:
-        built.append(real_class(**kwargs))
-        return built[-1]
+    async def raw_results_async(
+        self: TavilySearchAPIWrapper | TavilyExtractAPIWrapper, **_: object
+    ) -> dict[str, object]:
+        keys_sent.append(self.tavily_api_key.get_secret_value())
+        return {"results": []}
 
-    monkeypatch.setattr(tavily, library_class, spy)
-    build(isolated_settings(tavily_api_key=SecretStr("test-key")))
+    monkeypatch.setattr(wrapper_class, "raw_results_async", raw_results_async)
+    call_tavily = build(isolated_settings(tavily_api_key=SecretStr("test-key")))
+    assert call_tavily is not None
 
-    [library_object] = built
-    assert wrapper_of(library_object).tavily_api_key.get_secret_value() == "test-key"
+    async def call() -> object:
+        return await call_tavily(argument)
+
+    asyncio.run(call())
+
+    assert keys_sent == ["test-key"]
 
 
 def test_a_market_search_sends_the_allowlist_the_month_and_the_published_date_filter(

@@ -1,8 +1,9 @@
 """Tavily: Extract reads a public link for the evidence review, so our server never
 fetches a developer's URL itself; Search finds current resources for a path's steps.
 
-Each builder hands langchain-tavily the key as plain text: its wrapper stringifies a
-`SecretStr` before validating it, so it would keep the mask "**********" (#181)."""
+Each builder hands langchain-tavily the key as plain text (see `_plain_key`): the API
+wrapper's before-validator reads it with `langchain_core.utils.get_from_dict_or_env`,
+which calls `str()` on it, and `str()` of a `SecretStr` is its mask (#181)."""
 
 from collections.abc import Awaitable, Callable
 
@@ -12,17 +13,26 @@ from langchain_tavily._utilities import TavilySearchAPIWrapper
 from app.config import Settings
 from app.domain.market import PostSearch
 
+
+def _plain_key(settings: Settings) -> str | None:
+    """The Tavily key as plain text; None when no key is set.
+
+    langchain-tavily turns whatever key it is given into a string before wrapping it in
+    its own `SecretStr`, so a `SecretStr` from us would reach Tavily as "**********" and
+    every call would be refused (#181).
+    """
+    return None if settings.tavily_api_key is None else settings.tavily_api_key.get_secret_value()
+
+
 type ReadLink = Callable[[str], Awaitable[object]]
 """Reads one public link through Tavily Extract: the raw Extract response."""
 
 
 def build_link_reader(settings: Settings) -> ReadLink | None:
     """A reader of one link through Tavily Extract; None when no Tavily key is set."""
-    if settings.tavily_api_key is None:
+    if (key := _plain_key(settings)) is None:
         return None
-    tool = TavilyExtract(
-        tavily_api_key=settings.tavily_api_key.get_secret_value(), extract_depth="basic"
-    )
+    tool = TavilyExtract(tavily_api_key=key, extract_depth="basic")
 
     async def read_link(url: str) -> object:
         # The raw response, an `{"error": ...}` object, or a handled tool error as text:
@@ -40,10 +50,10 @@ SEARCH_RESULTS = 5  # asked for, so that a few are left once unusable links are 
 
 def build_resource_search(settings: Settings) -> SearchResources | None:
     """A Tavily Search for learning resources; None when no Tavily key is set."""
-    if settings.tavily_api_key is None:
+    if (key := _plain_key(settings)) is None:
         return None
     tool = TavilySearch(
-        tavily_api_key=settings.tavily_api_key.get_secret_value(),
+        tavily_api_key=key,
         max_results=SEARCH_RESULTS,
         topic="general",
         search_depth="basic",
@@ -67,10 +77,9 @@ def build_market_search(settings: Settings) -> SearchPosts | None:
     It calls the API wrapper itself: the tool's input schema has no
     `filter_by_published_date`, which keeps only results dated within the month.
     """
-    if settings.tavily_api_key is None:
+    if (key := _plain_key(settings)) is None:
         return None
-    key = settings.tavily_api_key.get_secret_value()  # typed SecretStr: see the module docs
-    wrapper = TavilySearchAPIWrapper(tavily_api_key=key)  # pyright: ignore[reportArgumentType]
+    wrapper = TavilySearchAPIWrapper.model_validate({"tavily_api_key": key})
 
     async def search(request: PostSearch) -> object:
         # The raw response; a failure raises, and `check_market` falls back.
