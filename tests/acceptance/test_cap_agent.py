@@ -69,7 +69,7 @@ from tests.acceptance.test_cap_path import (
     path_version,
     rows_without_skill,
 )
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import add_custom_skill, add_graph_skill, create_developer
 from tests.acceptance.test_cap_progress import (
     ReviewWhileAnotherWriteLands,
     attempts,
@@ -260,6 +260,7 @@ def test_each_failure_mode_gives_the_closest_template_and_the_notice(
     client: TestClient, model: FakeChatModel, reason: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     create_developer(client)
+    add_graph_skill(client, PYTHON, "Intermediate", "2")  # a profile changes no fallback
     use_chat_models(client, model)
 
     with caplog.at_level(logging.DEBUG):
@@ -517,6 +518,7 @@ def test_with_the_outage_switch_on_no_question_is_generated_and_the_model_is_not
     outage_client: TestClient,
 ) -> None:
     create_developer(outage_client)
+    add_graph_skill(outage_client, PYTHON, "Intermediate", "2")
     model = FakeChatModel(answers=[QUESTIONS])
     use_chat_models(outage_client, model)
 
@@ -553,6 +555,24 @@ def test_a_goal_template_gets_follow_up_questions_too(client: TestClient) -> Non
     assert 'name="template_id" value="python-backend"' in response.text
     assert 'hx-post="/roadmaps"' in response.text
     assert "Python backend" in model.received[-1]
+
+
+def test_the_questions_are_asked_knowing_the_skill_profile_with_custom_skills(
+    client: TestClient,
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Intermediate", "2")
+    add_custom_skill(client, "Rust", "Beginner", "1")
+    model = FakeChatModel(answers=[QUESTIONS])
+    use_chat_models(client, model)
+
+    response = ask_questions(client, {"template_id": "python-backend"})
+
+    assert response.status_code == 200, response.text
+    assert (
+        "Current skills: <<<CURRENT_SKILLS\n- Python: Intermediate, 2 years\n"
+        "- Rust: Beginner, 1 year\nCURRENT_SKILLS>>>" in model.received[-1]
+    )
 
 
 def test_an_unknown_goal_template_gets_no_questions(client: TestClient) -> None:
