@@ -342,12 +342,30 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
     return None
 
 
+def without_redirections(args: list[str]) -> tuple[list[str], bool]:
+    """`args` without redirections (`2>&1`, `> out.txt`, `&>log`…) and their targets, and
+    whether one of them reads the standard input from a file (`< script.sh`)."""
+    words: list[str] = []
+    stdin_from_file = False
+    i = 0
+    while i < len(args):
+        if set(args[i]) & set("<>") and set(args[i]) <= set("<>&|"):
+            if words and words[-1].isdigit():
+                words.pop()  # the file descriptor of `2>`
+            stdin_from_file |= "<" in args[i]
+            i += 2
+            continue
+        words.append(args[i])
+        i += 1
+    return words, stdin_from_file
+
+
 def shell_script(args: list[str], piped: list[str]) -> str | None:
     """The command string a shell runs: the first operand after a `-c` flag (`-lc`, `-ec`…),
     else, when it reads its standard input, a heredoc's body or what an `echo` or `printf`
     piped into it prints."""
     heredocs = [body for body in map(heredoc_body, args) if body is not None]
-    args = [arg for arg in args if heredoc_body(arg) is None]
+    args, stdin_from_file = without_redirections([a for a in args if heredoc_body(a) is None])
     for i, arg in enumerate(args):
         if SHELL_C.fullmatch(arg):
             operands = [word for word in args[i + 1 :] if not word.startswith("-")]
@@ -356,7 +374,7 @@ def shell_script(args: list[str], piped: list[str]) -> str | None:
         return None  # a script file
     if heredocs:
         return heredocs[-1]
-    if not piped or basename(piped[0]) not in PRINTERS:
+    if stdin_from_file or not piped or basename(piped[0]) not in PRINTERS:
         return None  # input the hook cannot see
     return " ".join(positional(piped[1:], set())).replace("\\n", "\n")
 

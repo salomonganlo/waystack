@@ -492,3 +492,36 @@ def test_a_harmless_process_substitution_passes(command: str) -> None:
 def test_a_script_piped_into_a_shell_is_out_of_scope(command: str) -> None:
     """The hook cannot see what a file or a download sends, so it lets it through."""
     assert run_hook(command).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<EOF 2>&1\nmake dev\nEOF",
+        "bash <<EOF > out.txt\nmake dev\nEOF",
+        "bash > out.txt <<EOF\nmake dev\nEOF",
+        "sh <<'EOF' >/dev/null\nuv run alembic upgrade head\nEOF",
+        "bash 2>err.txt <<EOF\nmake seed\nEOF",
+        "bash &> log.txt <<EOF\nmake dev\nEOF",
+        "echo make dev | bash 2>&1",
+        "echo make dev | bash > out.txt",
+        "echo make dev | sh >>out.txt 2>/dev/null",
+    ],
+)
+def test_a_redirection_on_the_shell_does_not_hide_its_input(command: str) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<EOF 2>&1\nls -la\nEOF",
+        "bash > out.txt <<EOF\ngit status\nEOF",
+        "echo ls | bash 2>&1",
+        "echo make dev | bash < scripts/other.sh",
+        "bash scripts/x.sh > out.txt <<EOF\nmake dev\nEOF",
+        "cat <<EOF > notes.txt\nmake dev\nEOF",
+    ],
+)
+def test_a_harmless_shell_with_a_redirection_passes(command: str) -> None:
+    assert run_hook(command).returncode == 0
