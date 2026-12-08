@@ -1300,10 +1300,12 @@ def test_with_the_outage_switch_on_the_path_keeps_template_text_and_shows_found_
     assert 'href="https://docs.example.com/guide"' in response  # the search still runs
     assert model.received == []
     assert search.queries != []
-    assert "Reason: AI switched off." in notice(response)
+    assert "Reason: AI switched off." in notice(response)  # every step: no count (#184)
+    assert "steps kept their standard text" not in response
     assert text_sources(response) == {"pending"}
     assert resource_sources(response) == {"ai"}
     assert AUTO_ENRICHMENT.search(response) is None
+    assert RETRY in response and "Retry AI" in response
 
 
 @pytest.mark.parametrize("goal", [FREE_TEXT, {"template_id": "python-backend"}])
@@ -3132,6 +3134,46 @@ def test_a_failing_search_answers_with_its_notice_and_the_market_panel_only(
     retry = re.findall(r"<button[^>]*data-retry-market[^>]*>", response)
     assert retry and all('hx-swap="none"' in button for button in retry)
     assert 'id="gap-view"' not in response and "/additions" not in response
+
+
+AUTO_TRIGGER = re.compile(r"<p [^>]*data-enrichment[^>]*>")
+
+
+def trigger_id(markup: str) -> str:
+    """The id of the one element that asks for the enrichment by itself, which htmx keeps
+    in place (and so does not ask again) when an answer brings it back (#184)."""
+    (trigger,) = AUTO_TRIGGER.findall(markup)
+    assert 'hx-preserve="true"' in trigger
+    match = re.search(r'id="([^"]+)"', trigger)
+    assert match, trigger
+    return match[1]
+
+
+def test_an_answer_that_redraws_the_same_version_does_not_ask_for_its_enrichment_again(
+    client: TestClient, today: date
+) -> None:
+    """The market answer redraws the path while the page's enrichment request is still on
+    its way: the redrawn trigger is the page's own, kept in place, so one request is sent."""
+    path = open_python_backend(client)
+    page = client.get(path).text
+    use_demand_search(client, error=SEARCH_FAILURES["timeout"]())
+
+    response = client.post(f"{path}/market", headers=HTMX).text
+
+    assert swapped_out_of_band(response, "path") and path_version(response) == "1"
+    assert trigger_id(response) == trigger_id(page)
+
+
+def test_a_new_version_brought_by_an_answer_asks_for_its_own_enrichment(
+    client: TestClient, today: date
+) -> None:
+    path = ai_enriched_role_page(client)
+    page = client.get(path).text
+
+    response = client.post(f"{path}/market", headers=HTMX).text
+
+    assert path_version(response) == "2"
+    assert trigger_id(response) != trigger_id(page)
 
 
 # --- The runway never leaves the app (D28), on every path that sends something out -------

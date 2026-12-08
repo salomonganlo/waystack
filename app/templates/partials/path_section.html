@@ -33,9 +33,10 @@
   {% if version.needs_enrichment %}{% set enrichment_url = "/roadmaps/" ~ roadmap.id ~ "/versions/" ~ version.number ~ "/enrichment" %}
   {# The AI's step text, resources and summary: asked for by itself on a full page or before
      the first attempt, then only on request, so a failure never loops. The answer replaces
-     the gap view. #}
+     the gap view. Its id names the version and htmx keeps it in place when another answer
+     redraws the path, so a version is asked for once per page (#184). #}
   {% if auto_enrich %}
-  <p data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load"
+  <p id="enrichment-{{ roadmap.id }}-{{ version.number }}" hx-preserve="true" data-enrichment hx-post="{{ enrichment_url }}" hx-trigger="load"
      class="mb-4 text-sm text-slate-500">Personalising your steps with AI…</p>
   {% else %}
   <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some AI additions could not be made.
