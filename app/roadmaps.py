@@ -455,7 +455,9 @@ class Roadmaps:
 
     def _keep_named_company_posts(self, snapshot: MarketSnapshot) -> None:
         """Drop from the `snapshot` just written the posts of companies no longer named. Read
-        inside the snapshot's write transaction, so no removal commits in between."""
+        inside the snapshot's write transaction, so no removal commits in between. A group
+        names its company: it is found by its name key, as the page finds it; the match key
+        (a job board's, #170) only chose its posts."""
         named = set(
             self.session.exec(
                 select(TargetCompany.name_key).where(

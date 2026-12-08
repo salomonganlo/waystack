@@ -2238,6 +2238,45 @@ def test_a_company_removed_during_the_market_check_has_no_posts_and_named_again_
     assert rows_without_skill(answer.text, "data-company-post") == []
 
 
+def add_pulsewise_with_its_board(client: TestClient, path: str) -> httpx2.Response:
+    """Pulsewise, named with its job board "pwhealth" (#170): its posts are PWHealth's."""
+    return client.post(
+        f"{path}/target-companies", data={"name": "Pulsewise", "board": "pwhealth"}, headers=HTMX
+    )
+
+
+@pytest.mark.parametrize("removed", ["Pulsewise", "CareLink"])
+def test_a_company_with_a_job_board_keeps_its_posts_only_while_it_is_named(
+    client: TestClient, today: date, removed: str
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    add_pulsewise_with_its_board(client, path)
+    fake = search_companies(client)
+    fake.by_query["Pulsewise"] = hiring_page_results("PWHealth", 2, ["FastAPI"])
+    engine = cast(FastAPI, client.app).state.engine
+
+    async def removed_meanwhile(search: PostSearch) -> object:
+        if removed in search.query:  # removed in another tab while its search runs
+            with Session(engine) as other:
+                company = other.exec(select(TargetCompany).filter_by(name=removed)).one()
+                other.delete(company)
+                other.commit()
+        return await fake(search)
+
+    use_market_search(client, removed_meanwhile)
+    refresh_market(client, path)
+
+    if removed == "Pulsewise":  # named again: not searched yet, none of its old posts
+        listed = companies(add_pulsewise_with_its_board(client, path).text)
+        assert listed["Pulsewise"]["status"] == "pending"
+        assert listed["Pulsewise"]["posts"] == "0"
+    else:  # still named: its board's posts stand
+        listed = companies(market_page(client, path))
+        assert list(listed) == ["Pulsewise"]
+        assert listed["Pulsewise"]["status"] == "found" and listed["Pulsewise"]["posts"] == "2"
+
+
 def test_long_post_titles_are_cut_to_120_characters_for_market_and_company_posts(
     client: TestClient, today: date
 ) -> None:
