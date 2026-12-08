@@ -737,6 +737,42 @@ def test_an_unknown_version_or_another_developers_version_is_not_found(
     assert client.get(f"{roadmap}/versions/1").status_code == 404
 
 
+def version_nav(page: str) -> dict[str, str]:
+    """The version page's own navigation links, by kind (previous, next, profile, current)."""
+    return {
+        kind: href for href, kind in re.findall(r'href="([^"]+)" data-version-nav="(\w+)"', page)
+    }
+
+
+def test_a_version_links_to_the_versions_either_side_only_when_they_exist(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    (undo,) = re.findall(r'data-undo="([^"]+)"', page)
+    client.delete(undo, headers=HTMX)  # versions 1 to 3
+
+    first = version_nav(client.get(f"{roadmap}/versions/1").text)
+    middle = version_nav(client.get(f"{roadmap}/versions/2").text)
+    last = version_nav(client.get(f"{roadmap}/versions/3").text)
+
+    assert "previous" not in first and first["next"] == f"{roadmap}/versions/2"
+    assert middle["previous"] == f"{roadmap}/versions/1"
+    assert middle["next"] == f"{roadmap}/versions/3"
+    assert last["previous"] == f"{roadmap}/versions/2" and "next" not in last
+
+
+def test_a_version_links_back_to_the_skill_profile_and_the_current_path(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    links = version_nav(client.get(f"{roadmap}/versions/1").text)
+
+    assert links["profile"] == "/profile"
+    assert links["current"] == roadmap
+
+
 def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, today: date) -> None:
     roadmap = open_python_backend(client)
 

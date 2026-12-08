@@ -547,6 +547,30 @@ def test_a_done_review_completes_the_step_raises_the_level_and_moves_next(
     assert 'data-level="Intermediate"' in git
 
 
+def step_badges(page: str) -> list[str]:
+    """The status badge each step of a version page shows, in step order."""
+    return [
+        re.sub(r"\s+", " ", badge).strip()
+        for step in re.findall(r"<li data-step.*?</li>", page, re.DOTALL)
+        for badge in re.findall(r"<small[^>]*>(.*?)</small>", step, re.DOTALL)
+    ]
+
+
+def test_a_version_page_shows_each_step_status_as_of_that_version(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    use_chat_models(client, FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE)))
+    page = submit_evidence(client, client.get(roadmap).text, 1).text  # Git, reviewed: v2
+    complete(client, page, 2)  # the API step, self-reported: v3
+
+    version_1 = step_badges(client.get(f"{roadmap}/versions/1").text)
+    version_3 = step_badges(client.get(f"{roadmap}/versions/3").text)
+
+    assert version_1 == ["To do"] * 7
+    assert version_3 == ["Done", "Done · self-reported"] + ["To do"] * 5
+
+
 def test_evidence_for_a_step_that_is_done_already_is_refused_without_a_review(
     client: TestClient,
 ) -> None:
