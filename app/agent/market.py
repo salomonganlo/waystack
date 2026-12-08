@@ -47,7 +47,7 @@ from app.domain.market import (
     validated_reading,
 )
 from app.domain.skill_matcher import SkillMatcher
-from app.domain.target_companies import company_search, own_posts
+from app.domain.target_companies import claimed, company_key, company_search, own_posts
 from app.llm.deadline import (
     DEFAULT_DEADLINE_SECONDS,
     overall_deadline,
@@ -110,7 +110,9 @@ async def check_market(
             try:
                 check = await _widening_search(brief, context, context.search, today)
                 result = await _counted(check, matcher, context.chat_models)
-                return _with_companies(result, await _finished(companies, brief.companies))
+                groups = await _finished(companies, brief.companies)
+                keys = [company_key(company) for company in brief.companies]
+                return _with_companies(result, claimed(groups, keys))
             finally:  # failed, late or cancelled from outside: no company search outlives it
                 for task in companies:
                     task.cancel()

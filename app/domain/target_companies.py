@@ -3,10 +3,11 @@ roadmap (#111). Their current posts are searched on their own hiring pages and s
 from the market's posts; they never set the order. Pure: no I/O.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
 from app.domain.domains import domain_key
-from app.domain.market import ATS_HOSTS, Post, PostSearch, search_query
+from app.domain.market import ATS_HOSTS, CompanyPosts, Post, PostSearch, search_query
 
 MAX_TARGET_COMPANIES = 5
 MAX_COMPANY_NAME = 60  # characters
@@ -50,6 +51,29 @@ def own_posts(posts: Iterable[Post], company: str) -> list[Post]:
     """The `posts` on `company`'s own hiring pages: the ATS URL names it."""
     key = company_key(company)
     return [post for post in posts if match_length(company_key(post.company), key)]
+
+
+def claimed(groups: Sequence[CompanyPosts], keys: Sequence[str]) -> tuple[CompanyPosts, ...]:
+    """`groups` (one per company, its match key in `keys`) with each post kept only by the
+    company it matches best, so no two companies claim it: the longest match, then the key
+    closest to the board's, then the first named. A failed company keeps its claim: the
+    post is then shown by no one."""
+
+    def owner(post: Post) -> int:
+        board = company_key(post.company)
+        return max(
+            range(len(keys)),
+            key=lambda index: (
+                match_length(board, keys[index]),
+                -abs(len(keys[index]) - len(board)),
+                -index,
+            ),
+        )
+
+    return tuple(
+        replace(group, posts=tuple(post for post in group.posts if owner(post) == index))
+        for index, group in enumerate(groups)
+    )
 
 
 def shared_domain(domains: Iterable[str | None], target_domain: str | None) -> str | None:

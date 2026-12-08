@@ -2235,6 +2235,38 @@ def test_a_job_board_slug_that_starts_the_typed_name_finds_the_company_s_posts(
     assert listed["CareLink Health"]["posts"] == "3"
 
 
+@pytest.mark.parametrize(
+    ("named", "owner", "other"),
+    [
+        (("Care", "CareLink Health"), "CareLink Health", "Care"),  # 8 characters beat 4
+        (("CareLink Health", "CareLink"), "CareLink", "CareLink Health"),  # the same key wins
+    ],
+)
+def test_two_named_companies_never_claim_the_same_post_and_the_longest_match_wins(
+    client: TestClient, today: date, named: tuple[str, str], owner: str, other: str
+) -> None:
+    path = open_python_backend(client)
+    for name in named:
+        add_company(client, path, name)
+    # Both companies' searches find CareLink's posts at boards.greenhouse.io/carelink.
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            job_post_results(26, DEMAND),
+            by_query={"Care": hiring_page_results("CareLink", 3, ["FastAPI"])},
+        ),
+    )
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    listed = companies(page)
+    assert listed[owner]["posts"] == "3"
+    assert listed[other]["status"] == "none"
+    posts = rows_without_skill(page, "data-company-post")
+    assert [post["company"] for post in posts] == [owner] * 3
+
+
 # --- Product needs: a project goal follows what its first version cannot ship without ------
 # Ana's clinic booking app at 10 h/week; no chat model at creation, so the goal falls back to
 # the Python backend template, whose priority starts with Git.
