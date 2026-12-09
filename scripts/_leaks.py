@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import getpass
 import os
+import pwd
 import re
 import subprocess
 from collections.abc import Iterator
@@ -89,14 +90,36 @@ def _git_identity() -> tuple[str, str]:
     return config("user.name"), config("user.email")
 
 
+# The account GitHub-hosted runners run jobs as.
+GITHUB_RUNNER_ACCOUNT = "runner"
+
+
+def _os_account() -> str:
+    """The name of the account this process runs as, from the user database: unlike
+    USER, LOGNAME or HOME, no environment variable changes it."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return ""
+
+
+def _on_github_runner() -> bool:
+    """Whether this runs on a GitHub-hosted runner. GITHUB_ACTIONS alone is one variable a
+    local run could set to silence the personal checks, so the account must also be the
+    runner's (#249)."""
+    return (
+        os.environ.get("GITHUB_ACTIONS") == "true" and _os_account() == GITHUB_RUNNER_ACCOUNT
+    )
+
+
 @cache
 def personal_tokens() -> dict[str, Personal]:
     """Return {value: Personal} for the values that identify the person."""
     tokens: dict[str, Personal] = {}
-    # On GitHub Actions the OS user, home folder and git identity are the CI machine's
-    # (`runner`), not the developer's: as tokens they would flag ordinary words.
+    # On a GitHub-hosted runner the OS user, home folder and git identity are the CI
+    # machine's (`runner`), not the developer's: as tokens they would flag ordinary words.
     # Every pattern check (home paths, emails, account IDs, keys) still applies.
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    if _on_github_runner():
         return _extra_tokens(tokens)
     home = str(Path.home())
     if home and home != "/":
