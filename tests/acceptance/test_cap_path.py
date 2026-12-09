@@ -1433,6 +1433,34 @@ def test_a_passed_runway_says_so_on_the_roadmap_page(client: TestClient, today: 
     assert "Your runway ended on" in page
 
 
+@pytest.mark.parametrize(
+    ("day", "learning_over"),
+    [
+        (date(2027, 4, 10), False),  # the learning deadline itself: still learning time
+        (date(2027, 4, 11), True),
+        (date(2027, 6, 5), True),  # the runway's last day
+        (date(2027, 6, 6), False),  # the runway has ended: its own notice instead
+    ],
+)
+def test_past_the_learning_deadline_the_roadmap_says_only_the_buffer_is_left(
+    client: TestClient, today: date, day: date, learning_over: bool
+) -> None:
+    """#247: between the learning deadline and the runway's end, a notice says learning
+    time is over, with the same suggestions as a path that is behind."""
+    path = open_python_backend(client)
+    set_runway(client, "6 months")  # ends 5 Jun 2027; learning deadline 10 Apr 2027
+
+    come_back_on(client, day)
+    page = client.get(path).text
+
+    assert ('data-learning-over="2027-04-10"' in page) is learning_over
+    if learning_over:
+        assert "Your learning time ended on 10 Apr 2027" in page
+        assert "only your job-search buffer is left" in page
+        assert "until your runway ends on 5 Jun 2027" in page
+        assert "longer runway or a smaller buffer" in page
+
+
 @pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
 def test_confirming_the_runway_on_the_roadmap_page_measures_the_path_again(
     client: TestClient, today: date, headers: dict[str, str]

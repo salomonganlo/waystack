@@ -749,6 +749,36 @@ def test_one_add_button_above_and_below_the_list_posts_the_whole_form(
     assert '/static/js/detected-skills.js" defer>' in client.get("/profile").text
 
 
+def test_the_add_button_shows_no_count_when_nothing_is_ticked_or_picked(
+    client: TestClient,
+) -> None:
+    """#247: with JS the label counts the ticked new skills plus the existing ones set to
+    "Use suggested" (both are added); at zero it falls back to the label without JS."""
+    script = client.get("/static/js/detected-skills.js")
+    assert script.status_code == 200
+    source = script.text
+
+    assert '"Add the selected skills"' in source  # the zero-count label
+    assert '[value="suggested"]:checked' in source  # "Use suggested" counts too
+    assert '.type === "radio"' in source  # and changing a radio updates the count
+
+
+def test_a_submit_with_nothing_ticked_changes_nothing_and_says_so(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+    before = client.get("/profile").text.count('data-skill-id="')
+
+    response = submit_detected(client, page, untick=tuple(detected_form(page).ticked))
+
+    assert response.status_code == 422
+    assert "Select at least one skill" in response.text
+    assert client.get("/profile").text.count('data-skill-id="') == before
+
+
 def submit_detected(
     client: TestClient,
     page: str,

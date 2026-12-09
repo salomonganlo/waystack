@@ -1,10 +1,18 @@
 // The detected skills form (#189). Without JavaScript it posts as it is, its buttons reading
-// "Add the selected skills". With it, the buttons count the ticks and "Select all / none"
-// shows. Listening on the document, and `htmx.onLoad`, keep it working after an import swap.
+// "Add the selected skills". With it, the buttons count what they add (the ticked new skills
+// and the existing ones set to "Use suggested"), keeping that label at zero (#247), and
+// "Select all / none" shows. Listening on the document, and `htmx.onLoad`, keep it working
+// after an import swap.
+
+const PLAIN_LABEL = "Add the selected skills";
 
 function countTicks(form) {
-  const ticks = form.querySelectorAll('input[name="selected"]:checked').length;
-  const label = `Add the ${ticks} selected skill${ticks === 1 ? "" : "s"}`;
+  const ticks = form.querySelectorAll(
+    'input[name="selected"]:checked, input[type="radio"][value="suggested"]:checked',
+  ).length;
+  const label = ticks
+    ? `Add the ${ticks} selected skill${ticks === 1 ? "" : "s"}`
+    : PLAIN_LABEL;
   form.querySelectorAll("[data-add-selected]").forEach((button) => {
     button.textContent = label;
   });
@@ -12,7 +20,9 @@ function countTicks(form) {
 
 document.addEventListener("change", (event) => {
   const form = event.target.closest?.("[data-detected-form]");
-  if (form && event.target.name === "selected") countTicks(form);
+  if (form && (event.target.name === "selected" || event.target.type === "radio")) {
+    countTicks(form);
+  }
 });
 
 document.addEventListener("click", (event) => {
