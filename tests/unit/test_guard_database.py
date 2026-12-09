@@ -525,3 +525,50 @@ def test_a_redirection_on_the_shell_does_not_hide_its_input(command: str) -> Non
 )
 def test_a_harmless_shell_with_a_redirection_passes(command: str) -> None:
     assert run_hook(command).returncode == 0
+
+
+# Gaps found in the v0.0.4 security review (#249).
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<EOF | bash\nmake dev\nEOF",
+        "cat <<'EOF' | sh -s\nuv run alembic upgrade head\nEOF",
+        'bash <<< "make dev"',
+        "sh <<<'uv run alembic upgrade head'",
+        "echo make dev | sudo -s",
+        "sudo -s make dev",
+        "sudo -i <<EOF\nmake seed\nEOF",
+        "echo make dev | bash -s foo",
+        "bash -s foo bar <<EOF\nmake migrate\nEOF",
+    ],
+)
+def test_a_command_a_shell_reads_from_a_heredoc_a_here_string_or_sudo_s_is_checked(
+    command: str,
+) -> None:
+    assert run_hook(command).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<EOF | bash\nls -la\nEOF",
+        f"cat <<EOF | bash\n{AGENT} make dev\nEOF",
+        "cat <<EOF | grep make\nmake dev\nEOF",
+        'bash <<< "ls"',
+        "git commit -m x <<< 'make dev'",
+        "echo ls | sudo -s",
+        "echo ls | bash -s foo",
+    ],
+)
+def test_a_harmless_command_fed_to_a_shell_the_same_ways_passes(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
+def test_sudo_preserve_env_with_a_list_keeps_only_the_listed_variables() -> None:
+    agent_url = "sqlite:///waystack-agent.db"
+
+    assert run_hook("sudo --preserve-env=HOME make dev", env_url=agent_url).returncode == 2
+    assert (
+        run_hook("sudo --preserve-env=HOME,DATABASE_URL make dev", env_url=agent_url).returncode
+        == 0
+    )

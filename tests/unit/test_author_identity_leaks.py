@@ -160,6 +160,7 @@ def test_on_github_actions_the_runner_s_git_identity_is_not_a_leak(
     scripts: Scripts, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(scripts.leaks, "_os_account", lambda: "runner")
     scripts.set_identity("Runner Bot", "runner@example.com")
 
     assert scripts.leaks.find_leaks("The runner bot mails runner@example.com.") == []
