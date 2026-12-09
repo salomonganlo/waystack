@@ -451,3 +451,36 @@ def test_two_simultaneous_adds_to_four_named_companies_store_exactly_five(
     session.expire_all()
     assert len(roadmaps.target_companies(roadmap)) == 5
     assert sorted(answers, key=str) == [None, "Up to 5 target companies per roadmap."]
+
+
+def test_two_simultaneous_removals_of_one_company_remove_it_once(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    developer = developer_named(session)
+    roadmap = roadmap_for(session, graph, developer, "Git")
+    roadmaps = Roadmaps(session, graph, developer)
+    assert roadmaps.add_target_company(roadmap, "CareLink", None) is None
+    (company,) = roadmaps.target_companies(roadmap)
+    developer_id, roadmap_id, company_id = developer.id, roadmap.id, company.id
+    assert company_id is not None
+    both_delete = Barrier(2, timeout=5)
+
+    def at_the_delete(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith("DELETE FROM target_company"):
+            both_delete.wait()  # each removal has done its reads: they delete together
+
+    def remove(_: int) -> bool:
+        with Session(engine) as own:
+            theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
+            return theirs.remove_target_company(own.get_one(Roadmap, roadmap_id), company_id)
+
+    event.listen(engine, "before_cursor_execute", at_the_delete)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            answers = list(pool.map(remove, range(2)))
+    finally:
+        event.remove(engine, "before_cursor_execute", at_the_delete)
+
+    session.expire_all()
+    assert roadmaps.target_companies(roadmap) == []
+    assert sorted(answers) == [False, True]

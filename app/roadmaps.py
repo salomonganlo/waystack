@@ -19,7 +19,7 @@ from datetime import date
 from enum import StrEnum
 
 import sqlalchemy as sa
-from sqlalchemy import func, literal, update
+from sqlalchemy import delete, func, literal, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -274,7 +274,7 @@ class Roadmaps:
         return list(
             self.session.exec(
                 select(TargetCompany)
-                .where(TargetCompany.roadmap_id == roadmap.id)
+                .where(col(TargetCompany.roadmap_id) == roadmap.id)
                 .order_by(col(TargetCompany.id))
             )
         )
@@ -287,7 +287,7 @@ class Roadmaps:
         The limit is checked inside the insert, one statement: of two adds at once, at most
         five stand."""
         key, roadmap_id = company_key(name), roadmap.id
-        named = select(func.count()).where(TargetCompany.roadmap_id == roadmap_id)
+        named = select(func.count()).where(col(TargetCompany.roadmap_id) == roadmap.id)
         added = self.session.exec(
             sqlite_insert(TargetCompany)
             .from_select(
@@ -314,19 +314,24 @@ class Roadmaps:
 
     def remove_target_company(self, roadmap: Roadmap, company_id: int) -> bool:
         """Remove one of the roadmap's target companies, and its posts from the market
-        snapshot: named again, it is new and searched again. False when it has no such one."""
-        company = self.session.get(TargetCompany, company_id)
-        if company is None or company.roadmap_id != roadmap.id:
+        snapshot: named again, it is new and searched again. False when it has no such one, or
+        another removal took it first: the delete is one conditional statement."""
+        removed = self.session.exec(
+            delete(TargetCompany)
+            .where(col(TargetCompany.id) == company_id, col(TargetCompany.roadmap_id) == roadmap.id)
+            .returning(col(TargetCompany.name_key))
+        ).scalar_one_or_none()
+        if removed is None:
+            self.session.rollback()
             return False
         snapshot = self.market_snapshot(roadmap)
         if snapshot is not None and snapshot.company_posts:
             snapshot.company_posts = [
                 group
                 for group in snapshot.company_posts
-                if company_key(group["company"]) != company.name_key
+                if company_key(group["company"]) != removed
             ]
             self.session.add(snapshot)
-        self.session.delete(company)
         self.session.commit()
         return True
 
