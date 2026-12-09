@@ -236,8 +236,10 @@ sequenceDiagram
     A-->>R: standard result: template goal, fixed questions, template step text, no verdict
     R->>DB: store the standard result, the AI part stays to do
     R-->>B: page or partial with the standard result
-    Note over B: "AI is unavailable right now, showing a standard result. Reason: ..." plus "Retry AI"
-    B->>R: Retry AI later (no automatic retry, so a failure never loops)
+    Note over B: "AI is unavailable right now — showing a standard result. Reason: ..."
+    opt path enrichment only
+        B->>R: Retry AI (no automatic retry, so a failure never loops)
+    end
 ```
 
 ## 7. Market snapshot and target companies
@@ -272,7 +274,7 @@ sequenceDiagram
         T-->>A: posts matched to the company by URL name or job board
     end
     A->>A: filter by score, date, company, duplicates. Widen domain if too few posts
-    A->>L: read up to 20 posts, one per call: required and nice-to-have skills
+    A->>L: read up to 20 market posts, one per call (company posts are keyword-counted only)
     alt a post's call fails
         A->>A: keyword count for that post, reason added to the notice
     end
