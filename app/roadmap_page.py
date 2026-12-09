@@ -222,6 +222,7 @@ class Deadline:
     line: DeadlineLine
     late_step_ids: frozenset[int | None]
     runway: RunwayStatus | None  # its age and whether its end has passed (#131)
+    learning_over: bool  # past the learning deadline, runway not yet over: only the buffer left
 
 
 def developer_runway(developer: Developer, today: date) -> RunwayStatus | None:
@@ -263,6 +264,9 @@ def roadmap_deadline(
         line,
         frozenset(step.id for step in late),
         developer_runway(developer, today),
+        deadline is not None
+        and developer.runway_end is not None
+        and deadline < today <= developer.runway_end,
     )
 
 
