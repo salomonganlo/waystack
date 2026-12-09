@@ -47,7 +47,7 @@ from app.domain.market import (
     validated_reading,
 )
 from app.domain.skill_matcher import SkillMatcher
-from app.domain.target_companies import company_search, own_posts
+from app.domain.target_companies import NamedCompany, claimed, company_search, own_posts
 from app.llm.deadline import (
     DEFAULT_DEADLINE_SECONDS,
     overall_deadline,
@@ -90,7 +90,7 @@ class MarketBrief:
     experience_domain: str | None
     minimum: int
     skill_names: Mapping[SkillKey, str]
-    companies: tuple[str, ...] = ()  # the roadmap's target companies, as named (#111)
+    companies: tuple[NamedCompany, ...] = ()  # the roadmap's target companies (#111)
 
 
 async def check_market(
@@ -110,7 +110,9 @@ async def check_market(
             try:
                 check = await _widening_search(brief, context, context.search, today)
                 result = await _counted(check, matcher, context.chat_models)
-                return _with_companies(result, await _finished(companies, brief.companies))
+                groups = await _finished(companies, brief.companies)
+                keys = [company.key for company in brief.companies]
+                return _with_companies(result, claimed(groups, keys))
             finally:  # failed, late or cancelled from outside: no company search outlives it
                 for task in companies:
                     task.cancel()
@@ -130,7 +132,7 @@ def _cause_name(error: BaseException) -> str:
 
 
 async def _finished(
-    tasks: Sequence[asyncio.Task[CompanyPosts]], companies: Sequence[str]
+    tasks: Sequence[asyncio.Task[CompanyPosts]], companies: Sequence[NamedCompany]
 ) -> tuple[CompanyPosts, ...]:
     """Each company's posts, waiting for them no longer than the time left (the market
     answer never waits past the deadline); one still searching then is marked `failed`
@@ -141,7 +143,7 @@ async def _finished(
     return tuple(
         task.result()
         if task.done() and not task.cancelled()
-        else CompanyPosts(company, failed=True)
+        else CompanyPosts(company.name, failed=True)
         for task, company in zip(tasks, companies, strict=True)
     )
 
@@ -196,20 +198,20 @@ async def _posts_for(
 
 
 async def _company_posts(
-    company: str, role: str, context: MarketContext, matcher: SkillMatcher, today: date
+    company: NamedCompany, role: str, context: MarketContext, matcher: SkillMatcher, today: date
 ) -> CompanyPosts:
     """A target company's posts on its own hiring pages, counted by keyword; `failed` when
     its search fails (the market and the other companies stand)."""
     assert context.search is not None  # only called when the market is searched
     try:
         async with within_deadline(context.search_timeout_seconds):
-            results = _results(await context.search(company_search(company, role)))
+            results = _results(await context.search(company_search(company.name, role)))
     except Exception as error:  # this company only
         logger.warning("Target company search fell back (%s)", type(error).__name__)
-        return CompanyPosts(company, failed=True)
-    posts = own_posts(kept_posts(results, min_score=context.min_score, today=today), company)
+        return CompanyPosts(company.name, failed=True)
+    posts = own_posts(kept_posts(results, min_score=context.min_score, today=today), company.key)
     counted = (replace(post, skills=matcher.find(post.text), text="", page="") for post in posts)
-    return CompanyPosts(company, tuple(counted))
+    return CompanyPosts(company.name, tuple(counted))
 
 
 def _results(response: object) -> list[object]:

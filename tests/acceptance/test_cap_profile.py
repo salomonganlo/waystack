@@ -634,6 +634,19 @@ def test_importing_a_username_lists_detected_skills_with_evidence_level_and_year
     assert 'data-custom-name="Rust"' in response.text
 
 
+def test_detected_skills_show_their_clues_not_evidence(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """A clue is a hint, never proof: "evidence" is kept for checkpoints."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+
+    detected = import_github(client).text
+
+    assert 'aria-label="Clues"' in detected_item(detected, "FastAPI")
+    assert "evidence" not in detected.lower()
+
+
 class DetectedForm(HTMLParser):
     """The detected skills form as a browser reads it: its attributes, its buttons, and
     every field it would send, each checkbox with its ticked state."""
@@ -644,6 +657,7 @@ class DetectedForm(HTMLParser):
         self.buttons: list[tuple[dict[str, str | None], str]] = []
         self.hidden: list[tuple[str, str]] = []
         self.ticked: dict[str, bool] = {}  # checkbox value -> ticked
+        self.choices: dict[str, dict[str, bool]] = {}  # radio name -> {value: checked}
         self.fields: list[list[str]] = []  # [name, value] of each level select / years input
         self._in_form = False
         self._button: dict[str, str | None] | None = None
@@ -662,6 +676,8 @@ class DetectedForm(HTMLParser):
             self.hidden.append((name, value))
         elif tag == "input" and found.get("type") == "checkbox" and name == "selected":
             self.ticked[value] = "checked" in found
+        elif tag == "input" and found.get("type") == "radio":
+            self.choices.setdefault(name, {})[value] = "checked" in found
         elif tag == "input" and name == "years":
             self.fields.append([name, value])
         elif tag == "select":
@@ -703,8 +719,7 @@ def test_detected_skills_arrive_ticked_except_those_already_in_the_profile(
     page = import_github(client).text
 
     form = detected_form(page)
-    assert form.ticked == {
-        f"id:{PYTHON}": False,
+    assert form.ticked == {  # Python is in the profile: no tick, see "Keep mine"
         "id:430": True,
         "id:13": True,
         "custom:Rust": True,
@@ -734,16 +749,48 @@ def test_one_add_button_above_and_below_the_list_posts_the_whole_form(
     assert '/static/js/detected-skills.js" defer>' in client.get("/profile").text
 
 
+def test_the_add_button_shows_no_count_when_nothing_is_ticked_or_picked(
+    client: TestClient,
+) -> None:
+    """#247: with JS the label counts the ticked new skills plus the existing ones set to
+    "Use suggested" (both are added); at zero it falls back to the label without JS."""
+    script = client.get("/static/js/detected-skills.js")
+    assert script.status_code == 200
+    source = script.text
+
+    assert '"Add the selected skills"' in source  # the zero-count label
+    assert '[value="suggested"]:checked' in source  # "Use suggested" counts too
+    assert '.type === "radio"' in source  # and changing a radio updates the count
+
+
+def test_a_submit_with_nothing_ticked_changes_nothing_and_says_so(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+    before = client.get("/profile").text.count('data-skill-id="')
+
+    response = submit_detected(client, page, untick=tuple(detected_form(page).ticked))
+
+    assert response.status_code == 422
+    assert "Select at least one skill" in response.text
+    assert client.get("/profile").text.count('data-skill-id="') == before
+
+
 def submit_detected(
     client: TestClient,
     page: str,
     untick: tuple[str, ...] = (),
     edits: dict[str, tuple[str, str]] | None = None,
     *,
+    use_suggested: tuple[str, ...] = (),
     htmx: bool = True,
 ):
     """Post the detected skills form of `page` as a browser would, after unticking the rows
-    keyed in `untick` and setting the (level, years) of those in `edits`. Without `htmx`
+    keyed in `untick`, setting the (level, years) of those in `edits`, and picking
+    "Use suggested" for the existing skills keyed in `use_suggested`. Without `htmx`
     it is a plain form post: the token travels in its hidden field, not a header."""
     form = detected_form(page)
     keys = [value for name, value in form.hidden if name == "key"]
@@ -759,6 +806,13 @@ def submit_detected(
         "years": years,
         "selected": selected,
     }
+    for name, values in form.choices.items():
+        key = name.removeprefix("choice:")
+        data[name] = (
+            "suggested"
+            if key in use_suggested
+            else next(value for value, checked in values.items() if checked)
+        )
     if htmx:
         return client.post(str(form.form["hx-post"]), data=data, headers=HTMX)
     plain = cast(CsrfTestClient, client)
@@ -933,6 +987,27 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
         assert shown in row
 
 
+def test_adding_an_imported_skill_again_by_hand_updates_it_and_keeps_its_source(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """`source` is who first added the skill: it never changes after creation (#28)."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+    confirm_detected(client, "Beginner", "1", skill_id=str(PYTHON))
+    confirm_detected(client, "Beginner", "0", custom_name="Rust")
+
+    add_graph_skill(client, PYTHON, "Advanced", "5")
+    add_custom_skill(client, "Rust", "Intermediate", "2")
+
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Advanced"', 'data-years="5"', 'data-source="github"'):
+        assert shown in python
+    rust = profile_row(profile, 'data-custom="true"')
+    assert 'data-level="Intermediate"' in rust and 'data-source="github"' in rust
+
+
 def test_confirming_a_detected_custom_skill_adds_it_as_a_custom_skill(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
@@ -969,26 +1044,48 @@ def test_a_refused_confirmation_keeps_the_detected_skill_and_stores_nothing(
     assert "No skills yet" in client.get("/profile").text
 
 
-def test_a_detected_skill_already_in_the_profile_is_labelled_and_kept_until_confirmed(
+def test_bulk_confirm_skips_a_detected_skill_already_in_the_profile(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """Even posted as ticked, an existing skill is skipped: only new skills are added."""
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    response = client.post(
+        CONFIRM_SELECTED,
+        data={
+            "key": [f"id:{PYTHON}", f"id:{DOCKER}"],
+            "level": ["Intermediate", "Beginner"],
+            "years": ["2", "1"],
+            "selected": [f"id:{PYTHON}", f"id:{DOCKER}"],
+        },
+        headers=HTMX,
+    )
+
+    assert "1 skill added to your profile." in response.text
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Expert"', 'data-years="8"', 'data-source="manual"'):
+        assert shown in python
+    assert 'data-source="github"' in profile_row(profile, f'data-skill-id="{DOCKER}"')
+
+
+def test_bulk_confirm_with_only_existing_skills_ticked_changes_nothing(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
     create_developer(client)
     add_graph_skill(client, PYTHON, "Expert", "8")
     fake_github.repos = DEMO_REPOS
+    import_github(client)
 
-    page = import_github(client).text
+    response = confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
 
-    assert "already in profile" in detected_item(page, f'data-skill-id="{PYTHON}"')
-    assert "already in profile" not in detected_item(page, "FastAPI")
+    assert response.status_code == 422
+    assert "Select at least one skill" in response.text
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    assert 'data-level="Expert"' in row
-    assert 'data-source="manual"' in row
-
-    confirm_detected(client, "Intermediate", "2", skill_id=str(PYTHON))
-
-    row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
-    for shown in ('data-level="Intermediate"', 'data-years="2"', 'data-source="github"'):
-        assert shown in row
+    assert 'data-level="Expert"' in row and 'data-source="manual"' in row
 
 
 def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
@@ -1003,7 +1100,102 @@ def test_a_detected_custom_skill_matches_the_profile_by_its_normalised_name(
     assert "already in profile" in detected_item(page, 'data-custom-name="Rust"')
     confirm_detected(client, "Beginner", "0", custom_name="Rust")
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
-    assert 'data-source="github"' in row
+    assert 'data-level="Advanced"' in row and 'data-source="manual"' in row
+
+
+def test_a_detected_skill_in_the_profile_shows_mine_and_suggested_side_by_side(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+
+    page = import_github(client).text
+
+    python = detected_item(page, f'data-skill-id="{PYTHON}"')
+    assert "already in profile" in python
+    assert 'data-mine="Expert, 8 years"' in python
+    assert "<option selected>Intermediate</option>" in python  # the suggested level
+    assert detected_form(page).choices == {
+        f"choice:id:{PYTHON}": {"mine": True, "suggested": False}  # Keep mine by default
+    }
+    assert "Keep mine" in python and "Use suggested" in python
+    fastapi = detected_item(page, "FastAPI")
+    assert "already in profile" not in fastapi and "Keep mine" not in fastapi
+
+
+@pytest.mark.parametrize("htmx", [True, False], ids=["htmx", "no-js"])
+def test_keep_mine_by_default_leaves_an_existing_skill_unchanged(
+    client: TestClient, fake_github: FakeGitHub, htmx: bool
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+
+    response = submit_detected(client, page, htmx=htmx)
+
+    assert response.status_code == (200 if htmx else 303)
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Expert"', 'data-years="8"', 'data-source="manual"'):
+        assert shown in python
+    assert 'data-source="github"' in profile_row(profile, f'data-skill-id="{FASTAPI}"')
+
+
+@pytest.mark.parametrize("htmx", [True, False], ids=["htmx", "no-js"])
+def test_use_suggested_replaces_level_and_years_and_keeps_the_source(
+    client: TestClient, fake_github: FakeGitHub, htmx: bool
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Expert", "8")
+    add_custom_skill(client, "Rust", "Advanced", "4")
+    fake_github.repos = DEMO_REPOS
+    page = import_github(client).text
+
+    response = submit_detected(
+        client,
+        page,
+        untick=(f"id:{FASTAPI}", f"id:{DOCKER}"),
+        edits={"custom:Rust": ("Intermediate", "2")},
+        use_suggested=(f"id:{PYTHON}", "custom:Rust"),
+        htmx=htmx,
+    )
+
+    assert response.status_code == (200 if htmx else 303)
+    if htmx:
+        assert "2 skills updated with the suggested values." in response.text
+    profile = client.get("/profile").text
+    python = profile_row(profile, f'data-skill-id="{PYTHON}"')
+    for shown in ('data-level="Intermediate"', 'data-years="1"', 'data-source="manual"'):
+        assert shown in python
+    rust = profile_row(profile, 'data-custom="true"')
+    for shown in ('data-level="Intermediate"', 'data-years="2"', 'data-source="manual"'):
+        assert shown in rust
+    assert f'data-skill-id="{FASTAPI}"' not in profile
+
+
+def test_use_suggested_for_a_skill_not_in_the_profile_adds_nothing(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    """Only "Add" creates a skill: a stray "Use suggested" is ignored."""
+    create_developer(client)
+    fake_github.repos = DEMO_REPOS
+    import_github(client)
+
+    response = client.post(
+        CONFIRM_SELECTED,
+        data={
+            "key": f"id:{PYTHON}",
+            "level": "Beginner",
+            "years": "1",
+            f"choice:id:{PYTHON}": "suggested",
+        },
+        headers=HTMX,
+    )
+
+    assert response.status_code == 422
+    assert "No skills yet" in client.get("/profile").text
 
 
 @pytest.mark.parametrize(
@@ -1321,6 +1513,52 @@ def test_an_unusable_runway_duration_is_refused_and_keeps_the_old_runway(
     assert stored_runway(client) == date(2027, 6, 5)
 
 
+def duration_field(page: str) -> str:
+    """The runway duration input's tag."""
+    found = re.search(r'<input name="duration"[^>]*>', page)
+    assert found is not None
+    return found[0]
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
+def test_a_refused_runway_keeps_the_typed_value_in_the_field_next_to_its_error(
+    client: TestClient, runway_today: date, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    refused = client.post("/profile/runway", data={"duration": "soon"}, headers=headers)
+
+    assert refused.status_code == 422
+    assert 'value="soon"' in duration_field(refused.text)
+    assert 'role="alert"' in refused.text
+    assert is_open(settings_card(refused.text, "runway")[0])
+    assert stored_runway(client) is None
+
+
+def test_a_refused_runway_value_is_escaped_in_the_field(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    refused = client.post("/profile/runway", data={"duration": '"><b>x'}, headers=HTMX)
+
+    assert refused.status_code == 422
+    assert 'value="&#34;&gt;&lt;b&gt;x"' in duration_field(refused.text)
+    assert "<b>x" not in refused.text
+
+
+def test_after_a_saved_runway_the_field_is_empty_again(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    saved = client.post("/profile/runway", data={"duration": "6 months"}, headers=HTMX)
+
+    assert saved.status_code == 200
+    assert "value=" not in duration_field(saved.text)
+    assert stored_runway(client) == date(2027, 6, 5)
+
+
 def test_no_employment_status_is_asked_or_stored(client: TestClient) -> None:
     page = create_developer(client).text
 
@@ -1341,6 +1579,93 @@ def test_a_runway_value_appears_in_no_log_record(
 
     assert "2027-06-05" not in caplog.text
     assert "6 months" not in caplog.text
+
+
+# --- Runway age (#131): the stored end never moves, so its age is shown and asked about ----
+
+
+def later_today(client: TestClient, day: date) -> None:
+    """Move the app's today forward, as if the developer came back on `day`."""
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: day
+
+
+def test_the_profile_shows_the_date_the_runway_was_set(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+    later_today(client, date(2026, 12, 20))
+
+    page = client.get("/profile").text
+
+    assert 'data-runway-set-on="2026-12-07"' in page
+    assert "set on 7 Dec 2026" in page
+
+
+def test_a_runway_set_30_days_ago_is_not_asked_about_but_one_set_31_days_ago_is(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+
+    later_today(client, date(2027, 1, 6))  # 30 days on
+    assert "data-runway-stale" not in client.get("/profile").text
+
+    later_today(client, date(2027, 1, 7))  # 31 days on
+    page = client.get("/profile").text
+    assert "data-runway-stale" in page
+    assert "Is your runway still 6 months?" in page
+    assert 'action="/profile/runway/confirm"' in page
+    assert is_open(settings_card(page, "runway")[0])
+
+
+def test_a_runway_whose_end_has_passed_says_so_on_the_profile(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "10 weeks"})  # ends 15 Feb 2027
+
+    later_today(client, date(2027, 2, 15))
+    assert "data-runway-passed" not in client.get("/profile").text
+
+    later_today(client, date(2027, 2, 16))
+    page = client.get("/profile").text
+    assert 'data-runway-passed="2027-02-15"' in page
+    assert "Your runway ended on" in page
+    assert "Is your runway still 10 weeks?" in page
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
+def test_confirming_an_old_runway_restarts_the_same_duration_from_today(
+    client: TestClient, runway_today: date, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+    client.post("/profile/runway", data={"duration": "6 months"})
+    later_today(client, date(2027, 2, 1))
+
+    confirmed = client.post("/profile/runway/confirm", headers=headers, follow_redirects=False)
+
+    if headers:
+        assert confirmed.status_code == 200
+        page = confirmed.text
+    else:
+        assert confirmed.status_code == 303
+        assert confirmed.headers["location"] == "/profile?open=runway#runway"
+        page = client.get("/profile").text
+    assert stored_runway(client) == date(2027, 7, 31)  # 180 days from 1 Feb 2027
+    assert 'data-runway-set-on="2027-02-01"' in page
+    assert "data-runway-stale" not in page
+
+
+def test_confirming_without_a_runway_changes_nothing(
+    client: TestClient, runway_today: date
+) -> None:
+    create_developer(client)
+
+    confirmed = client.post("/profile/runway/confirm", follow_redirects=False)
+
+    assert confirmed.status_code == 303
+    assert stored_runway(client) is None
 
 
 # --- Domain experience: domains the developer has worked in, with whole years -------------

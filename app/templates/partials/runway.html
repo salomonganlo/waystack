@@ -1,18 +1,19 @@
 {% import "_ui.html" as ui %}
 {% set runway_end = developer.runway_end %}
 {% set summary = "ends " ~ runway_end.day ~ " " ~ runway_end.strftime("%b %Y") if runway_end else "not set" %}
-{% call ui.settings_card("runway", "Runway", summary, open=open_card == "runway" or runway_error) %}
+{% call ui.settings_card("runway", "Runway", summary, open=open_card == "runway" or runway_error or (runway and (runway.stale or runway.passed))) %}
   <p class="{{ ui.muted }}">How long you can keep going before you need income from your new path: for example 6 months when you are between jobs, 3 months when you are leaving a job, or 10 weeks when you are launching your own product. Optional; it only sets the learning deadline of your roadmaps and never leaves this app.</p>
   {% if runway_error %}<p class="{{ ui.error }}" role="alert">{{ runway_error }}</p>{% endif %}
   {% if runway_end %}
-  <p data-runway-end="{{ runway_end.isoformat() }}" class="text-sm text-slate-700">Your runway ends on <strong class="font-semibold text-slate-900">{{ runway_end.day }} {{ runway_end.strftime("%b %Y") }}</strong>.</p>
+  <p data-runway-end="{{ runway_end.isoformat() }}" class="text-sm text-slate-700">Your runway ends on <strong class="font-semibold text-slate-900">{{ runway_end.day }} {{ runway_end.strftime("%b %Y") }}</strong>{% set set_on = developer.runway_set_on %}{% if set_on %} <span data-runway-set-on="{{ set_on.isoformat() }}" class="{{ ui.muted }}">(set on {{ set_on.day }} {{ set_on.strftime("%b %Y") }})</span>{% endif %}.</p>
+  {{ ui.runway_check(runway, "/profile/runway/confirm", csrf_field, csrf_token, target="#runway") }}
   {% else %}
   <p class="{{ ui.muted }}">No runway set.</p>
   {% endif %}
   <form action="/profile/runway" method="post" hx-post="/profile/runway" hx-target="#runway" hx-swap="outerHTML" class="flex flex-wrap items-end gap-3">
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     <label class="{{ ui.label }}">{{ "Change it" if runway_end else "Runway" }} (a duration from today)
-      <input name="duration" required maxlength="20" placeholder="e.g. 6 months or 10 weeks" class="{{ ui.field }}">
+      <input name="duration"{% if runway_duration %} value="{{ runway_duration }}"{% endif %} required maxlength="20" placeholder="e.g. 6 months or 10 weeks" class="{{ ui.field }}">
     </label>
     <button type="submit" class="{{ ui.button_secondary }}">Save runway</button>
   </form>

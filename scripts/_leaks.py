@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import getpass
 import os
+import pwd
 import re
 import subprocess
+from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
+from typing import NamedTuple
 
 # Real-length secret shapes. Short placeholders such as "sk-..." in docs pass.
 SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -54,38 +57,110 @@ LOCAL_HOST_RE = re.compile(
 )
 
 
-def _git_user_name() -> str:
+# A noreply author email holds the GitHub account ID and login: `<id>+<login>@…`.
+NOREPLY_EMAIL_RE = re.compile(
+    r"(\d+)\+([A-Za-z0-9._-]+)@users\.noreply\.github\.com", re.IGNORECASE
+)
+PERSONAL = "personal identifier (home path, username or name)"
+
+
+class Personal(NamedTuple):
+    """How to redact one personal value, and how to name it in a report without showing it."""
+
+    replacement: str
+    label: str
+
+
+def _git_identity() -> tuple[str, str]:
+    """Return the local git author (`user.name`, `user.email`); empty when unset."""
+
+    def config(key: str) -> str:
+        try:
+            out = subprocess.run(
+                ["git", "config", key],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return out.stdout.strip()
+
+    return config("user.name"), config("user.email")
+
+
+# The account GitHub-hosted runners run jobs as.
+GITHUB_RUNNER_ACCOUNT = "runner"
+
+
+def _os_account() -> str:
+    """The name of the account this process runs as, from the user database: unlike
+    USER, LOGNAME or HOME, no environment variable changes it."""
     try:
-        out = subprocess.run(
-            ["git", "config", "user.name"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
         return ""
-    return out.stdout.strip()
+
+
+def _on_github_runner() -> bool:
+    """Whether this runs on a GitHub-hosted runner. GITHUB_ACTIONS alone is one variable a
+    local run could set to silence the personal checks, so the account must also be the
+    runner's (#249)."""
+    return (
+        os.environ.get("GITHUB_ACTIONS") == "true" and _os_account() == GITHUB_RUNNER_ACCOUNT
+    )
 
 
 @cache
-def personal_tokens() -> dict[str, str]:
-    """Return {token: replacement} for values that identify the person."""
-    tokens: dict[str, str] = {}
+def personal_tokens() -> dict[str, Personal]:
+    """Return {value: Personal} for the values that identify the person."""
+    tokens: dict[str, Personal] = {}
+    # On a GitHub-hosted runner the OS user, home folder and git identity are the CI
+    # machine's (`runner`), not the developer's: as tokens they would flag ordinary words.
+    # Every pattern check (home paths, emails, account IDs, keys) still applies.
+    if _on_github_runner():
+        return _extra_tokens(tokens)
     home = str(Path.home())
     if home and home != "/":
-        tokens[home] = "~"
-        tokens[home.replace("/", "-")] = "-~"  # Claude's encoded project dirs
+        tokens[home] = Personal("~", PERSONAL)
+        tokens[home.replace("/", "-")] = Personal("-~", PERSONAL)  # Claude's encoded project dirs
     user = os.environ.get("USER") or getpass.getuser()
     if user and len(user) >= 3:
-        tokens[user] = "<user>"
-    for part in re.split(r"\s+", _git_user_name()):
+        tokens[user] = Personal("<user>", PERSONAL)
+    _author_tokens(tokens)
+    return _extra_tokens(tokens)
+
+
+def _author_tokens(tokens: dict[str, Personal]) -> None:
+    """Add the git author's email, noreply account ID and login, and name to `tokens`."""
+    name, email = _git_identity()
+    if "@" in email:
+        tokens.setdefault(email, Personal("<email>", "the author's email"))
+    if noreply := NOREPLY_EMAIL_RE.fullmatch(email):
+        account_id, login = noreply.groups()
+        if len(account_id) >= 5:  # a shorter number would match ordinary counts
+            tokens.setdefault(account_id, Personal("<id>", "the author's GitHub account ID"))
+        if len(login) >= 3:
+            tokens.setdefault(login, Personal("<user>", "the author's GitHub login"))
+    for part in (name, *name.split()):
         if len(part) >= 3:
-            tokens[part] = "<name>"
+            tokens.setdefault(part, Personal("<name>", "the author's name"))
+
+
+def _extra_tokens(tokens: dict[str, Personal]) -> dict[str, Personal]:
+    """Add the values listed in WAYSTACK_REDACT_EXTRA (comma-separated) to `tokens`."""
     extra = os.environ.get("WAYSTACK_REDACT_EXTRA", "")
     for part in filter(None, (p.strip() for p in extra.split(","))):
-        tokens[part] = "<redacted>"
+        tokens[part] = Personal("<redacted>", PERSONAL)
     return tokens
+
+
+def _token_re(token: str) -> str:
+    # A number only counts on its own, not inside a longer number, hash or ID.
+    if token.isdigit():
+        return rf"(?<![0-9A-Za-z]){token}(?![0-9A-Za-z])"
+    return re.escape(token)
 
 
 @cache
@@ -93,7 +168,25 @@ def _personal_re() -> re.Pattern[str] | None:
     toks = sorted(personal_tokens(), key=len, reverse=True)
     if not toks:
         return None
-    return re.compile("|".join(re.escape(t) for t in toks), re.IGNORECASE)
+    return re.compile("|".join(_token_re(t) for t in toks), re.IGNORECASE)
+
+
+# Case-insensitive matching also pairs a few letters with other characters (`s` with the
+# long s, `i` with the dotless and dotted i), whose lower case is no token's: such a match
+# still counts, as a plain personal value.
+FOLDED_MATCH = Personal("<redacted>", PERSONAL)
+
+
+def _personal_of(match: re.Match[str]) -> Personal:
+    lookup = {k.lower(): v for k, v in personal_tokens().items()}
+    return lookup.get(match.group(0).lower(), FOLDED_MATCH)
+
+
+def _personal_hits(text: str) -> Iterator[tuple[re.Match[str], Personal]]:
+    if (pat := _personal_re()) is None:
+        return
+    for m in pat.finditer(text):
+        yield m, _personal_of(m)
 
 
 def _email_allowed(email: str) -> bool:
@@ -109,10 +202,8 @@ def redact_text(text: str) -> str:
     text = TMP_PATH_RE.sub("<tmp>", text)
     text = HOME_PATH_RE.sub("~", text)
     text = LOCAL_HOST_RE.sub("<host>", text)
-    pat = _personal_re()
-    if pat is not None:
-        lookup = {k.lower(): v for k, v in personal_tokens().items()}
-        text = pat.sub(lambda m: lookup.get(m.group(0).lower(), "<redacted>"), text)
+    if (pat := _personal_re()) is not None:
+        text = pat.sub(lambda m: _personal_of(m).replacement, text)
     return text
 
 
@@ -128,10 +219,14 @@ def find_leaks(text: str, *, personal: bool = True) -> list[str]:
             break
     if NOREPLY_ID_RE.search(text):
         found.append("GitHub account ID")
+    # The author's git identity is a leak in any file; the rest of the personal checks
+    # only where a person's details could land (logs, worklog, Markdown).
+    first_line: dict[str, int] = {}
+    for m, token in _personal_hits(text):
+        if personal or token.label != PERSONAL:
+            first_line.setdefault(token.label, text.count("\n", 0, m.start()) + 1)
+    found += [f"{label} (line {line})" for label, line in first_line.items()]
     if personal:
-        pat = _personal_re()
-        if pat is not None and pat.search(text):
-            found.append("personal identifier (home path, username or name)")
         if TMP_PATH_RE.search(text):
             found.append("machine temp path")
         if HOME_PATH_RE.search(text):

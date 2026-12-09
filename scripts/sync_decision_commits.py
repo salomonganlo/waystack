@@ -43,8 +43,7 @@ def merge_heads() -> list[str]:
 def hashes_for(*numbers: int) -> list[str]:
     revs = ["HEAD", *merge_heads()]
     greps = [f"--grep=^Decision: D{n}$" for n in numbers]
-    out = git("log", *revs, "--reverse", "--format=%h", "--abbrev=7", *greps)
-    return out.split()
+    return git("log", *revs, "--reverse", "--format=%h", "--abbrev=7", *greps).split()
 
 
 def synced(text: str) -> str:

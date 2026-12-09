@@ -18,7 +18,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date
 from enum import StrEnum
 
-from sqlalchemy import update
+import sqlalchemy as sa
+from sqlalchemy import delete, func, literal, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -64,6 +65,7 @@ from app.domain.product_needs import (
 from app.domain.profile import Level, SkillSource
 from app.domain.progress import completed, raised_level
 from app.domain.replan import ChangeReason, Shift, Shifts, replan
+from app.domain.runway import refreshed_runway_end
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.domain.target_companies import (
     MAX_TARGET_COMPANIES,
@@ -121,6 +123,22 @@ class Roadmaps:
         roadmap.is_active = True
         self.session.add(roadmap)
         self.session.commit()
+
+    def set_runway(self, end: date | None, today: date) -> None:
+        """Store the developer's runway end (None deletes it) and today as the day it was
+        set (#131)."""
+        self._expect_no_pending()
+        self.developer.runway_end = end
+        self.developer.runway_set_on = None if end is None else today
+        self.session.add(self.developer)
+        self.session.commit()
+
+    def confirm_runway(self, today: date) -> None:
+        """Start the runway's same duration again from today (#131). Without a runway, or
+        one that ends by the day it was set, nothing changes."""
+        set_on, end = self.developer.runway_set_on, self.developer.runway_end
+        if set_on is not None and end is not None and end > set_on:
+            self.set_runway(refreshed_runway_end(set_on, end, today), today)
 
     def replan_active(self) -> None:
         """Re-plan the active roadmap after a profile change; the others re-plan when next
@@ -256,45 +274,64 @@ class Roadmaps:
         return list(
             self.session.exec(
                 select(TargetCompany)
-                .where(TargetCompany.roadmap_id == roadmap.id)
+                .where(col(TargetCompany.roadmap_id) == roadmap.id)
                 .order_by(col(TargetCompany.id))
             )
         )
 
-    def add_target_company(self, roadmap: Roadmap, name: str, domain: str | None) -> str | None:
-        """Name a target company (a checked name and domain), or say why not: a sixth is
-        refused. A company already named, in any spelling, is kept as it is."""
-        key = company_key(name)
-        named = self.target_companies(roadmap)
-        if any(company.name_key == key for company in named):
-            return None
-        if len(named) >= MAX_TARGET_COMPANIES:
-            return TOO_MANY_COMPANIES
-        self.session.exec(
+    def add_target_company(
+        self, roadmap: Roadmap, name: str, domain: str | None, board: str | None = None
+    ) -> str | None:
+        """Name a target company (a checked name, domain and job-board key), or say why
+        not: a sixth is refused. A company already named, in any spelling, is kept as it is.
+        The limit is checked inside the insert, one statement: of two adds at once, at most
+        five stand."""
+        key, roadmap_id = company_key(name), roadmap.id
+        named = select(func.count()).where(col(TargetCompany.roadmap_id) == roadmap.id)
+        added = self.session.exec(
             sqlite_insert(TargetCompany)
-            .values(roadmap_id=roadmap.id, name=name, name_key=key, domain=domain)
+            .from_select(
+                ["roadmap_id", "name", "name_key", "domain", "board"],
+                sa.select(  # sqlmodel's `select` takes at most four columns
+                    literal(roadmap_id),
+                    literal(name),
+                    literal(key),
+                    literal(domain),
+                    literal(board),
+                ).where(named.scalar_subquery() < MAX_TARGET_COMPANIES),
+            )
             .on_conflict_do_nothing(
                 index_elements=[col(TargetCompany.roadmap_id), col(TargetCompany.name_key)]
             )
         )
         self.session.commit()
-        return None
+        if added.rowcount == 1:
+            return None
+        already = select(TargetCompany.id).where(
+            TargetCompany.roadmap_id == roadmap_id, TargetCompany.name_key == key
+        )
+        return None if self.session.exec(already).first() else TOO_MANY_COMPANIES
 
     def remove_target_company(self, roadmap: Roadmap, company_id: int) -> bool:
         """Remove one of the roadmap's target companies, and its posts from the market
-        snapshot: named again, it is new and searched again. False when it has no such one."""
-        company = self.session.get(TargetCompany, company_id)
-        if company is None or company.roadmap_id != roadmap.id:
+        snapshot: named again, it is new and searched again. False when it has no such one, or
+        another removal took it first: the delete is one conditional statement."""
+        removed = self.session.exec(
+            delete(TargetCompany)
+            .where(col(TargetCompany.id) == company_id, col(TargetCompany.roadmap_id) == roadmap.id)
+            .returning(col(TargetCompany.name_key))
+        ).scalar_one_or_none()
+        if removed is None:
+            self.session.rollback()
             return False
         snapshot = self.market_snapshot(roadmap)
         if snapshot is not None and snapshot.company_posts:
             snapshot.company_posts = [
                 group
                 for group in snapshot.company_posts
-                if company_key(group["company"]) != company.name_key
+                if company_key(group["company"]) != removed
             ]
             self.session.add(snapshot)
-        self.session.delete(company)
         self.session.commit()
         return True
 
@@ -330,7 +367,7 @@ class Roadmaps:
             experience_domain=experience,
             minimum=self.market_minimum(roadmap),
             skill_names=self.skill_names(),
-            companies=tuple(company.name for company in self.target_companies(roadmap)),
+            companies=tuple(company.named() for company in self.target_companies(roadmap)),
         )
 
     def skill_names(self) -> dict[SkillKey, str]:
@@ -414,7 +451,9 @@ class Roadmaps:
     def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:
         """Replace the roadmap's market snapshot with `check` and re-plan against it: the new
         path version says, for each step kept, how its share of posts moved. Concurrent
-        refreshes both store: the last write stands."""
+        refreshes both store: the last write stands. Only the companies still named when it
+        is written keep their posts: one removed during the check is not searched yet when
+        named again."""
         before = self.market_snapshot(roadmap)  # read now: the store below expires it
         earlier = skill_counts(self.market_posts(before)) if before else None
         earlier_posts = len(before.posts) if before else 0
@@ -425,13 +464,37 @@ class Roadmaps:
             was = None if earlier is None else percent(earlier.get(skill, 0), earlier_posts)
             return None if was is None and after == 0 else Shift(was, after)
 
-        assert roadmap.id is not None  # a stored roadmap
+        roadmap_id = roadmap.id
+        assert roadmap_id is not None  # a stored roadmap
+        snapshot = MarketSnapshot.storing(roadmap_id, today, roadmap.target_domain, check)
         return self._store_priority(
             roadmap,
-            MarketSnapshot.storing(roadmap.id, today, roadmap.target_domain, check),
+            snapshot,
             ChangeReason.MARKET,
             shift,
+            before_commit=lambda: self._keep_named_company_posts(snapshot),
         )
+
+    def _keep_named_company_posts(self, snapshot: MarketSnapshot) -> None:
+        """Drop from the `snapshot` just written the posts of companies no longer named. Read
+        inside the snapshot's write transaction, so no removal commits in between. A group
+        names its company: it is found by its name key, as the page finds it; the match key
+        (a job board's, #170) only chose its posts."""
+        named = set(
+            self.session.exec(
+                select(TargetCompany.name_key).where(
+                    TargetCompany.roadmap_id == snapshot.roadmap_id
+                )
+            )
+        )
+        groups = snapshot.company_posts or []
+        kept = [group for group in groups if company_key(group["company"]) in named]
+        if kept != groups:
+            self.session.exec(
+                update(MarketSnapshot)
+                .where(col(MarketSnapshot.roadmap_id) == snapshot.roadmap_id)
+                .values(company_posts=kept)
+            )
 
     def _store_priority(
         self,
@@ -439,11 +502,14 @@ class Roadmaps:
         row: MarketSnapshot | ProductNeeds,
         reason: ChangeReason,
         shift: Callable[[SkillKey], Shift | None],
+        *,
+        before_commit: Callable[[], None] = lambda: None,
     ) -> PathVersion:
         """Replace the roadmap's one row of `row`'s table (a market snapshot or its product
         needs) and re-plan against it: each step kept whose `shift` moved says so, for
         `reason`. ON CONFLICT DO UPDATE on the roadmap's one row: of two refreshes at once,
-        the last to write stands, and neither fails."""
+        the last to write stands, and neither fails. `before_commit` runs in the write's
+        transaction, right after it."""
         self._expect_no_pending()
         table = type(row)
         values = row.model_dump(exclude={"id"})
@@ -452,6 +518,7 @@ class Roadmaps:
             .values(**values)
             .on_conflict_do_update(index_elements=[col(table.roadmap_id)], set_=values)
         )
+        before_commit()
         self.session.commit()
         gap = self.gap(roadmap)
         moved = {

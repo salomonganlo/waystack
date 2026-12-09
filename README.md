@@ -1,28 +1,130 @@
 # Waystack
 
-**The problem.** A developer who moves into an unfamiliar stack (say, from frontend work to Python backends, or into AI engineering) rarely knows what to learn, in what order, or whether they are getting anywhere.
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
-**What Waystack does.** It compares what you already know with where you want to go, turns the difference into a step-by-step learning path, and keeps that path up to date as you make progress or change your mind.
+**Learning paths into an unfamiliar stack, grounded in what you already know, your deadline and what the market asks for.**
 
-**How it works:**
+Built in **Python** (FastAPI, SQLModel/SQLite + Alembic, LangChain + LangGraph, Jinja2 + HTMX + Tailwind CSS). [Run it locally](#run-it-locally) with one command and no keys.
 
-1. **Skill profile.** You record the skills you have, how well you know each one (Beginner to Expert) and for how many years, and your goal: a role, a project, or a new stack.
-2. **Gap analysis.** Waystack looks up your goal in a skill graph (a fixed tree of known skills, such as JavaScript > Node.js > Next.js) and lists the skills you are missing. You can add or remove skills, including ones the graph does not know, such as Rust.
-3. **Learning path.** The missing skills become ordered steps, basics first, each with a checkpoint (a small task that proves the step) and resources.
-4. **Progress check.** You mark a step done, or send evidence for review. Waystack tells you the step is done and what comes next; when your goal or skills change, it rebuilds the path and shows what changed.
-5. **AI agent.** An AI model turns a goal in your own words into skills, asks a few follow-up questions, writes steps for your goal and reviews your evidence. When the AI fails or is switched off, every screen still works with a standard result and a visible "AI is unavailable" notice.
+[Why](#why) · [How](#how) · [What](#what) · [Key choices and why](#key-choices-and-why) · [Scenarios](#scenarios) · [Stack](#stack) · [Run it locally](#run-it-locally) · [Tests and checks](#tests-and-checks) · [For developers](#for-developers)
 
-## What else it does
+## Why
 
-- **Runway and learning deadline:** say how long you have, and the path shows which steps fit before your deadline.
-- **Domains:** record the industries you know (fintech, healthtech…) and aim a roadmap at one.
-- **Market demand:** recent job posts reorder the path by what employers ask for and suggest skills outside your goal.
-- **Target companies:** add up to five companies and see which skills their current job posts ask for.
+A developer who moves into an unfamiliar stack (say, from frontend work to Python backends, or into AI engineering) rarely knows what to learn, in what order, or whether they are getting anywhere. Generic roadmaps ignore three things that decide whether the move works:
+
+- **What they already know.** Years of JavaScript are not worth relearning, and they shorten the road to Next.js.
+- **How long they have.** Someone between jobs has a runway. A path that ends after it is not a plan.
+- **What the market asks for now.** The order of a path should follow the skills employers list in today's job posts, not only a fixed template.
+
+Waystack compares where you are with where you want to go, turns the difference into a step-by-step path measured against your deadline, and keeps it up to date as you make progress or change your mind.
+
+## How
+
+### Product principles
+
+| Principle | What it means on screen |
+| --- | --- |
+| **A deterministic core, AI on top** | Gap, path order, progress and runway are plain Python rules over the skill graph, the same with or without AI ([D7](.worklog/README.md#d7-build-the-deterministic-core-first-the-ai-layer-on-top)). |
+| **AI adds value but never blocks** | The AI reads free-text goals, asks follow-up questions, writes steps for your goal, reviews evidence and reads job posts. When it fails, every screen still works with a standard result and a visible notice, "AI is unavailable right now — showing a standard result.", with the reason and "Retry AI" where it applies. |
+| **Your deadline counts** | A runway ("6 months") becomes a learning deadline; steps that end after it are marked, never hidden, with the hours per week that would fit. |
+| **Market evidence, not guesses** | For a role goal, recent remote job posts (found through Tavily) reorder the path by demand and suggest skills outside your goal. |
+| **Only confirmed skills** | Nothing detected (GitHub import, market suggestions) enters your profile or gap until you confirm it. Your own rating wins over a suggestion unless you pick "Use suggested". |
+
+### Engineering practice
+
+Built solo in a week with Claude Code as the coding agent. The practice is part of the submission, so it is written down and enforced:
+
+- **Issues before work.** Every change starts as a GitHub issue with acceptance criteria. Work is grouped into milestones and released one at a time: **v0.0.1** (the five capabilities), **v0.0.2** (the market-aware path: runway, domains, market, target companies, product needs), **v0.0.3** (demo-ready UX), **v0.0.4** (polish and hardening, this release).
+- **Parallel lanes, one claim.** Under deadline, issues ran in parallel lanes by code area, each implementer in its own git worktree, with an `in-progress` label so no two agents take the same issue ([D42](.worklog/README.md#d42-parallel-issue-lanes-in-worktrees-with-an-in-progress-claim-for-the-v003-push)).
+- **Test-first.** Each issue is built red, green, refactor; acceptance tests live in `tests/acceptance/test_cap_<capability>.py`.
+- **An independent review gate.** A read-only `spec-reviewer` subagent checks every diff against its issue and runs tests, lint and types; then each acceptance criterion is checked live in a browser before the PR opens. I merge; the agent never does ([D9](.worklog/README.md#d9-work-issues-one-at-a-time-through-an-orchestrator-a-git-flow-and-an-independent-review-gate)).
+- **A decision log.** Every real choice is logged with its options and why, and the commits that carry it out end with a `Decision: Dn` trailer ([worklog](.worklog/README.md)).
+- **CI with no secrets.** GitHub Actions runs every check on each pull request; the suite needs no key and no network ([D43](.worklog/README.md#d43-ci-github-actions-runs-every-check-on-pull-requests-and-pushes-with-no-secrets)).
+- **Hooks, not hopes.** Claude Code hooks and git hooks block secrets, history rewrites, edits to read-only files, agent access to the developer's own database, merge markers and a second Alembic head ([D1](.worklog/README.md#d1-python-only-stack-and-rules-enforced-by-agent-hooks-rather-than-only-by-instructions), [D34](.worklog/README.md#d34-three-databases-the-settings-default-is-the-developers-waystack-devdb-agents-set-waystack-agentdb-enforced-by-a-hook)).
+- **Redacted session logs.** Every session is exported and redacted into [`agent-logs/`](agent-logs/) automatically, and a pre-commit scan rejects any leak ([D2](.worklog/README.md#d2-export-session-logs-automatically-redacted-inside-the-repo)).
+
+## What
+
+### Available in v0.0.4
+
+**1. Skill profile**
+- Skills from the skill graph or custom ones (Rust, Elixir), each with a level (Beginner to Expert) and whole years of experience.
+- Goal: a role, a project or a new stack; several roadmaps per developer, with switching.
+- No sign-in: a picker over three invented demo developers (`@example.com`), or create your own profile.
+
+**2. Gap analysis**
+- Target skills from six goal templates, or from a goal in your own words read by the AI; parents in the skill graph are walked in.
+- A gap table with current and target level, "missing" or "level up", and an "Already covered" list.
+- Exclude, add (graph or custom skills) and undo; "Your adjustments" shows one entry per skill, the one in effect.
+- "AI-assisted coding" is part of every path, capped at Beginner.
+
+**3. Learning path**
+- Ordered steps (parents first), each with hours, a checkpoint, resources and "why now".
+- Path versions with a read-only history (previous and next links), and a skill map.
+- Runway and learning deadline: a deadline line, late steps marked, the hours per week that would fit.
+
+**4. Progress check**
+- "Mark as done (self-reported)", or send evidence for an AI review; the next step opens.
+- Every change makes a new path version with "What changed" (kept, added, dropped, and why).
+- A click from an outdated page is refused with a clear message instead of corrupting progress.
+
+**5. Agent feature**
+- Free-text goal to skill graph skills; up to three follow-up questions; step text, pairing tips and checkpoints written for your goal; a summary of each re-plan; evidence review (a public link read by Tavily Extract).
+- Choose your preferred model; a notice says when a backup model answered instead.
+- Failure handling: every AI call has a fixed fallback and the visible "AI is unavailable" notice. `AI_OUTAGE=true` shows it on purpose.
+
+**Extensions**
+- **GitHub import:** skills suggested from a public account with their clues; "Keep mine" or "Use suggested" for a skill you already have.
+- **Runway:** shows when it was set; after 30 days it asks "Is your runway still N months?" with a one-click confirm.
+- **Domains:** the industries you know (fintech, healthtech…) and an optional target domain per roadmap.
+- **Market demand:** a role path ordered by job-post demand, with suggested skills outside your goal.
+- **Target companies:** up to five per roadmap, matched by name or by their job board address, with the skills their posts ask for.
 - **Product needs:** for a project goal, the path starts with what the first working version needs.
-- **GitHub import:** suggest skills from a public GitHub account; nothing is added until you confirm.
-- **Model choice:** pick which configured AI model answers you first.
+- **Small comforts:** a header deadline chip, gap forms that work without JavaScript, and a leave-page prompt when you have typed answers you have not sent.
 
-The [manual test guide](docs/testing/manual-test-guide.md) walks through every feature in a browser. The decisions behind them, and why, are in the [decision log](.worklog/README.md); the challenge brief is [`docs/CHALLENGE.md`](docs/CHALLENGE.md).
+### Coming next (v0.0.5)
+
+- **CV import** beside GitHub: pasted text, LLM extraction with verbatim clues, and PDF upload (#113, #115, #116, #117).
+- GitHub import rate limit and the optional `GITHUB_TOKEN` (#27).
+- A cap on AI calls per roadmap: path size and enrichment retries (#223).
+- Keep a stored market snapshot visible without a Tavily key (#209).
+- Smaller fixes: a skill map link opens its folded step (#219), market and product-needs updates refresh the header (#208), switching developer clears pending notices (#207), one shared profile format in prompts (#204), htmx forms guarded against inherited swaps (#202).
+
+## Key choices and why
+
+The full reasoning, the options weighed and where I overruled the agent are in the [decision log](.worklog/README.md).
+
+| Choice | Why | Decision |
+| --- | --- | --- |
+| Python only: FastAPI with Jinja2 + HTMX, no TypeScript frontend; rules enforced by hooks | A separate frontend stack risks the "built in a different stack" rule; hooks block mistakes instead of hoping the agent remembers. | [D1](.worklog/README.md#d1-python-only-stack-and-rules-enforced-by-agent-hooks-rather-than-only-by-instructions) |
+| Deterministic core first, AI layered on top | The fallback is the baseline by construction, so an LLM failure can never break a capability. | [D7](.worklog/README.md#d7-build-the-deterministic-core-first-the-ai-layer-on-top) |
+| A fixed fallback and a visible notice at every AI touch; one `ChatModels.ask` owns the outage switch, the model walk and the fallback | Each AI touch is visible but bounded, so the app is complete without it; one place for the failure rules, so a new node cannot skip one. | [D6](.worklog/README.md#d6-agent-feature-llm-enriches-and-reviews-tavily-finds-and-reads-fixed-fallbacks-everywhere), D21 in the [decision log](.worklog/README.md) |
+| AI text in its own request after the page, under one overall deadline | Pages stay fast and show the fallback at once; a passing outage heals on a later view; a slow model cannot eat the whole budget. | [D16](.worklog/README.md#d16-ai-step-text-resources-and-re-plan-summary-come-in-a-separate-request-after-the-plain-version-is-stored), [D17](.worklog/README.md#d17-one-overall-ai-deadline-per-request-in-a-context-variable-next-to-the-per-call-timeouts) |
+| LangGraph nodes for goal, questions, step text, resources and evidence review | Each node is small with its own fixed fallback, so each AI touch is bounded (LangChain + LangGraph is the assigned stack). | [D6](.worklog/README.md#d6-agent-feature-llm-enriches-and-reviews-tavily-finds-and-reads-fixed-fallbacks-everywhere) |
+| Deterministic path order in versioned roadmaps, with a diff | Order stays testable and identical with or without AI; the diff answers "what happens if the path changes" on screen. | [D5](.worklog/README.md#d5-deterministic-path-order-kept-in-versioned-roadmaps--one-roadmap-per-goal) |
+| Runway stored as an end date, a buffer per roadmap, a deadline line that trims nothing | No employment status is stored; a date needs no daily bookkeeping; marking late steps keeps the developer in control. | [D28](.worklog/README.md#d28-runway-as-a-date-on-the-developer-a-per-roadmap-buffer-and-a-deadline-line-that-trims-nothing) |
+| Market research from an allowlisted job-post search, stored as one snapshot per roadmap | A stored snapshot keeps re-plans free and offline; searches split by host group give wider coverage; company and date rules are deterministic and honest about what they drop. | [D30](.worklog/README.md#d30-market-snapshot-a-role-goal-ordered-by-job-post-counts-from-an-allowlisted-tavily-search) |
+| **Tavily** for search and for reading links | `langchain-tavily` gives Search and Extract in the LangChain stack. Search takes the allowlisted hosts and a one-month window and returns the page text the LLM reads. Extract fetches a developer's link, so our server never requests arbitrary URLs. The key is optional: without it, search is a quiet "search is off" setting, not an error. | [D6](.worklog/README.md#d6-agent-feature-llm-enriches-and-reviews-tavily-finds-and-reads-fixed-fallbacks-everywhere), [D30](.worklog/README.md#d30-market-snapshot-a-role-goal-ordered-by-job-post-counts-from-an-allowlisted-tavily-search), [D39](.worklog/README.md#d39-target-companies-searched-by-name-on-the-ats-hosts-keyword-counted-apart-from-the-market-their-domain-typed-by-the-developer) |
+| GitHub import from a public username; detected skills live only in the page until confirmed; "Keep mine" by default | No OAuth app or secret to manage; suggestions are never facts, so there is nothing to clean up or leak; the developer's own rating wins. | [D3 + D13](.worklog/README.md#d3--d13-onboarding-from-a-public-github-username-detected-skills-kept-only-in-the-page-optional-token-self-rated-levels-no-sign-in), [D44](.worklog/README.md#d44-importing-a-skill-already-in-the-profile-keep-mine-by-default-source--who-first-added-it) |
+| SQLite with Alembic in batch mode, migrated at startup | Batch mode makes column changes work on SQLite; every database reaches head through the same code path, so nobody can forget the step. | [D10 + D11 + D12](.worklog/README.md#d10--d11--d12-tailwind-css-through-its-standalone-cli-binary-from-a-python-dev-dependency-compiled-css-committed-alembic-migrations-in-batch-mode-run-by-the-app-at-startup) |
+| HTMX + Tailwind through its standalone CLI, no Node | Keeps the repo Python-only; the compiled CSS is committed, so running the app needs no build tool. | [D10 + D11 + D12](.worklog/README.md#d10--d11--d12-tailwind-css-through-its-standalone-cli-binary-from-a-python-dev-dependency-compiled-css-committed-alembic-migrations-in-batch-mode-run-by-the-app-at-startup) |
+| Model choice: Anthropic Claude by default, other providers and backups by configuration, a preferred model per developer | The developer picks who answers first; a separate notice keeps "a backup model answered" apart from "the fixed fallback answered". | [D6](.worklog/README.md#d6-agent-feature-llm-enriches-and-reviews-tavily-finds-and-reads-fixed-fallbacks-everywhere), [D23 + D25 + D26](.worklog/README.md#d23--d25--d26-the-developers-preferred-model-and-a-model-switch-notice-kept-per-request-and-flashed-across-the-free-text-redirect) |
+| Developer-written text enters prompts delimited as untrusted data | Evidence, linked pages and job posts cannot steer the reviewer. | [D32](.worklog/README.md#d32-one-labelled-delimiter-helper-wraps-every-developer-written-block-in-the-review-prompt) |
+
+## Scenarios
+
+Each main scenario has an interaction diagram (browser, route, domain, agent, LLM, Tavily, SQLite) in [docs/scenarios.md](docs/scenarios.md), and click-by-click checks in the [manual test guide](docs/testing/manual-test-guide.md).
+
+| Scenario | What it shows | Diagram |
+| --- | --- | --- |
+| Profile and GitHub import | detected skills with clues, Keep mine or Use suggested, nothing stored until confirmed | [1](docs/scenarios.md#1-profile-and-github-import) |
+| Goal to gap analysis | template or free-text goal, the gap from the skill graph, adjustments | [2](docs/scenarios.md#2-goal-to-gap-analysis) |
+| Learning path and runway check | deterministic order, learning deadline, old runway confirm | [3](docs/scenarios.md#3-learning-path-and-runway-check) |
+| Progress check | step done, next step, a new version with a diff, an outdated click refused | [4](docs/scenarios.md#4-progress-check-step-done-path-change) |
+| Agent feature, happy path | step text, resources and summary after the page | [5](docs/scenarios.md#5-agent-feature-happy-path) |
+| LLM failure | model walk, fixed fallback, visible notice, Retry AI | [6](docs/scenarios.md#6-llm-failure-fallback-and-notice) |
+| Market and target companies | Tavily search, LLM or keyword counting, snapshot, re-plan | [7](docs/scenarios.md#7-market-snapshot-and-target-companies) |
+| Follow-up questions and evidence review | AI questions, Tavily Extract, verdict or self-report | [8](docs/scenarios.md#8-follow-up-questions-and-evidence-review) |
 
 ## Stack
 
@@ -39,7 +141,7 @@ make dev
 This installs the dependencies, sets the repo's git hooks (local config only), checks your environment, builds the CSS, **resets** the local database `waystack-dev.db` to the demo data, and starts the app on <http://127.0.0.1:8000>. Pick one of the three invented demo developers (`@example.com`) and go.
 
 - Next time, to keep your data: `uv run fastapi dev app/main.py` (the app migrates its database at startup). `make seed` resets the demo data again.
-- `make help` lists every target; `make test` and `make lint` run the tests (no network or keys needed), ruff and pyright.
+- `make help` lists every target.
 - Docker: `make up` serves the same app on <http://127.0.0.1:8000>; `make seed-docker` loads the demo data into it.
 
 **Keys are optional.** With none, the app runs with the standard results. To turn features on, copy `.env.example` to `.env` (gitignored, never commit it) and set only what you use:
@@ -61,9 +163,23 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 **Local only.** By design there are no accounts: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do.
 
+## Tests and checks
+
+No network and no keys needed: the tests use fakes for the LLM, Tavily and GitHub.
+
+```sh
+make test                         # the whole pytest suite
+make lint                         # ruff and pyright
+uv run pytest tests/acceptance    # acceptance tests, one file per capability and more
+```
+
+- [Manual test guide](docs/testing/manual-test-guide.md): every feature checked in a real browser, with the AI on and off, and a demo path of three minutes or less.
+- **AI evaluation:** `uv run python -m evals.goal_interpretation` scores how well goals are turned into skills.
+
 ## For developers
 
 - **Schema:** change `app/models.py`, then `uv run alembic revision --autogenerate -m "<change>"`, review the file, and `uv run alembic check`. Agents use their own database file (`waystack-agent.db`, via `DATABASE_URL`), so they never touch yours.
 - **Styles:** the compiled `app/static/css/app.css` is committed; after changing classes in `app/templates/`, run `make css` (or `uv run python scripts/build_css.py --watch`).
-- **AI evaluation:** `uv run python -m evals.goal_interpretation` scores how well goals are turned into skills.
-- **Agent setup:** the Claude Code configuration lives in `CLAUDE.md`, `.claude/`, `.githooks/` and `scripts/`; redacted session logs are in `agent-logs/`.
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the worklog checks, and a CSS rebuild that must leave `app/static/css/app.css` unchanged.
+- **Agent setup:** the Claude Code configuration lives in `CLAUDE.md`, `.claude/` (rules, hooks, skills, and the `spec-reviewer`, `python-idiom-reviewer` and `submission-auditor` subagents), `.githooks/` and `scripts/`; redacted session logs are in [`agent-logs/`](agent-logs/).
+- **Further reading:** [decision log](.worklog/README.md), [scenarios](docs/scenarios.md), [backlog](docs/backlog.md), the challenge brief [`docs/CHALLENGE.md`](docs/CHALLENGE.md).

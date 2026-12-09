@@ -7,7 +7,11 @@
 {% if item.skill is not integer %}<small class="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-700" title="Not in the skill graph">custom skill</small>{% endif %}
 {% endmacro %}
 {% macro exclude_button(row) -%}
-<button hx-post="/roadmaps/{{ roadmap.id }}/exclusions" hx-vals='{% if row.item.skill is integer %}{"skill_id": {{ row.item.skill }}}{% else %}{"custom_skill_id": {{ row.item.skill.id }}}{% endif %}' class="{{ ui.button_secondary }}" title="Leave this skill out of the gap">Exclude</button>
+<form method="post" action="/roadmaps/{{ roadmap.id }}/exclusions" hx-post="/roadmaps/{{ roadmap.id }}/exclusions" data-exclude-form>
+  <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+  {% if row.item.skill is integer %}<input type="hidden" name="skill_id" value="{{ row.item.skill }}">{% else %}<input type="hidden" name="custom_skill_id" value="{{ row.item.skill.id }}">{% endif %}
+  <button type="submit" class="{{ ui.button_secondary }}" title="Leave this skill out of the gap">Exclude</button>
+</form>
 {%- endmacro %}
 {% macro skill_attribute(row) -%}
 {% if row.item.skill is integer %}data-skill-id="{{ row.item.skill }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
@@ -91,17 +95,21 @@
   <ul class="mb-6 divide-y divide-slate-100">
     {% for row in adjustments %}{% set adjustment = row.adjustment %}
     <li data-adjustment {% if adjustment.skill is integer %}data-skill-id="{{ adjustment.skill }}"{% else %}data-custom-skill="{{ row.label }}"{% endif %}
-        data-kind="{{ adjustment.kind }}" data-undo="/roadmaps/{{ roadmap.id }}/adjustments/{{ adjustment.id }}"
+        data-kind="{{ adjustment.kind }}" data-undo="/roadmaps/{{ roadmap.id }}/adjustments/{{ adjustment.id }}/delete"
         class="flex items-center justify-between gap-4 py-2 text-sm">
       <span>{% if adjustment.kind == "add" %}Added <strong class="font-medium text-slate-900">{{ row.label }}</strong> at {{ adjustment.level }}{% if row.capped %} (counts at Beginner){% endif %}{% else %}Excluded <strong class="font-medium text-slate-900">{{ row.label }}</strong>{% endif %}</span>
-      <button hx-delete="/roadmaps/{{ roadmap.id }}/adjustments/{{ adjustment.id }}" class="{{ ui.button_secondary }}">Undo</button>
+      <form method="post" action="/roadmaps/{{ roadmap.id }}/adjustments/{{ adjustment.id }}/delete" hx-post="/roadmaps/{{ roadmap.id }}/adjustments/{{ adjustment.id }}/delete" data-undo-form>
+        <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+        <button type="submit" class="{{ ui.button_secondary }}">Undo</button>
+      </form>
     </li>
     {% endfor %}
   </ul>
   {% else %}
   <p class="mb-6 {{ ui.muted }}">No adjustments yet: the gap is exactly what the goal asks for.</p>
   {% endif %}
-  <form hx-post="/roadmaps/{{ roadmap.id }}/additions" class="flex flex-wrap items-end gap-3">
+  <form method="post" action="/roadmaps/{{ roadmap.id }}/additions" hx-post="/roadmaps/{{ roadmap.id }}/additions" data-add-form class="flex flex-wrap items-end gap-3">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     <label class="{{ ui.label }}">Add a skill to the gap
       <input name="name" required maxlength="60" list="gap-skill-names" placeholder="e.g. Next.js or Rust" autocomplete="off" class="{{ ui.field }}">
     </label>

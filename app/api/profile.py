@@ -29,6 +29,7 @@ from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.htmx import is_htmx
 from app.llm.factory import ChatModels
 from app.models import CustomSkill, Developer, DomainExperience, ProfileSkill
+from app.roadmap_page import developer_runway
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.web import (
@@ -195,6 +196,24 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
     return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
 
 
+def profile_skill_of(
+    session: Session,
+    developer: Developer,
+    *,
+    skill_id: int | None = None,
+    custom_skill_id: int | None = None,
+) -> ProfileSkill | None:
+    """The developer's profile row for this graph skill (or custom skill), if any."""
+    same_skill = (
+        ProfileSkill.skill_id == skill_id
+        if skill_id is not None
+        else ProfileSkill.custom_skill_id == custom_skill_id
+    )
+    return session.exec(
+        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id, same_skill)
+    ).first()
+
+
 def upsert_profile_skill(
     session: Session,
     developer: Developer,
@@ -204,22 +223,19 @@ def upsert_profile_skill(
     custom_skill_id: int | None = None,
     source: SkillSource = SkillSource.MANUAL,
 ) -> None:
-    """Add a skill to the profile, or update it when the developer already has it."""
-    same_skill = (
-        ProfileSkill.skill_id == skill_id
-        if skill_id is not None
-        else ProfileSkill.custom_skill_id == custom_skill_id
+    """Add a skill to the profile, or update its level and years when the developer already
+    has it: `source` is who first added the skill and never changes (#28)."""
+    existing = profile_skill_of(
+        session, developer, skill_id=skill_id, custom_skill_id=custom_skill_id
     )
-    existing = session.exec(
-        select(ProfileSkill).where(ProfileSkill.developer_id == developer.id, same_skill)
-    ).first()
     profile_skill = existing or ProfileSkill(
         developer_id=developer.id or 0,
         skill_id=skill_id,
         custom_skill_id=custom_skill_id,
+        source=source,
         **rating.model_dump(),
     )
-    profile_skill.sqlmodel_update(rating.model_dump() | {"source": source})
+    profile_skill.sqlmodel_update(rating.model_dump())
     session.add(profile_skill)
     session.commit()
 
@@ -288,28 +304,29 @@ def set_preferred_model(
 
 
 def render_runway(
-    request: Request, roadmaps: Roadmaps, today: date, error: str | None = None
+    request: Request,
+    roadmaps: Roadmaps,
+    today: date,
+    error: str | None = None,
+    duration: str = "",
 ) -> HTMLResponse:
-    """The runway form with its current value; a refused duration shows `error` with 422.
-    The header is swapped out of band, as its deadline chip follows the runway."""
+    """The runway form with its current value; a refused `duration` shows `error` with 422
+    and stays in the field to fix. The header is swapped out of band, as its deadline chip
+    follows the runway."""
     return templates.TemplateResponse(
         request,
         "partials/runway.html",
         {
             "developer": roadmaps.developer,
+            "runway": developer_runway(roadmaps.developer, today),
             "runway_error": error,
+            "runway_duration": duration,
             "open_card": SettingsCard.RUNWAY,
             **site_header(roadmaps, today, NavItem.PROFILE),
             "header_oob": True,
         },
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT if error else status.HTTP_200_OK,
     )
-
-
-def _store_runway(roadmaps: Roadmaps, runway_end: date | None) -> None:
-    roadmaps.developer.runway_end = runway_end
-    roadmaps.session.add(roadmaps.developer)
-    roadmaps.session.commit()
 
 
 @router.post("/runway", response_model=None)
@@ -327,7 +344,7 @@ def set_runway(
         runway_end = parse_runway(duration, today)
     except ValueError as exc:
         if htmx:
-            return render_runway(request, roadmaps, today, str(exc))
+            return render_runway(request, roadmaps, today, str(exc), duration)
         return render_profile(
             request,
             roadmaps,
@@ -335,9 +352,19 @@ def set_runway(
             today,
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             runway_error=str(exc),
+            runway_duration=duration,
         )
-    _store_runway(roadmaps, runway_end)
+    roadmaps.set_runway(runway_end, today)
     if htmx:
+        return render_runway(request, roadmaps, today)
+    return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/runway/confirm", response_model=None)
+def confirm_runway(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> Response:
+    """Start the same runway duration again from today: an old runway still holds."""
+    roadmaps.confirm_runway(today)
+    if is_htmx(request):
         return render_runway(request, roadmaps, today)
     return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)
 
@@ -345,7 +372,7 @@ def set_runway(
 @router.post("/runway/clear", response_model=None)
 def clear_runway(request: Request, roadmaps: CurrentRoadmaps, today: Today) -> Response:
     """Delete the runway: roadmaps go back to their optional target date."""
-    _store_runway(roadmaps, None)
+    roadmaps.set_runway(None, today)
     if is_htmx(request):
         return render_runway(request, roadmaps, today)
     return RedirectResponse("/profile?open=runway#runway", status.HTTP_303_SEE_OTHER)
@@ -359,14 +386,15 @@ def render_profile(
     status_code: int = status.HTTP_200_OK,
     error: str | None = None,
     runway_error: str | None = None,
+    runway_duration: str = "",
     domain_error: str | None = None,
     open_card: SettingsCard | None = None,
     skill_error: str | None = None,
 ) -> HTMLResponse:
     """The whole skill profile page; `error` shows in the model picker, `runway_error` in
-    the runway form, `domain_error` in the domain experience form, each opening its
-    settings card; `open_card` (domains, runway or model) opens that one too;
-    `skill_error` shows in the skill list."""
+    the runway form (keeping the refused `runway_duration`), `domain_error` in the domain
+    experience form, each opening its settings card; `open_card` (domains, runway or model)
+    opens that one too; `skill_error` shows in the skill list."""
     return templates.TemplateResponse(
         request,
         "profile.html",
@@ -374,7 +402,9 @@ def render_profile(
             "developer": roadmaps.developer,
             "model_choices": models.distinct_choices,
             "model_error": error,
+            "runway": developer_runway(roadmaps.developer, today),
             "runway_error": runway_error,
+            "runway_duration": runway_duration,
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": _skill_options(roadmaps.graph),

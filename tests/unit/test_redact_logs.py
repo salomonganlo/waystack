@@ -5,6 +5,7 @@ The sample values are built at runtime so this file itself never holds a home pa
 """
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -115,3 +116,70 @@ def test_a_github_account_id_in_a_noreply_address_is_replaced(login: str) -> Non
 def test_a_placeholder_noreply_address_is_kept(text: str) -> None:
     assert leaks.redact_text(text) == text
     assert leaks.find_leaks(text) == []
+
+
+# On GitHub Actions the runtime identity is the CI machine's (`runner`, its home folder),
+# not the developer's: using it made ordinary words such as "runner" leaks (#172).
+CI_USER = "runner"
+
+
+@pytest.fixture
+def identity(monkeypatch: pytest.MonkeyPatch) -> Iterator[pytest.MonkeyPatch]:
+    """A fake runtime identity: no real user, home folder or git name is ever read."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("WAYSTACK_REDACT_EXTRA", raising=False)
+    leaks.personal_tokens.cache_clear()
+    leaks._personal_re.cache_clear()
+    yield monkeypatch
+    leaks.personal_tokens.cache_clear()
+    leaks._personal_re.cache_clear()
+
+
+def use_identity(monkeypatch: pytest.MonkeyPatch, user: str, git_name: str) -> None:
+    monkeypatch.setenv("USER", user)
+    monkeypatch.setenv("HOME", "/" + f"home/{user}")
+    monkeypatch.setattr(leaks, "_git_identity", lambda: (git_name, ""))
+    monkeypatch.setattr(leaks, "_os_account", lambda: user)
+
+
+def test_on_github_actions_the_runner_identity_is_not_personal(
+    identity: pytest.MonkeyPatch,
+) -> None:
+    identity.setenv("GITHUB_ACTIONS", "true")
+    use_identity(identity, CI_USER, "Runner Bot")
+
+    assert leaks.find_leaks("Run the test runner, then the bot.") == []
+
+
+def test_on_github_actions_the_pattern_checks_stay_on(identity: pytest.MonkeyPatch) -> None:
+    identity.setenv("GITHUB_ACTIONS", "true")
+    use_identity(identity, CI_USER, "Runner Bot")
+
+    assert leaks.find_leaks(HOME_PATHS[0]) == ["home path"]
+
+
+def test_off_ci_the_developer_s_runtime_user_name_is_still_a_leak(
+    identity: pytest.MonkeyPatch,
+) -> None:
+    use_identity(identity, "quillfeather", "Quill Feather")
+
+    found = leaks.find_leaks("Written by quillfeather.")
+
+    assert found == ["personal identifier (home path, username or name) (line 1)"]
+
+
+# GITHUB_ACTIONS alone is one variable anyone can set: a local run that sets it (and even
+# USER and HOME) still checks the developer's identity, since the account the process
+# runs as is not the runner's (#249).
+@pytest.mark.parametrize("spoofed", [{}, {"USER": CI_USER, "HOME": "/" + f"home/{CI_USER}"}])
+def test_github_actions_set_on_a_developer_s_machine_does_not_silence_the_check(
+    identity: pytest.MonkeyPatch, spoofed: dict[str, str]
+) -> None:
+    use_identity(identity, "quillfeather", "Quill Feather")
+    identity.setenv("GITHUB_ACTIONS", "true")
+    for name, value in spoofed.items():
+        identity.setenv(name, value)
+
+    found = leaks.find_leaks("Written by Quill Feather.")
+
+    assert found == ["the author's name (line 1)"]

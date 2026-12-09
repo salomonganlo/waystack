@@ -14,11 +14,13 @@ from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
 from app.api.free_text_goals import GOAL_TEXT_ERROR
+from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
+from app.domain.market import PostSearch
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType, Level
-from app.models import PathVersion, Roadmap, RoadmapTarget, Step
+from app.models import PathVersion, Roadmap, RoadmapTarget, Step, TargetCompany
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_profile import (
@@ -524,7 +526,7 @@ def test_undoing_an_adjustment_re_plans_into_one_new_version(
     page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
     (undo,) = re.findall(r'data-undo="([^"]+)"', page)
 
-    page = client.delete(undo, headers=HTMX).text
+    page = client.post(undo, headers=HTMX).text
 
     assert stored_versions(client, roadmap) == [V1, WITHOUT_DOCKER, V1]
     assert path_version(page) == "3"
@@ -574,12 +576,15 @@ def test_confirming_several_detected_skills_at_once_makes_one_version_with_every
     )
 
     assert response.status_code == 200
-    assert stored_versions(client, roadmap) == [V1, [API, REST_API, FASTAPI, POSTGRESQL, None]]
+    assert stored_versions(client, roadmap) == [
+        V1,
+        [GIT, API, REST_API, FASTAPI, POSTGRESQL, None],
+    ]
     page = client.get(roadmap).text
     assert path_version(page) == "2"
     changes = diff(page)
     assert changes[DOCKER] == ("dropped", "already at target level in your profile")
-    assert changes[GIT] == ("dropped", "already at target level in your profile")
+    assert changes[GIT] == STILL_NEEDED  # already in the profile: skipped, kept at Beginner
     assert changes[FASTAPI] == STILL_NEEDED
 
 
@@ -624,7 +629,7 @@ def profile_skill_names(client: TestClient) -> list[str]:
         ),
         (  # nothing selected
             {"key": [f"id:{DOCKER}"], "level": ["Beginner"], "years": ["1"]},
-            "Select at least one skill.",
+            "Select at least one skill",
         ),
         (  # the parallel lists differ in length
             {
@@ -706,7 +711,7 @@ def test_the_history_lists_five_versions_and_folds_older_ones_behind_show_all(
     for _ in range(3):  # exclude, undo: versions 2 to 7
         page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
         (undo,) = re.findall(r'data-undo="([^"]+)"', page)
-        page = client.delete(undo, headers=HTMX).text
+        page = client.post(undo, headers=HTMX).text
     assert len(stored_versions(client, roadmap)) == 7
 
     history = page[page.index('id="version-history"') :]  # last on the page (#192)
@@ -737,6 +742,42 @@ def test_an_unknown_version_or_another_developers_version_is_not_found(
     assert client.get(f"{roadmap}/versions/1").status_code == 404
 
 
+def version_nav(page: str) -> dict[str, str]:
+    """The version page's own navigation links, by kind (previous, next, profile, current)."""
+    return {
+        kind: href for href, kind in re.findall(r'href="([^"]+)" data-version-nav="(\w+)"', page)
+    }
+
+
+def test_a_version_links_to_the_versions_either_side_only_when_they_exist(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    (undo,) = re.findall(r'data-undo="([^"]+)"', page)
+    client.post(undo, headers=HTMX)  # versions 1 to 3
+
+    first = version_nav(client.get(f"{roadmap}/versions/1").text)
+    middle = version_nav(client.get(f"{roadmap}/versions/2").text)
+    last = version_nav(client.get(f"{roadmap}/versions/3").text)
+
+    assert "previous" not in first and first["next"] == f"{roadmap}/versions/2"
+    assert middle["previous"] == f"{roadmap}/versions/1"
+    assert middle["next"] == f"{roadmap}/versions/3"
+    assert last["previous"] == f"{roadmap}/versions/2" and "next" not in last
+
+
+def test_a_version_links_back_to_the_skill_profile_and_the_current_path(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+
+    links = version_nav(client.get(f"{roadmap}/versions/1").text)
+
+    assert links["profile"] == "/profile"
+    assert links["current"] == roadmap
+
+
 def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, today: date) -> None:
     roadmap = open_python_backend(client)
 
@@ -746,6 +787,46 @@ def test_viewing_the_roadmap_again_makes_no_new_version(client: TestClient, toda
     assert stored_versions(client, roadmap) == [V1]
     assert path_version(page) == "1"
     assert "What changed" not in page
+
+
+def store_pre_baseline_path(client: TestClient, roadmap: str) -> None:
+    """What a roadmap made before #106 left behind: no baseline step, and AI-written steps
+    with no pairing tip and checkpoints that do not say AI help is allowed."""
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        version = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == int(roadmap.rsplit("/", 1)[1]))
+        ).one()
+        for step in version.steps:
+            if step.skill_id is None:  # the baseline
+                session.delete(step)
+                continue
+            step.text_source = step.resources_source = TextSource.AI
+            step.checkpoint = f"Older AI checkpoint {step.position}."
+            step.ai_tip = None
+            session.add(step)
+        session.commit()
+
+
+def test_a_roadmap_from_before_the_baseline_shows_fixed_tips_and_re_plans_to_add_it(
+    client: TestClient, today: date
+) -> None:
+    roadmap = open_python_backend(client)
+    store_pre_baseline_path(client, roadmap)
+
+    response = client.get(roadmap)
+
+    assert response.status_code == 200
+    page = response.text
+    assert stored_versions(client, roadmap) == [V1[:-1], V1]
+    assert path_version(page) == "2"
+    assert diff(page) == {
+        **dict.fromkeys(V1_ROWS[:-1], STILL_NEEDED),
+        AI_CODING: ("added", "needed for your goal"),
+    }
+    assert list(rows(page, "data-step")) == V1_ROWS
+    assert re.findall(r'data-ai-tip="(\w+)"', page) == ["fixed"] * len(V1_ROWS)
+    assert "Write your own attempt first" in page  # the fixed tip for Intermediate
+    assert "Older AI checkpoint 1." in page  # the AI's text is kept as it was
 
 
 def test_choosing_a_goal_from_htmx_redirects_to_the_roadmap(client: TestClient) -> None:
@@ -974,31 +1055,43 @@ def test_a_refused_answer_for_a_new_goal_shows_the_goal_form_again(
 
 
 def header(page: str) -> dict[str, str]:
-    """The header's active roadmap: its goal and link, and its next step and link."""
-    (found,) = rows_without_skill(page, "data-header-roadmap")
-    return found
+    """The header's "My roadmap" nav item: its link and the goal it names."""
+    (found,) = re.findall(
+        r'<a href="([^"]+)" data-nav="roadmap".*?data-nav-goal title="([^"]*)"', page, re.DOTALL
+    )
+    return {"roadmap": found[0], "goal": found[1]}
 
 
-def test_the_header_shows_the_active_roadmap_and_links_its_next_step_on_every_page(
+def header_html(page: str) -> str:
+    """The page's site header, home link included."""
+    match = re.search(r"<header.*?</header>", page, re.DOTALL)
+    assert match, "no header on the page"
+    return match[0]
+
+
+def test_the_header_names_the_active_goal_once_and_has_no_next_step(
     client: TestClient, today: date
 ) -> None:
     first = open_python_backend(client)
-    expected = {
-        "header-roadmap": first,
-        "goal": "Python backend",
-        "next": "Git",
-        "next-link": f"{first}#next-step",
-    }
 
-    for url in ("/profile", first, f"{first}/versions/1", "/roadmaps/new"):
-        assert header(client.get(url).text) == expected, url
-    assert 'id="next-step"' in client.get(first).text
+    for url in ("/profile", first, f"{first}/versions/1", "/roadmaps/new", "/skill-map"):
+        page = header_html(client.get(url).text)
+        assert header(page) == {"roadmap": first, "goal": "Python backend"}, url
+        links = re.findall(r'href="([^"]+)"', page)
+        assert [link for link in links if link.startswith("/roadmaps/")] == [first], url
+        text = " ".join(re.sub(r"<[^>]+>", " ", page).split())
+        assert text.count("Python backend") == 1, url
+        assert "Next step" not in text and "Roadmap complete" not in text, url
+    summary = client.get(first).text
+    assert 'href="#next-step" data-summary-next="Git"' in summary  # the roadmap's summary
 
     second = client.post("/roadmaps", data={"template_id": "ai-engineer"}).url.path
-    assert header(client.get(first).text)["header-roadmap"] == second  # first is inactive
+    inactive = header_html(client.get(first).text)
+    assert header(inactive) == {"roadmap": second, "goal": "AI engineer"}  # first is inactive
+    assert 'aria-current="page"' not in inactive
 
 
-def test_completing_a_step_updates_the_header_s_next_step_in_place(
+def test_completing_a_step_refreshes_the_header_and_the_summary_s_next_step_in_place(
     client: TestClient, today: date
 ) -> None:
     roadmap = open_python_backend(client)
@@ -1009,17 +1102,17 @@ def test_completing_a_step_updates_the_header_s_next_step_in_place(
     response = client.post(url.group(1), headers=HTMX)
 
     assert 'hx-swap-oob="true"' in response.text
-    assert header(response.text)["next"] == "API"
+    assert header(response.text) == {"roadmap": roadmap, "goal": "Python backend"}
+    assert 'data-summary-next="API"' in response.text
 
 
-def test_a_profile_change_updates_the_header_s_next_step_in_place(
-    client: TestClient, today: date
-) -> None:
-    open_python_backend(client)
+def test_a_profile_change_refreshes_the_header_in_place(client: TestClient, today: date) -> None:
+    roadmap = open_python_backend(client)
 
     response = add_graph_skill(client, GIT, "Intermediate", "2")  # Git leaves the path
 
-    assert header(response.text)["next"] == "API"
+    assert 'id="site-header" hx-swap-oob="true"' in response.text
+    assert header(response.text) == {"roadmap": roadmap, "goal": "Python backend"}
 
 
 def test_a_free_text_goal_opens_another_active_roadmap_next_to_the_first(
@@ -1040,15 +1133,15 @@ def test_a_free_text_goal_opens_another_active_roadmap_next_to_the_first(
     assert stored_versions(client, first) == [V1]
 
 
-def test_confirming_a_detected_skill_updates_the_header_s_next_step_in_place(
+def test_confirming_a_detected_skill_refreshes_the_header_in_place(
     client: TestClient, today: date
 ) -> None:
-    open_python_backend(client)
+    roadmap = open_python_backend(client)
 
     response = confirm_detected(client, "Intermediate", "2", skill_id=str(GIT))
 
-    assert 'hx-swap-oob="true"' in response.text
-    assert header(response.text)["next"] == "API"
+    assert 'id="site-header" hx-swap-oob="true"' in response.text
+    assert header(response.text) == {"roadmap": roadmap, "goal": "Python backend"}
 
 
 def test_a_path_is_shown_at_once_with_template_text_and_asks_once_for_its_enrichment(
@@ -1303,6 +1396,94 @@ def test_a_shortfall_that_hours_close_does_not_name_the_runway_fallback(
     set_buffer(client, path, "22")
 
     assert "longer runway" not in client.get(path).text
+
+
+# --- Runway age (#131): the stored end never moves, so the roadmap page shows its age ------
+
+
+def come_back_on(client: TestClient, day: date) -> None:
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: day
+
+
+def test_the_roadmap_page_shows_when_the_runway_was_set_and_asks_about_an_old_one(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")
+
+    fresh = client.get(path).text
+    assert 'data-runway-set-on="2026-12-07"' in fresh
+    assert "set on 7 Dec 2026" in fresh
+    assert "data-runway-stale" not in fresh
+
+    come_back_on(client, date(2027, 1, 7))  # 31 days on
+    page = client.get(path).text
+    assert "Is your runway still 6 months?" in page
+    assert f'action="{path}/runway/confirm"' in page
+
+
+def test_a_passed_runway_says_so_on_the_roadmap_page(client: TestClient, today: date) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "4 weeks")  # ends 4 Jan 2027
+
+    come_back_on(client, date(2027, 1, 5))
+    page = client.get(path).text
+
+    assert 'data-runway-passed="2027-01-04"' in page
+    assert "Your runway ended on" in page
+
+
+@pytest.mark.parametrize(
+    ("day", "learning_over"),
+    [
+        (date(2027, 4, 10), False),  # the learning deadline itself: still learning time
+        (date(2027, 4, 11), True),
+        (date(2027, 6, 5), True),  # the runway's last day
+        (date(2027, 6, 6), False),  # the runway has ended: its own notice instead
+    ],
+)
+def test_past_the_learning_deadline_the_roadmap_says_only_the_buffer_is_left(
+    client: TestClient, today: date, day: date, learning_over: bool
+) -> None:
+    """#247: between the learning deadline and the runway's end, a notice says learning
+    time is over, with the same suggestions as a path that is behind."""
+    path = open_python_backend(client)
+    set_runway(client, "6 months")  # ends 5 Jun 2027; learning deadline 10 Apr 2027
+
+    come_back_on(client, day)
+    page = client.get(path).text
+
+    assert ('data-learning-over="2027-04-10"' in page) is learning_over
+    if learning_over:
+        assert "Your learning time ended on 10 Apr 2027" in page
+        assert "only your job-search buffer is left" in page
+        assert "until your runway ends on 5 Jun 2027" in page
+        assert "longer runway or a smaller buffer" in page
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "no-htmx"])
+def test_confirming_the_runway_on_the_roadmap_page_measures_the_path_again(
+    client: TestClient, today: date, headers: dict[str, str]
+) -> None:
+    path = open_python_backend(client)
+    set_runway(client, "6 months")  # ends 5 Jun 2027
+    come_back_on(client, date(2027, 6, 6))
+    assert after_deadline(client.get(path).text)  # every step is late
+
+    confirmed = client.post(f"{path}/runway/confirm", headers=headers, follow_redirects=False)
+
+    if headers:
+        assert confirmed.status_code == 200
+        page = confirmed.text
+    else:
+        assert confirmed.status_code == 303
+        assert confirmed.headers["location"] == path
+        page = client.get(path).text
+    assert 'data-runway-set-on="2027-06-06"' in page
+    assert "data-runway-passed" not in page
+    # 180 days from 6 Jun 2027 is 3 Dec 2027; minus the 8-week job-search buffer.
+    assert 'data-learning-deadline="2027-10-08"' in page
+    assert after_deadline(page) == []  # 14 weeks of path fit again
 
 
 # --- Target domain: the one domain a roadmap aims at, if any --------------------------------
@@ -2123,6 +2304,70 @@ def test_a_company_removed_and_named_again_is_new_and_asks_for_a_new_snapshot(
     assert f'hx-post="{path}/market" hx-trigger="load"' in answer.text
 
 
+def test_a_company_removed_during_the_market_check_has_no_posts_and_named_again_is_new(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    fake = search_companies(client)
+    engine = cast(FastAPI, client.app).state.engine
+
+    async def removed_meanwhile(search: PostSearch) -> object:
+        if "CareLink" in search.query:  # removed in another tab while its search runs
+            with Session(engine) as other:
+                company = other.exec(select(TargetCompany)).one()
+                other.delete(company)
+                other.commit()
+        return await fake(search)
+
+    use_market_search(client, removed_meanwhile)
+    refresh_market(client, path)
+
+    answer = add_company(client, path, "CareLink")
+
+    assert companies(answer.text)["CareLink"]["status"] == "pending"
+    assert rows_without_skill(answer.text, "data-company-post") == []
+
+
+def add_pulsewise_with_its_board(client: TestClient, path: str) -> httpx2.Response:
+    """Pulsewise, named with its job board "pwhealth" (#170): its posts are PWHealth's."""
+    return client.post(
+        f"{path}/target-companies", data={"name": "Pulsewise", "board": "pwhealth"}, headers=HTMX
+    )
+
+
+@pytest.mark.parametrize("removed", ["Pulsewise", "CareLink"])
+def test_a_company_with_a_job_board_keeps_its_posts_only_while_it_is_named(
+    client: TestClient, today: date, removed: str
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink")
+    add_pulsewise_with_its_board(client, path)
+    fake = search_companies(client)
+    fake.by_query["Pulsewise"] = hiring_page_results("PWHealth", 2, ["FastAPI"])
+    engine = cast(FastAPI, client.app).state.engine
+
+    async def removed_meanwhile(search: PostSearch) -> object:
+        if removed in search.query:  # removed in another tab while its search runs
+            with Session(engine) as other:
+                company = other.exec(select(TargetCompany).filter_by(name=removed)).one()
+                other.delete(company)
+                other.commit()
+        return await fake(search)
+
+    use_market_search(client, removed_meanwhile)
+    refresh_market(client, path)
+
+    if removed == "Pulsewise":  # named again: not searched yet, none of its old posts
+        listed = companies(add_pulsewise_with_its_board(client, path).text)
+        assert listed["Pulsewise"]["status"] == "pending"
+        assert listed["Pulsewise"]["posts"] == "0"
+    else:  # still named: its board's posts stand
+        listed = companies(market_page(client, path))
+        assert list(listed) == ["Pulsewise"]
+        assert listed["Pulsewise"]["status"] == "found" and listed["Pulsewise"]["posts"] == "2"
+
+
 def test_long_post_titles_are_cut_to_120_characters_for_market_and_company_posts(
     client: TestClient, today: date
 ) -> None:
@@ -2168,6 +2413,104 @@ def test_a_company_name_and_a_post_title_with_markup_are_shown_escaped(
     assert payload not in page
     assert "&lt;img src=x onerror=alert(1)&gt;" in page
     assert len(rows_without_skill(page, "data-company-post")) == 1
+
+
+# --- Matching a company's posts when its job-board address differs from its name (#170) ---
+
+
+def test_a_job_board_slug_that_starts_the_typed_name_finds_the_company_s_posts(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    add_company(client, path, "CareLink Health")  # its board is boards.greenhouse.io/carelink
+    search_companies(client)
+
+    refresh_market(client, path)
+
+    listed = companies(market_page(client, path))
+    assert listed["CareLink Health"]["status"] == "found"
+    assert listed["CareLink Health"]["posts"] == "3"
+
+
+@pytest.mark.parametrize(
+    ("named", "owner", "other"),
+    [
+        (("Care", "CareLink Health"), "CareLink Health", "Care"),  # 8 characters beat 4
+        (("CareLink Health", "CareLink"), "CareLink", "CareLink Health"),  # the same key wins
+    ],
+)
+def test_two_named_companies_never_claim_the_same_post_and_the_longest_match_wins(
+    client: TestClient, today: date, named: tuple[str, str], owner: str, other: str
+) -> None:
+    path = open_python_backend(client)
+    for name in named:
+        add_company(client, path, name)
+    # Both companies' searches find CareLink's posts at boards.greenhouse.io/carelink.
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            job_post_results(26, DEMAND),
+            by_query={"Care": hiring_page_results("CareLink", 3, ["FastAPI"])},
+        ),
+    )
+
+    refresh_market(client, path)
+
+    page = market_page(client, path)
+    listed = companies(page)
+    assert listed[owner]["posts"] == "3"
+    assert listed[other]["status"] == "none"
+    posts = rows_without_skill(page, "data-company-post")
+    assert [post["company"] for post in posts] == [owner] * 3
+
+
+@pytest.mark.parametrize(
+    "board",
+    ["https://boards.greenhouse.io/pw-health/jobs/12", "jobs.lever.co/pwhealth", "pwhealth"],
+)
+def test_a_job_board_given_with_a_company_matches_its_posts_instead_of_its_name(
+    client: TestClient, today: date, board: str
+) -> None:
+    path = open_python_backend(client)
+    added = client.post(
+        f"{path}/target-companies", data={"name": "Pulsewise", "board": board}, headers=HTMX
+    )
+    use_market_search(
+        client,
+        FakeMarketSearch(
+            job_post_results(26, DEMAND),
+            by_query={"Pulsewise": hiring_page_results("PWHealth", 2, ["FastAPI"])},
+        ),
+    )
+
+    refresh_market(client, path)
+
+    assert added.status_code == 200
+    listed = companies(market_page(client, path))
+    assert listed["Pulsewise"]["board"] == "pwhealth"
+    assert listed["Pulsewise"]["status"] == "found" and listed["Pulsewise"]["posts"] == "2"
+
+
+@pytest.mark.parametrize(
+    "board",
+    [
+        "https://careers.example.com/pwhealth",  # not an ATS host
+        "https://boards.greenhouse.io/",  # no board named
+        "https://boards.greenhouse.io/embed/job_board?for=pwhealth",
+        "p" * 61,  # longer than a company name
+        "https://boards.greenhouse.io/" + "p" * 200,
+    ],
+)
+def test_a_job_board_off_the_ats_hosts_or_too_long_is_refused(
+    client: TestClient, board: str
+) -> None:
+    path = open_python_backend(client)
+
+    refused = client.post(f"{path}/target-companies", data={"name": "Pulsewise", "board": board})
+
+    assert refused.status_code == 422
+    assert "Enter a job-board address on greenhouse.io, lever.co or ashbyhq.com" in refused.text
+    assert companies(refused.text) == {}
 
 
 # --- Product needs: a project goal follows what its first version cannot ship without ------

@@ -1,6 +1,6 @@
-# Manual test guide (up to v0.0.3)
+# Manual test guide (up to v0.0.4)
 
-A step-by-step check, in a browser, of every scenario implemented up to v0.0.3: the five core capabilities, the LLM-failure fallback, and every closed v0.0.1–v0.0.3 feature. The automated tests use fakes; this guide is where the real browser, htmx and (optionally) a live model are checked.
+A step-by-step check, in a browser, of every scenario implemented up to v0.0.4: the five core capabilities, the LLM-failure fallback, and every closed v0.0.1–v0.0.4 feature. The interaction behind each scenario is drawn in [`docs/scenarios.md`](../scenarios.md). The automated tests use fakes; this guide is where the real browser, htmx and (optionally) a live model are checked.
 
 How to read it:
 
@@ -11,6 +11,7 @@ How to read it:
 
 ## Contents
 
+- [Demo recording path (≤3 min)](#demo-recording-path-3-min)
 - [0. Setup](#0-setup)
 - [1. Skill profile](#1-skill-profile)
 - [2. Gap analysis](#2-gap-analysis)
@@ -22,8 +23,22 @@ How to read it:
 - [8. Market snapshot and market suggestions](#8-market-snapshot-and-market-suggestions)
 - [9. Target companies](#9-target-companies)
 - [10. Product needs and "job or build?"](#10-product-needs-and-job-or-build)
-- [11. Without JavaScript, and the run path](#11-without-javascript-and-the-run-path)
+- [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
 - [Issue → scenario table](#issue--scenario-table)
+
+## Demo recording path (≤3 min)
+
+The shortest run that shows all five capabilities, the AI failure and the two strongest extensions on screen. Reset the demo data first (0.1), with an LLM key and `TAVILY_API_KEY` set. Keep a second terminal ready to restart with `AI_OUTAGE=true` (0.4), or record the failure part last.
+
+| Time | Show | Steps in this guide |
+| --- | --- | --- |
+| 0:00–0:25 | **Skill profile:** Maya Python's skills and goal; add a skill; GitHub import with its clues and "Keep mine" / "Use suggested" | 1.1 step 7, 1.2 steps 1–2, 1.3 steps 1 and 7 |
+| 0:25–0:50 | **Gap analysis:** a goal template, the gap table, "Already covered"; exclude a row, add `Elixir`, undo | 2.1, 2.2 steps 2–5 |
+| 0:50–1:15 | **Learning path:** the ordered steps, checkpoint and resources; the version history | 3.1, 3.3 step 2 |
+| 1:15–1:40 | **Progress check:** "Mark as done (self-reported)", the next step, "What changed"; raise a profile skill and show the dropped step | 4.1, 4.2 |
+| 1:40–2:10 | **Agent feature:** a free-text goal, the AI follow-up questions, "Written by AI for you" steps, an evidence review | 5.1, 5.2, 5.3, 5.4 |
+| 2:10–2:30 | **AI failure:** restart with `AI_OUTAGE=true`; the same screens with "AI is unavailable right now — showing a standard result." and "Retry AI" | 5.1 step 3, 5.3 step 4, 5.5 |
+| 2:30–3:00 | **Extensions:** runway and the deadline line; the market panel ordering the path, with a target company | 6 steps 2–5, 8.1, 9 steps 1–2 |
 
 ## 0. Setup
 
@@ -92,7 +107,7 @@ Each gives the same fallback with a different reason (from `app/llm/failures.py`
 
 ## 1. Skill profile
 
-Capability 1. Issues #2, #3, #18, #19, #20, #21, #47, #56, #72 (PR); decisions D3, D13, D14, D18.
+Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; decisions D3 + D13, D14, D18, D44.
 
 ### 1.1 Pick and create a profile
 
@@ -102,11 +117,11 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #47, #56, #72 (PR); decisions D
 4. Add one skill and reload. Expected: no numbered steps; "Choose a goal" on top, then "Skill profile", then "Settings".
 5. Click "Switch developer" (back on the picker), create a profile with `python.dev@example.com`. Expected: "A profile with the email python.dev@example.com already exists: pick it from the list."
 6. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
-7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page: "My roadmap", "Skill profile" and "Skill map" links, "Maya Python" with "Switch developer", then her active roadmap's goal ("Python backend") and "Next step: SQL" linking to the step.
+7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page, one row at desktop width: "My roadmap · Python backend" (her active roadmap's goal, once), "Skill profile" and "Skill map" links, then on the right the deadline chip (if she has a runway), "Maya Python" and "Switch developer". No "Next step" in the header. As Sam Newcomer (no roadmap, no skills): "Skill profile" only, plus the name and "Switch developer".
 8. Click "Waystack" (top left). Expected: her active roadmap (home is the active roadmap; the skill profile when there is none, as for Sam Newcomer).
 9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too.
 
-- [ ] 1.1 passes · checks #2, #20, #186, #191, D3
+- [ ] 1.1 passes · checks #2, #20, #186, #191, #225, D3
 
 ### 1.2 Add, edit and remove skills
 
@@ -123,23 +138,24 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #47, #56, #72 (PR); decisions D
 
 ### 1.3 Import from GitHub **[GitHub]**
 
-1. As Sam Newcomer, under "Import from GitHub", enter a public username with a few repositories (e.g. `octocat`) and click "Import". Expected: "Reading public repositories…", then a list of detected skills, each **ticked**, with its clues (language, topic or manifest file), a suggested level and years. No row has its own "Confirm" or "Reject". An "Add the N selected skills" button sits above and below the list (N = the number of rows), with "Select all / none" next to it. Nothing is in the profile yet.
+1. As Sam Newcomer, under "Import from GitHub", enter a public username with a few repositories (e.g. `octocat`) and click "Import". Expected: "Reading public repositories…", then a list of detected skills, each **ticked**, with its clues listed under it (language, topic or manifest file; the list is labelled "Clues" for screen readers, and the word "Evidence" is gone from the import, #114), a suggested level and years. Above the list: "A skill already in your profile keeps your rating unless you pick "Use suggested"." No row has its own "Confirm" or "Reject". An "Add the N selected skills" button sits above and below the list (N = the number of ticked rows), with "Select all / none" next to it. Nothing is in the profile yet.
 2. If GitHub limited the read, expected: "Some repositories could not be read (GitHub limits requests without sign-in), so a few skills may be missing."
 3. Untick one row. Expected: both buttons now read one fewer ("Add the N selected skills"; "Add the 1 selected skill" for one).
 4. Click "Select all / none". Expected: every row ticked (a second click unticks them all; "Add the 0 selected skills"). Tick them back, then untick one again.
 5. Change the level and years of a ticked row, then click "Add the N selected skills" once. Expected: "Adding your skills…" with a spinner and both buttons disabled while it runs, then "N skills added to your profile." in place of the list; the ticked skills appear in the table with Source `github` and the edited level and years; the unticked one is not added.
-6. With nothing ticked, click the button. Expected: "Select at least one skill." above the skill table; the list stays.
-7. A skill already in your profile arrives **unticked** with "already in profile". Tick it, change its level and add. Expected: its row in the table takes the new level and Source `github`.
+6. With nothing ticked, click the button. Expected: "Select at least one skill that is not in your profile yet, or use the suggested values of one that is." above the skill table; the list stays.
+7. Import the same username again: the skills added in step 5 are now already in your profile. Each arrives with no tick box and an "already in profile" badge, and two choices side by side: "Keep mine" (selected, showing your rating, e.g. "Intermediate, 2 years") and "Use suggested" (with the suggested Level and Years fields). Untick every new row and click Add with "Keep mine". Expected: the "Select at least one skill that is not in your profile yet…" message, and your row unchanged ("Keep mine" posts nothing).
+7a. Import again, pick "Use suggested" for that skill, change its level, and add. Expected: "1 skill updated with the suggested values." (after "N skills added to your profile." when new skills were ticked too); the row takes the new level and years and keeps its Source (`github` here; a skill you first added by hand keeps `manual`): the source is always who first added the skill (#28, D44).
 8. With a roadmap active, import again and add several skills in one click, then open the roadmap's version history. Expected: one new path version for the whole click, not one per skill.
 9. Enter a username that does not exist (e.g. `no-such-user-000000000`). Expected: "No public GitHub user has that username. Check the spelling, or add your skills by hand."
 
 - Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand."; offline "GitHub could not be reached. You can still add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
 
-- [ ] 1.3 passes · checks #3, #47, #72 (PR), #189, D13
+- [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, D3 + D13, D44
 
 ## 2. Gap analysis
 
-Capability 2. Issues #4, #5, #106, #136; decisions D4, D29 + D35.
+Capability 2. Issues #4, #5, #106, #136, #153, #196; decisions D4, D18, D29 + D35.
 
 ### 2.1 Goal template → gap and "Already covered"
 
@@ -152,7 +168,8 @@ Capability 2. Issues #4, #5, #106, #136; decisions D4, D29 + D35.
 
 ### 2.2 Exclude, add and undo
 
-1. As Leo Frontend, on the profile under "My roadmaps", click the goal "React frontend" (it opens without making it active; "Switch to this roadmap" would). Expected: "Excluded by you" lists Docker; "Your adjustments" lists "Excluded Docker" and "Added Rust at Beginner", each with "Undo".
+1. As Leo Frontend, on the profile under "My roadmaps", click the goal "React frontend" (it opens without making it active; "Switch to this roadmap" would). Expected: "Excluded by you" lists Docker; "Your adjustments" lists "Excluded Docker" and "Added Rust at Beginner", each with "Undo". The seed added Docker before excluding it, but only the latest adjustment per skill is listed: one entry per skill (#196).
+1a. Click "Undo" on "Excluded Docker". Expected: the entry becomes "Added Docker at Beginner" (the one before is in effect again) and Docker is back in the gap. Undo that too: no Docker entry left.
 2. Click "Exclude" on a gap row. Expected: the row moves to "Excluded by you"; a new path version; "What changed" shows right under the "Add to gap" form (where you clicked, no scrolling) and lists it as dropped · "excluded by you".
 3. Under "Add a skill to the gap" type `Next.js`, level Intermediate, click "Add to gap". Expected: Next.js and its missing parents join the gap; the path diff says "added by you" (and "new implied skill for Next.js" for a parent).
 4. Add `Elixir` the same way. Expected: a gap row badged "target skill" and a grey "custom skill" badge (the mark of a skill outside the skill graph; its tooltip reads "Not in the skill graph"). Rust, from the seed, has the same badge.
@@ -160,7 +177,7 @@ Capability 2. Issues #4, #5, #106, #136; decisions D4, D29 + D35.
 6. Reload. Expected: everything above is kept.
 7. Raise a profile skill (on the profile) and reopen the roadmap. Expected: an excluded skill never comes back.
 
-- [ ] 2.2 passes · checks #5, D4
+- [ ] 2.2 passes · checks #5, #196, D4
 
 ### 2.3 Baseline skill "AI-assisted coding"
 
@@ -179,7 +196,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 1. As Maya Python, open her roadmap.
 2. Expected: "Learning path · version 3 · 8 steps at 8 hours a week", "Expected finish: … (… weeks)" and "No target date".
 3. Expected: only the next step is a whole card with its evidence form; every other step is folded to one line ("N. Skill", its status ("Done", "Done · self-reported" or "To do"), "current → target · … h · about … weeks"), closed. Click a folded step to open it. Expected per step: "Why now: …" (e.g. "Needed before PostgreSQL"), "Learning objective:", "Checkpoint:", "AI pairing tip:", "Resources:". Parents come before their children.
-4. Expected: the first step not done is marked "Next step"; the header shows "Next step: SQL" and links to it.
+4. Expected: the first step not done is marked "Next step"; the summary at the top shows "Next step: SQL" and links to it (the header names only the goal).
 5. Resource links open; non-official ones are labelled "… guide", never "official documentation".
 
 - [ ] 3.1 passes · checks #6, #35, D5
@@ -195,7 +212,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 ### 3.3 Version history and read-only versions
 
 1. On Maya Python's roadmap, click the "History" jump link: "Version history", last on the page, lists "version 3 (current)", "version 2", "version 1".
-2. Open "version 1". Expected: "Path version 1, made … UTC · Read-only", its steps with levels and hours (e.g. "Beginner → Intermediate · … h" for Git), no badges (nothing was done yet in version 1), and a "Current path" link back. Open "version 3" from the history: steps 1 and 2 badged "Done" and "Done · self-reported"; a step still to do has no badge.
+2. Open "version 1". Expected: "Path version 1, made … UTC · Read-only", its steps with levels and hours (e.g. "Beginner → Intermediate · … h" for Git), every step badged "To do" (nothing was done yet in version 1), and the links "Version 2 →", "Current path" and "Skill profile" (no "← Version 0"). Click "Version 2 →", then "Version 3 →": version 3 shows "← Version 2" and no next link; steps 1 and 2 badged "Done" and "Done · self-reported", the others "To do". "Skill profile" opens the profile (#197).
 3. Make more than 5 versions (exclude and undo a few times). Expected: 5 links and "Show all versions (N)" for the rest.
 
 - [ ] 3.3 passes · checks #8, #47, D5
@@ -203,7 +220,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 ### 3.4 Several roadmaps
 
 1. As Leo Frontend, the profile shows "Active roadmap" (AI engineer) and "My roadmaps" with "N / M steps done · updated …" per roadmap.
-2. Click "Switch to this roadmap" on "React frontend". Expected: it opens as it was left, now marked "Active"; the header follows it.
+2. Click "Switch to this roadmap" on "React frontend". Expected: it opens as it was left, now marked "Active"; the header's "My roadmap" item names "React frontend" and links to it.
 3. Click "New goal", then the "AI engineer" button again and "Build my roadmap". Expected: the existing AI engineer roadmap reopens (no duplicate).
 4. Mark a step done in one roadmap whose skill is also in the other; switch. Expected: the other roadmap re-plans with "What changed" (shared skill profile).
 
@@ -225,7 +242,7 @@ Capability 4. Issues #7, #8, #46; decisions D5, D15.
 ### 4.1 Mark a step done (self-reported)
 
 1. As Maya Python, on step 3 (SQL) click "Mark as done (self-reported)" once.
-2. Expected: the step folds to one line reading "Done · self-reported" and the next step opens; the summary at the top reads "Progress 3 / 8" and "Progress: 3 / 8 steps done" shows above the steps, without a reload; a new path version; "What changed" with "Next step: REST API" (the next not-done step); the header's next step follows.
+2. Expected: the step folds to one line reading "Done · self-reported" and the next step opens; the summary at the top reads "Progress 3 / 8" and "Progress: 3 / 8 steps done" shows above the steps, without a reload; a new path version; "What changed" with "Next step: REST API" (the next not-done step); the summary's "Next step" follows.
 3. Expected on the profile: SQL is now at the step's target level, years unchanged. A skill the profile did not have yet (like API after step 2) appears with Source `progress`.
 4. Double-click the button quickly on another step. Expected: one completion only (the button is disabled while its request runs).
 
@@ -249,7 +266,7 @@ Capability 4. Issues #7, #8, #46; decisions D5, D15.
 ### 4.4 Roadmap complete
 
 1. As Sam Newcomer, choose a small goal (or exclude all but one gap item) and mark every step done.
-2. Expected: "Roadmap complete: every step is done.", "No next step: every step is done." in the summary and in What changed, every step folded and closed, and "Roadmap complete" in the header.
+2. Expected: "Roadmap complete: every step is done.", "No next step: every step is done." in the summary and in What changed, every step folded and closed; the header is unchanged ("My roadmap · …", no "Roadmap complete").
 
 - [ ] 4.4 passes · checks #7
 
@@ -344,17 +361,21 @@ The live check asked for in PR #161 (#159).
 
 ## 6. Runway and learning deadline
 
-Issue #105; decision D28.
+Issues #105, #131, #198; decision D28.
 
-1. As Sam Newcomer, under "Settings", the card reads "Runway · not set", closed. Open it, type `soon` and click "Save runway". Expected: "Enter a duration such as 6 months or 10 weeks." with the card open.
-2. Type `10 weeks`. Expected: "Your runway ends on … ." and "Clear runway"; the card stays open and reads "Runway · ends …". Reload: closed with the same summary. The header chip opens the card.
+1. As Sam Newcomer, under "Settings", the card reads "Runway · not set", closed. Open it, type `soon` and click "Save runway". Expected: "Enter a duration such as 6 months or 10 weeks." with the card open, and `soon` still in the field (#198).
+2. Type `10 weeks`. Expected: "Your runway ends on … (set on …)." with today's date in "set on", and "Clear runway"; the card stays open and reads "Runway · ends …". Reload: closed with the same summary. The header chip opens the card.
 3. Open a role roadmap. Expected: "Learning deadline: …, your runway's end minus the job-search buffer.", "Job-search buffer (weeks)" at `8`, and "8 weeks is our guess for the time you need after learning to apply and interview: change it if you know better."
 4. On a project roadmap (see 10.1) expected: "launch buffer", "Launch buffer (weeks)" at `4`, "…to ship and find first users…".
 5. With a path longer than the runway, expected: "Behind your learning deadline (…)", a line "Learning deadline: …. Steps below end after it." in the step list, the steps below marked "after the deadline" in the same order, and "This path does not fit before your learning deadline. N hours a week would fit." (or "A lower target level for the steps after the line would fit too.", or "Neither more hours nor a lower level closes it: you need a longer runway or a smaller buffer.").
 6. Change the buffer to `0` and click "Change it". Expected: the deadline moves.
 7. Click "Clear runway". Expected: "No runway set." and the roadmap is back to the target date or "No target date".
+8. On a roadmap with a runway, the learning deadline line ends with "Runway set on …." (#131).
+9. An old runway (#131). The app only asks after 30 days, so age it by hand in **your own** local database (option B in 0.1, app stopped or not): `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-40 days'), runway_end = date('now','+30 days') WHERE email = 'new.dev@example.com';"` (a 10-week runway set 40 days ago). Reload the profile. Expected: the Runway card opens by itself with "You set your runway on …. Is your runway still 10 weeks?" and "Yes, 10 weeks from today"; the roadmap page shows the same question under the learning deadline, with "Change it" (to the profile card).
+10. Click "Yes, 10 weeks from today". Expected: the end moves to 10 weeks from today, "set on" is today, and the question is gone. With JavaScript off it works the same as a full-page post.
+11. A runway that has ended: `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-100 days'), runway_end = date('now','-30 days') WHERE email = 'new.dev@example.com';"`, reload. Expected: "Your runway ended on …, so every step now falls after it. Confirm or change it to measure the path again." above the same question.
 
-- [ ] 6 passes · checks #105, #191, D28
+- [ ] 6 passes · checks #105, #131, #191, #198, D28
 
 ## 7. Domains
 
@@ -414,22 +435,24 @@ The browser-only checks PRs #145 and #158 asked for.
 
 ## 9. Target companies **[Tavily]**
 
-Issue #111; decision D39.
+Issues #111, #170, #171; decision D39.
 
-Demo naming (PR #169 review): a company's posts are found only when its Greenhouse, Lever or Ashby URL name matches the typed name. Pick a company you know hires on one of them and type it as its URL spells it; otherwise you get "no current posts found".
+Demo naming: a company's posts are found only on Greenhouse, Lever or Ashby, and only when the board name in the post URL matches the company. The match takes the same letters and digits, or one a prefix of the other of 4 or more characters. When the board name is different from the company name, give it in "Its job board (optional)" (#170).
 
 1. On a role roadmap, under "Your target companies ask for", add a company with "Its domain (optional)" `healthtech` ("Add company").
 2. Expected: "Checking the job market…" runs by itself, then "Name · healthtech · N current posts", "Asks for: Skill (n), …" and its posts. If that check could not run, the panel says "This snapshot does not cover your new target company yet." with "Refresh market data".
 3. A company with no posts: "· no current posts found". Before a search: "· not searched yet".
 4. Add a second company in `healthtech`. Expected: "Your target companies share healthtech. Aim this roadmap at it?" with "Use healthtech as target domain" (never set by itself).
 5. Company skills appear in suggestions as "· asked for by …". The step order is the same with and without companies.
-6. Add 5 companies. Expected: the add form disappears (a 6th is refused: "Up to 5 target companies per roadmap.").
-7. "Remove" one. Expected: gone with its posts.
+6. Add a company with "Its job board (optional)" set to a board address, e.g. `boards.greenhouse.io/<board-name>` (or just the board name). Expected: its row reads "Name · job board …" (the board name), and after the market check its posts are those of that board, even when the board name is unlike the company name (#170).
+7. Type a job board on another host, e.g. `example.com/jobs`. Expected: "Enter a job-board address on greenhouse.io, lever.co or ashbyhq.com, or its name of 1 to 60 characters." and nothing added.
+8. Add 5 companies. Expected: "Company (up to 5)" and the add form disappear. A 6th, posted from a second tab opened before the 5th was added, is refused: "Up to 5 target companies per roadmap." The limit is checked inside the insert, so two quick adds never make 6 (#171).
+9. "Remove" one. Expected: gone with its posts. Remove a company while "Checking the job market…" is still running: when the answer lands, the removed company's posts do not come back (#171).
 
 - No Tavily key: the grey line "Target company search is off: set TAVILY_API_KEY to turn it on.", each company "· not searched yet", and no notice (#193).
 - Failure variant: a failing search shows "· could not search its hiring pages" and the notice with "target company search unavailable"; the rest of the page works.
 
-- [ ] 9 passes · checks #111, D39
+- [ ] 9 passes · checks #111, #170, #171, D39
 
 ## 10. Product needs and "job or build?"
 
@@ -455,9 +478,9 @@ Issue #112; decision D40.
 
 - [ ] 10.2 passes · checks #112, D40
 
-## 11. Without JavaScript, and the run path
+## 11. Without JavaScript, the run path and unsaved answers
 
-Issues #39, #65, #78, #79, #100, #107, #121, #135, #144; decisions D11, D22, D31, D34.
+Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D11, D18, D22, D31, D34.
 
 ### 11.1 **[no JS]** Core forms still work
 
@@ -467,7 +490,10 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144; decisions D11, D22, D31
 4. Add, edit and remove domain experience; set a target domain; set and clear the runway. Expected: each works as a full-page post.
 5. **[GitHub]** Import needs JavaScript, so import a username with it on, then turn JavaScript off without reloading (devtools: Disable JavaScript). Untick a row and click the Add button. Expected: back on the profile at the skill table, the ticked skills added and the unticked one not. With years `51` in a ticked row the browser refuses the field; with the field's limits removed in devtools, a full page with "FastAPI: Years of experience must be a whole number from 0 to 50." (the skill named) above the table, nothing added.
 
-- [ ] 11.1 passes · checks #39, #78, #79, #100, #107, #189
+6. Gap forms (#153). On a roadmap, click "Exclude" on a gap row, add `Elixir` under "Add a skill to the gap", click "Undo" on an adjustment, and (with a market snapshot) "Add to gap at Beginner" on a suggestion. Expected: each lands back on the full roadmap page (a redirect) with the change made. Undo is now a POST to `…/adjustments/<id>/delete`, so it works as a plain form.
+7. A refused gap change: in devtools change an option value of the add form's level select to `Guru` and submit. Expected: the full roadmap page with "Choose a target level: Beginner, Intermediate, Advanced or Expert." (status 422), nothing added.
+
+- [ ] 11.1 passes · checks #39, #78, #79, #100, #107, #153, #189
 
 ### 11.2 Offline page assets and local-only
 
@@ -483,6 +509,16 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144; decisions D11, D22, D31
 3. Agent and dev databases are separate files (`waystack-agent.db`, `waystack-dev.db`); the Docker test app has its own volume.
 
 - [ ] 11.3 passes · checks #65, #135, #144, D22, D31, D34
+
+### 11.4 Leave-page prompt on unsaved answers
+
+1. Choose a goal and, on "A few questions about your goal", type an answer. Click "Waystack" (top left). Expected: the browser's own "Leave site?" prompt (its wording depends on the browser). Choose to stay: your answers are still there.
+2. Click "Build my roadmap". Expected: no prompt; the roadmap opens.
+3. The same with a goal typed under "Or describe your own goal" on the profile, and with evidence typed in a step's evidence form: a header link asks first; sending the form does not.
+4. Open a page and click a header link without typing. Expected: no prompt.
+5. **[no JS]** Expected: no prompt and the forms work as before (the prompt is a small vendored script, progressive enhancement only).
+
+- [ ] 11.4 passes · checks #187
 
 ## Issue → scenario table
 
@@ -510,6 +546,7 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #20 | Too-long display name message | 1.1 |
 | #21 | CSRF protection | not visible: every form in this guide works with it |
 | #22 | SQL injection guard | not visible: tooling/tests |
+| #28 | Import of a skill already in the profile | 1.3 |
 | #35 | Resource links: dead link, honest labels | 3.1 |
 | #36 | One overall AI deadline | 5.3, 0.5 (timeout reason) |
 | #37 | Empty structured answer is unusable | 5.1, 0.5 |
@@ -543,27 +580,41 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #110 | Market suggestions | 8.2 |
 | #111 | Target companies | 9 |
 | #112 | Product needs, "job or build?" | 10.1, 10.2 |
+| #114 | Clues, Keep mine / Use suggested | 1.3 |
 | #118 | `is_htmx` helper | not visible: refactor |
 | #121 | Log redaction, local htmx, secure cookie, local-only | 11.2 |
+| #131 | Runway age and confirm | 6 |
 | #123 | Pre-release worklog | not visible: tooling |
 | #130 | Compact the worklog | not visible: tooling |
 | #133 | `/decision` compact layout | not visible: tooling |
 | #135 | One make command | 11.3 |
 | #136 | Baseline capped at Beginner | 2.3 |
 | #137 | Evidence wrapped as untrusted | 5.4 |
+| #138 | Roadmap made before the AI-assisted coding baseline | not visible: tests |
 | #141 | Market answer swaps only its parts | 8.3 |
 | #144 | Separate databases | 0.1, 11.3 |
 | #146 | Every typed value untrusted in prompts | 5.4 |
 | #149 | Database guard hook hardening | not visible: tooling |
 | #152 | Half-typed evidence survives the market answer | 8.3 |
+| #153 | Gap forms without JavaScript, undo as POST | 11.1 |
 | #155 | AI-off switch: LLM only | 0.4, 5.3, 5.5, 8.1 |
 | #156 | LLM-found skills as custom suggestions | 8.2 |
 | #159 | Step skill and checkpoint out of the system message | 5.4 |
+| #168 | Database guard reads more shell forms | not visible: tooling |
+| #170 | Target company job board, name match | 9 |
+| #171 | Atomic 5-company limit, no posts for a removed company | 9 |
+| #172 | CI on every pull request | not visible: GitHub Actions |
 | #184 | Step enrichment: one AI call per step | 5.3 |
 | #186 | One header on every page, Switch developer | 1.1 |
+| #187 | Leave-page prompt on unsaved answers | 11.4 |
 | #188 | Slow buttons show they are working | 1.3, 2.1, 5.1, 5.4 |
 | #189 | Detected skills arrive ticked, one Add button | 1.3, 11.1 |
 | #190 | Skill map | 3.5 |
 | #191 | Onboarding: skills first, goal step asks only the goal, settings fold away | 1.1, 2.1, 5.1, 5.2, 5.7, 6, 7 |
 | #192 | Roadmap page: summary, gap before path, folded steps | 2.1, 2.2, 3.1, 4.1, 4.3 |
 | #193 | No Tavily key is a quiet setting | 0.3, 5.3, 8.1, 9 |
+| #196 | Your adjustments: one entry per skill | 2.2 |
+| #197 | Read-only path version: previous and next links | 3.3 |
+| #198 | Refused runway keeps the typed value | 6 |
+| #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
+| #228 | Leak check flags the developer's own git identifiers | not visible: tooling |

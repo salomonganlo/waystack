@@ -5,14 +5,19 @@ Blocks an alembic (upgrade, downgrade, stamp, revision, merge), seed, migrate or
 command whose effective DATABASE_URL is unset or names `waystack-dev.db` (or the old
 `waystack.db`). The URL is the inline `VAR=x` / `env VAR=x` of the command, else an
 earlier `export` in the same command, else the session's environment; `uv run --env-file`
-counts as unset unless the URL is inline, and `env -i` drops the session's. Only real
+counts as unset unless the URL is inline, and `env -i` and `sudo` (without `-E`,
+`--preserve-env`, or a `--preserve-env=LIST` naming it) drop the session's. Only real
 command words are inspected: quoted text and heredoc bodies (commit messages, PR bodies)
 are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`…), `eval`,
-`$(...)` and backticks outside single quotes, an `echo`/`printf` piped into a shell, and
-the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`, `caffeinate`, `xargs`,
-`env`) or a reserved word (`if`, `do`, `{`, `!`…). Read-only commands, pytest (its tests
-use temporary files) and `make -n` (also bundled, `-nB`) pass. Input the guard cannot read
-or a command it cannot parse (it crashes) is blocked.
+`$(...)` and backticks outside single quotes, `<(...)` and `>(...)` outside quotes, an
+`echo`/`printf` piped into a shell, a heredoc or here-string fed to a shell (also
+`bash -s args`, `sudo -s`, `sudo -i`) or to a `cat` piped into one, the string of
+`env -S`, and the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`,
+`caffeinate`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word (`if`, `do`,
+`{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh | bash`,
+`curl … | sh`), since the hook cannot see what they send. Read-only commands, pytest (its
+tests use temporary files), `command -v` and `make -n` (also bundled, `-nB`) pass. Input
+the guard cannot read or a command it cannot parse (it crashes) is blocked.
 """
 
 from __future__ import annotations
@@ -39,6 +44,10 @@ SHELLS = {"bash", "sh", "zsh", "dash"}
 SHELL_VALUE_OPTIONS = {"-o", "-O"}
 PRINTERS = {"echo", "printf"}
 RESERVED_WORDS = ("{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until")
+SUDO_VALUE_OPTIONS = {
+    "-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-p", "--prompt",
+    "-r", "--role", "-t", "--type", "-U", "--other-user", "-T", "--command-timeout",
+}  # fmt: skip
 # Commands that run the command after them: (options that take a value, operands before it).
 WRAPPERS: dict[str, tuple[set[str], int]] = {
     "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
@@ -48,14 +57,22 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     "time": (set(), 0),
     "caffeinate": ({"-t", "-w"}, 0),
     "xargs": ({"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, 0),
+    "exec": ({"-a"}, 0),
+    "command": (set(), 0),
+    "sudo": (SUDO_VALUE_OPTIONS, 0),
     # Reserved words of a compound command (`if x; then y; fi`): the command after them runs.
     **dict.fromkeys(RESERVED_WORDS, (set[str](), 0)),
 }
 SEPARATORS = set(";&|\n()")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
+PROCESS = {"<(", ">("}  # process substitution, a command like `$(...)` outside quotes
+HEREDOC_MARK = "\x01"
+HEREDOC_WORD = re.compile(rf"{HEREDOC_MARK}([0-9a-f]*){HEREDOC_MARK}")
 PLACEHOLDER_MARK = "\x00"  # never in a command typed in a terminal
 PLACEHOLDER = re.compile(rf"{PLACEHOLDER_MARK}(\d+){PLACEHOLDER_MARK}")
 SHELL_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+SHELL_S = re.compile(r"-[A-Za-z]*s[A-Za-z]*")  # read the script from stdin
+SUDO_SHELL = {"-s", "--shell", "-i", "--login"}
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
@@ -74,20 +91,37 @@ def basename(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
-def strip_heredocs(cmd: str) -> str:
-    """The command without the bodies of its heredocs (their delimiter lines go too)."""
+def fold_heredocs(cmd: str) -> str:
+    """The command with each heredoc (its `<<EOF`, body and delimiter line) folded into one
+    word that carries the body, so that only a shell reading it runs the body."""
     kept: list[str] = []
-    delimiter: str | None = None
+    opened: tuple[int, re.Match[str], list[str]] | None = None
     for line in cmd.split("\n"):
-        if delimiter is not None:
-            if line.strip() == delimiter:
-                delimiter = None
-            continue
-        kept.append(line)
-        match = HEREDOC.search(line)
-        if match:
-            delimiter = match.group(2)
+        if opened is None:
+            kept.append(line)
+            match = HEREDOC.search(line)
+            opened = (len(kept) - 1, match, []) if match else None
+        elif line.strip() != opened[1].group(2):
+            opened[2].append(line)
+        else:
+            fold(kept, *opened)
+            opened = None
+    if opened is not None:
+        fold(kept, *opened)
     return "\n".join(kept)
+
+
+def fold(lines: list[str], index: int, heredoc: re.Match[str], body: list[str]) -> None:
+    """Replace the `<<EOF` of `lines[index]` with a word that carries `body`."""
+    word = f"{HEREDOC_MARK}{'\n'.join(body).encode().hex()}{HEREDOC_MARK}"
+    line = lines[index]
+    lines[index] = f"{line[: heredoc.start()]} {word} {line[heredoc.end() :]}"
+
+
+def heredoc_body(word: str) -> str | None:
+    """The body a word made by `fold_heredocs` carries, or None for any other word."""
+    match = HEREDOC_WORD.fullmatch(word)
+    return bytes.fromhex(match[1]).decode() if match else None
 
 
 def substitution_end(text: str, start: int) -> int:
@@ -115,9 +149,9 @@ def substitution_end(text: str, start: int) -> int:
 
 
 def substitutions(text: str) -> tuple[str, list[str]]:
-    """`text` with each `$(...)` and backtick substitution outside single quotes replaced by a
-    placeholder and its comments (a `#` that starts a word) dropped, and the commands the
-    substitutions run."""
+    """`text` with each `$(...)` and backtick substitution outside single quotes, and each
+    `<(...)` and `>(...)` outside quotes, replaced by a placeholder and its comments (a `#`
+    that starts a word) dropped, and the commands the substitutions run."""
     out: list[str] = []
     inner: list[str] = []
     quote: str | None = None
@@ -138,7 +172,11 @@ def substitutions(text: str) -> tuple[str, list[str]]:
             stop = text.find("\n", i)  # a comment: dropped, its newline kept
             i = len(text) if stop < 0 else stop
             continue
-        elif char == "`" or text.startswith("$(", i):
+        elif (
+            char == "`"
+            or text.startswith("$(", i)
+            or (quote is None and text[i : i + 2] in PROCESS)
+        ):
             end = substitution_end(text, i)
             inner.append(text[i + (1 if char == "`" else 2) : end])
             out.append(f"{PLACEHOLDER_MARK}{len(inner) - 1}{PLACEHOLDER_MARK}")
@@ -195,15 +233,50 @@ def unwrap(toks: list[str]) -> tuple[Prefix, list[str]]:
         if head not in WRAPPERS:
             break
         value_options, operands = WRAPPERS[head]
-        args, i = toks[1:], 0
+        args, i, split = toks[1:], 0, []
         while i < len(args) and args[i].startswith("-"):
             if args[i] == "--":
                 i += 1
                 break
-            prefix.cleared |= head == "env" and args[i] in {"-", "-i", "--ignore-environment"}
+            if head == "env":
+                prefix.cleared |= args[i] in {"-", "-i", "--ignore-environment"}
+                value = split_string(args[i : i + 2])
+                if value is not None:
+                    split += shlex.split(value)
             i += 2 if args[i] in value_options else 1
-        toks = args[i + operands :]
+        options = args[:i]
+        if head == "command" and {"-v", "-V"} & set(options):
+            return prefix, []  # `command -v x` only looks `x` up
+        toks = split + args[i + operands :]
+        if head == "sudo":
+            if not sudo_keeps_url(options):
+                prefix.cleared = True  # sudo resets the environment unless told to keep it
+                prefix.assigned.pop(VAR, None)
+            if SUDO_SHELL & set(options) and not standard_input(toks)[0]:
+                toks = ["sh", *toks]  # `sudo -s` with no command is a shell reading stdin
     return prefix, toks
+
+
+def sudo_keeps_url(options: list[str]) -> bool:
+    """Whether sudo keeps the session's DATABASE_URL: `-E` or `--preserve-env` keep every
+    variable, `--preserve-env=LIST` only those listed."""
+    for option in options:
+        if option in {"-E", "--preserve-env"}:
+            return True
+        if option.startswith("--preserve-env=") and VAR in option.split("=", 1)[1].split(","):
+            return True
+    return False
+
+
+def split_string(args: list[str]) -> str | None:
+    """The string `env -S` (or `--split-string`) splits into words, when `args` starts with it."""
+    option = args[0]
+    if option in {"-S", "--split-string"}:
+        return args[1] if len(args) > 1 else ""
+    for start in ("--split-string=", "-S"):
+        if option.startswith(start):
+            return option.removeprefix(start)
+    return None
 
 
 def positional(args: list[str], value_options: set[str]) -> list[str]:
@@ -287,20 +360,66 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
     return None
 
 
+def standard_input(args: list[str]) -> tuple[list[str], str | None, bool]:
+    """`args` without heredocs, redirections (`2>&1`, `> out.txt`, `&>log`…) and their
+    targets; the text a heredoc or a here-string (`<<< "..."`) feeds the standard input;
+    and whether a redirection reads it from a file (`< script.sh`)."""
+    words: list[str] = []
+    fed: str | None = None
+    from_file = False
+    i = 0
+    while i < len(args):
+        body = heredoc_body(args[i])
+        if body is not None:
+            fed, i = body, i + 1
+            continue
+        if set(args[i]) & set("<>") and set(args[i]) <= set("<>&|"):
+            if words and words[-1].isdigit():
+                words.pop()  # the file descriptor of `2>`
+            if args[i] == "<<<":
+                fed = args[i + 1] if i + 1 < len(args) else ""
+            else:
+                from_file |= "<" in args[i]
+            i += 2
+            continue
+        words.append(args[i])
+        i += 1
+    return words, fed, from_file
+
+
+def printed(producer: list[str]) -> str | None:
+    """What a command piped into a shell sends it, when the hook can see it: the words of an
+    `echo` or `printf`, or the heredoc or here-string a `cat` with no file prints."""
+    if not producer:
+        return None
+    head = basename(producer[0])
+    if head in PRINTERS:
+        return " ".join(positional(producer[1:], set())).replace("\\n", "\n")
+    if head == "cat":
+        words, fed, _ = standard_input(producer[1:])
+        return None if positional(words, set()) else fed
+    return None
+
+
 def shell_script(args: list[str], piped: list[str]) -> str | None:
     """The command string a shell runs: the first operand after a `-c` flag (`-lc`, `-ec`…),
-    else, when it reads its standard input, what an `echo` or `printf` piped into it prints."""
+    else, when it reads its standard input (no script file, or `-s` whose operands are only
+    arguments), a heredoc's body, a here-string, or what the command piped into it prints."""
+    args, fed, from_file = standard_input(args)
     for i, arg in enumerate(args):
         if SHELL_C.fullmatch(arg):
             operands = [word for word in args[i + 1 :] if not word.startswith("-")]
             return operands[0] if operands else None
-    if positional(args, SHELL_VALUE_OPTIONS) or not piped or basename(piped[0]) not in PRINTERS:
-        return None  # a script file, or input the hook cannot see
-    return " ".join(positional(piped[1:], set())).replace("\\n", "\n")
+    reads_stdin = any(SHELL_S.fullmatch(arg) for arg in args)
+    if not reads_stdin and positional(args, SHELL_VALUE_OPTIONS):
+        return None  # a script file
+    if fed is not None:
+        return fed
+    return None if from_file else printed(piped)
 
 
 def check(cmd: str, url: str) -> None:
-    text, inner = substitutions(strip_heredocs(cmd))
+    text, inner = substitutions(fold_heredocs(cmd))
     producer: list[str] = []
     for operator, toks in segments(text):
         for token in toks:

@@ -1,0 +1,69 @@
+# The project's checks on every pull request and push to develop and main (#172).
+# Python only (uv; the Tailwind CLI is the standalone binary from pytailwindcss). No secrets:
+# the suite runs on fakes and no step reads an API key.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # every push run finishes
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Actions are pinned to a full commit SHA (a tag can be moved), the release in a comment.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the worklog checks read the Decision trailers in the history
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true # keyed on uv.lock and pyproject.toml
+
+      - name: Install (Python from .python-version, exact lockfile)
+        run: uv sync --frozen
+
+      - name: Ruff lint
+        run: uv run ruff check
+
+      - name: Ruff format
+        run: uv run ruff format --check
+
+      - name: Pyright
+        run: uv run pyright
+
+      # All tests, slow ones included; `network` tests skip themselves (tests/conftest.py).
+      # The wall-clock deadline tests (test_cap_agent.py) need no CI bound: a request must be
+      # back within IN_TIME = 10 s, against deadlines of 1-3 s and slow fakes that take 30 s.
+      - name: Tests
+        run: uv run pytest
+
+      - name: Schema has one head, upgrades cleanly and matches the models
+        env:
+          DATABASE_URL: sqlite:///${{ runner.temp }}/ci.db # throwaway, never a developer database
+        run: |
+          test "$(uv run alembic heads | grep -c '(head)')" -eq 1
+          uv run alembic upgrade head
+          uv run alembic check
+
+      - name: Worklog and rules
+        run: |
+          python3 scripts/check_submission.py
+          # Strict (#249): a branch must end with a commit after its last Decision commit,
+          # which records that commit's hash; else the base's Commits fields go stale on merge.
+          python3 scripts/sync_decision_commits.py --check
+
+      - name: Committed stylesheet is up to date
+        run: |
+          uv run python scripts/build_css.py
+          git diff --exit-code -- app/static/css/app.css

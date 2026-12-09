@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Any
 
 from app.domain.domains import domain_key
-from app.domain.gap import CustomSkillRef, Gap, GapItem, SkillKey
+from app.domain.gap import AdjustmentKind, CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
     STALE_AFTER_DAYS,
@@ -33,9 +33,11 @@ from app.domain.replan import ChangeReason
 from app.domain.runway import (
     DeadlineLine,
     PathStep,
+    RunwayStatus,
     deadline_line,
     default_buffer_weeks,
     learning_deadline,
+    runway_status,
 )
 from app.domain.skill_graph import SkillGraph
 from app.domain.target_companies import company_key, shared_domain
@@ -219,6 +221,15 @@ class Deadline:
     buffer_kind: str  # "job-search" (market demand) or "launch" (product needs)
     line: DeadlineLine
     late_step_ids: frozenset[int | None]
+    runway: RunwayStatus | None  # its age and whether its end has passed (#131)
+    learning_over: bool  # past the learning deadline, runway not yet over: only the buffer left
+
+
+def developer_runway(developer: Developer, today: date) -> RunwayStatus | None:
+    """The developer's runway seen from `today`, or None without one."""
+    if developer.runway_end is None or developer.runway_set_on is None:
+        return None
+    return runway_status(developer.runway_set_on, developer.runway_end, today)
 
 
 def roadmap_deadline(
@@ -252,6 +263,10 @@ def roadmap_deadline(
         "launch" if roadmap.priority_source is PrioritySource.PRODUCT_NEEDS else "job-search",
         line,
         frozenset(step.id for step in late),
+        developer_runway(developer, today),
+        deadline is not None
+        and developer.runway_end is not None
+        and deadline < today <= developer.runway_end,
     )
 
 
@@ -296,9 +311,17 @@ def _needs_reason(change: PathChange) -> str:
 def adjustment_rows(
     adjustments: Sequence[GapAdjustment], gap: Gap, label: Callable[[SkillKey], str]
 ) -> list[AdjustmentRow]:
-    """The stored adjustments the gap applies. A stored exclusion of a mandatory skill is
-    ignored, so it is not listed; an add of one above Beginner is marked as capped."""
+    """One row per skill: its latest stored adjustment, the one the gap applies (the later
+    of an add and an exclusion wins), so undo goes back to the one before. A stored
+    exclusion of a mandatory skill is ignored, so it is not listed; an add of one above
+    Beginner is marked as capped."""
     mandatory = {item.skill for item in (*gap.items, *gap.covered) if item.mandatory}
+    latest: dict[SkillKey, GapAdjustment] = {}  # in the order of each skill's latest change
+    for adjustment in adjustments:
+        if adjustment.kind is AdjustmentKind.EXCLUDE and adjustment.skill in gap.restored:
+            continue
+        latest.pop(adjustment.skill, None)
+        latest[adjustment.skill] = adjustment
     return [
         AdjustmentRow(
             adjustment,
@@ -307,8 +330,7 @@ def adjustment_rows(
             and adjustment.level is not None
             and adjustment.level is not Level.BEGINNER,
         )
-        for adjustment in adjustments
-        if adjustment.skill not in gap.restored
+        for adjustment in latest.values()
     ]
 
 
