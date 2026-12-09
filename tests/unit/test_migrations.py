@@ -382,9 +382,7 @@ def test_an_existing_runway_counts_its_age_from_the_upgrade_that_stores_it(
         connection.execute(text("UPDATE developer SET runway_end = '2027-06-05' WHERE id = 1"))
         command.upgrade(_config(connection), "53662056a21c")
 
-        set_on = dict(
-            connection.execute(text("SELECT id, runway_set_on FROM developer")).tuples().all()
-        )
+        set_on = dict(connection.execute(text("SELECT id, runway_set_on FROM developer")).all())
         upgrade_day = connection.execute(text("SELECT date('now')")).scalar_one()
 
     assert set_on == {1: upgrade_day, 2: None}
