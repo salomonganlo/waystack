@@ -2,12 +2,16 @@
 
 import hashlib
 import re
+from datetime import date, timedelta
 from html.parser import HTMLParser
+from typing import cast
 from urllib.parse import urlsplit
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.config import PROJECT_ROOT
+from app.web import get_today
 from tests.acceptance.test_cap_path import add_company
 from tests.acceptance.test_cap_profile import HTMX, VOID_TAGS
 from tests.acceptance.test_stylesheet import rendered_pages
@@ -115,6 +119,7 @@ OUTER_HTML_FORMS = {
     "profile.html (GitHub import)": 'hx-post="/profile/github-import"',
     "profile.html (graph skill)": 'hx-post="/profile/skills"',
     "profile.html (custom skill)": 'hx-post="/profile/custom-skills"',
+    "detected_skills.html": "data-detected-form",
     "skill_list.html": 'hx-put="/profile/skills/',
     "goal_panel.html": 'action="/roadmaps/questions" hx-target="#goal-panel"',
     "follow_up_form.html": 'hx-target="#goal-panel" hx-swap="outerHTML" hx-sync=',
@@ -123,14 +128,25 @@ OUTER_HTML_FORMS = {
     "domain_list.html (delete)": '/delete" hx-target="#domain-experience"',
     "runway.html (set)": 'hx-post="/profile/runway"',
     "runway.html (clear)": 'hx-post="/profile/runway/clear"',
+    "_ui.html (runway check)": 'hx-post="/profile/runway/confirm"',
     "model_picker.html": 'hx-post="/profile/preferred-model"',
     "target_domain.html": 'hx-target="#target-domain" hx-swap="outerHTML" class=',
     "target_companies.html": "data-domain-suggestion=",
 }
 
 
+def test_every_outer_html_form_of_the_templates_is_listed() -> None:
+    forms = [
+        f"{template.name}: {form}"
+        for template in sorted((PROJECT_ROOT / "app" / "templates").rglob("*.html"))
+        for form in re.findall(r'<form\b[^>]*hx-swap="outerHTML"', template.read_text())
+    ]
+
+    assert len(forms) == len(OUTER_HTML_FORMS), forms
+
+
 def test_no_request_in_a_rendered_page_inherits_a_form_s_outer_html_swap(
-    client: TestClient, fake_github: FakeGitHub
+    client: TestClient, fake_github: FakeGitHub, today: date
 ) -> None:
     pages = rendered_pages(client, fake_github)
     pages["domains"] = client.post(
@@ -147,6 +163,9 @@ def test_no_request_in_a_rendered_page_inherits_a_form_s_outer_html_swap(
     for name in ("CareLink", "Pulsewise"):
         add_company(client, roadmap, name, "healthtech")
     pages["roadmap with target companies"] = client.get(roadmap).text
+    later = today + timedelta(days=31)  # the runway set above is old: the page asks about it
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: later
+    pages["profile with an old runway"] = client.get("/profile").text
 
     rendered = "\n".join(pages.values())
     assert [form for form, marker in OUTER_HTML_FORMS.items() if marker not in rendered] == []
