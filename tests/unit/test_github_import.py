@@ -1,4 +1,4 @@
-"""Mapping public GitHub evidence to detected skills: a pure function over the real skill graph."""
+"""Mapping public GitHub clues to detected skills: a pure function over the real skill graph."""
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -44,9 +44,7 @@ def test_a_repo_language_becomes_the_graph_skill_with_its_byte_share(graph: Skil
 
     python = by_name(detected)["Python"]
     assert python.skill_id == PYTHON
-    assert [str(evidence) for evidence in python.evidence] == [
-        "demo-api: language, Python, 60% of bytes"
-    ]
+    assert [str(clue) for clue in python.clues] == ["demo-api: language, Python, 60% of bytes"]
 
 
 def test_a_language_outside_the_skill_graph_becomes_a_custom_skill(graph: SkillGraph) -> None:
@@ -84,7 +82,7 @@ def test_level_follows_the_repo_count_and_years_the_push_span(
 
     assert python.level == level
     assert python.years == years
-    assert len(python.evidence) == len(pushed)
+    assert len(python.clues) == len(pushed)
 
 
 @pytest.mark.parametrize(
@@ -151,8 +149,8 @@ def test_a_manifest_dependency_becomes_the_graph_skill(
 
     assert detected.skill_id is not None
     assert graph[detected.skill_id].name == skill
-    evidence = [str(item) for item in detected.evidence]
-    assert evidence == [f"demo-api: dependency, {path} depends on {package}"]
+    clues = [str(item) for item in detected.clues]
+    assert clues == [f"demo-api: dependency, {path} depends on {package}"]
 
 
 @pytest.mark.parametrize(
@@ -170,7 +168,7 @@ def test_a_tooling_file_becomes_its_graph_skill(
     (detected,) = detect_skills([repo(files={path: ""})], graph)
 
     assert detected.skill_id == skill_id
-    assert [str(item) for item in detected.evidence] == [f"demo-api: file, {detail}"]
+    assert [str(item) for item in detected.clues] == [f"demo-api: file, {detail}"]
 
 
 def test_a_manifest_shows_its_language_even_outside_the_graph(graph: SkillGraph) -> None:
@@ -178,10 +176,10 @@ def test_a_manifest_shows_its_language_even_outside_the_graph(graph: SkillGraph)
 
     assert detected["Rust"].skill_id is None
     assert detected["Golang"].skill_id is not None
-    assert [str(item) for item in detected["Rust"].evidence] == ["demo-api: file, Cargo.toml"]
+    assert [str(item) for item in detected["Rust"].clues] == ["demo-api: file, Cargo.toml"]
 
 
-def test_topics_matching_graph_skills_are_evidence_and_others_are_ignored(
+def test_topics_matching_graph_skills_are_clues_and_others_are_ignored(
     graph: SkillGraph,
 ) -> None:
     topics = ("nextjs", "react", "machine-learning", "hackathon")
@@ -189,7 +187,7 @@ def test_topics_matching_graph_skills_are_evidence_and_others_are_ignored(
     detected = by_name(detect_skills([repo(topics=topics)], graph))
 
     assert sorted(detected) == ["Machine Learning", "Next.js", "React.js"]
-    assert [str(item) for item in detected["Next.js"].evidence] == ["demo-api: topic, nextjs"]
+    assert [str(item) for item in detected["Next.js"].clues] == ["demo-api: topic, nextjs"]
 
 
 def test_several_signals_from_one_repo_count_as_one_repo(graph: SkillGraph) -> None:
@@ -197,7 +195,7 @@ def test_several_signals_from_one_repo_count_as_one_repo(graph: SkillGraph) -> N
 
     python = by_name(detect_skills([repo(languages={"Python": 1}, files=files)], graph))["Python"]
 
-    assert len(python.evidence) == 2
+    assert len(python.clues) == 2
     assert python.level == Level.BEGINNER
 
 
@@ -256,9 +254,7 @@ def test_a_malformed_manifest_only_counts_as_present(
 ) -> None:
     detected = detect_skills([repo(files={path: content})], graph)
 
-    assert [str(item) for skill in detected for item in skill.evidence] == [
-        f"demo-api: file, {path}"
-    ]
+    assert [str(item) for skill in detected for item in skill.clues] == [f"demo-api: file, {path}"]
 
 
 def test_custom_skill_names_differing_in_case_or_spacing_are_one_skill(
@@ -269,4 +265,4 @@ def test_custom_skill_names_differing_in_case_or_spacing_are_one_skill(
     (detected,) = detect_skills(repos, graph)
 
     assert detected.name == "Gleam"
-    assert [evidence.repo for evidence in detected.evidence] == ["a", "b"]
+    assert [clue.repo for clue in detected.clues] == ["a", "b"]

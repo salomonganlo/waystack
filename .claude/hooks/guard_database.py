@@ -5,17 +5,19 @@ Blocks an alembic (upgrade, downgrade, stamp, revision, merge), seed, migrate or
 command whose effective DATABASE_URL is unset or names `waystack-dev.db` (or the old
 `waystack.db`). The URL is the inline `VAR=x` / `env VAR=x` of the command, else an
 earlier `export` in the same command, else the session's environment; `uv run --env-file`
-counts as unset unless the URL is inline, and `env -i` and `sudo` (without `-E` or
-`--preserve-env`) drop the session's. Only real command words are inspected: quoted text
-and heredoc bodies (commit messages, PR bodies) are data, while these are read as commands:
-`bash -c "..."` (also `-lc`, `-ec`…), `eval`, `$(...)` and backticks outside single quotes,
-`<(...)` and `>(...)` outside quotes, an `echo`/`printf` piped into a shell, a heredoc fed
-to a shell, the string of `env -S`, and the command behind a wrapper (`timeout`, `nohup`,
-`nice`, `time`, `caffeinate`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word
-(`if`, `do`, `{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh |
-bash`, `curl … | sh`), since the hook cannot see what they send. Read-only commands, pytest
-(its tests use temporary files), `command -v` and `make -n` (also bundled, `-nB`) pass.
-Input the guard cannot read or a command it cannot parse (it crashes) is blocked.
+counts as unset unless the URL is inline, and `env -i` and `sudo` (without `-E`,
+`--preserve-env`, or a `--preserve-env=LIST` naming it) drop the session's. Only real
+command words are inspected: quoted text and heredoc bodies (commit messages, PR bodies)
+are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`…), `eval`,
+`$(...)` and backticks outside single quotes, `<(...)` and `>(...)` outside quotes, an
+`echo`/`printf` piped into a shell, a heredoc or here-string fed to a shell (also
+`bash -s args`, `sudo -s`, `sudo -i`) or to a `cat` piped into one, the string of
+`env -S`, and the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`,
+`caffeinate`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word (`if`, `do`,
+`{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh | bash`,
+`curl … | sh`), since the hook cannot see what they send. Read-only commands, pytest (its
+tests use temporary files), `command -v` and `make -n` (also bundled, `-nB`) pass. Input
+the guard cannot read or a command it cannot parse (it crashes) is blocked.
 """
 
 from __future__ import annotations
@@ -69,6 +71,8 @@ HEREDOC_WORD = re.compile(rf"{HEREDOC_MARK}([0-9a-f]*){HEREDOC_MARK}")
 PLACEHOLDER_MARK = "\x00"  # never in a command typed in a terminal
 PLACEHOLDER = re.compile(rf"{PLACEHOLDER_MARK}(\d+){PLACEHOLDER_MARK}")
 SHELL_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+SHELL_S = re.compile(r"-[A-Za-z]*s[A-Za-z]*")  # read the script from stdin
+SUDO_SHELL = {"-s", "--shell", "-i", "--login"}
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
@@ -243,11 +247,25 @@ def unwrap(toks: list[str]) -> tuple[Prefix, list[str]]:
         options = args[:i]
         if head == "command" and {"-v", "-V"} & set(options):
             return prefix, []  # `command -v x` only looks `x` up
-        if head == "sudo" and not any(o == "-E" or o.startswith("--preserve-env") for o in options):
-            prefix.cleared = True  # sudo resets the environment unless told to keep it
-            prefix.assigned.pop(VAR, None)
         toks = split + args[i + operands :]
+        if head == "sudo":
+            if not sudo_keeps_url(options):
+                prefix.cleared = True  # sudo resets the environment unless told to keep it
+                prefix.assigned.pop(VAR, None)
+            if SUDO_SHELL & set(options) and not standard_input(toks)[0]:
+                toks = ["sh", *toks]  # `sudo -s` with no command is a shell reading stdin
     return prefix, toks
+
+
+def sudo_keeps_url(options: list[str]) -> bool:
+    """Whether sudo keeps the session's DATABASE_URL: `-E` or `--preserve-env` keep every
+    variable, `--preserve-env=LIST` only those listed."""
+    for option in options:
+        if option in {"-E", "--preserve-env"}:
+            return True
+        if option.startswith("--preserve-env=") and VAR in option.split("=", 1)[1].split(","):
+            return True
+    return False
 
 
 def split_string(args: list[str]) -> str | None:
@@ -342,41 +360,62 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
     return None
 
 
-def without_redirections(args: list[str]) -> tuple[list[str], bool]:
-    """`args` without redirections (`2>&1`, `> out.txt`, `&>log`…) and their targets, and
-    whether one of them reads the standard input from a file (`< script.sh`)."""
+def standard_input(args: list[str]) -> tuple[list[str], str | None, bool]:
+    """`args` without heredocs, redirections (`2>&1`, `> out.txt`, `&>log`…) and their
+    targets; the text a heredoc or a here-string (`<<< "..."`) feeds the standard input;
+    and whether a redirection reads it from a file (`< script.sh`)."""
     words: list[str] = []
-    stdin_from_file = False
+    fed: str | None = None
+    from_file = False
     i = 0
     while i < len(args):
+        body = heredoc_body(args[i])
+        if body is not None:
+            fed, i = body, i + 1
+            continue
         if set(args[i]) & set("<>") and set(args[i]) <= set("<>&|"):
             if words and words[-1].isdigit():
                 words.pop()  # the file descriptor of `2>`
-            stdin_from_file |= "<" in args[i]
+            if args[i] == "<<<":
+                fed = args[i + 1] if i + 1 < len(args) else ""
+            else:
+                from_file |= "<" in args[i]
             i += 2
             continue
         words.append(args[i])
         i += 1
-    return words, stdin_from_file
+    return words, fed, from_file
+
+
+def printed(producer: list[str]) -> str | None:
+    """What a command piped into a shell sends it, when the hook can see it: the words of an
+    `echo` or `printf`, or the heredoc or here-string a `cat` with no file prints."""
+    if not producer:
+        return None
+    head = basename(producer[0])
+    if head in PRINTERS:
+        return " ".join(positional(producer[1:], set())).replace("\\n", "\n")
+    if head == "cat":
+        words, fed, _ = standard_input(producer[1:])
+        return None if positional(words, set()) else fed
+    return None
 
 
 def shell_script(args: list[str], piped: list[str]) -> str | None:
     """The command string a shell runs: the first operand after a `-c` flag (`-lc`, `-ec`…),
-    else, when it reads its standard input, a heredoc's body or what an `echo` or `printf`
-    piped into it prints."""
-    heredocs = [body for body in map(heredoc_body, args) if body is not None]
-    args, stdin_from_file = without_redirections([a for a in args if heredoc_body(a) is None])
+    else, when it reads its standard input (no script file, or `-s` whose operands are only
+    arguments), a heredoc's body, a here-string, or what the command piped into it prints."""
+    args, fed, from_file = standard_input(args)
     for i, arg in enumerate(args):
         if SHELL_C.fullmatch(arg):
             operands = [word for word in args[i + 1 :] if not word.startswith("-")]
             return operands[0] if operands else None
-    if positional(args, SHELL_VALUE_OPTIONS):
+    reads_stdin = any(SHELL_S.fullmatch(arg) for arg in args)
+    if not reads_stdin and positional(args, SHELL_VALUE_OPTIONS):
         return None  # a script file
-    if heredocs:
-        return heredocs[-1]
-    if stdin_from_file or not piped or basename(piped[0]) not in PRINTERS:
-        return None  # input the hook cannot see
-    return " ".join(positional(piped[1:], set())).replace("\\n", "\n")
+    if fed is not None:
+        return fed
+    return None if from_file else printed(piped)
 
 
 def check(cmd: str, url: str) -> None:

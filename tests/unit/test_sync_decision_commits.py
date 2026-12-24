@@ -100,9 +100,9 @@ def test_a_merged_heading_collects_the_commits_of_every_id_it_names(
     assert f"- **Commits:** `{first}`, `{second}`\n### D11." in new
 
 
-# CI checks a commit that cannot hold its own hash (#172): with `--allow-pending-head`, a
-# decision's newest commit may be missing from its field when it is HEAD, or the second
-# parent of a merge HEAD (GitHub's pull request merge commit). Hooks keep the strict check.
+# CI runs the strict check (#249): a decision's newest commit missing from its field fails,
+# also when it is HEAD or the branch a merge commit brings in (GitHub's pull request merge),
+# since that merge would leave the base branch's Commits fields stale.
 
 
 def write_worklog(repo: Path, commits: str) -> None:
@@ -111,14 +111,14 @@ def write_worklog(repo: Path, commits: str) -> None:
     worklog.write_text(f"## Decisions\n### D1. Stack\n- **Commits:** {commits}\n")
 
 
-def check(repo: Path, monkeypatch: pytest.MonkeyPatch, *flags: str) -> int:
+def check(repo: Path, monkeypatch: pytest.MonkeyPatch) -> int:
     sync = load_sync_script()
     monkeypatch.setattr(sync, "ROOT", repo)
     monkeypatch.setattr(sync, "WORKLOG", repo / ".worklog" / "README.md")
-    return sync.main(["--check", *flags])
+    return sync.main(["--check"])
 
 
-def test_a_decision_commit_at_head_may_still_be_pending(
+def test_a_decision_commit_at_head_fails_the_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     git(tmp_path, "init", "-q", "-b", "main")
@@ -126,10 +126,9 @@ def test_a_decision_commit_at_head_may_still_be_pending(
     commit(tmp_path, "Choose the stack\n\nDecision: D1")
 
     assert check(tmp_path, monkeypatch) == 1
-    assert check(tmp_path, monkeypatch, "--allow-pending-head") == 0
 
 
-def test_a_merge_s_second_parent_may_still_be_pending(
+def test_a_pull_request_ending_in_a_decision_commit_fails_on_its_merge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     git(tmp_path, "init", "-q", "-b", "main")
@@ -142,7 +141,18 @@ def test_a_merge_s_second_parent_may_still_be_pending(
     git(tmp_path, "merge", "--no-ff", "--no-verify", "-q", "-m", "Merge feature", "feature")
 
     assert check(tmp_path, monkeypatch) == 1
-    assert check(tmp_path, monkeypatch, "--allow-pending-head") == 0
+
+
+def test_a_branch_ending_after_its_decision_commit_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git(tmp_path, "init", "-q", "-b", "main")
+    write_worklog(tmp_path, "filled in the next commit")
+    first = commit(tmp_path, "Choose the stack\n\nDecision: D1")
+    write_worklog(tmp_path, f"`{first}`")
+    commit(tmp_path, "Record the decision's commit")
+
+    assert check(tmp_path, monkeypatch) == 0
 
 
 def test_an_older_decision_commit_missing_from_its_field_still_fails(
@@ -153,4 +163,4 @@ def test_an_older_decision_commit_missing_from_its_field_still_fails(
     commit(tmp_path, "Choose the stack\n\nDecision: D1")
     commit(tmp_path, "Later work")
 
-    assert check(tmp_path, monkeypatch, "--allow-pending-head") == 1
+    assert check(tmp_path, monkeypatch) == 1

@@ -10,7 +10,11 @@
   </p>
   {% if deadline.uses_runway %}
   <div id="learning-deadline" data-learning-deadline="{{ deadline.date.isoformat() }}" class="mb-6 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-    <p>Learning deadline: <strong class="font-semibold text-slate-900">{{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }}</strong>, your runway's end minus the {{ "launch" if deadline.buffer_kind == "launch" else "job-search" }} buffer.</p>
+    <p>Learning deadline: <strong class="font-semibold text-slate-900">{{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }}</strong>, your runway's end minus the {{ "launch" if deadline.buffer_kind == "launch" else "job-search" }} buffer.{% set runway = deadline.runway %}{% if runway %} <span data-runway-set-on="{{ runway.set_on.isoformat() }}" class="{{ ui.muted }}">Runway set on {{ runway.set_on.day }} {{ runway.set_on.strftime("%b %Y") }}.</span>{% endif %}</p>
+    {% if deadline.learning_over %}{% set runway_end = deadline.runway.end if runway else none %}
+    <p data-learning-over="{{ deadline.date.isoformat() }}" class="mt-2 {{ ui.notice }}" role="status">Your learning time ended on {{ deadline.date.day }} {{ deadline.date.strftime("%b %Y") }}: only your {{ deadline.buffer_kind }} buffer is left{% if runway_end %}, until your runway ends on {{ runway_end.day }} {{ runway_end.strftime("%b %Y") }}{% endif %}.</p>
+    {% endif %}
+    {% if runway and (runway.stale or runway.passed) %}<div class="mt-2 space-y-2">{{ ui.runway_check(runway, "/roadmaps/" ~ roadmap.id ~ "/runway/confirm", csrf_field, csrf_token, change_url="/profile?open=runway#runway") }}</div>{% endif %}
     <form hx-post="/roadmaps/{{ roadmap.id }}/buffer" class="mt-2 flex flex-wrap items-end gap-3">
       <label class="{{ ui.label }}"><span data-buffer-weeks="{{ deadline.buffer_weeks }}" data-buffer-kind="{{ deadline.buffer_kind }}">{{ "Launch buffer" if deadline.buffer_kind == "launch" else "Job-search buffer" }} (weeks)</span>
         <input name="buffer_weeks" type="number" min="0" max="52" step="1" inputmode="numeric" value="{{ deadline.buffer_weeks }}" required class="{{ ui.field }}">

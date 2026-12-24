@@ -9,9 +9,9 @@
   <ul class="mt-2 divide-y divide-slate-100 text-sm">
     {% for row in target_companies %}
     {% set company = row.company %}
-    <li data-target-company="{{ company.name }}" data-company-id="{{ company.id }}" data-domain="{{ company.domain or '' }}" data-status="{{ row.status.value }}" data-posts="{{ row.posts | length }}" class="py-2">
+    <li data-target-company="{{ company.name }}" data-company-id="{{ company.id }}" data-domain="{{ company.domain or '' }}" data-board="{{ company.board or '' }}" data-status="{{ row.status.value }}" data-posts="{{ row.posts | length }}" class="py-2">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span><span class="font-medium text-slate-900">{{ company.name }}</span>{% if company.domain %} <span class="{{ ui.muted }}">· {{ company.domain }}</span>{% endif %}
+        <span><span class="font-medium text-slate-900">{{ company.name }}</span>{% if company.domain %} <span class="{{ ui.muted }}">· {{ company.domain }}</span>{% endif %}{% if company.board %} <span class="{{ ui.muted }}">· job board {{ company.board }}</span>{% endif %}
           <span class="{{ ui.muted }}">·
           {%- if row.status.value == "found" %} {{ row.posts | length }} current post{{ "s" if row.posts | length != 1 }}
           {%- elif row.status.value == "none" %} no current posts found
@@ -55,6 +55,9 @@
     </label>
     <label class="{{ ui.label }}">Its domain <span class="font-normal text-slate-500">(optional)</span>
       <input name="domain" list="domain-options" maxlength="40" placeholder="e.g. healthtech" autocomplete="off" class="{{ ui.field }}">
+    </label>
+    <label class="{{ ui.label }}">Its job board <span class="font-normal text-slate-500">(optional)</span>
+      <input name="board" maxlength="200" placeholder="e.g. boards.greenhouse.io/carelink" autocomplete="off" class="{{ ui.field }}">
     </label>
     <button type="submit" class="{{ ui.button_secondary }}">Add company</button>
   </form>
