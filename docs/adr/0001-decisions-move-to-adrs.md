@@ -4,6 +4,7 @@ Waystack began as a hackathon entry, and `.worklog/README.md` was its scored dec
 
 ## Consequences
 
-- Rules that only served the competition are retired: decision trailers, session log export, submission checks and Python only.
+- Rules that only served the competition are retired: decision trailers, submission checks and Python only.
+- Session logs are still exported, redacted and kept in `agent-logs/`: they show how the project is built with an agent.
 - Rules that protect people and data stay: no secrets, no personal details, no force-push, migration checks and CI.
 - Published history is never rewritten, so commit hashes in the worklog stay valid.
