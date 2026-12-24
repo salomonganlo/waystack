@@ -115,3 +115,47 @@ def deadline_line(
     )
     fits = _ends_by(deadline, today, lowered, hours_per_week)
     return DeadlineLine(first_late, Shortfall(per_week, fits))
+
+
+STALE_AFTER_DAYS = 30
+"""A runway set longer ago than this is asked about again (#131): its end never moves."""
+
+
+def _duration_words(days: int) -> str:
+    """`days` in the unit the form takes: months of 30 days, else weeks, else days."""
+    if days % DAYS_PER_MONTH == 0:
+        count, unit = days // DAYS_PER_MONTH, "month"
+    elif days % 7 == 0:
+        count, unit = days // 7, "week"
+    else:
+        count, unit = days, "day"
+    return f"{count} {unit}{'' if count == 1 else 's'}"
+
+
+@dataclass(frozen=True, slots=True)
+class RunwayStatus:
+    """A stored runway seen from `today`: when it was set, its duration in words (None when
+    it ends by the day it was set, so there is nothing to start again), whether it is older
+    than `STALE_AFTER_DAYS` (`stale`) and whether its end is behind (`passed`)."""
+
+    set_on: date
+    end: date
+    duration: str | None
+    stale: bool
+    passed: bool
+
+
+def runway_status(set_on: date, end: date, today: date) -> RunwayStatus:
+    days = (end - set_on).days
+    return RunwayStatus(
+        set_on,
+        end,
+        _duration_words(days) if days > 0 else None,
+        (today - set_on).days > STALE_AFTER_DAYS,
+        end < today,
+    )
+
+
+def refreshed_runway_end(set_on: date, end: date, today: date) -> date:
+    """The end of the same runway duration started again from `today`."""
+    return today + (end - set_on)

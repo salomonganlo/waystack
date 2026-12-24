@@ -1,6 +1,6 @@
-"""Detected skills: public GitHub evidence mapped to skill graph skills or custom skills.
+"""Detected skills: public GitHub clues mapped to skill graph skills or custom skills.
 
-Pure functions only; the GitHub client gathers the `Repo` evidence this module reads.
+Pure functions only; the GitHub client gathers the `Repo` data whose clues this module reads.
 """
 
 import json
@@ -46,7 +46,7 @@ class Repo:
 
 
 @dataclass(frozen=True, slots=True)
-class Evidence:
+class Clue:
     repo: str
     signal: Signal
     detail: str
@@ -59,17 +59,17 @@ class Evidence:
 class DetectedSkill:
     name: str
     skill_id: int | None  # None for a custom skill
-    evidence: tuple[Evidence, ...]
+    clues: tuple[Clue, ...]
     level: Level
     years: int
 
 
 @dataclass(frozen=True, slots=True)
-class _Clue:
-    """One piece of evidence pointing at a skill name."""
+class _NamedClue:
+    """One clue pointing at a skill name."""
 
     name: str
-    evidence: Evidence
+    clue: Clue
 
 
 # GitHub "languages" that are build or template tooling, not skills.
@@ -89,14 +89,14 @@ LANGUAGE_ALIASES: Final[Mapping[str, str]] = {
 }
 
 
-def _language_clues(repo: Repo) -> Iterable[_Clue]:
+def _language_clues(repo: Repo) -> Iterable[_NamedClue]:
     total = sum(repo.languages.values()) or 1
     for language, size in repo.languages.items():
         if language in NOT_SKILLS:
             continue
         share = size / total
-        evidence = Evidence(repo.name, Signal.LANGUAGE, f"{language}, {share:.0%} of bytes")
-        yield _Clue(LANGUAGE_ALIASES.get(language, language), evidence)
+        clue = Clue(repo.name, Signal.LANGUAGE, f"{language}, {share:.0%} of bytes")
+        yield _NamedClue(LANGUAGE_ALIASES.get(language, language), clue)
 
 
 PYTHON_PACKAGES: Final[Mapping[str, str]] = {
@@ -198,16 +198,16 @@ def _manifest_packages(path: str, content: str) -> tuple[set[str], Mapping[str, 
             return set(), {}
 
 
-def _dependency_clues(repo: Repo) -> Iterable[_Clue]:
+def _dependency_clues(repo: Repo) -> Iterable[_NamedClue]:
     for path, content in repo.files.items():
         try:
             packages, table = _manifest_packages(path, content)
         except (ValueError, AttributeError, TypeError):  # a malformed manifest says nothing
             continue
         for package in sorted(packages & table.keys()):
-            yield _Clue(
+            yield _NamedClue(
                 table[package],
-                Evidence(repo.name, Signal.DEPENDENCY, f"{path} depends on {package}"),
+                Clue(repo.name, Signal.DEPENDENCY, f"{path} depends on {package}"),
             )
 
 
@@ -231,7 +231,7 @@ FILE_SKILLS: Final[Mapping[str, str]] = {
 WORKFLOWS_DIR = ".github/workflows/"
 
 
-# Manifests whose content is read for dependencies; for other evidence files presence is enough.
+# Manifests whose content is read for dependencies; for other clue files presence is enough.
 READ_MANIFESTS = frozenset(
     {
         "build.gradle",
@@ -248,17 +248,17 @@ def is_workflow(path: str) -> bool:
     return path.startswith(WORKFLOWS_DIR) and path.endswith((".yml", ".yaml"))
 
 
-def is_evidence_file(path: str) -> bool:
+def is_clue_file(path: str) -> bool:
     """A root file or workflow that detection looks at (the client fetches only these)."""
     return path in FILE_SKILLS or is_workflow(path)
 
 
-def _file_clues(repo: Repo) -> Iterable[_Clue]:
+def _file_clues(repo: Repo) -> Iterable[_NamedClue]:
     for path in repo.files:
         if skill := FILE_SKILLS.get(path):
-            yield _Clue(skill, Evidence(repo.name, Signal.FILE, path))
+            yield _NamedClue(skill, Clue(repo.name, Signal.FILE, path))
         elif is_workflow(path):
-            yield _Clue("GitHub Actions", Evidence(repo.name, Signal.FILE, f"workflow {path}"))
+            yield _NamedClue("GitHub Actions", Clue(repo.name, Signal.FILE, f"workflow {path}"))
 
 
 # Topics that name a graph skill differently than its compacted name.
@@ -279,15 +279,15 @@ def _compact(name: str) -> str:
     return re.sub(r"[^a-z0-9+#]", "", name.casefold())
 
 
-def _topic_clues(repo: Repo, graph: SkillGraph) -> Iterable[_Clue]:
-    """Topics are free tags: only those naming a graph skill are evidence."""
+def _topic_clues(repo: Repo, graph: SkillGraph) -> Iterable[_NamedClue]:
+    """Topics are free tags: only those naming a graph skill are clues."""
     by_compact = {_compact(skill.name): skill.name for skill in graph}
     for topic in repo.topics:
         if skill := TOPIC_ALIASES.get(topic) or by_compact.get(_compact(topic)):
-            yield _Clue(skill, Evidence(repo.name, Signal.TOPIC, topic))
+            yield _NamedClue(skill, Clue(repo.name, Signal.TOPIC, topic))
 
 
-def _clues(repo: Repo, graph: SkillGraph) -> Iterator[_Clue]:
+def _clues(repo: Repo, graph: SkillGraph) -> Iterator[_NamedClue]:
     yield from _language_clues(repo)
     yield from _topic_clues(repo, graph)
     yield from _dependency_clues(repo)
@@ -313,14 +313,14 @@ def suggested_years(pushes: Collection[datetime]) -> int:
 class _Tally:
     name: str
     skill_id: int | None
-    evidence: list[Evidence] = field(default_factory=list[Evidence])
+    clues: list[Clue] = field(default_factory=list[Clue])
     pushes: dict[str, datetime] = field(default_factory=dict[str, datetime])  # repo -> push
 
     def detected(self) -> DetectedSkill:
         return DetectedSkill(
             name=self.name,
             skill_id=self.skill_id,
-            evidence=tuple(self.evidence),
+            clues=tuple(self.clues),
             level=suggested_level(len(self.pushes)),
             years=suggested_years(self.pushes.values()),
         )
@@ -330,13 +330,13 @@ def detect_skills(repos: Sequence[Repo], graph: SkillGraph) -> list[DetectedSkil
     """Group every clue of every repo by skill (graph, else custom), most repos first."""
     tallies: dict[str, _Tally] = {}
     for repo in repos:
-        for clue in _clues(repo, graph):
-            skill = graph.find_by_name(clue.name)
-            name = skill.name if skill else clue.name
+        for named in _clues(repo, graph):
+            skill = graph.find_by_name(named.name)
+            name = skill.name if skill else named.name
             tally = tallies.setdefault(
                 skill_name_key(name), _Tally(name, skill.id if skill else None)
             )
-            tally.evidence.append(clue.evidence)
+            tally.clues.append(named.clue)
             tally.pushes[repo.name] = repo.pushed_at
     ranked = sorted(tallies.values(), key=lambda tally: (-len(tally.pushes), tally.name.casefold()))
     return [tally.detected() for tally in ranked]

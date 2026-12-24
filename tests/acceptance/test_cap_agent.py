@@ -47,6 +47,7 @@ from app.domain.market import ALLOWLIST, ATS_HOSTS, PostSearch, PostSkill, PostS
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
+from app.domain.target_companies import NamedCompany
 from app.llm.factory import ChatModels, build_chat_models
 from app.main import create_app
 from app.models import Developer, EvidenceSubmission, PathVersion, Roadmap
@@ -2734,8 +2735,11 @@ def test_target_company_searches_hold_only_company_names_role_target_domain_and_
     client.post(f"{path}/target-domain", data={"domain": "fintech"})
     client.post("/profile/runway", data={"duration": "6 months"})
     client.post("/profile/domains", data={"domain": "Space Tech", "years": "3"})
-    for name in ("CareLink", "Pulsewise"):
-        client.post(f"{path}/target-companies", data={"name": name, "domain": "healthtech"})
+    for name, board in (("CareLink", "boards.greenhouse.io/carelink-care"), ("Pulsewise", "")):
+        client.post(
+            f"{path}/target-companies",
+            data={"name": name, "domain": "healthtech", "board": board},  # board: never searched
+        )
     fake = use_demand_search(client)
 
     client.post(f"{path}/market", headers=HTMX)
@@ -2996,7 +3000,9 @@ def test_a_company_search_slower_than_the_market_but_in_time_is_waited_for(
 
 def test_cancelling_a_market_check_leaves_no_company_search_running() -> None:
     fake = FakeMarketSearch(job_post_results(26, DEMAND), delays_by_query={"CareLink": SLOW})
-    brief = MarketBrief("Python backend", None, None, 20, {}, companies=("CareLink",))
+    brief = MarketBrief(
+        "Python backend", None, None, 20, {}, companies=(NamedCompany("CareLink", "carelink"),)
+    )
     context = MarketContext(search=fake)
 
     async def cancelled_while_a_company_searches() -> set[asyncio.Task[object]]:

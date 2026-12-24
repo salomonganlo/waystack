@@ -525,6 +525,19 @@ def set_buffer(
     return render_gap_view(request, roadmaps, roadmap, today)
 
 
+@router.post("/{roadmap_id}/runway/confirm", response_model=None)
+def confirm_runway(
+    request: Request, roadmaps: CurrentRoadmaps, today: Today, roadmap_id: RowId
+) -> Response:
+    """Start the same runway duration again from today, from the roadmap page (#131): HTMX
+    gets the gap view measured against it; a plain form post goes back to the page."""
+    roadmap = owned_roadmap(roadmaps, roadmap_id)
+    roadmaps.confirm_runway(today)
+    if is_htmx(request):
+        return render_gap_view(request, roadmaps, roadmap, today)
+    return RedirectResponse(f"/roadmaps/{roadmap.id}", status.HTTP_303_SEE_OTHER)
+
+
 @router.post("/{roadmap_id}/market-minimum", response_class=HTMLResponse)
 def set_market_minimum(
     request: Request,

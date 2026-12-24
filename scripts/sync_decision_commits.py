@@ -8,8 +8,6 @@ worklog never falls behind (and amending is never needed).
 
     python3 scripts/sync_decision_commits.py           # rewrite the field where it differs
     python3 scripts/sync_decision_commits.py --check   # exit 1 if any field is out of date
-    python3 scripts/sync_decision_commits.py --check --allow-pending-head
-        # CI: HEAD, and a merge HEAD's second parent, may still be missing from their fields
 """
 
 from __future__ import annotations
@@ -42,24 +40,15 @@ def merge_heads() -> list[str]:
     return path.read_text(encoding="utf-8").split() if path.is_file() else []
 
 
-def pending_heads() -> frozenset[str]:
-    """Commits the checked-out worklog cannot list yet: HEAD itself and, when HEAD is a
-    merge, its second parent (the branch merged in, as in GitHub's pull request merge)."""
-    revs = (git("rev-parse", "--verify", "-q", rev).strip() for rev in ("HEAD", "HEAD^2"))
-    return frozenset(filter(None, revs))
-
-
-def hashes_for(*numbers: int, skip: frozenset[str] = frozenset()) -> list[str]:
+def hashes_for(*numbers: int) -> list[str]:
     revs = ["HEAD", *merge_heads()]
     greps = [f"--grep=^Decision: D{n}$" for n in numbers]
-    out = git("log", *revs, "--reverse", "--format=%H %h", "--abbrev=7", *greps)
-    pairs = (line.split() for line in out.splitlines())
-    return [short for full, short in pairs if full not in skip]
+    return git("log", *revs, "--reverse", "--format=%h", "--abbrev=7", *greps).split()
 
 
-def synced(text: str, skip: frozenset[str] = frozenset()) -> str:
+def synced(text: str) -> str:
     def fix_entry(m: re.Match[str]) -> str:
-        hashes = hashes_for(*heading_ids(m.group(1)), skip=skip)
+        hashes = hashes_for(*heading_ids(m.group(1)))
         value = ", ".join(f"`{h}`" for h in hashes) if hashes else PENDING
         return FIELD.sub(lambda f: f"{f.group(1)} {value}", m.group(0), count=1)
 
@@ -74,8 +63,6 @@ def main(argv: list[str]) -> int:
     if new == text:
         return 0
     if "--check" in argv:
-        if "--allow-pending-head" in argv and synced(text, pending_heads()) == text:
-            return 0
         print(
             "worklog: some decisions' Commits fields are out of date "
             "(run python3 scripts/sync_decision_commits.py)",
