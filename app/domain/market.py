@@ -261,16 +261,31 @@ def _site(url: str) -> str:
     )
 
 
+def _board_segment(url: str) -> str | None:
+    """The first path segment of an ATS URL, which names the company's board; None when
+    there is none, or it is a page of the ATS itself ("embed", "jobs")."""
+    segments = [segment for segment in urlsplit(url).path.split("/") if segment]
+    if not segments or segments[0].casefold() in _NOT_A_COMPANY:
+        return None
+    return segments[0]
+
+
+def ats_board(url: str) -> str | None:
+    """The company board `url` names, as its posts' URLs do; None off the ATS hosts or
+    when it names no board."""
+    return _board_segment(url) if _site(url) in ATS_HOSTS else None
+
+
 def _company_and_title(url: str, title: str) -> tuple[str, str] | None:
     """(company, title) of a post, or None when the company is unknown: an ATS URL names it
     in its first path segment, a board title says "Title at Company" or "Company hiring
     Title" (a trailing site name is dropped)."""
     title = _SITE_SUFFIX.sub("", " ".join(title.split()))
     if _site(url) in ATS_HOSTS:
-        segments = [segment for segment in urlsplit(url).path.split("/") if segment]
-        if not segments or segments[0].casefold() in _NOT_A_COMPANY:
+        board = _board_segment(url)
+        if board is None:
             return None
-        company = segments[0].replace("-", " ").replace("_", " ").title()
+        company = board.replace("-", " ").replace("_", " ").title()
         if title.startswith(_ATS_PREFIX):
             title = title.removeprefix(_ATS_PREFIX).rpartition(" at ")[0] or title
         return company, _capped(title)

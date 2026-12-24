@@ -216,7 +216,7 @@ def test_a_payload_as_an_id_in_a_form_changes_nothing(
         ("POST", "/roadmaps/{}/activation"),
         ("GET", "/roadmaps/{}"),
         ("GET", "/roadmaps/1/versions/{}"),
-        ("DELETE", "/roadmaps/1/adjustments/{}"),
+        ("POST", "/roadmaps/1/adjustments/{}/delete"),
         ("POST", "/roadmaps/1/steps/{}/completion"),
         ("POST", "/roadmaps/{}/steps/1/completion"),
         ("POST", "/roadmaps/1/versions/{}/enrichment"),

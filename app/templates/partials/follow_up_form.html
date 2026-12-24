@@ -7,7 +7,7 @@
   <p class="mb-4 text-lg font-semibold text-slate-900">{{ goal_text }}</p>
   {% if answers_error %}<p class="{{ ui.error }}" role="alert">{{ answers_error }}</p>{% endif %}
   {% set action = "/roadmaps" if template_id else "/roadmaps/free-text" %}
-  <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#goal-panel" hx-swap="outerHTML" {{ ui.busy_attrs(disable="find button", indicator="find [data-busy]") }} class="space-y-6">
+  <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#goal-panel" hx-swap="outerHTML" {{ ui.busy_attrs(disable="find button", indicator="find [data-busy]") }} class="space-y-6" data-warn-unsaved>
     <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
     {% if template_id %}
     <input type="hidden" name="template_id" value="{{ template_id }}">

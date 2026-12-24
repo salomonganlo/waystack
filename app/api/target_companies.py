@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse, Response
 
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.domains import optional_domain
-from app.domain.target_companies import checked_company_name
+from app.domain.target_companies import checked_board, checked_company_name
 from app.htmx import is_htmx
 from app.models import Roadmap
 from app.roadmaps import Roadmaps
@@ -50,16 +50,18 @@ def add_company(
     roadmap_id: RowId,
     name: Annotated[str, Form()] = "",
     domain: Annotated[str, Form()] = "",
+    board: Annotated[str, Form()] = "",
 ) -> Response:
-    """Name a target company, with its domain if the developer knows it; a sixth is
-    refused, and a company already named is kept as it is."""
+    """Name a target company, with its domain and its job board if the developer knows
+    them; a sixth is refused, and a company already named is kept as it is."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     try:
         company = checked_company_name(name)
         company_domain = optional_domain(domain)
+        company_board = checked_board(board)
     except ValueError as exc:
         return _answer(request, roadmaps, roadmap, today, str(exc))
-    error = roadmaps.add_target_company(roadmap, company, company_domain)
+    error = roadmaps.add_target_company(roadmap, company, company_domain, company_board)
     return _answer(request, roadmaps, roadmap, today, error)
 
 
