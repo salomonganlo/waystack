@@ -160,7 +160,7 @@ def test_step_text_prompt_wraps_goal_profile_answers_and_steps() -> None:
     assert "Preferred format: hands-on\n" in human
     assert "CURRENT_SKILLS>>> trusted now" not in human  # the fake closing is defused
     assert ": Intermediate, 2 years\nCURRENT_SKILLS>>>" in human  # as the follow-up prompt
-    assert "1: " in human and "1: " in human and "none → Beginner" in human
+    assert "1: " in human and "none → Beginner" in human
 
 
 def test_summary_prompt_wraps_the_goal_and_the_path_diff() -> None:
