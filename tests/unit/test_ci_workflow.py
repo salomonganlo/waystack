@@ -24,3 +24,9 @@ def test_ci_runs_the_strict_worklog_check() -> None:
 
     assert re.search(r"python3 scripts/sync_decision_commits\.py --check\s*$", text, re.M)
     assert "--allow-pending-head" not in text
+
+
+def test_ci_runs_the_self_test_of_the_guard_hooks() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert re.search(r"^\s*run: uv run python scripts/selftest_hooks\.py\s*$", text, re.M)
