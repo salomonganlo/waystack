@@ -9,6 +9,7 @@ import httpx
 from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import (
     developers,
@@ -39,6 +40,9 @@ from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
 
 logger = logging.getLogger(__name__)
+
+# The only names local mode answers to, on any port: `make dev`, and Docker's published port.
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 
 
 def _session_key(settings: Settings) -> str:
@@ -93,6 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         same_site="lax",
         https_only=settings.session_https_only,
     )
+    # Added last, so it runs first: a request under another name reaches nothing else.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS, www_redirect=False)
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)
     app.include_router(profile.router)
