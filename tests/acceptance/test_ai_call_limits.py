@@ -377,7 +377,7 @@ def test_the_page_can_say_that_its_enrichment_request_never_got_an_answer(
     page = client.get(roadmap).text
 
     assert "js/enrichment.js" in page
-    (lost,) = re.findall(r"<span data-enrichment-lost hidden>.*?</span>", page, re.S)
+    (lost,) = re.findall(r"<span data-lost-enrichment hidden>.*?</span>", page, re.S)
     assert f'<a href="{roadmap}"' in lost
 
 

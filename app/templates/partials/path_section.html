@@ -43,8 +43,8 @@
   {% set placement = {"gap_change": "true"} | tojson if changed_under_gap else none %}
   {% if auto_enrich %}
   <p id="enrichment-{{ roadmap.id }}-{{ version.number }}" hx-preserve="true" data-enrichment hx-post="{{ enrichment_url }}"{% if placement %} hx-vals='{{ placement }}'{% endif %} hx-trigger="load" hx-swap="none"
-     class="mb-4 flex items-center gap-2 text-sm text-slate-500"><span data-enrichment-waiting class="flex items-center gap-2">{{ ui.working("AI is writing your steps… you can keep working.") }}</span>
-    <span data-enrichment-lost hidden>The AI request got no answer. <a href="/roadmaps/{{ roadmap.id }}" class="font-medium underline">Reload the page</a> to ask again.</span></p>
+     class="mb-4 flex items-center gap-2 text-sm text-slate-500"><span data-waiting-enrichment class="flex items-center gap-2">{{ ui.working("AI is writing your steps… you can keep working.") }}</span>
+    <span data-lost-enrichment hidden>The AI request got no answer. <a href="/roadmaps/{{ roadmap.id }}" class="font-medium underline">Reload the page</a> to ask again.</span></p>
   {% elif enrichment_state == "running" %}
   <p data-enrichment-running class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">AI is already writing these steps for another request, such as another tab.
     <button type="button" hx-post="{{ enrichment_url }}"{% if placement %} hx-vals='{{ placement }}'{% endif %} hx-swap="none" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Check again</button>

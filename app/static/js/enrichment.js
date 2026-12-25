@@ -5,6 +5,6 @@
 document.addEventListener("htmx:afterRequest", (event) => {
   const { elt, successful } = event.detail;
   if (successful || !elt.matches("[data-enrichment]")) return;
-  elt.querySelector("[data-enrichment-waiting]").hidden = true;
-  elt.querySelector("[data-enrichment-lost]").hidden = false;
+  elt.querySelector("[data-waiting-enrichment]").hidden = true;
+  elt.querySelector("[data-lost-enrichment]").hidden = false;
 });
