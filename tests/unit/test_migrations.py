@@ -28,6 +28,8 @@ APP_TABLES = {
     "path_version",
     "step",
     "path_change",
+    "account",
+    "web_session",
 }
 
 
@@ -387,3 +389,32 @@ def test_an_existing_runway_counts_its_age_from_the_upgrade_that_stores_it(
         upgrade_day = connection.execute(text("SELECT CURRENT_DATE")).scalar_one()
 
     assert set_on == {1: upgrade_day, 2: None}
+
+
+def test_developers_keep_all_they_have_when_accounts_come_and_go(engine: Engine) -> None:
+    """`9767afcc80d5` copies the developer table on SQLite, with rows that point at it."""
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "c4e8a17d92b6")
+        connection.execute(text(f"{INSERT_DEVELOPER} (1, 'Ada', 'ada@example.com')"))
+        connection.execute(text(INSERT_RUST))
+
+        command.upgrade(_config(connection), "9767afcc80d5")
+        stored = connection.execute(text("SELECT id, display_name, email FROM developer"))
+        assert stored.all() == [(1, "Ada", "ada@example.com")]
+        assert connection.execute(text("SELECT developer_id FROM custom_skills")).all() == [(1,)]
+
+        command.downgrade(_config(connection), "c4e8a17d92b6")
+        stored = connection.execute(text("SELECT id, display_name, email FROM developer"))
+        assert stored.all() == [(1, "Ada", "ada@example.com")]
+        assert connection.execute(text("SELECT developer_id FROM custom_skills")).all() == [(1,)]
+
+
+def test_a_downgrade_refuses_to_strand_developers_with_an_account(engine: Engine) -> None:
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "9767afcc80d5")
+        connection.execute(text("INSERT INTO developer (id, display_name) VALUES (1, 'Ada')"))
+
+        with pytest.raises(RuntimeError, match="Cannot downgrade: 1 developer"):
+            command.downgrade(_config(connection), "c4e8a17d92b6")
+
+        assert "account" in inspect(connection).get_table_names()

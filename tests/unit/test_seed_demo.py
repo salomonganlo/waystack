@@ -112,7 +112,7 @@ def test_every_email_is_an_example_address_and_there_are_three_developers(engine
         emails = {d.email for d in session.exec(select(Developer)).all()}
 
     assert emails == {PYTHON_DEV, FRONTEND_DEV, NEWCOMER}
-    assert all(email.endswith("@example.com") for email in emails)
+    assert all(email and email.endswith("@example.com") for email in emails)
 
 
 def test_years_are_whole_numbers(engine: Engine) -> None:
