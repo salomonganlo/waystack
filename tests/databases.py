@@ -9,7 +9,7 @@ starts with the name in `TEST_DATABASE_URL`, and no other name is ever opened.
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -18,6 +18,8 @@ from sqlalchemy import URL, Engine, NullPool, event, inspect, text
 from sqlalchemy.engine import make_url
 from sqlmodel import create_engine
 
+from app.db import THIS_MACHINE, not_plainly_local
+
 TEST_DATABASE_NAME = re.compile(r"waystack_test(_[a-z0-9_]+)?")
 
 
@@ -25,9 +27,18 @@ def is_test_database(name: object) -> bool:
     return isinstance(name, str) and TEST_DATABASE_NAME.fullmatch(name) is not None
 
 
+def opens_a_test_database(connection: Mapping[str, object]) -> bool:
+    """Whether these libpq parameters, as the driver gets them, open a test database here."""
+    return (
+        is_test_database(connection.get("dbname"))
+        and connection.get("host") in THIS_MACHINE
+        and connection.keys().isdisjoint({"hostaddr", "service"})
+    )
+
+
 def postgres_test_server(value: str) -> URL | None:
     """The Postgres of `TEST_DATABASE_URL`; None when it is empty (SQLite). Any database but
-    a `waystack_test` one is refused, before anything connects to it."""
+    a `waystack_test` one on this machine is refused, before anything connects to it."""
     if not value:
         return None
     url = make_url(value)
@@ -38,6 +49,8 @@ def postgres_test_server(value: str) -> URL | None:
             "TEST_DATABASE_URL must name the database waystack_test or waystack_test_<x>,"
             f" not {url.database!r}"
         )
+    if reason := not_plainly_local(url):
+        raise pytest.UsageError(f"TEST_DATABASE_URL is refused: {reason}")
     return url
 
 

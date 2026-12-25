@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import Engine
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, create_engine, select
 
 from app import seed
@@ -227,9 +228,54 @@ def test_the_default_local_database_is_the_developers_dev_db() -> None:
     assert isolated_settings().database_url == seed.LOCAL_DATABASE_URL
 
 
-@pytest.mark.parametrize("name", ["waystack", "logto", "postgres"])
-def test_it_never_resets_a_postgres_database_that_is_not_a_local_one(name: str) -> None:
-    hosted = f"postgresql+psycopg://offline.invalid/{name}"
+LOCAL = "postgresql+psycopg://127.0.0.1:1"  # nothing listens there
 
-    with pytest.raises(ValueError, match=name):
-        seed.main(["--yes", "--configured-database"], isolated_settings(database_url=hosted))
+
+@pytest.mark.parametrize(
+    ("url", "why"),
+    [
+        (f"{LOCAL}/waystack", "waystack"),
+        (f"{LOCAL}/postgres", "postgres"),
+        (f"{LOCAL}/waystack_dev?dbname=waystack", "query"),
+        (f"{LOCAL}/waystack_dev?host=db.example.com", "query"),
+        ("postgresql+psycopg://db.example.com/waystack_dev", "this machine"),
+        ("postgresql+psycopg:///waystack_dev", "this machine"),
+    ],
+)
+def test_it_never_resets_a_postgres_database_that_is_not_a_local_one(url: str, why: str) -> None:
+    with pytest.raises(ValueError, match=why):
+        seed.main(["--yes", "--configured-database"], isolated_settings(database_url=url))
+
+
+def test_the_plain_command_resets_the_developers_postgres_database_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`make seed` and `make dev` with a `DATABASE_URL` on `waystack_dev`."""
+    seeded: list[str] = []
+    monkeypatch.setattr(seed, "seed_demo", lambda settings: seeded.append(settings.database_url))
+
+    assert seed.main(["--yes"], isolated_settings(database_url=f"{LOCAL}/waystack_dev")) == 0
+
+    assert seeded == [f"{LOCAL}/waystack_dev"]
+
+
+@pytest.mark.parametrize("name", ["waystack_agent", "waystack_dev?dbname=waystack"])
+def test_the_plain_command_resets_no_other_postgres_database(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert seed.main(["--yes"], isolated_settings(database_url=f"{LOCAL}/{name}")) == 2
+    assert "Refusing" in capsys.readouterr().err
+
+
+def test_a_postgres_that_cannot_be_reset_says_what_to_do_in_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unreachable(_settings: object) -> None:
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(seed, "seed_demo", unreachable)
+
+    assert seed.main(["--yes"], isolated_settings(database_url=f"{LOCAL}/waystack_dev")) == 1
+
+    (message,) = capsys.readouterr().err.splitlines()
+    assert "make db" in message

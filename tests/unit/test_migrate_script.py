@@ -11,6 +11,7 @@ from sqlmodel import create_engine
 
 from app.config import PROJECT_ROOT
 from app.db import ALEMBIC_INI
+from tests.conftest import isolated_settings
 from tests.scratch_repo import load_script
 
 migrate_script = load_script("migrate")
@@ -49,7 +50,7 @@ def test_migrating_twice_succeeds(database: str) -> None:
     assert migrate_script.main() == 0
 
 
-def test_a_database_stamped_with_an_unknown_revision_stops_with_one_line_naming_make_seed(
+def test_a_database_stamped_with_an_unknown_revision_stops_with_one_line_naming_the_reset(
     database: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert migrate_script.main() == 0
@@ -62,9 +63,28 @@ def test_a_database_stamped_with_an_unknown_revision_stops_with_one_line_naming_
     # pytest's log capture echoes alembic's INFO lines on stderr; the message is one line.
     messages = [line for line in capsys.readouterr().err.splitlines() if "INFO" not in line]
     assert len(messages) == 1
-    assert "make seed" in messages[0]
+    assert "seed_demo.py --yes --configured-database" in messages[0]
     assert "from_another_branch" in messages[0]
     assert stamped_revision(database) == "from_another_branch"
+
+
+@pytest.mark.parametrize(
+    ("url", "command"),
+    [
+        ("sqlite:////tmp/waystack-agent.db", "--configured-database"),
+        ("postgresql+psycopg://127.0.0.1:1/waystack_agent", "--configured-database"),
+        ("postgresql+psycopg://127.0.0.1:1/waystack_dev", "make seed"),
+        (isolated_settings().database_url, "make seed"),
+    ],
+)
+def test_the_hint_names_the_command_that_can_reset_this_database(url: str, command: str) -> None:
+    assert command in migrate_script.reset_command(url)
+
+
+def test_no_command_is_suggested_for_a_database_that_is_never_reset() -> None:
+    hosted = "postgresql+psycopg://db.example.com/waystack"
+
+    assert migrate_script.reset_command(hosted) is None
 
 
 def run_make(*targets: str) -> list[str]:

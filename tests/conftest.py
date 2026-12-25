@@ -49,7 +49,7 @@ from app.web import (
     get_resource_search,
     get_today,
 )
-from tests.databases import SERVER, as_text, is_test_database, postgres_database
+from tests.databases import SERVER, as_text, opens_a_test_database, postgres_database
 
 FAKE_SESSION_KEY = "test-key"
 
@@ -262,12 +262,13 @@ def use_chat_models(
 DEV_DATABASE_NAME = "waystack-dev.db"
 
 
-@pytest.fixture(autouse=True)
-def never_the_dev_database(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(scope="session", autouse=True)
+def never_the_dev_database() -> Iterator[None]:
     """A test that opens the developer's `waystack-dev.db` fails (D34): tests use a file
     of their own under `tmp_path`. Raw sqlite3 calls `sqlite3.connect`; SQLAlchemy and Alembic
     call `dbapi2.connect`: both are guarded. On Postgres (`psycopg.connect`), a test opens
-    only a `waystack_test` database, and none at all without `TEST_DATABASE_URL` (#258)."""
+    only a `waystack_test` database, and none at all without `TEST_DATABASE_URL` (#258).
+    For the whole session, so that it is in place before any shared fixture connects."""
     real_connect = sqlite3.connect
 
     def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
@@ -278,14 +279,16 @@ def never_the_dev_database(monkeypatch: pytest.MonkeyPatch) -> None:
     real_postgres = psycopg.connect
 
     def connect_postgres(conninfo: str = "", **kwargs: Any) -> psycopg.Connection[Any]:
-        name = kwargs.get("dbname") or conninfo_to_dict(conninfo).get("dbname")
-        if SERVER is None or not is_test_database(name):
-            raise AssertionError(f"a test opened the Postgres database {name}")
+        opened = conninfo_to_dict(conninfo) | kwargs
+        if SERVER is None or not opens_a_test_database(opened):
+            raise AssertionError(f"a test opened the Postgres database {opened.get('dbname')}")
         return real_postgres(conninfo, **kwargs)
 
-    monkeypatch.setattr(psycopg, "connect", connect_postgres)
-    monkeypatch.setattr(sqlite3, "connect", connect)
-    monkeypatch.setattr(dbapi2, "connect", connect)  # SQLAlchemy and Alembic
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(psycopg, "connect", connect_postgres)
+        patch.setattr(sqlite3, "connect", connect)
+        patch.setattr(dbapi2, "connect", connect)  # SQLAlchemy and Alembic
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -1,11 +1,12 @@
 """The database engine, SQLite or Postgres, brought up to the latest schema by the Alembic
 migrations, and the statements the two databases need written for them."""
 
+import math
 from typing import Any
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine
+from sqlalchemy import URL, Engine
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import make_url
 from sqlmodel import Session, SQLModel, create_engine
@@ -30,10 +31,23 @@ def connect_args(database_url: str, busy_timeout_seconds: float) -> dict[str, An
         case "sqlite":
             return {"check_same_thread": False, "timeout": busy_timeout_seconds}
         case "postgresql":
-            wait = round(busy_timeout_seconds * 1000)
+            wait = max(1, math.ceil(busy_timeout_seconds * 1000))  # 0 would mean "for ever"
             return {"options": f"-c lock_timeout={wait} -c timezone=UTC"}
         case other:
             raise ValueError(f"DATABASE_URL must name a SQLite or Postgres database, not {other}")
+
+
+THIS_MACHINE = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def not_plainly_local(url: URL) -> str | None:
+    """Why a Postgres `url` cannot be trusted to open the database it names, on this machine;
+    None when it can. In a query string, `?dbname=` and `?host=` win over the address."""
+    if url.query:
+        return "its address has a query string, which can name another database"
+    if url.host not in THIS_MACHINE:
+        return "its server is not this machine"
+    return None
 
 
 def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
