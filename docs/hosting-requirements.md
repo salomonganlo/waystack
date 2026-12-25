@@ -150,7 +150,10 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 ## Monitoring
 
 - [ ] An uptime check from outside the server for the website, the API and sign-in.
-- [ ] Alerts for low disk, high memory, failed backups, expiring certificates, and 50%, 80% and 100% of the AI budget.
+- [ ] Alerts for low disk, high memory, failed backups, and expiring certificates.
+- [x] The app warns once per period at 50%, 80% and 100% of the site's AI budget: a log line, and an event in error
+      reporting where `SENTRY_DSN` is set.
+- [ ] Error reporting tells the owner about each new issue, so that these warnings reach them.
 - [ ] Error reports and logs hold no emails, goals, evidence, tokens or keys.
 
 ## Load test with Grafana k6

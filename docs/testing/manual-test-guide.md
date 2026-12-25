@@ -375,6 +375,16 @@ Costs nothing: every paid call is refused before it is made.
 
 - [ ] 5.9 passes · checks #261, D58
 
+### 5.10 How much is used, and the owner's warnings **[AI]**
+
+1. Without any `AI_ALLOWANCE_…` value, open the profile. Expected: no "AI allowance" card under "Settings".
+2. Restart with `AI_ALLOWANCE_DAY_USD=0.20`, `AI_ALLOWANCE_MONTH_USD=0.35` and `SITE_BUDGET_DAY_USD=0.02`, and open the profile. Expected: "AI allowance · …% used …", closed; opened, a line for this month and one for today, each with a percentage and the day it starts again, and no amount of money.
+3. Make a new role roadmap, then open the profile again. Expected: both percentages went up. As another developer: theirs did not.
+4. Read the server's log while roadmaps are made. Expected: at most one line each of "The site has used 50% of its AI budget for the day (since …, UTC)", "… 80% …" and "The site's AI budget for the day is used up …", in that order; a jump may skip a lower one. Restart and go on: none comes again that day.
+5. Run `uv run python scripts/ai_spending.py`. Expected: "of 0.02 USD (…%)" next to today's total, and "most by 1 developer" next to the allowance.
+
+- [ ] 5.10 passes · checks #261, D62
+
 ## 6. Runway and learning deadline
 
 Issues #105, #131, #198; decision D28.
