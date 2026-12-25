@@ -421,7 +421,7 @@ class PathVersion(SQLModel, table=True):
     number: int
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     # Enrichment attempts started that could reach a paid service, each counted before its
-    # calls (D45).
+    # calls (D47).
     enrichment_attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     # Until when the last attempt's request holds the version; None once it ended.
     enrichment_claimed_until: datetime | None = None

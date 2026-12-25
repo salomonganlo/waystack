@@ -533,7 +533,7 @@ def roadmap_page_context(
     error: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
-    enrichment_notice: bool = False,
+    enriched_version: int | None = None,
     enrichment_state: EnrichmentState = EnrichmentState.OPEN,
     market_snapshot: MarketSnapshot | None = None,
     market_posts: Sequence[Post] = (),
@@ -550,9 +550,9 @@ def roadmap_page_context(
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
-    The notice shows the version's enrichment state only on the page or with
-    `enrichment_notice`; an `ai_unavailable_reason` of the request overrides it and
-    swaps the notice into the page's slot out of band.
+    The notice shows the version's enrichment state only on the page or in the answer to an
+    enrichment request (of version number `enriched_version`); an `ai_unavailable_reason`
+    of the request overrides it and swaps the notice into the page's slot out of band.
     """
     steps = version.steps
     upcoming = next_step(steps)
@@ -574,7 +574,7 @@ def roadmap_page_context(
     stays = attempts_used_up(version) if enrichment_state is EnrichmentState.USED_UP else None
     notice = (
         ai_notice(roadmap, version, ai_unavailable_reason, stays)
-        if page or enrichment_notice
+        if page or enriched_version is not None
         else ai_notice(roadmap, None, ai_unavailable_reason)
     )
     companies = company_rows(
@@ -660,13 +660,15 @@ def roadmap_page_context(
         "ai_unavailable": notice is not None,
         "ai_unavailable_reason": notice.reason if notice else None,
         "ai_text_stays": notice.stays if notice else None,
-        "ai_notice_oob": enrichment_notice or bool(ai_unavailable_reason),
+        "ai_notice_oob": enriched_version is not None or bool(ai_unavailable_reason),
         "enrichment_state": enrichment_state,
         "enrichment_used_up": stays,
         # While the enrichment runs, an answer that redraws the path brings the request's own
-        # element back, and htmx keeps the one in place; only the enrichment answer itself
-        # says that another request is at it.
+        # element back, and htmx keeps the one in place. The answer to that request must not:
+        # the kept element has fired, and would show its spinner for good.
         "auto_enrich": page
-        or not version.enrichment_tried
-        or (enrichment_state is EnrichmentState.RUNNING and not enrichment_notice),
+        or (
+            version.number != enriched_version
+            and (enrichment_state is EnrichmentState.RUNNING or not version.enrichment_tried)
+        ),
     }

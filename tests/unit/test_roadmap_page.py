@@ -157,7 +157,7 @@ def test_the_version_reason_shows_on_the_page_only() -> None:
 
 
 def test_enrichment_notice_shows_the_version_reason_and_swaps_out_of_band() -> None:
-    context = build(version=version([], reason="version reason"), enrichment_notice=True)
+    context = build(version=version([], reason="version reason"), enriched_version=1)
 
     assert (context["ai_unavailable"], context["ai_unavailable_reason"]) == (
         True,
@@ -167,7 +167,7 @@ def test_enrichment_notice_shows_the_version_reason_and_swaps_out_of_band() -> N
 
 
 def test_enrichment_notice_swaps_an_empty_notice_to_clear_the_slot() -> None:
-    context = build(enrichment_notice=True)
+    context = build(enriched_version=1)
 
     assert context["ai_unavailable"] is False
     assert context["ai_notice_oob"] is True
@@ -192,6 +192,13 @@ def test_a_page_enriches_by_itself_and_a_gap_view_only_before_its_first_attempt(
     assert build(page=True, version=version([], enrichment_attempts=2))["auto_enrich"] is True
     assert build(version=version([], enrichment_attempts=0))["auto_enrich"] is True
     assert build(version=version([], enrichment_attempts=1))["auto_enrich"] is False
+
+
+def test_an_enrichment_answer_asks_by_itself_only_for_another_version() -> None:
+    untried = version([])  # number 1
+
+    assert build(version=untried, enriched_version=1)["auto_enrich"] is False
+    assert build(version=untried, enriched_version=2)["auto_enrich"] is True  # re-planned
 
 
 def test_the_header_is_swapped_out_of_band_for_the_gap_view_alone() -> None:

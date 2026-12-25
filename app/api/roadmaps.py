@@ -363,7 +363,7 @@ def render_gap_view(
     error: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
-    enrichment_notice: bool = False,
+    enriched_version: int | None = None,
     out_of_band: bool = False,
     gap_change: bool = False,
     market_only: bool = False,
@@ -379,7 +379,8 @@ def render_gap_view(
     With an `error`, the view shows it and answers `error_status`; a step's evidence
     `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
     unavailable notice is swapped out of band into the page's notice slot; with
-    `enrichment_notice`, the notice of the goal and the path version is, even if empty.
+    `enriched_version` (this answers the enrichment request of that version number), the
+    notice of the goal and the path version is, even if empty.
     With `out_of_band`, the gap view replaces the page's by id, wherever it now is (the
     enrichment answer, #184). With `gap_change`, an HTMX answer shows "What changed" under
     the gap form, where the click was, rather than at the top (#192).
@@ -437,7 +438,7 @@ def render_gap_view(
         error=error,
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
-        enrichment_notice=enrichment_notice,
+        enriched_version=enriched_version,
         enrichment_state=roadmaps.enrichment_state(version),
         market_snapshot=snapshot,
         market_posts=roadmaps.market_posts(snapshot) if snapshot else (),

@@ -5,7 +5,7 @@ Every re-plan stores its version at once with template text and fallback doc lin
 this request, fired by HTMX when the path view loads, adds what the AI makes of it and
 answers with the recomputed gap view. A part that failed for now stays to do: the answer
 offers a "Retry AI" button and does not ask again by itself, so a failure never loops.
-Whether the paid calls may run is not decided here but by `start_enrichment` (D45).
+Whether the paid calls may run is not decided here but by `start_enrichment` (D47).
 The DB work runs in the threadpool before and after the AI calls, so no connection is
 held while they are awaited (D15).
 """
@@ -50,7 +50,16 @@ async def enrich_path_version(
     enrichment = (await enrich_path(started.path, enricher)).value if started else None
     search_on = enricher.search is not None
     return await run_in_threadpool(
-        _answer, request, roadmaps, today, roadmap, started, enrichment, search_on, gap_change
+        _answer,
+        request,
+        roadmaps,
+        today,
+        roadmap,
+        number,
+        started,
+        enrichment,
+        search_on,
+        gap_change,
     )
 
 
@@ -73,6 +82,7 @@ def _answer(
     roadmaps: Roadmaps,
     today: date,
     roadmap: Roadmap,
+    number: int,
     started: StartedEnrichment | None,
     enrichment: Enrichment | None,
     search_on: bool,
@@ -87,7 +97,7 @@ def _answer(
         roadmaps,
         roadmap,
         today,
-        enrichment_notice=True,
+        enriched_version=number,
         out_of_band=True,
         gap_change=gap_change,
     )

@@ -312,8 +312,9 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 9. **AI off**, started with `MAX_ENRICHMENT_ATTEMPTS=2`: open a new roadmap and click "Retry AI" once. Expected: no "Retry AI" any more, and the notice and the path both say "AI was tried 2 times for this path version, so its standard text stays until the path changes." A reload does not ask again; excluding a skill makes a version that does.
    **No AI and no Tavily key** (`AI_OUTAGE` off, `MAX_ENRICHMENT_ATTEMPTS=2`): reload a new roadmap three times. Expected: "Retry AI" stays. Restart with a key and reload: the same path version gets its AI text.
 10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps."
+11. Open a new roadmap in several tabs at once, with and without a key. Expected: no tab keeps the spinner once the answers are in; each shows AI text, a notice or a button ("Retry AI", "Check again"). Stop the server while a tab shows the spinner: "The AI request got no answer. Reload the page to ask again."
 
-- [ ] 5.3 passes · checks #12, #36, #155, #184, #223, D6, D16, D17, D45
+- [ ] 5.3 passes · checks #12, #36, #155, #184, #223, D6, D16, D17, D47
 
 ### 5.4 Evidence review: "done" and "not yet" with a live model **[AI]**
 

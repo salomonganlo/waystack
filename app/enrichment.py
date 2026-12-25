@@ -1,5 +1,5 @@
 """One enrichment attempt of a path version, around its AI calls: `start_enrichment` claims
-the attempt and says what to ask, `store_enrichment` keeps what came back (D16, D45).
+the attempt and says what to ask, `store_enrichment` keeps what came back (D16, D47).
 
 Both are plain database work without a request, for any route that enriches a path; the
 caller awaits `enrich_path` between them, and holds no transaction meanwhile (D15).

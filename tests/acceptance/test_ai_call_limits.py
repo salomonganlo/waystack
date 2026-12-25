@@ -1,16 +1,20 @@
 """The limits on what one roadmap can make the app pay for (#223): the steps of a path,
 the enrichment attempts of a path version, and one enrichment of a version at a time."""
 
+import re
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
+from fastapi.concurrency import run_in_threadpool
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 
+from app.agent.path_enrichment import EnricherContext, Enrichment, PathBrief, enrich_path
 from app.config import Settings
+from app.llm.failures import AIResult
 from app.main import create_app
 from app.models import PathVersion
 from app.web import get_github_client
@@ -320,6 +324,61 @@ def test_a_request_during_another_ones_enrichment_asks_nothing_and_says_so(
     assert RETRY not in second_answer and AUTO_ENRICHMENT.search(second_answer) is None
     assert notice(second_answer) == ""  # nothing failed
     assert AUTO_ENRICHMENT.search(second_page)  # its request learns how the first one went
+
+
+def test_a_request_during_an_uncounted_attempt_says_so_and_never_answers_with_a_spinner(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without any key: htmx keeps a tab's trigger, already fired, when an answer brings the
+    same one back, so such an answer would leave the tab waiting for good."""
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    meanwhile: list[str] = []
+
+    async def while_a_second_tab_asks(
+        path: PathBrief, context: EnricherContext
+    ) -> AIResult[Enrichment]:
+        answer = await run_in_threadpool(enrich_version, client, roadmap)
+        meanwhile.append(answer.text)
+        return await enrich_path(path, context)
+
+    monkeypatch.setattr("app.api.enrichment.enrich_path", while_a_second_tab_asks)
+
+    first_answer = enrich(client, page).text
+
+    (second_answer,) = meanwhile  # refused at once: it did not run an attempt of its own
+    assert "data-enrichment-running" in second_answer and "Check again" in second_answer
+    assert AUTO_ENRICHMENT.search(second_answer) is None
+    assert RETRY in first_answer and NOTICE in notice(first_answer)
+
+
+@pytest.mark.parametrize("attempts", [0, 1, 5])
+@pytest.mark.parametrize("claimed_for", [None, timedelta(seconds=-1), timedelta(minutes=1)])
+def test_an_enrichment_answer_never_leaves_only_a_spinner(
+    client: TestClient, attempts: int, claimed_for: timedelta | None
+) -> None:
+    """Whatever an earlier request left behind, ended, died or running, with or without
+    counted attempts, and no key: the answer says why, or offers to ask again."""
+    roadmap = open_python_backend(client)
+    set_attempts(client, attempts, claimed_for)
+
+    answer = enrich_version(client, roadmap).text
+
+    assert AUTO_ENRICHMENT.search(answer) is None
+    assert ENRICHMENT_URL.search(answer) or "data-enrichment-used-up" in answer
+
+
+def test_the_page_can_say_that_its_enrichment_request_never_got_an_answer(
+    client: TestClient,
+) -> None:
+    """The server died meanwhile: the page's script shows this text in the spinner's place."""
+    roadmap = open_python_backend(client)
+
+    page = client.get(roadmap).text
+
+    assert "js/enrichment.js" in page
+    (lost,) = re.findall(r"<span data-enrichment-lost hidden>.*?</span>", page, re.S)
+    assert f'<a href="{roadmap}"' in lost
 
 
 def test_an_answer_that_redraws_the_path_during_the_enrichment_keeps_the_pages_own_request(
