@@ -170,10 +170,13 @@ def stored_rows(
 
 
 @contextmanager
-def first_writes_together(engine: Engine, threads: int = 2) -> Iterator[None]:
+def first_writes_together(
+    engine: Engine, threads: int = 2, *, pause_between_writes: float = 0.0
+) -> Iterator[None]:
     """Hold each thread at its first write (or row lock, on Postgres) until all `threads` are
     at theirs: every one has then read what it needs before any has written. Each then waits a
-    moment before it commits, so that the others write meanwhile unless a lock stops them."""
+    moment before it commits, so that the others write meanwhile unless a lock stops them. A
+    `pause_between_writes` lets the threads take several locks in turn: a deadlock shows."""
     together = threading.Barrier(threads, timeout=5)
     met = threading.local()
 
@@ -184,6 +187,8 @@ def first_writes_together(engine: Engine, threads: int = 2) -> Iterator[None]:
         if writes and not getattr(met, "yes", False):
             met.yes = True
             together.wait()
+        elif writes:
+            time.sleep(pause_between_writes)
 
     def at_a_commit(_conn: object) -> None:
         if getattr(met, "yes", False):

@@ -7,21 +7,37 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, text, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import Engine, delete, text, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, col, create_engine, select
 
+from app.agent.evidence_review import EvidenceReview
+from app.agent.graph import GoalPlan
 from app.config import PROJECT_ROOT
-from app.db import connect_args, insert_into, migrate_to_head
+from app.db import connect_args, migrate_to_head
+from app.domain.evidence import Review, Verdict
+from app.domain.goal_interpretation import GoalTarget
+from app.domain.goal_templates import load_goal_templates
 from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph, load_skill_graph
 from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES
+from app.evidence import PendingReview, start_review, store_review
+from app.github_import import Confirmation, Outcome, ProfileChanged, confirm_skills
+from app.goals import (
+    FreeTextGoal,
+    RoadmapAnswers,
+    new_free_text_roadmap,
+    new_template_roadmap,
+    template_roadmap,
+)
+from app.llm.failures import AIResult
 from app.models import (
     CustomSkill,
     Developer,
     DomainExperience,
+    EvidenceSubmission,
     MarketSnapshot,
     PathVersion,
     ProfileSkill,
@@ -29,8 +45,9 @@ from app.models import (
     RoadmapTarget,
     TargetCompany,
 )
+from app.profile_settings import domain_rows, find_domain, remove_domain_experience, store_domain
 from app.roadmaps import Refusal, Roadmaps
-from app.skill_profile import custom_skill_named
+from app.skill_profile import SkillRating, custom_skill_named
 from tests.acceptance.test_cap_profile import create_developer
 from tests.databases import another_connection, first_writes_together, needs_postgres
 
@@ -176,24 +193,15 @@ def test_two_roadmaps_activated_at_once_leave_one_active_and_neither_fails(
     assert active in ids
 
 
-def test_of_two_enrichments_claimed_at_once_one_stores(
+def test_of_two_enrichments_claimed_at_once_one_may_run(
     engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
-    """The conditional update of `app/api/enrichment.py`."""
+    def claim(roadmaps: Roadmaps) -> int | None:
+        version = roadmaps.version(roadmaps.session.get_one(Roadmap, roadmap_id), 1)
+        assert version is not None
+        return roadmaps.claim_enrichment(version)
 
-    def claim(roadmaps: Roadmaps) -> int:
-        claimed = roadmaps.session.exec(
-            update(PathVersion)
-            .where(
-                col(PathVersion.roadmap_id) == roadmap_id,
-                col(PathVersion.enrichment_attempts) == 0,
-            )
-            .values(enrichment_attempts=1)
-        )
-        roadmaps.session.commit()
-        return claimed.rowcount
-
-    assert sorted(at_once(engine, graph, claim, claim)) == [0, 1]
+    assert sorted(at_once(engine, graph, claim, claim), key=str) == [1, None]
 
 
 def test_the_same_company_added_twice_at_once_is_stored_once(
@@ -291,26 +299,162 @@ def test_a_custom_skill_whose_id_is_taken_is_an_error_not_a_silent_skip(
             custom_skill_named(session, graph, "Rust")
 
 
-def test_the_same_domain_stored_twice_at_once_is_one_row(
+def test_the_same_domain_added_twice_at_once_is_one_row(
     engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
-    def storing(years: int) -> Callable[[Roadmaps], None]:
-        def request(roadmaps: Roadmaps) -> None:
-            key = [col(DomainExperience.developer_id), col(DomainExperience.domain_key)]
-            roadmaps.session.exec(
-                insert_into(roadmaps.session, DomainExperience)
-                .values(developer_id=1, domain="fintech", domain_key="fintech", years=years)
-                .on_conflict_do_update(index_elements=key, set_={"years": years})
-            )
-            roadmaps.session.commit()
+    def adding(name: str, years: int) -> Callable[[Roadmaps], bool]:
+        return lambda roadmaps: store_domain(roadmaps, name, years)
+
+    answers = at_once(engine, graph, adding("fintech", 1), adding("FinTech", 5))
+
+    assert sorted(answers) == [False, True]  # one added it, the other changed its years
+    with Session(engine) as session:
+        (stored,) = session.exec(select(DomainExperience))
+        assert stored.years == (5 if answers[0] else 1)
+
+
+def test_a_domain_changed_while_it_is_removed_is_no_error(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    with Session(engine) as session:
+        roadmaps = Roadmaps(session, graph, session.get_one(Developer, 1))
+        store_domain(roadmaps, "fintech", 1)
+        (row,) = domain_rows(roadmaps)
+        row_id = row.id or 0
+
+    def remove(roadmaps: Roadmaps) -> None:
+        experience = find_domain(roadmaps, row_id)
+        assert experience is not None
+        remove_domain_experience(roadmaps, experience)
+
+    at_once(engine, graph, lambda roadmaps: store_domain(roadmaps, "fintech", 5), remove)
+
+    with Session(engine) as session:
+        assert [row.years for row in session.exec(select(DomainExperience))] in ([], [5])
+
+
+def planned_goal(roadmaps: Roadmaps, *custom_skills: str) -> Roadmap:
+    """A free-text goal the AI planned, naming these new custom skills."""
+    targets = [GoalTarget(name, Level.BEGINNER, 1) for name in custom_skills]
+    answers = RoadmapAnswers.model_validate(
+        {"hours_per_week": 5, "target_date": None, "preferred_format": "video"},
+        context={"today": TODAY},
+    )
+    goal = FreeTextGoal(" and ".join(custom_skills), GoalType.PROJECT, answers)
+    roadmap = new_free_text_roadmap(roadmaps, goal, AIResult(GoalPlan(tuple(targets))))
+    assert roadmap is not None
+    return roadmap
+
+
+def test_two_free_text_goals_at_once_are_both_made_and_one_is_active(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    """They name the same new custom skills in opposite orders, which must not deadlock."""
+
+    def opening(*names: str) -> Callable[[Roadmaps], int | None]:
+        def request(roadmaps: Roadmaps) -> int | None:
+            roadmap = planned_goal(roadmaps, *names)
+            roadmaps.activate(roadmap)
+            return roadmap.id
 
         return request
 
-    at_once(engine, graph, storing(1), storing(5))
+    made = at_once(engine, graph, opening("Rust", "Elixir"), opening("Elixir", "Rust"))
 
     with Session(engine) as session:
-        (stored,) = session.exec(select(DomainExperience))
-        assert stored.years in (1, 5)
+        assert len(session.exec(select(Roadmap)).all()) == 3
+        (active,) = session.exec(select(Roadmap.id).where(col(Roadmap.is_active)))
+        assert active in made
+        names = [skill.name for skill in session.exec(select(CustomSkill))]
+        assert (names.count("Rust"), names.count("Elixir")) == (1, 1)
+
+
+def test_of_one_goal_template_chosen_twice_at_once_the_second_clashes(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    """The routes answer the clash by reopening the roadmap that was made first."""
+    template = load_goal_templates(PROJECT_ROOT / "app/data/goal_templates.json", graph)[
+        "python-backend"
+    ]
+
+    def choose(roadmaps: Roadmaps) -> str:
+        answers = RoadmapAnswers.model_validate(
+            {"hours_per_week": 5, "target_date": None, "preferred_format": "video"},
+            context={"today": TODAY},
+        )
+        try:
+            roadmaps.activate(new_template_roadmap(roadmaps.developer, template, answers))
+        except IntegrityError:
+            roadmaps.session.rollback()
+            earlier = template_roadmap(roadmaps.session, roadmaps.developer, template.id)
+            assert earlier is not None
+            assert earlier.is_active
+            return "clash"
+        return "made"
+
+    assert sorted(at_once(engine, graph, choose, choose)) == ["clash", "made"]
+
+
+def confirming(graph: SkillGraph, *names: str) -> Callable[[Roadmaps], list[Outcome]]:
+    """Confirm skills from GitHub, in this order: graph skills or new custom ones."""
+    rating = SkillRating(level=Level.BEGINNER, years=1)
+
+    def confirmation(name: str) -> Confirmation:
+        skill = graph.find_by_name(name)
+        return Confirmation(rating, skill.id) if skill else Confirmation(rating, None, name)
+
+    chosen = [confirmation(name) for name in names]
+    return lambda roadmaps: [outcome for outcome, _ in confirm_skills(roadmaps, chosen)]
+
+
+@pytest.mark.parametrize("names", [("Rust", "Elixir"), ("Python", "Docker"), ("Docker", "Rust")])
+def test_two_imports_at_once_in_opposite_orders_do_not_wait_for_each_other(
+    engine: Engine, graph: SkillGraph, roadmap_id: int, names: tuple[str, str]
+) -> None:
+    with Session(engine) as session:  # another developer: only the custom skills are shared
+        session.add(Developer(display_name="Eve", email="eve@example.com"))
+        session.commit()
+
+    def run(developer_id: int, order: tuple[str, ...]) -> list[Outcome] | str:
+        with Session(engine) as session:
+            roadmaps = Roadmaps(session, graph, session.get_one(Developer, developer_id))
+            try:
+                return confirming(graph, *order)(roadmaps)
+            except ProfileChanged:
+                return "changed"
+
+    for developers in ((1, 2), (1, 1)):
+        with (
+            first_writes_together(engine, pause_between_writes=0.1),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            answers = list(pool.map(run, developers, (names, names[::-1])))
+        added = [Outcome.ADDED, Outcome.ADDED]
+        assert answers == [added, added] or (developers == (1, 1) and "changed" in answers)
+        with Session(engine) as session:
+            session.exec(delete(ProfileSkill))
+            session.exec(delete(CustomSkill).where(col(CustomSkill.name).in_(["Rust", "Elixir"])))
+            session.commit()
+
+
+def test_a_step_reviewed_done_twice_at_once_is_completed_once_and_keeps_both_attempts(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    submitted = {"text": "I committed, branched and merged a small project."}
+    done = AIResult(EvidenceReview(Review(Verdict.DONE), link_read=None))
+
+    def submit(roadmaps: Roadmaps) -> Refusal | None:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        version = roadmaps.version(roadmap, 1)
+        assert version is not None
+        pending = start_review(roadmaps, roadmap, version.steps[0], submitted)
+        assert isinstance(pending, PendingReview)
+        return store_review(roadmaps, pending, done)
+
+    assert sorted(at_once(engine, graph, submit, submit), key=str) == [None, Refusal.ALREADY_DONE]
+    assert version_numbers(engine, roadmap_id) == [1, 2]
+    with Session(engine) as session:
+        assert len(session.exec(select(EvidenceSubmission)).all()) == 2
 
 
 def test_a_write_gives_up_on_a_lock_when_its_wait_is_over(engine: Engine, roadmap_id: int) -> None:
