@@ -1,7 +1,8 @@
 """The LLM provider factory: the one place chat models are built from settings.
 
-Every model gets the configured timeout, in the form its client honours; all but Ollama,
-which never retries, also get the bounded retries. The primary model comes first, then
+Every model gets the configured timeout, in the form its client honours, and an output limit
+per kind of call (`output_limits`). The bounded retries are the app's own (`retries`), not the
+clients', so that every attempt passes `metered` (`paid_calls`). The primary model comes first, then
 `LLM_FALLBACKS` in order. All five providers' integration packages are runtime
 dependencies, so none needs an extra install. A provider whose key is unset, whose
 model cannot be built (or, defensively, whose package is missing) is left out: a fresh
@@ -9,19 +10,26 @@ clone without keys simply has no model, and every AI call takes its fallback.
 An unknown provider fails settings validation.
 """
 
+import asyncio
+import json
 import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from langchain.chat_models import init_chat_model
-from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
+from langchain_core.messages import AIMessage
+from langchain_core.messages.ai import UsageMetadata
+from langchain_core.outputs import ChatGeneration, LLMResult
+from langchain_core.prompt_values import PromptValue
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langsmith import Client, tracing_context  # pyright: ignore[reportUnknownVariableType]
 from langsmith.run_helpers import get_current_run_tree
+from openai import LengthFinishReasonError
 from pydantic import BaseModel, SecretStr
 
 from app.config import LLMProvider, ModelChoice, Settings
@@ -30,6 +38,7 @@ from app.llm.failures import (
     AIFailure,
     AIOutage,
     AIResult,
+    CutOffAnswer,
     ModelSwitch,
     NoChatModel,
     NoStructuredAnswer,
@@ -37,6 +46,10 @@ from app.llm.failures import (
     failure_reason,
     is_final,
 )
+from app.llm.output_limits import output_limit, with_output_limit
+from app.llm.paid_calls import CallMeter, LogMeter, Outcome, PaidCall, metered
+from app.llm.prices import chat_cost, model_price, most_chat_cost, most_input_tokens
+from app.llm.retries import retry_delay
 from app.llm.switches import record_switch
 
 logger = logging.getLogger(__name__)
@@ -66,6 +79,10 @@ class ChatModels:
     choices: tuple[ModelChoice, ...] = ()  # the provider and model of each of `models`
     tracing: LangSmithTracing | None = None
     outage: bool = False  # the demo switch: every LLM call fails; Tavily searches still run
+    max_retries: int = 0  # per model, after its first attempt; Ollama is never retried
+    max_output_tokens: int | None = None  # caps every call's own output limit
+    # Hears of every attempt, and may refuse it.
+    meter: CallMeter = field(default_factory=LogMeter, compare=False)
 
     @property
     def distinct_choices(self) -> tuple[ModelChoice, ...]:
@@ -181,21 +198,19 @@ class ChatModels:
     ) -> tuple[S, ModelChoice | None]:
         """The first model's answer with its name, trying the models in order; each one
         that fails is added to `skipped`. When none answers, raises the first error."""
-        answered: Runnable[S | None, S] = RunnableLambda(_answered, name="answered")
 
         async def walk(
             values: dict[str, Any], config: RunnableConfig
         ) -> tuple[S, ModelChoice | None]:
             first_error: Exception | None = None
             async with within_deadline():
+                asked = await prompt.ainvoke(values, config)
                 for index, model in enumerate(self.models):
                     named = self.choices[index] if index < len(self.choices) else None
-                    structured = cast(
-                        Runnable[LanguageModelInput, S | None], model.with_structured_output(schema)
-                    )
-                    chain = prompt | structured | answered
                     try:
-                        return await chain.ainvoke(values, config), named
+                        return await self._attempts(
+                            node, model, named, schema, asked, config
+                        ), named
                     except Exception as error:  # this model failed: on to the next
                         first_error = first_error or error
                         skipped.append(SkippedModel(named, failure_reason(error)))
@@ -215,6 +230,94 @@ class ChatModels:
             ),
         )
 
+    async def _attempts[S: BaseModel](
+        self,
+        node: str,
+        model: BaseChatModel,
+        named: ModelChoice | None,
+        schema: type[S],
+        asked: PromptValue,
+        config: RunnableConfig,
+    ) -> S:
+        """One model's answer, tried again after a passing failure at most `max_retries`
+        times. Each attempt is metered by itself; a refused one is not tried again."""
+        provider, name, most = "unknown", "unknown", None
+        price = None if named is None else model_price(named)
+        if named is not None:
+            provider, name = named.provider, named.model
+            limit = output_limit(node, named, self.max_output_tokens)
+            model = with_output_limit(model, named.provider, limit)
+            if price is not None:
+                sent = (asked.to_string(), json.dumps(schema.model_json_schema()))
+                most = most_chat_cost(price, most_input_tokens(*sent), limit)
+        structured = cast(
+            Runnable[LanguageModelInput, S | None], model.with_structured_output(schema)
+        )
+        answered: Runnable[S | None, S] = RunnableLambda(_answered, name="answered")
+        chain = structured | answered
+        retries = 0 if provider == "ollama" else self.max_retries
+
+        for retries_made in range(retries + 1):
+            response = _Response()
+            try:
+                async with metered(self.meter, PaidCall(node, provider, name, most)) as attempt:
+                    try:
+                        answer = await chain.with_config(callbacks=[response]).ainvoke(
+                            asked, config
+                        )
+                    finally:
+                        if response.arrived:
+                            attempt.outcome = Outcome.ANSWERED
+                        if response.usage is not None and price is not None:
+                            attempt.cost = chat_cost(price, response.usage)
+                if response.cut_off:  # it may still parse, with its end missing
+                    raise CutOffAnswer("the answer reached its output limit")
+                return answer
+            except Exception as error:
+                if response.cut_off and not isinstance(error, CutOffAnswer):
+                    raise CutOffAnswer("the answer reached its output limit") from error
+                delay = retry_delay(error, retries_made) if retries_made < retries else None
+                if delay is None:
+                    raise
+            await asyncio.sleep(delay)
+        raise AssertionError("the last attempt returns or raises")  # pragma: no cover
+
+
+class _Response(AsyncCallbackHandler):
+    """What the provider says about one response, read before the answer is parsed: an
+    unusable answer is paid for too."""
+
+    def __init__(self) -> None:
+        self.arrived = False
+        self.cut_off = False
+        self.usage: UsageMetadata | None = None  # None when the provider reported none
+
+    async def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
+        self.arrived = True
+        match response.generations:
+            case [[ChatGeneration(message=AIMessage() as message), *_], *_]:
+                metadata = message.response_metadata
+                self.cut_off = "length" in (
+                    metadata.get("normalized_finish_reason"),
+                    metadata.get("done_reason"),  # Ollama's own
+                )
+                # All zeros is how an integration reads a response without usage.
+                if message.usage_metadata and message.usage_metadata["total_tokens"]:
+                    self.usage = message.usage_metadata
+            case _:
+                pass
+
+    async def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
+        """OpenAI's client raises on a cut-off answer, which it holds."""
+        if isinstance(error, LengthFinishReasonError):
+            self.arrived = self.cut_off = True
+            if used := error.completion.usage:
+                self.usage = UsageMetadata(
+                    input_tokens=used.prompt_tokens,
+                    output_tokens=used.completion_tokens,
+                    total_tokens=used.total_tokens,
+                )
+
 
 def _answered[S](answer: S | None) -> S:
     """The structured answer; `NoStructuredAnswer` when None."""
@@ -223,8 +326,11 @@ def _answered[S](answer: S | None) -> S:
     return answer
 
 
-def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model) -> ChatModels:
-    """The chat models of `settings`; `init` builds one model (a seam for tests)."""
+def build_chat_models(
+    settings: Settings, init: InitChatModel = init_chat_model, meter: CallMeter | None = None
+) -> ChatModels:
+    """The chat models of `settings`; `init` builds one model (a seam for tests), and `meter`
+    hears of every attempt at a call."""
     primary = ModelChoice(provider=settings.llm_provider, model=settings.llm_model)
     models: list[BaseChatModel] = []
     built: list[ModelChoice] = []
@@ -255,23 +361,24 @@ def build_chat_models(settings: Settings, init: InitChatModel = init_chat_model)
         choices=tuple(built),
         tracing=_tracing(settings),
         outage=settings.ai_outage,
+        max_retries=settings.llm_max_retries,
+        max_output_tokens=settings.llm_max_output_tokens,
+        meter=meter or LogMeter(),
     )
 
 
 def _limits(settings: Settings, provider: LLMProvider) -> dict[str, Any]:
-    """Timeout and retry bound in the form the provider's chat model honours.
+    """The timeout in the form the provider's chat model honours, and its client's own
+    retries turned off: `ChatModels` retries, so that each attempt is metered.
 
-    `ChatOllama` has no `timeout` or `max_retries` fields (it never retries): its
-    timeout goes to the underlying HTTP client instead, and a failed call is left to
-    the next model of the chain. `ChatGoogleGenerativeAI` counts attempts, not retries
-    (and reads 0 as the SDK's default of several), so it gets one more than the retries.
+    `ChatOllama` has no `timeout` or `max_retries` fields (it never retries): its timeout
+    goes to the underlying HTTP client instead. `ChatGoogleGenerativeAI` counts attempts,
+    not retries, and reads 0 as the SDK's default of several.
     """
     if provider == "ollama":
         return {"client_kwargs": {"timeout": settings.llm_timeout_seconds}}
-    if provider == "google_genai":
-        attempts = settings.llm_max_retries + 1
-        return {"timeout": settings.llm_timeout_seconds, "max_retries": attempts}
-    return {"timeout": settings.llm_timeout_seconds, "max_retries": settings.llm_max_retries}
+    attempts_only = 1 if provider == "google_genai" else 0
+    return {"timeout": settings.llm_timeout_seconds, "max_retries": attempts_only}
 
 
 def _connection(settings: Settings, provider: LLMProvider) -> dict[str, Any] | None:

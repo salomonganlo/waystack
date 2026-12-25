@@ -35,19 +35,21 @@ def settings(**values: Any) -> Settings:
 
 
 def test_the_default_is_a_haiku_class_claude_model_with_a_4s_timeout_and_2_retries() -> None:
+    """The retries are the app's: the client makes one attempt, so that each is metered."""
     chat_models = build_chat_models(settings(anthropic_api_key=SecretStr("test-key")))
 
     [model] = chat_models.models
     assert isinstance(model, ChatAnthropic)
     assert model.model == "claude-haiku-5-5"  # the current Haiku-class model
     assert model.default_request_timeout == 4
-    assert model.max_retries == 2
+    assert model.max_retries == 0
+    assert chat_models.max_retries == 2
 
 
 def test_the_provider_model_timeout_and_retries_come_from_settings() -> None:
     init = RecordingInit()
 
-    build_chat_models(
+    chat_models = build_chat_models(
         settings(
             llm_provider="openai",
             llm_model="gpt-test",
@@ -62,7 +64,8 @@ def test_the_provider_model_timeout_and_retries_come_from_settings() -> None:
     assert call["model"] == "gpt-test"
     assert call["model_provider"] == "openai"
     assert call["timeout"] == 7
-    assert call["max_retries"] == 1
+    assert call["max_retries"] == 0
+    assert chat_models.max_retries == 1
     assert call["api_key"].get_secret_value() == "test-key"
 
 
@@ -85,7 +88,7 @@ def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
     ]
     assert len(chat_models.models) == 3
     assert all(
-        c["timeout"] == 4 and c["max_retries"] == 2
+        c["timeout"] == 4 and c["max_retries"] == 0
         for c in init.calls
         if c["model_provider"] != "ollama"
     )
@@ -264,21 +267,21 @@ def test_the_real_ollama_client_receives_the_timeout() -> None:
     assert real._async_client._client.timeout.read == 3.0  # pyright: ignore[reportPrivateUsage]
 
 
-def test_the_real_openai_and_openrouter_models_get_timeout_retries_and_base_url() -> None:
+def test_the_real_openai_and_openrouter_models_get_timeout_and_base_url_without_retries() -> None:
     openai_model, openrouter = [m for m in real_chain().values() if isinstance(m, ChatOpenAI)]
 
     for model in (openai_model, openrouter):
         assert model.request_timeout == 3
-        assert model.max_retries == 1
+        assert model.max_retries == 0
     assert str(openrouter.openai_api_base) == "https://openrouter.ai/api/v1"
     assert openai_model.openai_api_base is None
 
 
-def test_the_real_gemini_model_gets_its_timeout_and_total_attempts() -> None:
+def test_the_real_gemini_model_gets_its_timeout_and_a_single_attempt() -> None:
     [gemini] = [m for m in real_chain().values() if isinstance(m, ChatGoogleGenerativeAI)]
 
     assert gemini.timeout == 3
-    assert gemini.max_retries == 2  # attempts in all: the first call and one retry
+    assert gemini.max_retries == 1  # attempts in all: the app retries, not the client
 
 
 def test_gemini_with_no_retries_makes_one_attempt_not_the_sdk_default() -> None:
