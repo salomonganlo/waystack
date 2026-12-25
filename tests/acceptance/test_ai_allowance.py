@@ -60,6 +60,19 @@ def test_each_developer_sees_only_their_own_use_in_percent(site: Site) -> None:
     }
 
 
+def test_a_new_account_after_a_deletion_shows_the_use_it_took_over(site: Site) -> None:
+    ada = site.browser_of(dict(ADA), prove=True)
+    ledger = site._app.state.ledger  # pyright: ignore[reportPrivateUsage]
+    ledger.reserve(PaidCall("x", "p", "m", Decimal("0.07")), AIRequest(site.id_of(dict(ADA))))
+    assert ada.post("/account/deletion", data={"confirmation": "delete everything"}).is_success
+
+    again = site.browser_of({**ADA, "sub": "ada-again"})
+
+    assert shares(again) == {"month": 20, "day": 35}
+    assert "35% used today" in (card(again) or "")
+    assert shares(site.browser_of(BO)) == {"month": 0, "day": 0}
+
+
 def test_nobody_signed_in_learns_nothing(site: Site) -> None:
     assert site.first.get(ALLOWANCE).status_code == 401
 

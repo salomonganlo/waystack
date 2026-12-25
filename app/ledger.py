@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import ColumnElement, Engine, func, update
+from sqlalchemy import ColumnElement, Engine, func, or_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, select
 
@@ -162,15 +162,17 @@ class Ledger:
         ]
 
     def most_by_one_developer(self, period: Period) -> Decimal:
-        """What the developer who spent the most did spend in the current `period`."""
+        """What the developer who spent the most did spend in the current `period`, a deleted
+        one included: the fingerprint of their email keeps their calls of this month together."""
         spent = func.sum(_COUNTED)
+        who = col(LedgerEntry.developer_id), col(LedgerEntry.email_fingerprint)
         query = (
             select(spent)
             .where(
                 col(LedgerEntry.reserved_at) >= period.start(self.clock()),
-                col(LedgerEntry.developer_id).is_not(None),
+                or_(*(part.is_not(None) for part in who)),
             )
-            .group_by(col(LedgerEntry.developer_id))
+            .group_by(*who)
         )
         with Session(self.engine) as session:
             return max((most or FREE for most in session.exec(query)), default=FREE)

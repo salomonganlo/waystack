@@ -3,6 +3,8 @@ that goes when the month ends. The races run on Postgres only."""
 
 import asyncio
 import hashlib
+import json
+import logging
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -12,22 +14,29 @@ from decimal import Decimal
 from typing import cast
 
 import pytest
-from sqlalchemy import Engine
+import sentry_sdk
+from pydantic import SecretStr
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from app.account_deletion import SignInRemovals, delete_developer
 from app.accounts import Person, sign_in, signed_in
 from app.auth.logto import LogtoUsers
+from app.budget_warnings import WarningMeter
 from app.db import create_db_engine
 from app.domain.budget import TOO_MANY_REQUESTS, Budget, Period
+from app.error_reporting import init_error_reporting
 from app.kept_usage import Fingerprints
-from app.ledger import Ledger
-from app.llm.asking import AIRequest
+from app.ledger import Ledger, LedgerMeter, spending_report
+from app.llm.asking import AIRequest, ask_for
 from app.llm.failures import CallRefused
-from app.llm.paid_calls import Outcome, PaidCall
+from app.llm.paid_calls import Outcome, PaidCall, metered
 from app.models import Account, LedgerEntry
+from tests.conftest import FakeSentryTransport, isolated_settings
 from tests.databases import first_writes_together, needs_postgres
 from tests.unit.test_account_deletion import FakeUsers
+from tests.unit.test_error_reporting import FAKE_DSN
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
 CENT = Decimal("0.01")
@@ -344,3 +353,80 @@ def test_a_call_that_begins_during_the_deletion_counts_or_is_refused(engine: Eng
 
     again = enter(engine, AGAIN)
     assert owners(engine) == [again] * (2 if made else 1)
+
+
+# --- Next to the owner's warnings and report (#261) ---
+
+
+def test_a_call_that_ends_after_the_deletion_still_warns_the_owner_and_names_nobody(
+    engine: Engine, caplog: pytest.LogCaptureFixture, sentry_transport: FakeSentryTransport
+) -> None:
+    init_error_reporting(isolated_settings(sentry_dsn=SecretStr(FAKE_DSN)))
+    ada = enter(engine)
+    ledger = Ledger(engine, Budget(site_day=2 * CENT), clock=lambda: NOW)
+    meter = WarningMeter(LedgerMeter(ledger), ledger)
+
+    async def ask() -> None:
+        ask_for(ada)
+        async with metered(meter, PaidCall("review", "test", "test-model", 2 * CENT)) as made:
+            delete(engine, ada)
+            made.cost = CENT
+        await meter.finish()
+
+    asyncio.run(ask())
+    sentry_sdk.flush()
+
+    (entry,) = calls(engine)
+    assert (entry.developer_id, entry.cost) == (None, CENT)
+    (event,) = sentry_transport.events
+    assert event["message"] == "The site has used 50% of its AI budget for the day"
+    assert event["message"] in caplog.text
+    for private in (FINGERPRINTS.of(ADA.email or ""), ADA.email, ADA.name, ADA.issuer):
+        assert private
+        assert private not in caplog.text
+        assert private not in json.dumps(event)
+
+
+def test_a_failed_statement_reports_no_fingerprint(
+    engine: Engine, caplog: pytest.LogCaptureFixture, sentry_transport: FakeSentryTransport
+) -> None:
+    init_error_reporting(isolated_settings(sentry_dsn=SecretStr(FAKE_DSN)))
+    ada = enter(engine)
+    call(engine, ada)
+    delete(engine, ada)
+    (kept,) = fingerprints(engine)
+    assert kept
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE paid_call RENAME TO paid_call_away"))
+
+    with pytest.raises(SQLAlchemyError) as failed:
+        enter(engine, AGAIN)
+    logging.getLogger("app").error("A request failed", exc_info=failed.value)
+    sentry_sdk.capture_exception(failed.value)
+    sentry_sdk.flush()
+
+    (event,) = sentry_transport.events
+    assert "exception" in event
+    for private in (kept, "ada@example.com"):
+        assert private not in caplog.text
+        assert private not in json.dumps(event)
+
+
+def test_the_report_counts_a_deleted_developer_as_the_one_they_were(engine: Engine) -> None:
+    """Two people deleted their accounts: neither their calls together nor those of nobody are
+    'the most by 1 developer'."""
+    ada, bo = enter(engine), enter(engine, BO)
+    for cents in (3, 4):
+        call(engine, ada, cost=cents * CENT)
+    call(engine, bo, cost=5 * CENT)
+    delete(engine, ada)
+    delete(engine, bo)
+    call(engine, enter(engine, replace(BO, subject="cy", email="cy@example.com")), cost=2 * CENT)
+    ledger = Ledger(engine, Budget(developer_day=20 * CENT), clock=lambda: NOW)
+    ledger.reserve(PaidCall("review", "test", "test-model", 15 * CENT), None)  # of nobody
+
+    today = spending_report(ledger, Period.DAY)
+
+    assert "most by 1 developer      0.0700 USD  of 0.20 USD (35%)" in today
+    for kept in fingerprints(engine):
+        assert kept is None or kept not in today

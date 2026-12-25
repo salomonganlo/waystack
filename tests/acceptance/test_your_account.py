@@ -1,7 +1,9 @@
 """The "Your account" page and its JSON API (#262): download everything, delete it for good.
 The hosted site's sign-in service is invented (`tests/hosted.py`)."""
 
+import asyncio
 import re
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -12,9 +14,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session, select
 
+import app.budget_warnings
 from app.account_deletion import SignInRemovals, delete_developer
+from app.budget_warnings import claim_warnings
 from app.config import Settings
 from app.csrf import HEADER_NAME
+from app.domain.budget import DECIDED, SiteWarning
+from app.llm.paid_calls import PaidCall, metered
 from app.main import create_app
 from app.models import Account, AccountDeletion, Developer, WebSession
 from app.web import DbSession, SessionDeveloper, get_now
@@ -361,7 +367,8 @@ def test_a_refused_email_still_opens_the_download_and_the_deletion_only(
 
     assert site.get("/").url.path == "/account"
     assert site.get("/profile").url.path == "/account"  # not signed out by a wrong turn
-    assert site.get("/api/v1/profile").status_code == 401
+    for path in ("/api/v1/profile", "/api/v1/profile/ai-allowance"):
+        assert site.get(path).status_code == 401
     page = site.get("/account").text
     assert "only this page opens" in page
     assert 'action="/auth/logout"' in page
@@ -389,6 +396,49 @@ def test_an_accepted_email_opens_everything_again(
     sign_in(site, service)
 
     assert site.get("/profile").url.path == "/profile"
+
+
+# --- Stopping the app ------------------------------------------------------------------------
+
+
+def test_the_app_stops_with_both_background_tasks_at_work(
+    database_url: str,
+    service: FakeSignInService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A removal and a look for a budget warning are under way: the look ends, nothing is left."""
+    removing, looking, go_on = threading.Event(), threading.Event(), threading.Event()
+
+    async def remove(_: SignInRemovals) -> None:
+        removing.set()
+        await asyncio.Event().wait()
+
+    def look(*args: Any) -> list[SiteWarning]:
+        looking.set()
+        assert go_on.wait(5)
+        return claim_warnings(*args)
+
+    monkeypatch.setattr(SignInRemovals, "attempt_due", remove)
+    monkeypatch.setattr(app.budget_warnings, "claim_warnings", look)
+    hosted = hosted_app(database_url, service)
+
+    async def run() -> None:
+        async with hosted.router.lifespan_context(hosted):
+            most = DECIDED.site_day
+            assert most is not None
+            async with metered(
+                hosted.state.chat_models.meter, PaidCall("review", "test", "model", most)
+            ) as made:
+                made.cost = most
+            assert await asyncio.to_thread(removing.wait, 5)
+            assert await asyncio.to_thread(looking.wait, 5)
+            asyncio.get_running_loop().call_later(0.1, go_on.set)
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(run())
+    assert "AI budget for the day is reached" in caplog.text
+    assert "warnings failed" not in caplog.text
 
 
 # --- Local mode ------------------------------------------------------------------------------
