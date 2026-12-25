@@ -13,10 +13,10 @@ from pydantic import BaseModel, Field
 
 from app.api.v1.dependencies import ApiRoadmaps, OwnRoadmap
 from app.api.v1.problems import (
-    INVALID_CSRF_TOKEN,
     NOT_FOUND,
     STALE_STEP,
     STEP_ALREADY_DONE,
+    WRITE_PROBLEMS,
     ProblemError,
     problem_responses,
 )
@@ -281,7 +281,7 @@ def get_path_version(roadmaps: ApiRoadmaps, roadmap: OwnRoadmap, number: RowId) 
     "/steps/{step_id}/completion",
     operation_id="complete_step",
     tags=["Progress"],
-    responses=problem_responses(INVALID_CSRF_TOKEN, STEP_ALREADY_DONE, STALE_STEP),
+    responses=problem_responses(*WRITE_PROBLEMS, STEP_ALREADY_DONE, STALE_STEP),
 )
 def complete_step(
     roadmaps: ApiRoadmaps, roadmap: OwnRoadmap, today: Today, step_id: RowId

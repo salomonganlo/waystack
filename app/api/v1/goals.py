@@ -11,10 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from app.api.v1.dependencies import ApiRoadmaps, OwnRoadmap
 from app.api.v1.problems import (
     API_PREFIX,
-    INVALID_CSRF_TOKEN,
     INVALID_REQUEST,
     NOT_FOUND,
     ROADMAPS_CHANGED,
+    WRITE_PROBLEMS,
     FieldError,
     ProblemError,
     invalid,
@@ -178,7 +178,7 @@ def list_roadmaps(roadmaps: ApiRoadmaps) -> list[RoadmapOut]:
             "model": RoadmapOut,
             "description": "The template had a roadmap: it is active again, with its own answers",
         },
-        **problem_responses(INVALID_CSRF_TOKEN, ROADMAPS_CHANGED),
+        **problem_responses(*WRITE_PROBLEMS, ROADMAPS_CHANGED),
     },
 )
 def create_roadmap(

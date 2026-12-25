@@ -91,6 +91,7 @@ def test_no_other_origin_is_allowed_to_read_the_api(client: TestClient) -> None:
     ("method", "path", "status", "title"),
     [
         ("GET", "/api/v1/nothing-here", 404, "Not Found"),
+        ("GET", "/api/v1", 404, "Not Found"),
         ("DELETE", "/api/v1/profile", 405, "Method Not Allowed"),
     ],
 )
@@ -113,6 +114,69 @@ def test_malformed_json_answers_the_same_shape(client: TestClient) -> None:
 
     assert response.status_code == 422
     assert response.json()["type"] == "urn:waystack:problem:invalid-request"
+
+
+LONE_SURROGATE = r"\ud800"  # valid JSON, but no text any database or answer can hold
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "location"),
+    [
+        ("profile/custom-skills", '{"name": "%s", "level": "Beginner", "years": 1}', "body.name"),
+        ("profile/skills", '{"skill_id": 75, "level": "%s", "years": 1}', "body.level"),
+        ("roadmaps", '{"template_id": "%s"}', "body.template_id"),
+        (
+            "roadmaps",
+            '{"template_id": "python-backend", "target_domain": "%s"}',
+            "body.target_domain",
+        ),
+        ("roadmaps", '{"template_id": "python-backend", "%s": 1}', "body"),
+    ],
+)
+def test_text_that_cannot_be_encoded_is_refused_in_every_body(
+    client: TestClient, path: str, body: str, location: str
+) -> None:
+    create_developer(client)
+
+    response = client.post(
+        f"/api/v1/{path}",
+        content=body % LONE_SURROGATE,
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["type"] == "urn:waystack:problem:invalid-request"
+    assert [error["location"] for error in response.json()["errors"]] == [location]
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [("skills?q=%ED%A0%80", 200), ("skills?q=%FF", 200), ("roadmaps/%ED%A0%80", 422)],
+)
+def test_text_that_cannot_be_decoded_in_a_url_never_fails(
+    client: TestClient, path: str, status: int
+) -> None:
+    create_developer(client)
+
+    assert client.get(f"/api/v1/{path}").status_code == status
+
+
+def test_a_body_that_cannot_be_read_answers_the_same_shape(
+    client: TestClient, bare_client: CsrfTestClient
+) -> None:
+    create_developer(client)
+
+    undecodable = client.post(
+        "/api/v1/roadmaps", content=b'{"x": "\xff"}', headers={"Content-Type": "application/json"}
+    )
+    no_boundary = bare_client.delete(
+        "/api/v1/profile/skills/1", headers={"Content-Type": "multipart/form-data"}
+    )
+
+    for response in (undecodable, no_boundary):
+        assert response.status_code == 400
+        assert response.headers["content-type"] == PROBLEM_JSON
+        assert response.json()["type"] == "urn:waystack:problem:unreadable-body"
 
 
 def test_an_unexpected_failure_answers_the_same_shape_and_tells_nothing(
@@ -154,14 +218,19 @@ def test_every_operation_is_documented_with_its_id_and_problems(client: TestClie
     operations = api_operations(client)
 
     assert "Problem" in schema["components"]["schemas"]
+    token = schema["components"]["securitySchemes"]["CSRF token"]
+    assert (token["type"], token["in"], token["name"]) == ("apiKey", "header", HEADER_NAME)
     ids = [operation["operationId"] for operation in operations.values()]
     assert len(set(ids)) == len(ids)
     for (method, path), operation in operations.items():
         where = f"{method} {path}"
         assert "_api_v1" not in operation["operationId"], where  # chosen, not generated
         assert operation["summary"], where
-        assert operation["security"], where
-        expected = {"401"} | ({"403"} if method != "GET" else set())
+        write = method != "GET"
+        # One requirement naming both: a write needs the cookie and the token together.
+        needs = {"Session cookie": [], "CSRF token": []} if write else {"Session cookie": []}
+        assert operation["security"] == [needs], where
+        expected = {"401"} | ({"400", "403"} if write else set())
         assert expected <= operation["responses"].keys(), where
         for status, response in operation["responses"].items():
             if status >= "400":

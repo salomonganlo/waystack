@@ -3,6 +3,7 @@
 from fastapi import APIRouter, FastAPI
 
 from app.api.v1 import goals, paths, profile
+from app.api.v1.openapi import document_api
 from app.api.v1.problems import (
     API_PREFIX,
     INVALID_REQUEST,
@@ -22,3 +23,4 @@ def install_api(app: FastAPI) -> None:
     router.include_router(paths.router)
     app.include_router(router)
     install_problems(app)
+    document_api(app)

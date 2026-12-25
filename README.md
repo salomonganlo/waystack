@@ -172,7 +172,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 ## JSON API
 
-Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. No other website may call the API from a browser.
+Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. No other website may call the API from a browser.
 
 ## Tests and checks
 

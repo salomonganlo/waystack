@@ -18,9 +18,8 @@ session_cookie = APIKeyCookie(
     name="session",
     scheme_name="Session cookie",
     description=(
-        "The signed cookie of the Waystack pages, set by choosing a developer there. Every"
-        " write must also send the session's token in the `X-CSRF-Token` header; each page"
-        ' holds it in `<meta name="csrf-token">`.'
+        "The signed cookie of the Waystack pages, set by choosing a developer there; the"
+        " browser sends it by itself."
     ),
     auto_error=False,
 )

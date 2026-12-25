@@ -10,9 +10,9 @@ from app.api.profile import custom_skill_named
 from app.api.v1.dependencies import ApiDeveloper, ApiRoadmaps
 from app.api.v1.problems import (
     API_PREFIX,
-    INVALID_CSRF_TOKEN,
     NOT_FOUND,
     PROFILE_CHANGED,
+    WRITE_PROBLEMS,
     ProblemError,
     invalid,
     problem_responses,
@@ -134,7 +134,7 @@ ADD_RESPONSES = {
         "model": ProfileSkillOut,
         "description": "The skill was in the profile already: its level and years are updated",
     },
-    **problem_responses(INVALID_CSRF_TOKEN, PROFILE_CHANGED),
+    **problem_responses(*WRITE_PROBLEMS, PROFILE_CHANGED),
 }
 
 
@@ -213,7 +213,7 @@ def _own_skill(roadmaps: Roadmaps, profile_skill_id: int) -> ProfileSkill:
 @router.put(
     f"{SKILLS_PATH}/{{profile_skill_id}}",
     operation_id="rate_profile_skill",
-    responses=problem_responses(INVALID_CSRF_TOKEN, NOT_FOUND),
+    responses=problem_responses(*WRITE_PROBLEMS, NOT_FOUND),
 )
 def rate_profile_skill(
     roadmaps: ApiRoadmaps, profile_skill_id: RowId, rating: Rating
@@ -228,7 +228,7 @@ def rate_profile_skill(
     f"{SKILLS_PATH}/{{profile_skill_id}}",
     operation_id="remove_profile_skill",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=problem_responses(INVALID_CSRF_TOKEN, NOT_FOUND),
+    responses=problem_responses(*WRITE_PROBLEMS, NOT_FOUND),
 )
 def remove_profile_skill(roadmaps: ApiRoadmaps, profile_skill_id: RowId) -> None:
     """Remove a skill from the profile, and re-plan the active roadmap."""

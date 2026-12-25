@@ -324,6 +324,19 @@ def test_a_goal_the_ai_could_not_read_says_so_on_its_path(client: TestClient) ->
     assert "raw provider text" not in path["ai_unavailable"]["reason"]
 
 
+def test_a_step_is_not_found_under_another_roadmap_of_the_same_developer(
+    client: TestClient,
+) -> None:
+    url = make_roadmap(client)
+    path = client.get(f"{url}/path").json()
+    other = client.post(ROADMAPS, json={"template_id": "ai-engineer"}).headers["location"]
+
+    response = client.post(f"{other}/steps/{path['next_step_id']}/completion")
+
+    assert (response.status_code, problem_type(response)) == (404, "not-found")
+    assert client.get(f"{url}/path").json() == path
+
+
 def test_another_developers_roadmap_is_not_found_and_stays_as_it_is(client: TestClient) -> None:
     url = make_roadmap(client)
     path = client.get(f"{url}/path").json()

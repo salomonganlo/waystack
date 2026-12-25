@@ -19,7 +19,6 @@ from fastapi.exception_handlers import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
-from pydantic.json_schema import models_json_schema
 from starlette.exceptions import HTTPException
 
 from app.csrf import InvalidCsrfToken
@@ -45,10 +44,16 @@ NOT_SIGNED_IN = ProblemKind("not-signed-in", HTTPStatus.UNAUTHORIZED, "No develo
 INVALID_CSRF_TOKEN = ProblemKind(
     "invalid-csrf-token", HTTPStatus.FORBIDDEN, "Missing or invalid CSRF token"
 )
+UNREADABLE_BODY = ProblemKind(
+    "unreadable-body", HTTPStatus.BAD_REQUEST, "The request body could not be read"
+)
 NOT_FOUND = ProblemKind("not-found", HTTPStatus.NOT_FOUND, "Not found")
 INVALID_REQUEST = ProblemKind(
     "invalid-request", HTTPStatus.UNPROCESSABLE_ENTITY, "The request is not valid"
 )
+WRITE_PROBLEMS = (UNREADABLE_BODY, INVALID_CSRF_TOKEN)
+"""What every write can answer, before its route runs."""
+
 PROFILE_CHANGED = ProblemKind(
     "profile-changed", HTTPStatus.CONFLICT, "The skill profile changed meanwhile"
 )
@@ -158,7 +163,8 @@ def _of_kind(kind: ProblemKind, detail: str, errors: Sequence[FieldError] | None
 
 
 def _is_api(request: Request) -> bool:
-    return request.url.path.startswith(f"{API_PREFIX}/")
+    path = request.url.path
+    return path == API_PREFIX or path.startswith(f"{API_PREFIX}/")
 
 
 async def _problem_error(request: Request, exc: Exception) -> Response:
@@ -172,6 +178,8 @@ async def _http_error(request: Request, exc: Exception) -> Response:
         return await http_exception_handler(request, error)
     if isinstance(error, InvalidCsrfToken):
         return _response(_of_kind(INVALID_CSRF_TOKEN, error.detail))
+    if error.status_code == HTTPStatus.BAD_REQUEST:  # raised only while reading the body
+        return _response(_of_kind(UNREADABLE_BODY, error.detail))
     return _response(_plain_problem(error.status_code), error.headers)
 
 
@@ -194,20 +202,8 @@ async def _unexpected_error(request: Request, exc: Exception) -> Response:
 
 
 def install_problems(app: FastAPI) -> None:
-    """Answer the API's errors as problems, and document their schema."""
+    """Answer the API's errors as problems."""
     app.add_exception_handler(ProblemError, _problem_error)
     app.add_exception_handler(HTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(Exception, _unexpected_error)
-
-    build_schema = app.openapi
-
-    def openapi() -> dict[str, Any]:
-        schema = build_schema()
-        _, definitions = models_json_schema(
-            [(Problem, "serialization")], ref_template="#/components/schemas/{model}"
-        )
-        schema["components"]["schemas"].update(definitions["$defs"])
-        return schema
-
-    app.openapi = openapi

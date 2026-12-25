@@ -2,9 +2,9 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Self
+from typing import Annotated, Self, cast
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.gap import CustomSkillRef, SkillKey
 from app.domain.progress import Progress
@@ -18,10 +18,30 @@ def _in_utc(moment: datetime) -> datetime:
 UtcDatetime = Annotated[datetime, AfterValidator(_in_utc)]
 
 
+def _check_encodable(value: object) -> None:
+    """Refuse a value that is or lists text with half of a surrogate pair: JSON can spell one
+    (`"\\ud800"`), but UTF-8, and so the database, cannot hold it."""
+    if isinstance(value, str):
+        try:
+            value.encode()
+        except UnicodeEncodeError as exc:
+            raise ValueError("this text holds a character that is not valid Unicode") from exc
+    elif isinstance(value, list):
+        for item in cast(list[object], value):
+            _check_encodable(item)
+
+
 class RequestModel(BaseModel):
-    """A request body: an unknown field is refused, so a typo never passes silently."""
+    """A request body: an unknown field is refused, so a typo never passes silently, and so
+    is text that cannot be stored or answered (see `_check_encodable`)."""
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def text_is_encodable(cls, value: object) -> object:
+        _check_encodable(value)
+        return value
 
 
 class SkillRef(BaseModel):
