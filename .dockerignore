@@ -17,6 +17,7 @@ agent-logs/
 docs/
 tests/
 evals/
+trials/
 __pycache__/
 *.pyc
 .pytest_cache/
