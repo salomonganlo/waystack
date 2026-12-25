@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from sqlalchemy import Engine, Table
 from sqlmodel import Session, SQLModel, col, select
 
+from app.config import ModelChoice
 from app.domain.enrichment import ChangeSummary, StepText
 from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
@@ -20,6 +21,7 @@ from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.market import PostSkill, PostSkills, Requirement
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
+from app.domain.profile import Level
 from app.models import (
     CustomSkill,
     Developer,
@@ -44,8 +46,13 @@ from tests.conftest import (
     use_resource_search,
 )
 
-PYTHON, REST_API, SQL, POSTGRESQL = 75, 377, 92, 14  # skills of the skill graph
+PYTHON, API, REST_API, SQL, POSTGRESQL = 75, 221, 377, 92, 14  # skills of the skill graph
 DOCKER, FASTAPI = 13, 430
+
+MODELS = (
+    ModelChoice(provider="anthropic", model="test-first"),
+    ModelChoice(provider="anthropic", model="test-second"),
+)
 
 type Rows = dict[str, list[dict[str, Any]]]
 """The rows of each table, by table name."""
@@ -106,7 +113,7 @@ class Outside:
 
     def answer(self, client: CsrfTestClient) -> None:
         """Answer every request to the client's app from now on."""
-        use_chat_models(client, self.model)
+        use_chat_models(client, *(self.model for _ in MODELS), choices=MODELS)
         use_resource_search(client, self.resources)
         use_market_search(client, self.market)
 
@@ -195,21 +202,39 @@ def _done(response: httpx2.Response) -> httpx2.Response:
     return response
 
 
-def sign_up(client: CsrfTestClient, marker: str, *, versions: int) -> SignedIn:
-    """Make a developer with data in every table, all of it through the app, whose role
-    roadmap has at least `versions` path versions."""
+@dataclass(frozen=True, slots=True)
+class Answers:
+    """What a developer answers where a marker cannot go. The two differ in each, so that one
+    written over the other shows."""
+
+    level: Level
+    years: int
+    runway: str
+    model: ModelChoice
+    known: tuple[int, ...] = ()  # skills they are a beginner in
+    path_changes: int = 1  # each makes a path version
+
+
+def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
+    """Make a developer with data in every table, all of it through the app. The latest path
+    version of their role roadmap has a step the AI has not written yet; their project
+    roadmap, whose goal holds the marker, is the active one."""
     skill = _custom_skill(marker)
     Outside.naming(marker, skill).answer(client)
 
     def post(path: str, **form: str) -> httpx2.Response:
         return _done(client.post(path, data=form))
 
+    rating = {"level": answers.level.value, "years": str(answers.years)}
     post("/developers", display_name=f"{marker} Example", email=f"{marker}@example.com")
-    for known in (PYTHON, REST_API, SQL, POSTGRESQL):  # a short path makes fast tests
-        post("/profile/skills", skill_id=str(known), level="Advanced", years="4")
+    for known in (PYTHON, API, REST_API, SQL, POSTGRESQL):  # a short path makes fast tests
+        post("/profile/skills", skill_id=str(known), **rating)
+    for known in answers.known:
+        post("/profile/skills", skill_id=str(known), level="Beginner", years="1")
     post("/profile/custom-skills", name=skill, level="Beginner", years="1")
-    post("/profile/domains", domain=f"{marker} experience", years="3")
-    post("/profile/runway", duration="9 months")
+    post("/profile/domains", domain=f"{marker} experience", years=str(answers.years))
+    post("/profile/runway", duration=answers.runway)
+    post("/profile/preferred-model", preferred_model=answers.model.name)
 
     project = _roadmap_id(
         post(
@@ -244,16 +269,15 @@ def sign_up(client: CsrfTestClient, marker: str, *, versions: int) -> SignedIn:
     assert developer_id is not None
     developer = SignedIn(marker, developer_id, client, role, project)
 
-    def step() -> str:
-        return f"{page}/steps/{developer.usable_id(Step, role)}"
-
+    step = f"{page}/steps/{developer.usable_id(Step, role)}"
     evidence = f"{marker} evidence: what I built, and how I tested that it works."
     link, ai_use = f"https://example.com/{marker}", f"{marker} used AI"
-    post(f"{step()}/evidence", text=evidence, link=link, ai_use=ai_use)
-    post(f"{step()}/completion")
-    while (number := developer.usable_id(PathVersion, role)) < versions:
-        post(f"{step()}/completion")
-    post(f"{page}/versions/{number}/enrichment")
+    post(f"{step}/evidence", text=evidence, link=link, ai_use=ai_use)
+    post(f"{step}/completion")
+    post(f"{page}/versions/{developer.usable_id(PathVersion, role)}/enrichment")
+    for level in list(Level)[: answers.path_changes]:
+        post(f"{page}/additions", name="Java", level=level.value)
+    post(f"/roadmaps/{project}/activation")
     return developer
 
 
