@@ -39,13 +39,15 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "aws-access-key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private-key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
     # A quoted value after a secret's name and `:` or `=`: `"client_secret": "…"`, also with the
-    # quotes escaped, and `NAME_KEY='…'`. The value needs a digit or both cases, as a random one
-    # has: `your-client-secret-here` passes. `keep` stays when the redactor replaces the value.
+    # quotes escaped, and `NAME_KEY='…'`. In lower case only some keys are secrets: `sort_key` and
+    # `cache-key` are not. The value needs a digit or both cases, as a random one has:
+    # `your-client-secret-here` passes. `keep` stays when the redactor replaces the value.
     "quoted-secret": re.compile(
-        r"(?P<keep>(?:[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Pp]assword|PASSWORD"
-        r"|(?:[Aa]pi|API|[_-])(?:[Kk]ey|KEY))"
+        r"(?P<keep>(?:[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Pp]assword|PASSWORD|[_-]KEY|API-?KEY"
+        r"|(?:[Aa]pi|API|[Ss]ecret|[Pp]rivate|[Aa]ccess|[Ss]igning|[Cc]lient|[Ee]ncryption|[Aa]uth)"
+        r"[_-]?[Kk]ey)"
         r"\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`])"
-        r"(?=[^\s\"'`\\]*(?:[0-9]|[a-z][A-Za-z0-9_\-]*[A-Z]|[A-Z][A-Za-z0-9_\-]*[a-z]))"
+        r"(?:(?=[^\s\"'`\\]*[0-9])|(?=[^\s\"'`\\]*[a-z])(?=[^\s\"'`\\]*[A-Z]))"
         r"[A-Za-z0-9_\-+/=]{16}[^\s\"'`\\]*"
     ),
     "assigned-secret": re.compile(
@@ -82,15 +84,20 @@ NOREPLY_EMAIL_RE = re.compile(
     r"(\d+)\+([A-Za-z0-9._-]+)@users\.noreply\.github\.com", re.IGNORECASE
 )
 
-# An account or organization ID next to its label: `"accountUuid": "…"`, `organization_id=…`.
-# Any number of backslashes may stand before a quote, as a log holds JSON inside JSON. The
-# value is a UUID, with or without dashes, or its first 8 characters or more. Eight digits
-# alone count only as a quoted `uuid`: as an `id` they are more likely another number.
-# `keep` is what the redactor leaves in place, so that the JSON around the ID stays valid.
-_LABEL_END = r"[\\\"'`*]*[ \t]*[:=][ \t]*[\\\"'`*]*[ \t]*[\\\"'`]*"
+# An account or organization ID next to its label: `"accountUuid": "…"`, `organization_id=…`,
+# `"account": {"uuid": "…"}` or `/organizations/<uuid>`. Any number of backslashes may stand
+# before a quote, as a log holds JSON inside JSON; the runs have a limit, so that a long one
+# after a label takes no quadratic time. The value is a UUID, with or without dashes, or its
+# first 8 characters or more. Eight digits alone count only as a quoted `uuid`: as an `id` they
+# are more likely another number. `keep` is what the redactor leaves in place, so that the JSON
+# around the ID stays valid.
+_LABEL_END = r"[\\\"'`* \t]{0,80}[:=][\\\"'`* \t]{0,80}"
+# From `account` to a field of its object, past other fields and escaped line breaks.
+_INTO_OBJECT = r"s?[\\\"'` \t]{0,80}[:=][\\n\[ \t]{0,80}\{[^{}\n]{0,200}?(?<![\w-])"
 ACCOUNT_ID_RE = re.compile(
     r"(?P<keep>(?:[Aa]ccount|ACCOUNT|[Oo]rgani[sz]ation|ORGANI[SZ]ATION|(?<![A-Za-z])(?:[Oo]rg|ORG))"
-    rf"[ _-]?(?:(?P<uuid>[Uu]uid|UUID)|[Ii]d|ID){_LABEL_END})"
+    rf"(?:(?:[ _-]?|{_INTO_OBJECT})(?:(?P<uuid>[Uu]uid|UUID)|[Ii]d|ID){_LABEL_END}"
+    r"|s[\\/]{1,40}(?=[0-9A-Fa-f]{8}-)))"
     r"(?:(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-)[0-9A-Fa-f]{8}[0-9A-Fa-f-]{0,28}"
     r"|(?(uuid)(?<=[\"'`])[0-9]{8}|(?!)))(?![0-9A-Za-z-])"
 )
@@ -98,7 +105,9 @@ ACCOUNT_ID_RE = re.compile(
 # is that name on its own (`ls`), or in the encoded name of a project folder.
 _UUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
 SYNCED_FOLDER_RE = re.compile(
-    rf"{_UUID}[_-]{_UUID}|(?P<keep>synced[\\/]+)[0-9A-Fa-f]{{8}}(?![0-9A-Za-z])[0-9A-Fa-f_-]*"
+    rf"{_UUID}[_-]{_UUID}|(?P<keep>synced[\\/]+)"
+    # A part of one; eight digits need more behind them, as a date does not have.
+    r"(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-[0-9A-Fa-f]{4})[0-9A-Fa-f]{8}(?![0-9A-Za-z])[0-9A-Fa-f_-]*"
 )
 PERSONAL = "personal identifier (home path, username or name)"
 
@@ -255,17 +264,16 @@ def _near_assigned_secret(text: str) -> Iterator[int]:
             yield m.start()
 
 
-QUOTED_SECRET_RE = SECRET_PATTERNS["quoted-secret"]
-SECRET_WORDS = (
-    *("ecret", "ECRET", "oken", "OKEN", "assword", "ASSWORD", "piKey", "pikey", "piKEY"),
-    *("PIKey", "PIkey", "PIKEY", "_key", "_Key", "_KEY", "-key", "-Key", "-KEY"),
+SECRET_WORDS = ("ecret", "ECRET", "oken", "OKEN", "assword", "ASSWORD", "key", "Key", "KEY")
+QUOTED_VALUE_RE = re.compile(
+    rf"(?:{'|'.join(SECRET_WORDS)})\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`][A-Za-z0-9_\-+/=]{{16}}"
 )
 
 
 def _near_quoted_secret(text: str) -> Iterator[int]:
-    """A secret's name with a quoted value behind it, found from its first or second letter."""
+    """Ends of a secret's name (or of another name) with a long quoted value behind them."""
     for at in _offsets(text, *SECRET_WORDS):
-        if QUOTED_SECRET_RE.match(text, at) or (at and QUOTED_SECRET_RE.match(text, at - 1)):
+        if QUOTED_VALUE_RE.match(text, at):
             yield at
 
 
@@ -416,7 +424,10 @@ def redact_labelled(text: str) -> str:
     JSON the label can be a key and the value a string of its own, so the redactor runs this
     on the whole line too; what it leaves stays valid JSON."""
     text = SECRET_CHECKS["quoted-secret"].sub(_secret_replacement("quoted-secret"), text)
-    return ACCOUNT_CHECK.sub(r"\g<keep><id>", text)
+    # An object with both a `uuid` and an `id` gives them up one at a time.
+    while (redacted := ACCOUNT_CHECK.sub(r"\g<keep><id>", text)) != text:
+        text = redacted
+    return text
 
 
 def redact_text(text: str) -> str:

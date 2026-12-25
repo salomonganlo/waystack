@@ -4,10 +4,13 @@ Every ID here is invented and built at runtime.
 """
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from app.config import PROJECT_ROOT
 from tests.scratch_repo import load_script
 
 leaks = load_script("_leaks")
@@ -49,6 +52,13 @@ def kinds(text: str) -> list[str]:
         f"orgId={ORGANIZATION}",
         f"account_id: {ACCOUNT.upper()}",
         f"account_id: {ACCOUNT.replace('-', '')}",
+        f'"account": {{"uuid": "{ACCOUNT}"}}',
+        f'"organization":{{"id":"{ORGANIZATION}"}}',
+        f'"organization": {{"name": "Example", "id": "{ORGANIZATION}"}}',
+        f'"account": {{\n  "uuid": "{ACCOUNT}"\n}}'.replace("\n", "\\n"),
+        f'"organizations": [{{"uuid": "{ORGANIZATION}"}}]',
+        f'"account": {{"uuid": "{ACCOUNT}", "id": "{ORGANIZATION}"}}',
+        f"GET https://api.example.com/api/organizations/{ORGANIZATION}/usage",
         # Only a part of the ID, as a `cut -c1-10` or a table shows it.
         f'"accountUuid":"{ACCOUNT[:8]}"',
         f'"accountUuid":"{ACCOUNT[:10]}\nnext',
@@ -110,6 +120,12 @@ def test_the_synced_skills_folder_is_found_and_redacted(text: str, redacted: str
         "account id: 2026-12-25",
         "organization ID: required",
         "border_id: " + ACCOUNT,
+        f'"account": {{"name": "Example"}}, "uuid": "{ACCOUNT}"',
+        f'"account": {{"name": "Example", "session_id": "{ACCOUNT}"}}',
+        '"organization": {"login": "example", "id": 12345678}',
+        "/organizations/new",
+        "synced/20261225/x",
+        "synced/20261225-1/x",
         "account_id: " + "ab12" * 16,  # a hash
         f"synced/{'README'}.md",
     ],
@@ -117,6 +133,22 @@ def test_the_synced_skills_folder_is_found_and_redacted(text: str, redacted: str
 def test_other_ids_are_no_leak(text: str) -> None:
     assert kinds(text) == []
     assert leaks.redact_text(text) == text
+
+
+@pytest.mark.parametrize("filler", [" ", "\\\\", "\\\\ ", "*", '"'])
+def test_a_long_run_after_a_label_is_read_in_linear_time(filler: str) -> None:
+    """Quadratic time would take minutes here, linear time some milliseconds."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import _leaks\n"
+        "run = sys.argv[2] * 200_000\n"
+        "for label in ('accountUuid', 'accountUuid:', 'account: {', 'account', 'client_secret:'):\n"
+        "    _leaks.redact_text(label + run + 'x')\n"
+        "    _leaks.scan(label + run + 'x')\n"
+        "_leaks.scan('client_secret: \"' + 'a' * 200_000)\n"
+    )
+    command = [sys.executable, "-c", code, str(PROJECT_ROOT / "scripts"), filler]
+
+    subprocess.run(command, check=True, timeout=60)
 
 
 def test_the_redactor_reads_the_label_in_the_json_keys(tmp_path: Path) -> None:
