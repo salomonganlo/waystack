@@ -1,0 +1,35 @@
+# The sign-in trial's own dependencies: never part of the app's pyproject or image.
+[project]
+name = "waystack-logto-trial"
+version = "0.0.0"
+description = "Throwaway trial of a self-hosted Logto with a small MCP server (#257)."
+requires-python = ">=3.12"
+dependencies = [
+    "argon2-cffi>=25.1.0",
+    "httpx2>=2.18.0",
+    "mcp>=2.4.1,<3",
+    "pyjwt[crypto]>=2.10.1",
+    "uvicorn>=0.31.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=9.2.0"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.pyright]
+include = ["."]
+exclude = [".venv", ".local"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+venvPath = "."
+venv = ".venv"
+
+# The app's rules; a section here makes this folder's modules first-party when imports are sorted.
+[tool.ruff]
+extend = "../../pyproject.toml"
