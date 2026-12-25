@@ -41,6 +41,7 @@ from app.hosting import UnsafeConfiguration, check_startup, served_hosts
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
+from app.logs import show_app_logs
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ def _github_client(settings: Settings, http: httpx.AsyncClient) -> PublicGitHubC
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    show_app_logs()
     settings = settings or Settings()
     check_startup(settings)
 

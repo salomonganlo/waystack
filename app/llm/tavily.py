@@ -3,15 +3,30 @@ fetches a developer's URL itself; Search finds current resources for a path's st
 
 Each builder hands langchain-tavily the key as plain text (see `_plain_key`): the API
 wrapper's before-validator reads it with `langchain_core.utils.get_from_dict_or_env`,
-which calls `str()` on it, and `str()` of a `SecretStr` is its mask (#181)."""
+which calls `str()` on it, and `str()` of a `SecretStr` is its mask (#181).
 
-from collections.abc import Awaitable, Callable
+Every call passes `metered` (`paid_calls`), so a meter can refuse it: the builder's function
+then raises `CallRefused`. Tavily is asked for the credits each call used."""
+
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from decimal import Decimal
+from typing import cast
 
 from langchain_tavily import TavilyExtract, TavilySearch
 from langchain_tavily._utilities import TavilySearchAPIWrapper
 
 from app.config import Settings
 from app.domain.market import PostSearch
+from app.llm.paid_calls import (
+    CallMeter,
+    LogMeter,
+    Outcome,
+    PaidCall,
+    failed_outcome,
+    metered,
+)
+from app.llm.prices import EXTRACT_CREDITS, FREE, SEARCH_CREDITS, credits_cost
 
 
 def _plain_key(settings: Settings) -> str | None:
@@ -24,20 +39,69 @@ def _plain_key(settings: Settings) -> str | None:
     return None if settings.tavily_api_key is None else settings.tavily_api_key.get_secret_value()
 
 
+async def _paid(
+    meter: CallMeter | None,
+    kind: str,
+    operation: str,
+    credits: int | None,
+    call: Callable[[], Awaitable[object]],
+) -> object:
+    """The raw response of one Tavily call, metered: `credits` is the most it uses, None
+    when that is not known."""
+    most = None if credits is None else credits_cost(credits)
+    paid = PaidCall(kind, "tavily", operation, most)
+    async with metered(meter or LogMeter(), paid) as attempt:
+        try:
+            response: object = await call()
+        except Exception as error:
+            attempt.outcome = failed_outcome(_status(error))
+            raise
+        # The LangChain tools answer with a failure rather than raise it.
+        if isinstance(response, Mapping):
+            response = fields = cast(Mapping[str, object], response)
+            if "error" in fields:
+                attempt.outcome = failed_outcome(_status(fields["error"]))
+            else:
+                attempt.cost = _credits_used(fields)
+        elif operation == EXTRACT:  # its text for "no page": a page that fails is free
+            attempt.outcome, attempt.cost = Outcome.ANSWERED, FREE
+    return response
+
+
+EXTRACT = "extract"
+
+
+def _status(error: object) -> int | None:
+    """The HTTP status in langchain-tavily's plain `Exception("Error 401: Unauthorized")`."""
+    found = re.match(r"Error (\d{3}):", str(error))
+    return int(found[1]) if found else None
+
+
+def _credits_used(response: Mapping[str, object]) -> Decimal | None:
+    """What the response's `usage` comes to; None without one."""
+    match response.get("usage"):
+        case {"credits": int() | float() as used} if used >= 0:
+            return credits_cost(Decimal(str(used)))
+        case _:
+            return None
+
+
 type ReadLink = Callable[[str], Awaitable[object]]
 """Reads one public link through Tavily Extract: the raw Extract response."""
 
 
-def build_link_reader(settings: Settings) -> ReadLink | None:
+def build_link_reader(settings: Settings, meter: CallMeter | None = None) -> ReadLink | None:
     """A reader of one link through Tavily Extract; None when no Tavily key is set."""
     if (key := _plain_key(settings)) is None:
         return None
-    tool = TavilyExtract(tavily_api_key=key, extract_depth="basic")
+    tool = TavilyExtract(tavily_api_key=key, extract_depth="basic", include_usage=True)
 
     async def read_link(url: str) -> object:
         # The raw response, an `{"error": ...}` object, or a handled tool error as text:
         # `page_text` sorts them out.
-        return await tool.ainvoke({"urls": [url]})
+        return await _paid(
+            meter, "read_link", EXTRACT, EXTRACT_CREDITS, lambda: tool.ainvoke({"urls": [url]})
+        )
 
     return read_link
 
@@ -48,7 +112,9 @@ type SearchResources = Callable[[str], Awaitable[object]]
 SEARCH_RESULTS = 5  # asked for, so that a few are left once unusable links are dropped
 
 
-def build_resource_search(settings: Settings) -> SearchResources | None:
+def build_resource_search(
+    settings: Settings, meter: CallMeter | None = None
+) -> SearchResources | None:
     """A Tavily Search for learning resources; None when no Tavily key is set."""
     if (key := _plain_key(settings)) is None:
         return None
@@ -57,12 +123,19 @@ def build_resource_search(settings: Settings) -> SearchResources | None:
         max_results=SEARCH_RESULTS,
         topic="general",
         search_depth="basic",
+        include_usage=True,
     )
 
     async def search(query: str) -> object:
         # The raw response, an `{"error": ...}` object, or a handled tool error as text:
         # `found_resources` sorts them out.
-        return await tool.ainvoke({"query": query})
+        return await _paid(
+            meter,
+            "find_resources",
+            "search",
+            SEARCH_CREDITS["basic"],
+            lambda: tool.ainvoke({"query": query}),
+        )
 
     return search
 
@@ -71,7 +144,7 @@ type SearchPosts = Callable[[PostSearch], Awaitable[object]]
 """Runs one Tavily Search of job posts: the raw Search response."""
 
 
-def build_market_search(settings: Settings) -> SearchPosts | None:
+def build_market_search(settings: Settings, meter: CallMeter | None = None) -> SearchPosts | None:
     """A Tavily Search of job posts on the allowlist; None when no Tavily key is set.
 
     It calls the API wrapper itself: the tool's input schema has no
@@ -83,6 +156,10 @@ def build_market_search(settings: Settings) -> SearchPosts | None:
 
     async def search(request: PostSearch) -> object:
         # The raw response; a failure raises, and `check_market` falls back.
+        credits = SEARCH_CREDITS.get(request.search_depth)
+        return await _paid(meter, "search_posts", "search", credits, lambda: send(request))
+
+    async def send(request: PostSearch) -> object:
         return await wrapper.raw_results_async(
             query=request.query,
             max_results=request.max_results,
@@ -100,7 +177,7 @@ def build_market_search(settings: Settings) -> SearchPosts | None:
             auto_parameters=None,
             start_date=None,
             end_date=None,
-            include_usage=None,
+            include_usage=True,
             exact_match=None,
             filter_by_published_date=request.filter_by_published_date,
             include_published_date=True,
