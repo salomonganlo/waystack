@@ -41,10 +41,11 @@ Logto, Postgres and the MCP server have not been measured.
 
 ## Addresses and HTTPS
 
-- [ ] Separate addresses for the website, the API and MCP server, and sign-in.
+- [ ] Separate addresses for the website, the MCP server, and sign-in. The website reaches the JSON API at
+      `/api` on its own address (ADR 0006).
 - [ ] Valid certificates that renew automatically; HTTP redirects to HTTPS.
-- [ ] Secure cookies on, and a fixed session secret if the API keeps sessions.
-- [ ] The API accepts browser requests only from the Waystack website address.
+- [ ] Secure cookies on, and a fixed session secret.
+- [ ] The API accepts browser requests only from the Waystack website address; no other origin is allowed.
 
 ## Sign-in
 
@@ -56,7 +57,7 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Emails sent through an email service, with SPF, DKIM and DMARC set.
 - [ ] Waystack gives each developer its own ID and links the Logto ID to it.
 - [ ] A developer can reach only their own data. Tests cover every route and MCP tool with a second account.
-- [ ] The public profile picker is gone. The local mode without sign-in refuses to start on the public site.
+- [ ] The profile picker exists in local mode only. The local mode without sign-in refuses to start on the public site.
 
 **Trial before building on Logto.** On the self-hosted version, check that:
 
@@ -75,7 +76,8 @@ Logto, Postgres and the MCP server have not been measured.
 
 ## AI and search limits
 
-- [ ] AI and Tavily together cost at most **100 (USD or EUR) a year**, split into monthly and daily limits.
+- [ ] AI and Tavily together cost at most **100 (USD or EUR) a year**, split into monthly and daily limits
+      (ADR 0005).
 - [ ] The app enforces the limit before each call; provider-side spending limits are set as a second barrier.
 - [ ] AI features need a signed-in, verified account, with an allowance and a rate limit per developer.
 - [ ] At a limit, the fixed fallback shows with a notice that says why.
@@ -85,8 +87,10 @@ Logto, Postgres and the MCP server have not been measured.
 ## Privacy
 
 - [ ] Developers can download their data and delete their account themselves at any time.
-- [ ] Deletion takes effect immediately, in Waystack and in Logto. Backup copies expire within 30 days.
-- [ ] After 12 months without a sign-in, a warning email is sent; the account is deleted 30 days later.
+- [ ] Deletion is final and takes effect immediately, in Waystack and in Logto, after a download is offered.
+      Backup copies expire within 30 days.
+- [ ] A custom skill is visible only to the developer who typed it. Today all developers share them.
+- [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.
 - [ ] A restore from backup applies again any deletions made since that backup.
 - [ ] The privacy notice says what is stored, where, and for how long, and that goals and evidence go to the
       AI provider and search terms go to Tavily.
