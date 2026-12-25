@@ -128,6 +128,15 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_git.py", BASH, {"command": "git commit -m 'Keep force pushes out'"}, 0),
     ("guard_git.py", BASH, {"command": "git push origin --delete develop"}, 2),
     ("guard_git.py", BASH, {"command": "git push origin --delete old-branch"}, 2),
+    # The same through GitHub, and a push without its checks (#255).
+    ("guard_git.py", BASH, {"command": "gh pr merge 3 --merge --delete-branch"}, 2),
+    ("guard_git.py", BASH, {"command": "gh pr merge 3 --squash"}, 2),
+    ("guard_git.py", BASH, {"command": "gh pr merge 3 --merge"}, 0),
+    ("guard_git.py", BASH, {"command": "gh api -X DELETE repos/o/r/git/refs/heads/x"}, 2),
+    ("guard_git.py", BASH, {"command": "gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash"}, 2),
+    ("guard_git.py", BASH, {"command": "gh release delete v0.0.4 --cleanup-tag"}, 2),
+    ("guard_git.py", BASH, {"command": "gh repo delete o/r --yes"}, 2),
+    ("guard_git.py", BASH, {"command": "git push --no-verify"}, 2),
     # guard_database (#258); tests/unit/test_guard_database.py has the variants.
     (
         "guard_database.py",

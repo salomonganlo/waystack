@@ -4,11 +4,14 @@
 Blocked, on every branch and whether or not the commits are pushed: `rebase`, `commit --amend`,
 `commit --fixup`/`--squash`, `reset --hard`, `filter-branch`, `filter-repo`, `replace`,
 `pull --rebase`, `merge --squash`, rebase settings, force and mirror pushes, pushes that delete
-a branch or a tag, and squash or rebase merges on GitHub.
+a branch or a tag or skip the pre-push hook, and on GitHub: squash and rebase merges, merges that
+delete the branch, `gh release delete --cleanup-tag`, `gh repo delete`, and the `gh api` calls
+that do the same (REST, or a GraphQL query on the command line).
 
 Only real command words count (see `_shell.py`): commit messages, quoted text and heredoc bodies
 are data. A command the parser cannot follow (`python -c`, `find -exec`) is searched as text.
-Out of scope: git aliases already in the config, and script files.
+Out of scope: git aliases already in the config, script files, and a `gh api` body read from a
+file (`--input body.json`) or an endpoint in a variable.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from _shell import (
     heredoc_body,
     nested_script,
     positional,
+    printed,
     restore,
     segments,
     standard_input,
@@ -42,14 +46,31 @@ DATA_COMMANDS = {
     "sed", "jq", "ls", "diff", "wc", "sort",
 }  # fmt: skip
 GIT_OPTION = r"(?:\s+-(?:[Cc]\s+)?\S+)*"
+GH_OPTION = r"(?:\s+-(?:R\s+|-repo\s+)?\S+)*"
 REWRITE_TEXT = re.compile(
     rf"\bgit{GIT_OPTION}\s+(?:rebase|filter-branch|filter-repo)\b"
     rf"|\bgit{GIT_OPTION}\s+commit\b[^;&|\n]*\s--amend\b"
     rf"|\bgit{GIT_OPTION}\s+reset\b[^;&|\n]*\s--hard\b"
-    rf"|\bgit{GIT_OPTION}\s+push\b[^;&|\n]*(?:--force|--mirror|--delete|\s-[fd]\b|\s\+\S)"
-    r"|\bgh\s+pr\s+merge\b[^;&|\n]*\s--(?:squash|rebase)\b"
+    rf"|\bgit{GIT_OPTION}\s+push\b[^;&|\n]*(?:--force|--mirror|--delete|--no-veri|\s-[fd]\b|\s\+\S)"
+    rf"|\bgh{GH_OPTION}\s+pr{GH_OPTION}\s+merge\b[^;&|\n]*"
+    r"\s(?:--(?:squash|rebase|delete-branch)|-[A-Za-z]*[srd])\b"
+    rf"|\bgh{GH_OPTION}\s+repo{GH_OPTION}\s+delete\b"
+    r"|\bgh\s+release\b[^;&|\n]*\s--cleanup-tag\b"
+    r"|\bgh\s+api\b(?=[^;&|\n]*\bDELETE\b)[^;&|\n]*/git/refs\b"
+    r"|\bgh\s+api\b[^;&|\n]*\bmerge_method=(?:squash|rebase)\b"
 )
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+GH_API_VALUE_OPTIONS = {
+    "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "-q", "--jq",
+    "-t", "--template", "-p", "--preview", "--cache", "--hostname", "--input", "-R", "--repo",
+}  # fmt: skip
+GH_API_FIELD = re.compile(r"(?:-[A-Za-z]*[fF]=?|--(?:raw-)?field=)?(\w+)=(.*)", re.DOTALL)
+GH_API_METHOD = re.compile(r"(?i)(?:-[a-z]*X=?|--method=)([a-z]+)")
+# In the body or the address of a merge request, and in a GraphQL query.
+SQUASH_BODY = re.compile(r"""["']merge_method["']\s*:\s*["'](?:squash|rebase)["']""")
+SQUASH_QUERY = re.compile(r"[?&]merge_method=(?:squash|rebase)\b")
+GRAPHQL_REWRITE = re.compile(r"\b(?:deleteRef|mergeMethod\s*:\s*(?:SQUASH|REBASE))\b")
+WHOLE_REPOSITORY = re.compile(r"(?:https?://[^/]+)?/?repos/[^/]+/[^/]+/?")
 PUSH_VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 
 
@@ -98,6 +119,8 @@ def check_push(args: list[str]) -> None:
             block("a force, mirror or prune push can remove published commits")
         if long_option(arg, "--delete", 4) or short_flag(arg, "d"):
             block("the push would delete a branch or a tag")
+        if long_option(arg, "--no-verify", 8):
+            block("the push would skip the pre-push checks")
     if any(len(ref) > 1 and ref[0] == ":" for ref in positional(args, PUSH_VALUE_OPTIONS)):
         block("the push would delete a branch or a tag")
 
@@ -123,6 +146,8 @@ def check_git(args: list[str]) -> None:
     if sub == "merge" and any(long_option(arg, "--squash", 4) for arg in rest):
         block("squash merges lose the commit trail")
     if sub == "push":
+        if any(name == "-c" and value.lower().startswith("core.hookspath") for name, value in options):
+            block("the push would skip the pre-push checks")
         check_push(rest)
     if sub == "config" and any(re.search(r"(?i)rebase|autosquash", arg) for arg in rest):
         block("it changes rebase settings")
@@ -132,16 +157,53 @@ def check_git(args: list[str]) -> None:
         block(f"`git {sub}` runs a history-rewriting command")
 
 
-def check_gh(args: list[str]) -> None:
+def check_gh(args: list[str], body: str) -> None:
+    """Check a gh command; `body` is what it can read on its standard input."""
     words = positional(args, {"-R", "--repo"})
-    if words[:2] == ["pr", "merge"] and any(
-        long_option(arg, "--squash", 3)
-        or long_option(arg, "--rebase", 4)
-        or short_flag(arg, "s")
-        or short_flag(arg, "r")
-        for arg in args
+    flags = [arg.partition("=")[0] if arg.startswith("-") else arg for arg in args]
+    if words[:2] == ["pr", "merge"]:
+        if any(
+            long_option(arg, "--squash", 3)
+            or long_option(arg, "--rebase", 4)
+            or short_flag(arg, "s")
+            or short_flag(arg, "r")
+            for arg in flags
+        ):
+            block("squash or rebase merge on GitHub")
+        if any(long_option(arg, "--delete-branch", 4) or short_flag(arg, "d") for arg in flags):
+            block("the merge would delete the branch on GitHub")
+    if words[:2] == ["release", "delete"] and "--cleanup-tag" in flags:
+        block("it would delete the release's tag")
+    if words[:2] == ["repo", "delete"]:
+        block("it would delete the repository")
+    if words[:1] == ["api"]:
+        check_gh_api(args, body)
+
+
+def check_gh_api(args: list[str], body: str) -> None:
+    fields = dict(match.groups() for match in map(GH_API_FIELD.fullmatch, args) if match)
+    # The address of the call, and the method after a bundle such as `-iX DELETE`.
+    words = positional(args, GH_API_VALUE_OPTIONS)[1:]
+    refs, method = any("/git/refs" in word for word in words), ""
+    for arg, after in zip(args, [*args[1:], ""]):
+        if arg == "--method" or re.fullmatch(r"-[A-Za-z]*X", arg):
+            method = after.upper()
+        elif match := GH_API_METHOD.fullmatch(arg):
+            method = match[1].upper()
+    if method == "DELETE" and refs:
+        block("it would delete a branch or a tag on GitHub")
+    if method == "DELETE" and any(map(WHOLE_REPOSITORY.fullmatch, words)):
+        block("it would delete the repository")
+    if refs and fields.get("force", "").lower() == "true":
+        block("it would force-push a branch or a tag on GitHub")
+    if (
+        fields.get("merge_method", "").lower() in {"squash", "rebase"}
+        or any(map(SQUASH_QUERY.search, words))
+        or SQUASH_BODY.search(body)
     ):
         block("squash or rebase merge on GitHub")
+    if "graphql" in words and GRAPHQL_REWRITE.search(f"{fields.get('query', '')} {body}"):
+        block("the query deletes a branch or a tag, or squashes or rebases a merge")
 
 
 def check(cmd: str) -> None:
@@ -182,7 +244,7 @@ def check(cmd: str) -> None:
         elif head == "git":
             check_git(words[1:])
         elif head == "gh":
-            check_gh(words[1:])
+            check_gh(words[1:], standard_input(rest)[1] or printed(piped) or "")
         elif head not in DATA_COMMANDS | SHELLS:
             fed = [heredoc_body(tok) or tok for tok in rest]
             if REWRITE_TEXT.search(" ".join(fed)):

@@ -177,6 +177,81 @@ def test_text_that_only_mentions_a_command_passes(command: str) -> None:
     assert verdict(command) == ALLOWED
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 3 --merge --delete-branch",
+        "gh pr merge 3 --delete-branch=true",
+        "gh pr merge 3 -d",
+        "gh pr merge -md 3",
+        "gh pr merge 3 -d=true --merge",
+        "gh -R o/r pr merge 3 -m -d",
+        "bash -c 'gh pr merge 3 --merge -d'",
+        "python3 -c \"import os; os.system('gh pr merge 3 -d')\"",
+        "gh pr merge 3 --auto --squash",
+        "gh pr merge 3 --rebase=true",
+        "gh pr merge 3 -s=true",
+        "gh pr merge -sd 3",
+        "echo 3 | xargs gh pr merge --squash",
+        "python3 -c \"import os; os.system('gh pr merge 3 -s')\"",
+        "gh api -X DELETE repos/o/r/git/refs/heads/feature",
+        "gh api --method DELETE /repos/{owner}/{repo}/git/refs/tags/v0.0.4",
+        "gh api repos/o/r/git/refs/heads/x --method=delete",
+        "gh api -XDELETE https://api.github.com/repos/o/r/git/refs/heads/x",
+        "gh api -iX DELETE repos/o/r/git/refs/heads/x",
+        "gh api -X DELETE repos/o/r",
+        "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc -F force=true",
+        "gh api graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { x } }'",
+        "gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash",
+        "gh api -X PUT repos/o/r/pulls/3/merge -fmerge_method=rebase",
+        "gh api -X PUT repos/o/r/pulls/3/merge --field=merge_method=squash",
+        "gh api -X PUT repos/o/r/pulls/3/merge --raw-field merge_method=rebase",
+        "gh api -X PUT 'repos/o/r/pulls/3/merge?merge_method=squash'",
+        'gh api -X PUT repos/o/r/pulls/3/merge --input - <<\'E\'\n{"merge_method": "squash"}\nE',
+        'echo \'{"merge_method":"rebase"}\' | gh api -X PUT repos/o/r/pulls/3/merge --input -',
+        "gh api graphql -f query='mutation { mergePullRequest(input: {mergeMethod: SQUASH}) }'",
+        "find . -name x -exec gh api -X DELETE repos/o/r/git/refs/heads/x \\;",
+        "gh release delete v0.0.4 --cleanup-tag",
+        "gh release delete v0.0.4 --yes --cleanup-tag=true",
+        "gh repo delete o/r --yes",
+        "gh repo delete",
+        "python3 -c \"import os; os.system('gh repo delete o/r --yes')\"",
+        "git push --no-verify",
+        "git push origin feature --no-verify",
+        "git push --no-verif origin feature",
+        "git -c core.hooksPath=/dev/null push origin feature",
+        "bash -c 'git push --no-verify'",
+        "python3 -c \"import os; os.system('git push --no-verify')\"",
+    ],
+)
+def test_ways_around_the_branch_tag_and_push_rules_are_blocked(command: str) -> None:
+    assert verdict(command) == BLOCKED
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 3 --merge",
+        "gh pr merge 3 -m --subject 'Release'",
+        "gh pr create --base develop --draft",
+        "gh api repos/o/r/git/refs/heads/main",
+        "gh api -X DELETE repos/o/r/issues/comments/5",
+        "gh api -X POST repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc",
+        "gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=merge",
+        "gh api repos/o/r/issues/3/comments -f body='Never use merge_method=squash or deleteRef'",
+        "gh release delete v0.0.4-draft",
+        "gh release view v0.0.4",
+        "gh repo view",
+        "git push --dry-run",
+        "git push --verbose",
+        "git config core.hooksPath .githooks",
+        "gh issue create --title x --body 'gh repo delete and git push --no-verify are blocked'",
+    ],
+)
+def test_the_ordinary_use_of_the_same_commands_passes(command: str) -> None:
+    assert verdict(command) == ALLOWED
+
+
 def test_a_quoted_heredoc_mark_does_not_hide_the_next_lines() -> None:
     assert verdict("grep -n '<<EOF' x\ngit rebase main\nEOF") == BLOCKED
     assert verdict("cat <<'EOF'\ngit rebase main\nEOF") == ALLOWED
