@@ -75,6 +75,12 @@ class EnricherContext:
     search_timeout_seconds: float = 5.0
     deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
 
+    @property
+    def may_cost(self) -> bool:
+        """An attempt can reach a paid service: a chat model or a search key is configured.
+        The outage switch stands in for a provider that fails, so it counts as one."""
+        return bool(self.chat_models.models) or self.chat_models.outage or self.search is not None
+
 
 @dataclass(frozen=True, slots=True)
 class StepBrief:

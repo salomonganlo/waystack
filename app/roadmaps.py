@@ -198,16 +198,19 @@ class Roadmaps:
         """Where the version's enrichment stands now."""
         return version.enrichment_state(datetime.now(UTC), self.limits.enrichment_attempts)
 
-    def claim_enrichment(self, version: PathVersion) -> int | None:
+    def claim_enrichment(self, version: PathVersion, *, counted: bool = True) -> int | None:
         """May the paid calls of the version's next enrichment attempt run? This is the one
         check before them: the attempt's number, or None when the attempts are used up or
         another request holds the version.
 
         One conditional UPDATE counts the attempt and claims the version, so of requests at
         the same time one gets it. The claim ends with `end_enrichment_claim`, or by itself
-        after the lease: a request that died blocks nothing for longer."""
+        after the lease: a request that died blocks nothing for longer. An attempt that can
+        reach no paid service is claimed but not `counted`: without any key, page loads
+        leave the attempts for when one is set."""
         self._expect_no_pending()
         now, read = datetime.now(UTC), version.enrichment_attempts
+        attempt = read + 1 if counted else read
         claimed_until = col(PathVersion.enrichment_claimed_until)
         claimed = self.session.exec(
             update(PathVersion)
@@ -218,13 +221,13 @@ class Roadmaps:
                 sa.or_(claimed_until.is_(None), claimed_until <= now),
             )
             .values(
-                enrichment_attempts=read + 1,
+                enrichment_attempts=attempt,
                 enrichment_claimed_until=now + self.limits.enrichment_lease,
             )
             .execution_options(synchronize_session=False)  # the commit expires the row
         )
         self.session.commit()
-        return read + 1 if claimed.rowcount == 1 else None
+        return attempt if claimed.rowcount == 1 else None
 
     def end_enrichment_claim(self, version_id: int, attempt: int) -> bool:
         """End the claim of `attempt`, in the transaction that stores its answer (the caller

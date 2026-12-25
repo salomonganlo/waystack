@@ -420,8 +420,8 @@ class PathVersion(SQLModel, table=True):
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
     number: int
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    # Enrichment attempts started, each counted before its paid calls (D45). The path view
-    # asks by itself while 0.
+    # Enrichment attempts started that could reach a paid service, each counted before its
+    # calls (D45).
     enrichment_attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     # Until when the last attempt's request holds the version; None once it ended.
     enrichment_claimed_until: datetime | None = None
@@ -451,6 +451,11 @@ class PathVersion(SQLModel, table=True):
         return any(
             TextSource.PENDING in (s.text_source, s.resources_source) for s in self.steps
         ) or (bool(self.changes) and self.summary_source is TextSource.PENDING)
+
+    @property
+    def enrichment_tried(self) -> bool:
+        """An attempt was made: counted, or not (no key is set) but with its failure kept."""
+        return self.enrichment_attempts > 0 or self.ai_unavailable_reason is not None
 
     def enrichment_state(self, now: datetime, max_attempts: int) -> EnrichmentState:
         """Where the enrichment stands at `now`."""

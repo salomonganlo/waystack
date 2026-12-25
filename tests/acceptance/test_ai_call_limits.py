@@ -233,6 +233,61 @@ def test_one_attempt_asks_for_no_more_steps_than_the_path_limit(limited: Limited
     assert RETRY in response
 
 
+def test_page_loads_without_any_key_use_up_no_attempt_so_a_key_added_later_enriches(
+    limited: LimitedClient,
+) -> None:
+    client = limited(max_enrichment_attempts=2)
+    roadmap = open_python_backend(client)  # no chat model, no Tavily key
+    for _ in range(4):
+        answer = enrich(client, client.get(roadmap).text).text
+        assert "no AI provider is configured" in notice(answer)
+        assert RETRY in answer
+        assert AUTO_ENRICHMENT.search(answer) is None  # not by itself: that would loop
+    model = FakeChatModel(by_prompt=step_texts(range(1, STEPS + 1)))
+    use_chat_models(client, model)
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert path_version(response) == "1"
+    assert len(step_prompts(model)) == STEPS
+    assert text_sources(response) == {"ai"}
+    assert notice(response) == ""
+
+
+def test_an_answer_that_redraws_the_path_after_a_try_without_a_key_does_not_ask_again(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    enrich(client, client.get(roadmap).text)
+
+    response = client.post(f"{roadmap}/runway/confirm", headers=HTMX).text
+
+    assert RETRY in response
+    assert AUTO_ENRICHMENT.search(response) is None
+
+
+def outage(client: TestClient) -> None:
+    use_chat_models(client, outage=True)
+
+
+def search_key_only(client: TestClient) -> None:
+    use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
+
+
+@pytest.mark.parametrize("set_up", [failing, outage, search_key_only])
+def test_a_failing_provider_the_outage_switch_and_a_search_key_alone_use_up_attempts(
+    limited: LimitedClient, set_up: Callable[[TestClient], object]
+) -> None:
+    client = limited(max_enrichment_attempts=1)
+    roadmap = open_python_backend(client)
+    set_up(client)
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert "tried 1 time for this path version" in notice(response)
+    assert RETRY not in response
+
+
 # --- One enrichment of a version at a time -------------------------------------------------
 
 

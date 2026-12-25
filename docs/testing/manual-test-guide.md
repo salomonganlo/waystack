@@ -310,6 +310,7 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 7. Turn the AI back on and click "Retry AI" (or reload). Expected: AI text appears on the existing steps; resources are not searched again.
 8. Click "Retry AI" twice fast. Expected: one request.
 9. **AI off**, started with `MAX_ENRICHMENT_ATTEMPTS=2`: open a new roadmap and click "Retry AI" once. Expected: no "Retry AI" any more, and the notice and the path both say "AI was tried 2 times for this path version, so its standard text stays until the path changes." A reload does not ask again; excluding a skill makes a version that does.
+   **No AI and no Tavily key** (`AI_OUTAGE` off, `MAX_ENRICHMENT_ATTEMPTS=2`): reload a new roadmap three times. Expected: "Retry AI" stays. Restart with a key and reload: the same path version gets its AI text.
 10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps."
 
 - [ ] 5.3 passes · checks #12, #36, #155, #184, #223, D6, D16, D17, D45

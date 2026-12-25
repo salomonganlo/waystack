@@ -667,6 +667,6 @@ def roadmap_page_context(
         # element back, and htmx keeps the one in place; only the enrichment answer itself
         # says that another request is at it.
         "auto_enrich": page
-        or version.enrichment_attempts == 0
+        or not version.enrichment_tried
         or (enrichment_state is EnrichmentState.RUNNING and not enrichment_notice),
     }

@@ -44,7 +44,9 @@ async def enrich_path_version(
     a claim (the attempts are used up, or another request is at it) nothing is asked. With
     `gap_change` (the version came from a gap change), "What changed" stays under the gap
     form (#192)."""
-    roadmap, started = await run_in_threadpool(_start, roadmaps, roadmap_id, number)
+    roadmap, started = await run_in_threadpool(
+        _start, roadmaps, roadmap_id, number, enricher.may_cost
+    )
     enrichment = (await enrich_path(started.path, enricher)).value if started else None
     search_on = enricher.search is not None
     return await run_in_threadpool(
@@ -53,13 +55,15 @@ async def enrich_path_version(
 
 
 def _start(
-    roadmaps: Roadmaps, roadmap_id: int, number: int
+    roadmaps: Roadmaps, roadmap_id: int, number: int, may_cost: bool
 ) -> tuple[Roadmap, StartedEnrichment | None]:
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     version = roadmaps.version(roadmap, number)
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
-    started = start_enrichment(roadmaps, roadmap, version, rated_profile(roadmaps))
+    started = start_enrichment(
+        roadmaps, roadmap, version, rated_profile(roadmaps), may_cost=may_cost
+    )
     release_connection(roadmaps.session)
     return roadmap, started
 
