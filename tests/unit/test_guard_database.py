@@ -728,3 +728,122 @@ def test_reassigning_an_exported_address_counts() -> None:
 
 def test_unquoted_variables_in_a_sqlite_address_still_pass() -> None:
     assert not blocked("DATABASE_URL=sqlite:///$PWD/waystack-agent.db make dev")
+
+
+LOCAL = "-h 127.0.0.1 -p 54329"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"psql {LOCAL} -U waystack -d waystack_scratch -c 'select 1'",
+        f"psql {LOCAL} waystack_agent waystack",
+        "psql --host=localhost --port=54329 --dbname=waystack_test_gw0 -f x.sql",
+        "psql -Atqh ::1 -p54329 -dwaystack_scratch",
+        f"psql postgresql://waystack:local@{SERVER}/waystack_scratch -c 'select 1'",
+        f"psql -d postgresql://{SERVER}/waystack_scratch",
+        "PGHOST=127.0.0.1 PGPORT=54329 PGDATABASE=waystack_scratch psql -c 'select 1'",
+        "export PGHOST=localhost PGPORT=54329; psql -d waystack_scratch",
+        f"PGPASSWORD=local createdb {LOCAL} -U waystack waystack_scratch_258",
+        f"createdb {LOCAL} -T template0 --maintenance-db=postgres waystack_test",
+        f"dropdb --if-exists {LOCAL} waystack_scratch_258 2>/dev/null",
+        f"pg_restore --clean --if-exists {LOCAL} -d waystack_scratch dump.bin",
+        "pg_restore -l dump.bin",  # no database: it only reads the file
+        f"pg_dump {LOCAL} waystack_agent > dump.sql",
+        f"pg_dump {LOCAL} -Fc -f dump.bin -d waystack_agent",
+        f"echo 'select 1' | psql {LOCAL} -d waystack_scratch",
+        f"psql {LOCAL} -d waystack_scratch -c '\\copy t from x.csv'",
+        f"psql {LOCAL} -d waystack_scratch -c 'drop database if exists waystack_scratch_1'",
+        "psql --version",
+        "dropdb --help",
+        "command -v psql",
+        "which psql",
+        "git commit -m 'Run dropdb waystack_dev and psql -d waystack_dev'",
+        "grep -rn psql docs",
+    ],
+)
+def test_a_postgres_client_on_an_agent_database_passes(command: str) -> None:
+    assert not blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # No database, no host or no port named.
+        "psql",
+        f"psql {LOCAL}",
+        f"createdb {LOCAL}",
+        f"dropdb {LOCAL}",
+        "psql -d waystack_scratch",
+        "psql -h 127.0.0.1 -d waystack_scratch",
+        "psql -p 54329 -d waystack_scratch",
+        "PGDATABASE=waystack_scratch psql",
+        # Another database.
+        f"psql {LOCAL} -d waystack_dev",
+        f"psql {LOCAL} waystack_dev",
+        f"psql {LOCAL} -d waystack_scratch -d waystack_dev",
+        f"psql {LOCAL} -Atqd waystack_dev",
+        f"psql {LOCAL} --dbn=waystack_dev",
+        f"psql {LOCAL} -d postgres",
+        f"psql {LOCAL} -d $NAME",
+        f"psql {LOCAL} $ARGS",
+        f"psql {LOCAL} -d 'host=db.example.com dbname=waystack_scratch'",
+        f"PGDATABASE=waystack_dev psql {LOCAL}",
+        f"dropdb {LOCAL} waystack_dev",
+        f"dropdb --force {LOCAL} waystack_dev",
+        f"createdb {LOCAL} -T waystack_dev waystack_scratch",
+        f"createdb {LOCAL} --maintenance-db=postgresql://db.example.com/x waystack_scratch",
+        f"pg_restore --clean {LOCAL} -d waystack_dev dump.bin",
+        f"pg_dump {LOCAL} waystack_dev",
+        # Another server.
+        "psql -h db.example.com -p 54329 -d waystack_scratch",
+        "psql -h 127.0.0.1,db.example.com -p 54329 -d waystack_scratch",
+        "psql -h /tmp -p 54329 -d waystack_scratch",
+        "psql -h 127.0.0.1 -p 5432 -d waystack_scratch",
+        f"psql {LOCAL} -d waystack_scratch -h db.example.com",
+        "psql postgresql://db.example.com/waystack_scratch",
+        f"psql 'postgresql://{SERVER}/waystack_scratch?host=db.example.com'",
+        "PGHOST=db.example.com PGPORT=54329 psql -d waystack_scratch",
+        f"PGHOSTADDR=10.0.0.5 psql {LOCAL} -d waystack_scratch",
+        f"PGSERVICE=production psql {LOCAL} -d waystack_scratch",
+        f"export PGSERVICE=production; psql {LOCAL} -d waystack_scratch",
+        # -C recreates the database named in the archive, whatever -d says.
+        f"pg_restore -C --clean {LOCAL} -d waystack_scratch dump.bin",
+        # Roles and full dumps are about the whole server.
+        f"createuser {LOCAL} someone",
+        f"dropuser {LOCAL} waystack",
+        f"pg_dumpall {LOCAL}",
+        # SQL that leaves the database it was given.
+        f"psql {LOCAL} -d waystack_scratch -c 'DROP DATABASE waystack_dev'",
+        f"psql {LOCAL} -d waystack_scratch -c 'drop database if exists \"waystack_dev\"'",
+        f"psql {LOCAL} -d waystack_scratch -c '\\c waystack_dev'",
+        f"psql {LOCAL} -d waystack_scratch <<'EOF'\n\\connect waystack_dev\nEOF",
+        f"psql {LOCAL} -d waystack_scratch <<< 'alter database waystack_dev rename to x'",
+        f"echo 'drop database waystack_dev' | psql {LOCAL} -d waystack_scratch",
+        # An option the guard does not know could be anything.
+        f"psql {LOCAL} -d waystack_scratch --unknown",
+        # Behind what the guard already looks through.
+        "/opt/homebrew/bin/dropdb waystack_dev",
+        "timeout 5 dropdb waystack_dev",
+        "bash -c 'dropdb waystack_dev'",
+        "echo $(psql -d waystack_dev -c 'select 1')",
+        "echo waystack_dev | xargs dropdb",
+        "uv run psql -d waystack_dev",
+    ],
+)
+def test_a_postgres_client_on_anything_else_is_blocked(command: str) -> None:
+    code, message = verdict(command)
+
+    assert code == 2
+    assert "-d waystack_agent" in message
+    assert len(message.strip().splitlines()) == 1
+
+
+def test_the_postgres_variables_of_the_session_count() -> None:
+    session = {"PGHOST": "127.0.0.1", "PGPORT": "54329", "PGDATABASE": "waystack_scratch"}
+
+    assert not blocked("psql -c 'select 1'", **session)
+    assert blocked("sudo psql -c 'select 1'", **session)  # sudo drops them
+    assert blocked("psql", **(session | {"PGDATABASE": "waystack_dev"}))
+    assert blocked("psql", **(session | {"PGSERVICE": "production"}))
+    assert blocked("PGDATABASE=waystack_dev; psql", **session)

@@ -23,6 +23,13 @@ Postgres is an allowlist, where SQLite is a blocklist: an address that does not 
 `sqlite` passes only when it is a loopback host, port 54329 and an agent, scratch or test
 database (`_postgres.py` has the names), with no query, no `%` and no variable, and when
 neither PGHOSTADDR nor PGSERVICE is set. `make target DATABASE_URL=x` is read too.
+
+The same rule covers the Postgres clients `psql`, `createdb`, `dropdb`, `pg_restore` and
+`pg_dump` (it only reads, but not the developer's data or another product's): they name the
+host, the port and the database, in options, an address or PGHOST, PGPORT and PGDATABASE.
+`createuser`, `dropuser` and `pg_dumpall` act on the whole server, so they are always blocked,
+and so are `\\connect` and a CREATE, DROP or ALTER DATABASE on another name in SQL the hook can
+see. Out of scope: SQL in a file (`psql -f x.sql`), role changes in SQL, clients not listed.
 """
 
 from __future__ import annotations
@@ -33,7 +40,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _postgres import PORT, REDIRECTS, VARIABLES, url_problem
+from _postgres import PORT, REDIRECTS, VARIABLES, client_problem, is_client, url_problem
 from _shell import (
     ASSIGNMENT,
     PLACEHOLDER,
@@ -63,7 +70,8 @@ def block(reason: str) -> None:
         f"Blocked by guard_database: {reason}. Agent work uses the agent database: prefix the "
         f"command with {VAR}=sqlite:///<checkout>/waystack-agent.db or "
         f"{VAR}=postgresql+psycopg://<user>:<password>@127.0.0.1:{PORT}/waystack_agent "
-        "(waystack-dev.db and waystack_dev are the developer's).",
+        f"(psql and the like: -h 127.0.0.1 -p {PORT} -d waystack_agent). waystack-dev.db and "
+        "waystack_dev are the developer's.",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -171,6 +179,13 @@ def check_command(toks: list[str], piped: list[str], env: dict[str, str]) -> Non
     script = nested_script(rest, piped)
     if script is not None:
         check(script, seen)
+        return
+    words, _ = strip_uv_run(rest)
+    tool = basename(words[0]) if words else ""
+    if is_client(tool):
+        problem = client_problem(tool, words[1:], piped, seen)
+        if problem:
+            block(f"`{tool}` {problem}")
         return
     found = touches_database(rest)
     if found is None:
