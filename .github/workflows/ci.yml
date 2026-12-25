@@ -26,6 +26,10 @@ jobs:
         with:
           fetch-depth: 0 # the worklog checks read the Decision trailers in the history
 
+      # Every tracked file, session logs of any size included (#255). It needs no install.
+      - name: No secrets or personal details
+        run: python3 scripts/check_leaks.py
+
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true # keyed on uv.lock and pyproject.toml
@@ -62,7 +66,7 @@ jobs:
 
       - name: Worklog and rules
         run: |
-          python3 scripts/check_submission.py
+          python3 scripts/check_submission.py --skip-leaks
           # Strict (#249): a branch must end with a commit after its last Decision commit,
           # which records that commit's hash; else the base's Commits fields go stale on merge.
           python3 scripts/sync_decision_commits.py --check

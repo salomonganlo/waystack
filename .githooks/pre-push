@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Reject non-fast-forward pushes (history must not be rewritten), two Alembic heads,
-# and leaks.
+# and leaks in any commit being pushed, not only in the final files.
 # Unfinished submission items only warn here; /submission-check runs --final.
 set -uo pipefail
+root=$(git rev-parse --show-toplevel)
+pushes=$(cat)
+[[ -z "$pushes" ]] && exit 0 # everything is up to date: nothing is sent
 zero=0000000000000000000000000000000000000000
 while read -r local_ref local_sha remote_ref remote_sha; do
   [[ "$local_sha" == "$zero" ]] && { echo "pre-push: deleting $remote_ref is not allowed" >&2; exit 1; }
@@ -10,9 +13,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "pre-push: $remote_ref is not a fast-forward — history rewrite refused." >&2
     exit 1
   fi
-  python3 "$(git rev-parse --show-toplevel)/scripts/check_alembic_heads.py" --rev "$local_sha" || {
+  python3 "$root/scripts/check_alembic_heads.py" --rev "$local_sha" || {
     echo "pre-push: $remote_ref would push two Alembic heads." >&2; exit 1; }
-done
-python3 "$(git rev-parse --show-toplevel)/scripts/check_submission.py" || {
+done <<<"$pushes"
+python3 "$root/scripts/check_leaks.py" --push "$1" <<<"$pushes" || {
+  echo "pre-push: a commit being pushed holds a leak, or the check could not run." >&2; exit 1; }
+python3 "$root/scripts/check_submission.py" --skip-leaks || {
   echo "pre-push: a hard rule fails (see ❌ above)." >&2; exit 1; }
 exit 0

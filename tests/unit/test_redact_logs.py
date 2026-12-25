@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.scratch_repo import PROJECT_ROOT, load_script
+from tests.scratch_repo import load_script
 
 leaks = load_script("_leaks")
 redact_logs = load_script("redact_logs")
@@ -83,18 +83,6 @@ def test_a_redacted_log_holds_neither(tmp_path: Path) -> None:
     assert SOMEONE not in (out / "log.jsonl").read_text(encoding="utf-8")
 
 
-def test_the_committed_session_logs_hold_no_home_path_or_hostname() -> None:
-    logs = PROJECT_ROOT / "agent-logs"
-    offenders = [
-        path.relative_to(PROJECT_ROOT).as_posix()
-        for path in sorted(logs.rglob("*.jsonl"))
-        if leaks.HOME_PATH_RE.search(text := path.read_text(encoding="utf-8", errors="replace"))
-        or leaks.LOCAL_HOST_RE.search(text)
-    ]
-
-    assert offenders == []
-
-
 NOREPLY = "@users.noreply.github.com"
 
 
@@ -155,7 +143,7 @@ def test_on_github_actions_the_pattern_checks_stay_on(identity: pytest.MonkeyPat
     identity.setenv("GITHUB_ACTIONS", "true")
     use_identity(identity, CI_USER, "Runner Bot")
 
-    assert leaks.find_leaks(HOME_PATHS[0]) == ["home path"]
+    assert leaks.find_leaks(HOME_PATHS[0]) == ["home path (line 1)"]
 
 
 def test_off_ci_the_developer_s_runtime_user_name_is_still_a_leak(
