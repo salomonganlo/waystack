@@ -212,6 +212,10 @@ _Avoid_: Fallback warning, provider error
 
 ### Using Waystack
 
+**Web session**:
+One browser's signed-in time on the hosted site. It ends when the developer signs out there, after 14 days without use, or after 30 days.
+_Avoid_: Login, token
+
 **Hosted site**:
 The public Waystack, where developers need an account and the site budget applies.
 _Avoid_: Production, cloud version

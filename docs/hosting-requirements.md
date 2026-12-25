@@ -1,8 +1,8 @@
 # Hosting requirements
 
 What must be true before Waystack opens to the public. Status: **draft**, from the public hosting
-grilling. Built so far: hosted mode (`APP_MODE=hosted`) and its startup refusals, which also keep it
-from starting until accounts exist.
+grilling. Built so far: hosted mode (`APP_MODE=hosted`), its startup refusals, and accounts with
+sign-in through Logto, tested with an invented sign-in service only.
 
 Items marked *(estimate)* are starting values; the load test confirms or changes them.
 
@@ -51,19 +51,38 @@ Logto, Postgres and the MCP server have not been measured.
       proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1`, as nginx does by
       default for `proxy_pass http://127.0.0.1:...`, would get past local mode's
       host check. A health check inside the container sends one of the allowed names as `Host`.
+- [ ] `PUBLIC_URL` is the website's address. A sign-in started under another allowed name moves there first.
+- [ ] The proxy's and the app's access logs leave out the query string of `/auth/callback`: it holds
+      the sign-in code, which works once, for a short time, and only with Waystack's secret.
 - [ ] The API accepts browser requests only from the Waystack website address; no other origin is allowed.
 
 ## Sign-in
 
 - [ ] Logto pinned to an exact version, never `latest`. `ENDPOINT` set to the final sign-in address
       before the first real user: it sets the token issuer. `TRUST_PROXY_HEADER=1` behind the proxy.
-- [ ] Email verified before an account can use AI. Known temporary-email domains refused.
+- [x] No account without a verified email. Known temporary-email domains refused.
 - [ ] Lockout after repeated failed sign-ins, and breached-password checks, both on.
 - [ ] GitHub and Google app registrations owned by the project.
 - [ ] Emails sent through an email service, with SPF, DKIM and DMARC set.
-- [ ] Waystack gives each developer its own ID and links the Logto ID to it.
+- [x] Waystack gives each developer its own ID and links the Logto ID to it.
 - [ ] A developer can reach only their own data. Tests cover every route and MCP tool with a second account.
-- [ ] The profile picker exists in local mode only. The local mode without sign-in refuses to start on the public site.
+- [x] The profile picker exists in local mode only. Local mode refuses to start with a hosted setting.
+
+**What to set up in Logto.** `<PUBLIC_URL>` and `<ENDPOINT>` are the website's and Logto's addresses.
+
+- [ ] An application of type **Traditional web**. Redirect URI: `<PUBLIC_URL>/auth/callback`. Post
+      sign-out redirect URI: `<PUBLIC_URL>/`, with the slash. Both exactly, and no others.
+- [ ] Its ID and secret in `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`; `OIDC_ISSUER` is `<ENDPOINT>/oidc`.
+- [ ] Sign-up with an **email address, verified by a code**, and a password. No sign-up with a user name
+      or a phone number only: Waystack opens no account without a verified email.
+- [ ] GitHub and Google as social connectors, asking for the email address. Social sign-up must also
+      ask for a verified email when the connector gives none. Check with a GitHub account whose public
+      email is not verified that Logto does not call it verified: Waystack trusts Logto's `email_verified`.
+- [ ] No users created by hand in the console: Logto calls any main email verified, a typed one included.
+- [ ] `PRIVATE_KEY_ROTATION_GRACE_PERIOD` above 300 (seconds; Logto's default is 0). Waystack keeps the
+      signing keys for up to 5 minutes, so a new key must be published before Logto signs with it.
+- [ ] Waystack's server can reach `<ENDPOINT>` over HTTPS. If it can't, nobody can sign in; people already
+      signed in carry on.
 
 **Trial before building on Logto.** On the self-hosted version, check that:
 
@@ -74,7 +93,7 @@ Logto, Postgres and the MCP server have not been measured.
 
 ## Database
 
-- [ ] Hosted mode refuses to start on SQLite.
+- [x] Hosted mode refuses to start on SQLite.
 - [ ] A supported Postgres version. Logto documents version 14 and says higher ones usually work but
       are not guaranteed, so test the chosen version in the trial.
 - [x] Waystack's SQLite-only inserts, partial indexes and migrations ported and tested on Postgres.
