@@ -1,0 +1,98 @@
+# Sign-in trial (#257): a throwaway Logto with its own Postgres. Started by trial.py, which passes
+# the generated settings file; nothing here is shared with the app's compose project.
+name: waystack-logto-trial
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+x-logto: &logto
+  # The exact version under trial, never `latest`.
+  image: ghcr.io/logto-io/logto:1.47.0
+  pull_policy: never # downloading is a separate, deliberate step (README)
+  # `--swe` skips seeding when the database already holds Logto's tables (a restored backup does).
+  entrypoint: ["sh", "-c", "npm run cli db seed -- --swe && npm start"]
+  # The same port inside and outside, so Logto's own `http://localhost:<port>` addresses are true.
+  ports:
+    - "127.0.0.1:23001:23001"
+    - "127.0.0.1:23002:23002"
+  # Lets Logto deliver the check's verification codes to the mail catcher on this machine.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:23001/api/status"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 90s
+  restart: unless-stopped
+  mem_limit: 1g
+  cpus: 2
+  logging: *logging
+
+x-logto-environment: &logto-environment
+  PORT: "23001"
+  ADMIN_PORT: "23002"
+  # ENDPOINT sets the token issuer (`<ENDPOINT>/oidc`): fix it before the first real user.
+  ENDPOINT: ${TRIAL_ENDPOINT:?run trial.py init first}
+  ADMIN_ENDPOINT: http://localhost:23002
+  TRUST_PROXY_HEADER: ${TRIAL_TRUST_PROXY:?run trial.py init first}
+  SELF_HOSTED_LICENSE_USAGE_REPORTING_DISABLED: "true"
+  # Outbound request (SSRF) protection stays on: turning it off also turns off dynamic apps.
+
+x-postgres: &postgres
+  image: postgres:18-alpine
+  pull_policy: never
+  # No published port: only Logto and `docker compose exec` reach the database.
+  environment:
+    POSTGRES_USER: logto_trial
+    POSTGRES_PASSWORD: ${TRIAL_DB_PASSWORD:?run trial.py init first}
+    POSTGRES_DB: logto
+  healthcheck:
+    # Over TCP: the image's first-start setup server listens on the socket only.
+    test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "logto_trial", "-d", "logto"]
+    interval: 5s
+    timeout: 5s
+    retries: 12
+  restart: unless-stopped
+  mem_limit: 512m
+  cpus: 1
+  logging: *logging
+
+services:
+  postgres:
+    <<: *postgres
+    volumes:
+      # Postgres 18 images keep their data in a version folder below this path, not in /data.
+      - db:/var/lib/postgresql
+
+  logto:
+    <<: *logto
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *logto-environment
+      DB_URL: postgres://logto_trial:${TRIAL_DB_PASSWORD}@postgres:5432/logto
+
+  # The "clean machine" of the restore check: an empty database and a second Logto that takes the
+  # first one's ports and address while the first is stopped.
+  postgres-restored:
+    <<: *postgres
+    profiles: [restore]
+    volumes:
+      - restored-db:/var/lib/postgresql
+
+  logto-restored:
+    <<: *logto
+    profiles: [restore]
+    depends_on:
+      postgres-restored: { condition: service_healthy }
+    environment:
+      <<: *logto-environment
+      DB_URL: postgres://logto_trial:${TRIAL_DB_PASSWORD}@postgres-restored:5432/logto
+
+volumes:
+  db:
+    name: waystack-logto-trial-db
+  restored-db:
+    name: waystack-logto-trial-restored-db

@@ -50,7 +50,7 @@ def test_run_is_an_alias_of_dev() -> None:
 def test_the_docker_context_leaves_out_secrets_and_local_state() -> None:
     ignored = (ROOT / ".dockerignore").read_text().splitlines()
 
-    assert {".env", ".venv/", "agent-logs/", "*.db"} <= set(ignored)
+    assert {".env", ".venv/", "agent-logs/", "trials/", "*.db"} <= set(ignored)
 
 
 def test_the_image_runs_as_a_non_root_user_with_no_node_and_no_env_file() -> None:
