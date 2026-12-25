@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 # Public-key signatures only: `none` and the shared-secret HMAC family are never valid here.
 ALGORITHMS = frozenset({"ES256", "ES384", "ES512", "RS256", "PS256"})
 CLOCK_SKEW_SECONDS = 5
+MAX_TOKEN_LENGTH = 16_384  # in characters; ours are well under 2,000
 
 MAX_AGE_SECONDS = 5 * 60
 MIN_INTERVAL_SECONDS = 10
@@ -62,7 +63,9 @@ class AccessToken:
     scopes: frozenset[str]
 
     def require(self, *scopes: str) -> None:
-        """Raise `MissingScope` unless the token has all of `scopes`."""
+        """Raise `MissingScope` unless the token has all of `scopes` (name at least one)."""
+        if not scopes:
+            raise ValueError("Name at least one scope to require")
         required = frozenset(scopes)
         if not required <= self.scopes:
             raise MissingScope(required)
@@ -250,6 +253,8 @@ class TokenVerifier:
         )
 
     async def _claims(self, token: str) -> dict[str, Any]:
+        if len(token) > MAX_TOKEN_LENGTH:
+            raise InvalidToken("Access token too long")
         header = jwt.get_unverified_header(token)
         # RFC 9068: tells an access token apart from an ID token.
         if str(header.get("typ")).lower().removeprefix("application/") != "at+jwt":

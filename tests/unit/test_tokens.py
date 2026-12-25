@@ -50,6 +50,7 @@ def sign(
     *,
     key_id: str | None = "key-1",
     typ: str | None = "at+jwt",
+    crit: str | None = None,
     algorithm: str = "ES384",
     **changes: Any,
 ) -> str:
@@ -64,7 +65,11 @@ def sign(
         "exp": now + HOUR,
     } | changes
     claims = {name: value for name, value in claims.items() if value is not None}
-    headers = {"typ": typ} | ({"kid": key_id} if key_id is not None else {})
+    headers: dict[str, Any] = {"typ": typ}
+    if key_id is not None:
+        headers["kid"] = key_id
+    if crit is not None:
+        headers |= {"crit": [crit], crit: True}
     return jwt.encode(claims, key, algorithm=algorithm, headers=headers)
 
 
@@ -253,6 +258,35 @@ def test_uses_the_algorithm_of_the_key_and_not_the_one_the_token_names():
         verify(issuer.verifier(), sign(key, algorithm="PS256"))
 
 
+def test_refuses_a_token_signed_with_a_weak_key():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    issuer = FakeIssuer(public_jwk(key, "key-1"))
+
+    with pytest.warns(jwt.InsecureKeyLengthWarning):
+        token = sign(key, algorithm="RS256")
+    with pytest.raises(InvalidToken):
+        verify(issuer.verifier(), token)
+
+
+@pytest.mark.parametrize(("length", "accepted"), [(16_384, True), (16_385, False)])
+def test_refuses_a_very_long_token_before_reading_it(
+    issuer: FakeIssuer, key: SigningKey, length: int, accepted: bool
+):
+    # Three bytes of a claim are four characters of the token; the signature may pad the rest.
+    token = next(
+        token
+        for size in range(11_500, 12_300)
+        if len(token := sign(key, scope="s" * size)) == length
+    )
+
+    if accepted:
+        assert verify(issuer.verifier(), token).subject == "user-1"
+    else:
+        with pytest.raises(InvalidToken):
+            verify(issuer.verifier(), token)
+        assert issuer.requests == []
+
+
 def test_refuses_a_token_signed_by_another_key(issuer: FakeIssuer):
     with pytest.raises(InvalidToken):
         verify(issuer.verifier(), sign(new_key()))
@@ -283,6 +317,8 @@ def test_a_missing_scope_is_not_a_bad_token(issuer: FakeIssuer, key: SigningKey)
     token = verify(issuer.verifier(), sign(key, scope="waystack:read"))
 
     token.require("waystack:read")
+    with pytest.raises(ValueError, match="scope"):
+        token.require()
     with pytest.raises(MissingScope) as missing:
         token.require("waystack:read", "waystack:write")
 
@@ -300,6 +336,7 @@ def test_a_missing_scope_is_not_a_bad_token(issuer: FakeIssuer, key: SigningKey)
         {"typ": "private-type"},
         {"key_id": "private-key-id"},
         {"nbf": "private-time"},
+        {"crit": "private-extension"},
     ],
     ids=lambda changes: next(iter(changes)),
 )
