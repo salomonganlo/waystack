@@ -29,6 +29,7 @@ def upgrade() -> None:
             ["developer_id", "template_id"],
             unique=True,
             sqlite_where=FROM_A_TEMPLATE,
+            postgresql_where=FROM_A_TEMPLATE,
         )
 
 

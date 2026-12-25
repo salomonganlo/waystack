@@ -159,6 +159,9 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
         {"command": "DATABASE_URL=sqlite:///waystack-agent.db make migrate"},
         0,
     ),
+    ("guard_database.py", BASH, {"command": "uv run alembic current"}, 2),
+    ("guard_database.py", BASH, {"command": "uv run python -c 'import app.main'"}, 2),
+    ("guard_database.py", BASH, {"command": "uv run alembic heads"}, 0),
     ("guard_database.py", BASH, {"command": "dropdb -h 127.0.0.1 -p 54329 waystack_dev"}, 2),
     ("guard_database.py", BASH, {"command": "psql -h 127.0.0.1 -p 54329 -d waystack_scratch"}, 0),
     (

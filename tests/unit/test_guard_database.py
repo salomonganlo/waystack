@@ -103,6 +103,82 @@ def test_other_commands_pass(command: str) -> None:
     assert run_hook(command).returncode == 0
 
 
+READS = [
+    "uv run alembic current",
+    "uv run alembic check",
+    "uv run alembic ensure_version",
+    "uv run alembic show current",
+    "uv run alembic edit current",
+    "uv run alembic history --indicate-current",
+    "uv run alembic history --ind",
+    "uv run alembic history -vi",
+    "uv run alembic history -r current:head",
+    "uv run alembic history -rcurrent:",
+    "uv run python -m alembic current",
+    "echo $(uv run alembic current)",
+]
+"""They only read, but with no DATABASE_URL they read the developer's `waystack_dev`."""
+
+IMPORTS = [
+    "uv run python -c 'from app.main import app'",
+    "uv run python -c 'import os, app.db as db; print(db)'",
+    "uv run python -Bc 'from app import seed'",
+    "uv run python -c'import app.seed'",
+    "uv run python -W ignore -c 'from app.config import Settings'",
+    "uv run python - <<'EOF'\nfrom scripts import migrate\nmigrate.main()\nEOF",
+    "uv run python <<< 'import app.main'",
+    "echo 'from app.main import app' | uv run python",
+    "cat <<'EOF' | uv run python -\nimport app.main\nEOF",
+    "uv run python -c 'def f():\n    from app.db import create_db_engine'",
+    "uv run python -c 'import importlib; importlib.import_module(\"app.main\")'",
+    "uv run python -c 'from app.main import app; print($X)'",  # not Python until the shell ran
+    "uv run python -m app.seed",
+]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *READS,
+        *IMPORTS,
+        "uv run scripts/seed_demo.py --yes",
+        "./scripts/migrate.py",
+        "uv run -m scripts.migrate",
+        "uv run python -W ignore scripts/migrate.py",
+        "uv run python -mscripts.seed_demo --yes",
+        "uv run gunicorn app.main:app",
+    ],
+)
+def test_a_command_that_would_open_the_default_database_is_blocked(command: str) -> None:
+    assert run_hook(command).returncode == 2
+    assert run_hook(command, env_url="sqlite:///waystack-dev.db").returncode == 2
+    assert run_hook(command, env_url="sqlite:///waystack-agent.db").returncode == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run alembic heads",
+        "uv run alembic branches",
+        "uv run alembic history",
+        "uv run alembic history --verbose -r base:head",
+        "uv run alembic show head",
+        "uv run alembic current --help",
+        "uv run alembic history -h",
+        "uv run python -c 'from app.domain.market import SEARCH_GROUPS'",
+        "uv run python -c 'import json; print(1)'",
+        "uv run python - <<'EOF'\ntext = 'from app.main import app'\nEOF",  # text, not an import
+        "uv run python -c 'import application, happy.app'",
+        "uv run python scripts/check_leaks.py",
+        "echo 'from app.main import app' | uv run python scripts/x.py",
+        "make start-database",
+        "make db",
+    ],
+)
+def test_a_command_that_opens_no_database_passes(command: str) -> None:
+    assert run_hook(command).returncode == 0
+
+
 def test_the_environment_of_the_session_counts() -> None:
     command = "uv run alembic upgrade head"
 
@@ -253,7 +329,7 @@ def test_an_n_inside_an_option_value_is_no_dry_run(command: str) -> None:
         "nice make -n dev",
         "caffeinate -i make -n dev",
         "bash -lc 'uv run alembic heads'",
-        "echo $(uv run alembic current)",
+        "echo $(uv run alembic heads)",
         "echo 'uv run alembic history' | bash",
         f"caffeinate -i {AGENT} make dev",
         f"timeout 60 env {AGENT} uv run fastapi dev app/main.py",
@@ -1280,7 +1356,6 @@ def test_other_ways_to_the_developers_data_are_blocked(command: str) -> None:
         "docker run --rm -v /srv/waystack:/app alpine ls",
         "(cd /tmp && ls); docker compose exec db psql -d waystack_scratch",
         f"{AGENT_PG} uv run alembic current",
-        "uv run alembic current",
         f"2>/dev/null {S} -c 'select 1' >out.txt",
         f"{S} -At -c 'select 1' | wc -l",
         f"git commit -m 'Block {DROP} through psql'; echo 'select 1' | {S}",

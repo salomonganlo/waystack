@@ -4,11 +4,10 @@ The application logic that the pages and the JSON API share. `Roadmaps` stores a
 and undoes an adjustment, both within the path's step limit.
 """
 
-from app.api.profile import custom_skill_named
 from app.domain import gap
 from app.models import GapAdjustment, Roadmap
 from app.roadmaps import Roadmaps
-from app.skill_profile import ProfileError
+from app.skill_profile import ProfileError, custom_skill_named
 
 MANDATORY_ERROR = "AI-assisted coding is always part of the path: it cannot be excluded."
 NOT_IN_GAP = "That skill is not in this gap."

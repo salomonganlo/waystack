@@ -75,7 +75,7 @@ Then **claim** the issue, so no other session or agent picks it. If the label is
 
 ### 2b. Implement (subagent)
 
-Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits Opus 5.5) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack-dev.db`).
+Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits Opus 5.5) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack_dev`, the default without a `DATABASE_URL`, or `waystack-dev.db`).
 
 > Implement GitHub issue #N on the already checked-out branch `feature/N-slug`, in /path/to/repo. Read it with `gh issue view N --comments`, then `CONTEXT.md`, the relevant ADRs in `docs/adr/` and the earlier decisions in `.worklog/README.md`.
 >
@@ -108,11 +108,11 @@ A FAIL never reaches a PR.
 
 The tests use fakes, so a green suite can still ship a feature that fails in the browser (#181: every Tavily call sent the masked key). After the spec review passes and before you push, **you** check every acceptance criterion in the running app with Claude in Chrome. Call the Skill tool "anthropic-skills:chrome-browser" before the first browser step.
 
-1. Start the branch's app from the checkout it lives in (the main checkout or the implementer's worktree), in the background, on its own port and database. A worktree gets the env file from `.worktreeinclude` when Claude Code creates it; one made before that has none, so copy nothing by hand: run from the main checkout after `git switch --detach <branch head>`, and `git switch develop` when done. Always give `DATABASE_URL` inline: the copied env file may name the developer's database. Never use port 8000 or the developer's `waystack-dev.db`:
+1. Start the branch's app from the checkout it lives in (the main checkout or the implementer's worktree), in the background, on its own port and database. A worktree gets the env file from `.worktreeinclude` when Claude Code creates it; one made before that has none, so copy nothing by hand: run from the main checkout after `git switch --detach <branch head>`, and `git switch develop` when done. Always give `DATABASE_URL` inline: the copied env file may name the developer's database. Never use port 8000 or the developer's `waystack_dev` (the default) or `waystack-dev.db`:
    `DATABASE_URL=sqlite:///<checkout>/waystack-agent.db uv run fastapi run app/main.py --host 127.0.0.1 --port 8002`
    The app reads the developer's keys from the env file by itself: never read, print or pass them. Seed only that database (`--configured-database`) if the check needs demo data.
 2. Open `http://127.0.0.1:8002` in a new tab of your own. Use `127.0.0.1`, not `localhost`, so the session cookie stays apart from the developer's app. For each acceptance criterion with an effect on screen, follow the matching scenario of `docs/testing/manual-test-guide.md` if there is one. Record **PASS** or **FAIL** with the evidence: the text seen, or the request and its status from `read_network_requests`.
-3. When the issue touches an AI or search path, check both runs: with the keys, then restarted with `AI_OUTAGE=true` inline before the command. Keep live AI calls to the few the criteria need.
+3. When the issue touches an AI or search path, check both runs: with the keys, then restarted with `AI_OUTAGE=true TAVILY_API_KEY=off` inline before the command. The outage switch does not stop Tavily's paid searches; `off` is no key, so they fail unpaid (an empty value is ignored, and the env file's key is used). Keep live AI calls to the few the criteria need.
 4. A criterion with nothing to see (tooling, refactor, a guard) is "not visible: covered by `<test name>`".
 5. Stop the server, and close your tabs.
 

@@ -50,6 +50,12 @@ def kept(*results: dict[str, object], min_score: float = 0.5) -> list[Post]:
     return kept_posts(results, min_score=min_score, today=TODAY)
 
 
+def test_a_post_the_database_cannot_store_is_left_out() -> None:
+    url = "https://boards.greenhouse.io/medora/jobs/1"
+
+    assert kept(result(url, "Backend\x00 Engineer"), result(url + "\x00", "Engineer")) == []
+
+
 @pytest.mark.parametrize(
     ("url", "title", "company", "post_title"),
     [

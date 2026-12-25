@@ -23,6 +23,10 @@ class NoChatModel(LookupError):
     """No chat model is configured: no provider has its key and its package."""
 
 
+class UnstorableAnswer(UnusableAnswer):
+    """A NUL character in the answer's text: Postgres stores none, and no real text has one."""
+
+
 class NoStructuredAnswer(OutputParserException):
     """A model gave no structured answer (it skipped the tool call): unlike a malformed
     answer, a later attempt may well succeed. Its reason is the same: an unusable answer."""

@@ -13,7 +13,7 @@ An unknown provider fails settings validation.
 import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
@@ -43,6 +43,7 @@ from app.llm.failures import (
     NoChatModel,
     NoStructuredAnswer,
     SkippedModel,
+    UnstorableAnswer,
     failure_reason,
     is_final,
 )
@@ -319,11 +320,26 @@ class _Response(AsyncCallbackHandler):
                 )
 
 
-def _answered[S](answer: S | None) -> S:
-    """The structured answer; `NoStructuredAnswer` when None."""
+def _answered[S: BaseModel](answer: S | None) -> S:
+    """The structured answer; `NoStructuredAnswer` when None, `UnstorableAnswer` when the
+    database could not store its text."""
     if answer is None:
         raise NoStructuredAnswer("the model gave no structured answer")
+    if _has_nul(answer.model_dump()):
+        raise UnstorableAnswer("the answer has a NUL character")
     return answer
+
+
+def _has_nul(value: object) -> bool:
+    match value:
+        case str():
+            return "\x00" in value
+        case dict():
+            return any(map(_has_nul, cast(dict[str, object], value).values()))
+        case list() | tuple() | set() | frozenset():
+            return any(map(_has_nul, cast(Iterable[object], value)))
+        case _:
+            return False
 
 
 def build_chat_models(

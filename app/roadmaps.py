@@ -20,13 +20,13 @@ from enum import StrEnum
 
 import sqlalchemy as sa
 from sqlalchemy import delete, func, literal, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
+from app.db import insert_into
 from app.domain import gap as gap_rules
 from app.domain.domains import domain_key
 from app.domain.enrichment import EnrichmentState, TextSource
@@ -145,6 +145,7 @@ class Roadmaps:
         stay as they are, only inactive. An `IntegrityError` (a concurrent request opened the
         same goal template) is left to the caller, who rolls back."""
         self._expect_no_pending()
+        self._lock(Developer, roadmap.developer_id)  # else two could both become the active one
         self.session.exec(
             update(Roadmap)
             .where(col(Roadmap.developer_id) == roadmap.developer_id, col(Roadmap.is_active))
@@ -438,12 +439,13 @@ class Roadmaps:
     ) -> str | None:
         """Name a target company (a checked name, domain and job-board key), or say why
         not: a sixth is refused. A company already named, in any spelling, is kept as it is.
-        The limit is checked inside the insert, one statement: of two adds at once, at most
-        five stand."""
+        The limit is checked inside the insert, under the roadmap's lock: of two adds at once,
+        at most five stand."""
         key, roadmap_id = company_key(name), roadmap.id
+        self._lock(Roadmap, roadmap_id)
         named = select(func.count()).where(col(TargetCompany.roadmap_id) == roadmap.id)
         added = self.session.exec(
-            sqlite_insert(TargetCompany)
+            insert_into(self.session, TargetCompany)
             .from_select(
                 ["roadmap_id", "name", "name_key", "domain", "board"],
                 sa.select(  # sqlmodel's `select` takes at most four columns
@@ -470,6 +472,7 @@ class Roadmaps:
         """Remove one of the roadmap's target companies, and its posts from the market
         snapshot: named again, it is new and searched again. False when it has no such one, or
         another removal took it first: the delete is one conditional statement."""
+        self._lock(Roadmap, roadmap.id)  # the snapshot is read, then written
         removed = self.session.exec(
             delete(TargetCompany)
             .where(col(TargetCompany.id) == company_id, col(TargetCompany.roadmap_id) == roadmap.id)
@@ -686,7 +689,7 @@ class Roadmaps:
         table = type(row)
         values = row.model_dump(exclude={"id"})
         self.session.exec(
-            sqlite_insert(table)
+            insert_into(self.session, table)
             .values(**values)
             .on_conflict_do_update(index_elements=[col(table.roadmap_id)], set_=values)
         )

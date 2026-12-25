@@ -2,24 +2,19 @@
 
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.makefile import make
+
 ROOT = Path(__file__).parents[2]
 TARGETS = [
-    "help", "dev", "run", "check-env", "seed", "test", "lint", "css",
-    "up", "down", "seed-docker", "seed-docker-test",
+    "help", "dev", "run", "check-env", "seed", "test", "test-postgres", "lint", "css",
+    "db", "db-down", "up", "down", "seed-docker", "seed-docker-test",
 ]  # fmt: skip
 
 needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
-
-
-def make(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["make", "-C", str(ROOT), *args], capture_output=True, text=True, check=False
-    )
 
 
 @needs_make
@@ -40,6 +35,12 @@ def test_dev_checks_the_env_then_seeds_then_serves() -> None:
         for marker in ("check_env.py", "seed_demo.py --yes", "fastapi dev app/main.py")
     ]
     assert steps == sorted(steps)
+
+
+@needs_make
+def test_only_seed_resets_an_earlier_sqlite_file() -> None:
+    assert "--keep-sqlite-file" in make("-n", "dev").stdout
+    assert "--keep-sqlite-file" not in make("-n", "seed").stdout
 
 
 @needs_make

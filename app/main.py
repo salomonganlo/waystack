@@ -32,7 +32,7 @@ from app.api import (
 from app.api.v1 import install_api
 from app.config import PROJECT_ROOT, AppMode, Settings
 from app.csrf import verify_csrf
-from app.db import create_db_engine
+from app.db import create_db_engine, earlier_file_notice
 from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
@@ -71,6 +71,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         init_error_reporting(settings)
+        if notice := earlier_file_notice(settings):
+            logger.warning(notice)
         app.state.skill_graph = load_skill_graph(settings.skill_graph_path)
         app.state.goal_templates = load_goal_templates(
             settings.goal_templates_path, app.state.skill_graph

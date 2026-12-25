@@ -1,5 +1,6 @@
 """Hosted mode refuses to start with an unsafe configuration, and names every problem at once."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -80,6 +81,7 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
     ("changes", "name"),
     [
         ({"database_url": "sqlite:////data/waystack.db"}, "DATABASE_URL"),
+        ({"database_url": isolated_settings().database_url}, "DATABASE_URL"),  # left unset
         ({"database_url": "test-password, not a url"}, "DATABASE_URL"),
         # The host is forgotten, so SQLAlchemy reads the password as a port and quotes it.
         ({"database_url": "postgresql://waystack:test-password/waystack"}, "DATABASE_URL"),
@@ -97,6 +99,58 @@ def test_each_unsafe_setting_alone_is_refused(changes: dict[str, Any], name: str
     assert f"\n- {name} " in message
     assert message.count("\n- ") == 1
     assert "test-" not in message
+
+
+@pytest.mark.usefixtures("with_accounts")
+@pytest.mark.parametrize(
+    "address",
+    [
+        "postgresql+psycopg://waystack_developer:local-developer@localhost:54329/waystack_dev",
+        "postgresql://waystack_developer:local-developer@127.0.0.1:54329/waystack_dev",
+        "postgresql+psycopg://waystack_developer:local-developer@127.0.0.1:54329/waystack_dev?",
+        "postgresql://waystack_developer:x@127.0.0.1:54329/waystack_dev?sslmode=prefer",
+        "postgresql:///waystack?host=127.0.0.1&port=54329&user=waystack_developer",
+        "postgresql://db.example.com/waystack?user=site&password=local-developer",
+        "postgresql://db.example.com/waystack?user=site&password=local%2Ddeveloper",
+        "postgresql://site:local%2Ddeveloper@example.com/waystack",
+        "postgresql://site:%6cocal-agent@example.com/waystack",
+        "postgresql://site:first-start-only@example.com/waystack",
+        "postgresql://waystack%5Fagent:x@example.com/waystack",
+        "postgresql://site:x@example.com/waystack_agent",
+        "postgresql://site:x@example.com/waystack%5Fdev",
+        "postgresql://site:x@example.com/waystack?dbname=waystack_agent",
+        "postgresql://site:x@example.com/other?dbname=user%3Dwaystack_agent",
+    ],
+)
+def test_the_public_local_role_password_or_database_is_refused_however_it_is_spelt(
+    address: str,
+) -> None:
+    message = refusal(database_url=address)
+
+    assert message.count("\n- ") == 1
+    assert "\n- DATABASE_URL " in message
+    assert not any(password in message for password in ("local-", "first-start", "%2D", "%6c"))
+
+
+@pytest.mark.usefixtures("with_accounts")
+def test_the_sites_own_server_may_run_on_the_same_machine() -> None:
+    settings = isolated_settings(
+        **{**SAFE, "database_url": "postgresql://waystack_site:test-password@localhost/waystack"}
+    )
+
+    assert hosting.startup_problems(settings) == []
+
+
+def test_every_role_password_and_database_of_the_local_server_is_known_as_public() -> None:
+    compose = (PROJECT_ROOT / "compose.postgres.yaml").read_text()
+    passwords = re.findall(r"PASSWORD '(.+?)'|POSTGRES_PASSWORD: (\S+)", compose)
+    values = {
+        *(quoted or plain for quoted, plain in passwords),
+        *re.findall(r"CREATE (?:ROLE|DATABASE) (\w+)", compose),
+    }
+
+    assert len(values) == 8
+    assert all(map(hosting.is_public_local, values))
 
 
 @pytest.mark.usefixtures("with_accounts")
