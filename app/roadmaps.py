@@ -1,7 +1,8 @@
 """The roadmap module: one developer's roadmaps, planned, completed and activated.
 
 `Roadmaps(session, graph, developer)` is bound to one developer. Its reads never write,
-except `current_path`, which re-plans a stale path first (D5: others on their next view).
+except `current_path`, which re-plans a stale path first (D5: others on their next view), and
+the gap of a developer without the baseline skill, which adds it.
 Its write methods (`current_path` when it re-plans, `replan_active`, `activate`,
 `complete`) each commit their own transaction. `current_path`, `replan_active` and
 `complete` roll it back on a lost race (D15); `activate` does not: its caller handles the
@@ -347,6 +348,7 @@ class Roadmaps:
         """Make the `change` unless the path would grow past the limit: a change that adds no
         step is fine even above it. Counted after the change, with the roadmap's row locked
         (SQLite has one writer at a time anyway), so two changes at once cannot both pass."""
+        self._baseline_skill()  # made if missing: before the lock, as a view does, or they deadlock
         self.session.refresh(roadmap, with_for_update=True)
         latest = self.latest_version(roadmap)
         previous = [step.as_version_step() for step in latest.steps] if latest else []
@@ -373,13 +375,12 @@ class Roadmaps:
         targets = self.goal_targets(roadmap)  # the baseline joins the ranking
         if (weights := self._priority_weights(roadmap, targets)) is not None:
             targets = weighted_order(targets, weights)
-        baseline = self._baseline_skill()
         return compute_gap(
             targets,
             self.profile_levels(),
             self.graph,
             [adjustment.as_adjustment() for adjustment in adjustments],
-            mandatory=[baseline] if baseline else (),
+            mandatory=[self._baseline_skill()],
         )
 
     def market_snapshot(self, roadmap: Roadmap) -> MarketSnapshot | None:
@@ -418,20 +419,24 @@ class Roadmaps:
         return self._resolved(snapshot.kept_posts())
 
     def _resolved(self, posts: Iterable[Post]) -> list[Post]:
-        """`posts` with each candidate that names a stored skill counted as that skill."""
+        """`posts` with each candidate that names a skill the developer has stored, or a graph
+        skill, counted as that skill."""
         posts = list(posts)
         names = (name for post in posts for name in (*post.candidates, *post.nice_candidates))
         return with_candidates_resolved(posts, self._skills_by_name_key(names))
 
     def _skills_by_name_key(self, names: Iterable[str]) -> dict[str, SkillKey]:
-        """The graph and custom skills `names` name, by `skill_name_key`. A graph skill wins
-        a clash: a custom skill never takes a graph skill's name (D14)."""
+        """The graph skills and the developer's custom skills that `names` name, by
+        `skill_name_key`. A graph skill wins a clash: a custom skill never takes a graph
+        skill's name (D14)."""
         keys = {skill_name_key(name) for name in names}
         found: dict[str, SkillKey] = {
             key: skill.id for key in keys if (skill := self.graph.find_by_name(key))
         }
         for custom_id, key in self.session.exec(
-            select(CustomSkill.id, CustomSkill.name_key).where(col(CustomSkill.name_key).in_(keys))
+            select(CustomSkill.id, CustomSkill.name_key).where(
+                CustomSkill.developer_id == self.developer.id, col(CustomSkill.name_key).in_(keys)
+            )
         ):
             if custom_id is not None:
                 found.setdefault(key, CustomSkillRef(custom_id))
@@ -541,12 +546,16 @@ class Roadmaps:
         )
 
     def skill_names(self) -> dict[SkillKey, str]:
-        """Every known skill by name: the graph's, and every stored custom skill (the
-        baseline skill among them), for matching what an LLM names."""
+        """Every skill the developer can know by name: the graph's, and their own custom skills
+        (the baseline skill among them), for matching what an LLM names."""
         names: dict[SkillKey, str] = {skill.id: skill.name for skill in self.graph}
         names |= {
             CustomSkillRef(custom_id): name
-            for custom_id, name in self.session.exec(select(CustomSkill.id, CustomSkill.name))
+            for custom_id, name in self.session.exec(
+                select(CustomSkill.id, CustomSkill.name).where(
+                    CustomSkill.developer_id == self.developer.id
+                )
+            )
             if custom_id is not None
         }
         return names
@@ -555,9 +564,7 @@ class Roadmaps:
         """The roadmap's target skills, the baseline skill included, in the template's
         priority: what a priority source orders."""
         targets = [TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets]
-        if baseline := self._baseline_skill():
-            targets = with_baseline(targets, baseline)
-        return targets
+        return with_baseline(targets, self._baseline_skill())
 
     def product_needs_view(self, roadmap: Roadmap, gap: Gap) -> NeedsView | None:
         """The product needs panel's data, or None when the roadmap is not ordered by
@@ -726,13 +733,23 @@ class Roadmaps:
         known = {item.skill for item in (*gap.items, *gap.covered)}
         return known | {*gap.excluded, *self.profile_levels()}
 
-    def _baseline_skill(self) -> CustomSkillRef | None:
-        """The baseline custom skill, stored by a migration; None if its row is missing."""
+    def _baseline_skill(self) -> CustomSkillRef:
+        """The developer's baseline custom skill, stored with the developer (D59). One who was
+        stored without it gets it here; it stays once the caller commits."""
         key = skill_name_key(BASELINE_SKILL_NAME)
-        baseline_id = self.session.exec(
-            select(CustomSkill.id).where(CustomSkill.name_key == key)
-        ).first()
-        return None if baseline_id is None else CustomSkillRef(baseline_id)
+        stored = select(CustomSkill.id).where(
+            CustomSkill.developer_id == self.developer.id, CustomSkill.name_key == key
+        )
+        baseline_id = self.session.exec(stored).one_or_none()
+        if baseline_id is None:
+            self.session.exec(
+                insert_into(self.session, CustomSkill)
+                .values(developer_id=self.developer.id, name=BASELINE_SKILL_NAME, name_key=key)
+                .on_conflict_do_nothing()  # another request may be making it too
+            )
+            baseline_id = self.session.exec(stored).one()
+        assert baseline_id is not None  # a stored row
+        return CustomSkillRef(baseline_id)
 
     def _priority_weights(
         self, roadmap: Roadmap, targets: Iterable[TargetSkill]
@@ -944,12 +961,15 @@ class Roadmaps:
         return self.labeller([step.skill])(step.skill)
 
     def _custom_names(self, skills: Iterable[SkillKey]) -> dict[CustomSkillRef, str]:
-        """The names of the custom skills among `skills`, read in one query."""
+        """The names of the developer's custom skills among `skills`, read in one query."""
         custom_ids = {skill.id for skill in skills if isinstance(skill, CustomSkillRef)}
         return {
             CustomSkillRef(custom_skill_id): name
             for custom_skill_id, name in self.session.exec(
-                select(CustomSkill.id, CustomSkill.name).where(col(CustomSkill.id).in_(custom_ids))
+                select(CustomSkill.id, CustomSkill.name).where(
+                    CustomSkill.developer_id == self.developer.id,
+                    col(CustomSkill.id).in_(custom_ids),
+                )
             ).all()
             if custom_skill_id is not None
         }

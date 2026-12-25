@@ -4,7 +4,8 @@ Postgres both transactions are open together, so these run there (`make test-pos
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
-from datetime import date
+from datetime import UTC, date, datetime
+from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +19,7 @@ from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain.evidence import Review, Verdict
+from app.domain.gap import GapAdjustment
 from app.domain.goal_interpretation import GoalTarget
 from app.domain.goal_templates import load_goal_templates
 from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
@@ -46,11 +48,13 @@ from app.models import (
     ProfileSkill,
     Roadmap,
     RoadmapTarget,
+    Step,
     TargetCompany,
 )
 from app.profile_settings import domain_rows, find_domain, remove_domain_experience, store_domain
 from app.roadmap_settings import set_project_description, set_target_domain
 from app.roadmaps import Refusal, Roadmaps
+from app.running_checks import Claimed, claim_check
 from app.skill_profile import SkillRating, custom_skill_named
 from tests.acceptance.test_cap_profile import create_developer
 from tests.databases import another_connection, first_writes_together, needs_postgres
@@ -119,14 +123,18 @@ def at_once[T](
 
     def run(request: Callable[[Roadmaps], T]) -> T:
         this_thread.request = request
-        with Session(engine) as session:
-            return request(Roadmaps(session, graph, session.get_one(Developer, 1)))
+        return in_session(engine, graph, request)
 
     with (
         first_writes_together(engine, len(requests), leads=leads if in_order else None),
         ThreadPoolExecutor(max_workers=len(requests)) as pool,
     ):
         return list(pool.map(run, requests))
+
+
+def in_session[T](engine: Engine, graph: SkillGraph, request: Callable[[Roadmaps], T]) -> T:
+    with Session(engine) as session:
+        return request(Roadmaps(session, graph, session.get_one(Developer, 1)))
 
 
 def completing(roadmap_id: int, position: int) -> Callable[[Roadmaps], Refusal | None]:
@@ -384,7 +392,7 @@ def test_the_same_new_custom_skill_stored_twice_at_once_is_one_row(
     engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
     def store(roadmaps: Roadmaps) -> int | None:
-        skill_id = custom_skill_named(roadmaps.session, graph, "Rust").id
+        skill_id = custom_skill_named(roadmaps.session, roadmaps.developer, graph, "Rust").id
         roadmaps.session.commit()
         return skill_id
 
@@ -395,15 +403,68 @@ def test_the_same_new_custom_skill_stored_twice_at_once_is_one_row(
         assert len(session.exec(select(CustomSkill).where(CustomSkill.name == "Rust")).all()) == 1
 
 
+def test_a_missing_baseline_skill_made_by_two_views_at_once_is_one_row(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    with Session(engine) as session:
+        session.exec(delete(Step))
+        session.exec(delete(PathVersion))
+        session.exec(delete(CustomSkill))
+        session.commit()
+
+    def view(roadmaps: Roadmaps) -> int:
+        return roadmaps.current_path(roadmaps.session.get_one(Roadmap, roadmap_id)).number
+
+    assert at_once(engine, graph, view, view) == [1, 1]
+    with Session(engine) as session:
+        assert len(session.exec(select(CustomSkill)).all()) == 1
+
+
+@pytest.mark.parametrize("ranking", [False, True])
+def test_a_missing_baseline_skill_is_no_deadlock_between_a_view_and_a_gap_change(
+    engine: Engine, graph: SkillGraph, roadmap_id: int, ranking: bool
+) -> None:
+    """Both need the baseline row and the roadmap: they must take them in the same order.
+    So does the claim of a product needs ranking (#261), whose row refers to the roadmap."""
+    git = graph.find_by_name("Git")
+    assert git is not None
+    with Session(engine) as session:
+        session.exec(delete(Step))
+        session.exec(delete(PathVersion))
+        session.exec(delete(CustomSkill))
+        session.exec(update(Roadmap).values(goal_type=GoalType.PROJECT))
+        session.commit()
+
+    def view(roadmaps: Roadmaps) -> object:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        if not ranking:
+            return roadmaps.current_path(roadmap).number
+        brief = roadmaps.needs_brief(roadmap)
+        assert brief is not None
+        lease, now = roadmaps.limits.enrichment_lease, datetime.now(UTC)
+        return type(claim_check(roadmaps.session, roadmap_id, brief, now, lease))
+
+    def change(roadmaps: Roadmaps) -> object:
+        adjustment = GapAdjustment.exclude(git.id)
+        return roadmaps.add_adjustment(roadmaps.session.get_one(Roadmap, roadmap_id), adjustment)
+
+    with first_writes_together(engine, pause_between_writes=0.3), ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(partial(in_session, engine, graph), (view, change)))
+
+    assert answers == [Claimed if ranking else 1, None]
+
+
 def test_a_custom_skill_whose_id_is_taken_is_an_error_not_a_silent_skip(
-    engine: Engine, graph: SkillGraph
+    engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
     """A sequence left behind the rows (a careless copy of data) must not go unseen."""
     with Session(engine) as session:
-        session.connection().execute(text("ALTER SEQUENCE custom_skills_id_seq RESTART WITH 1"))
+        taken = session.exec(select(CustomSkill.id)).one()  # the baseline skill's
+        restart = text(f"ALTER SEQUENCE custom_skills_id_seq RESTART WITH {taken}")
+        session.connection().execute(restart)
 
         with pytest.raises(RuntimeError, match="sequence"):
-            custom_skill_named(session, graph, "Rust")
+            custom_skill_named(session, session.get_one(Developer, 1), graph, "Rust")
 
 
 def test_the_same_domain_added_twice_at_once_is_one_row(
@@ -456,7 +517,8 @@ def planned_goal(roadmaps: Roadmaps, *custom_skills: str) -> Roadmap:
 def test_two_free_text_goals_at_once_are_both_made_and_one_is_active(
     engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
-    """They name the same new custom skills in opposite orders, which must not deadlock."""
+    """One developer's two goals name the same new custom skills in opposite orders, which must
+    not deadlock."""
 
     def opening(*names: str) -> Callable[[Roadmaps], int | None]:
         def request(roadmaps: Roadmaps) -> int | None:
@@ -518,7 +580,7 @@ def confirming(graph: SkillGraph, *names: str) -> Callable[[Roadmaps], list[Outc
 def test_two_imports_at_once_in_opposite_orders_do_not_wait_for_each_other(
     engine: Engine, graph: SkillGraph, roadmap_id: int, names: tuple[str, str]
 ) -> None:
-    with Session(engine) as session:  # another developer: only the custom skills are shared
+    with Session(engine) as session:  # another developer: the two share no row
         session.add(Developer(display_name="Eve", email="eve@example.com"))
         session.commit()
 

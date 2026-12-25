@@ -341,7 +341,13 @@ def shared_world(module_database_url: str) -> Iterator[World]:
             second = sign_up(
                 browsers[0],
                 "BoOnly",
-                Answers(level=Level.INTERMEDIATE, years=4, runway="7 months", model=MODELS[0]),
+                Answers(
+                    level=Level.INTERMEDIATE,
+                    years=4,
+                    runway="7 months",
+                    model=MODELS[0],
+                    spelling="Common LANG",
+                ),
             )
             second_alone = dump(engine_of(nobody))
             first = sign_up(
@@ -352,6 +358,7 @@ def shared_world(module_database_url: str) -> Iterator[World]:
                     years=6,
                     runway="9 months",
                     model=MODELS[1],
+                    spelling="cOmMoN lAnG",
                     known=(FASTAPI,),
                     path_changes=3,
                     domains=("Health",),
@@ -469,8 +476,11 @@ def ids_shown(answer: httpx2.Response) -> set[tuple[type[SQLModel], int]]:
 
 def assert_first_unseen(world: World, answer: httpx2.Response, asked: str = "") -> None:
     """Neither the answer nor what was `asked` of the AI and the searches holds a text of the
-    first developer, and the answer names nothing of theirs by its ID."""
-    assert world.first.marker.casefold() not in (everything_in(answer) + asked).casefold()
+    first developer, nor their spelling of a custom skill that both have; and the answer names
+    nothing of theirs by its ID."""
+    seen = everything_in(answer) + asked
+    assert world.first.marker.casefold() not in seen.casefold()
+    assert world.first.spelling not in seen
     shown = ids_shown(answer)
     theirs = {
         (table, i)
@@ -710,9 +720,12 @@ def test_the_two_developers_differ_where_one_could_be_written_over_the_other(wor
 
 
 @pytest.mark.parametrize("page", ["/profile", "/roadmaps/{}", "/api/v1/roadmaps/{}/path"])
-def test_the_first_developer_does_see_their_own_texts(world: World, page: str) -> None:
-    """The marker the tests above look for is really shown."""
-    assert world.first.marker in world.first.client.get(page.format(world.first.role_roadmap)).text
+def test_each_developer_does_see_their_own_texts(world: World, page: str) -> None:
+    """The marker and the spelling the tests above look for are really shown."""
+    for developer in (world.first, world.second):
+        shown = developer.client.get(page.format(developer.role_roadmap)).text
+        assert developer.marker in shown
+        assert developer.spelling in shown
 
 
 @pytest.mark.parametrize("route", NOT_PUBLIC)
@@ -727,18 +740,9 @@ def test_without_a_signed_in_developer_the_route_refuses(world: World, route: st
     assert dump(world.engine) == world.before
 
 
-# --- Known gap -------------------------------------------------------------------------------
+# --- The same custom skill, named for the second developer -----------------------------------
 
 
-class CustomSkillSeen(AssertionError):
-    """The first developer's spelling of a custom skill reached the second."""
-
-
-@pytest.mark.xfail(
-    raises=CustomSkillSeen,
-    strict=True,
-    reason="#260 part F: custom_skills has no owner, so its names are shared by everyone",
-)
 @pytest.mark.parametrize(
     ("route", "body"),
     [
@@ -776,7 +780,6 @@ def test_a_custom_skill_never_shows_anothers_spelling(
 
     answer = send(second.client, route, usable_ids(second, route), how)
 
-    if answer.status_code >= 400:
-        pytest.fail(f"not a valid request: {answer.text}")
-    if world.first.custom_skill in answer.text:
-        raise CustomSkillSeen(route)
+    assert answer.status_code < 400, f"not a valid request: {answer.text}"
+    assert world.first.custom_skill not in everything_in(answer)
+    assert_first_untouched(world)

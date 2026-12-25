@@ -158,7 +158,9 @@ def test_a_write_that_first_reads_takes_the_row_lock_first(
 
 def test_the_insert_of_each_database_has_its_own_conflict_clause() -> None:
     with Session(sa.create_engine(OFFLINE_URL)) as session:  # never connects
-        insert = insert_into(session, CustomSkill).values(name="Rust", name_key="rust")
+        insert = insert_into(session, CustomSkill).values(
+            developer_id=1, name="Rust", name_key="rust"
+        )
         sql = str(insert.on_conflict_do_nothing().compile(dialect=postgresql.dialect()))
 
     assert isinstance(insert, postgresql.Insert)

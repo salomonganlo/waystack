@@ -305,7 +305,9 @@ def add_custom_skill(
 ) -> HTMLResponse:
     try:
         rating = parse_rating(level, years)
-        custom_skill = custom_skill_named(roadmaps.session, roadmaps.graph, name)
+        custom_skill = custom_skill_named(
+            roadmaps.session, roadmaps.developer, roadmaps.graph, name
+        )
         upsert_profile_skill(
             roadmaps.session, roadmaps.developer, rating, custom_skill_id=custom_skill.id
         )

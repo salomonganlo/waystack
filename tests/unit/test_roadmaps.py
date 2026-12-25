@@ -8,7 +8,7 @@ from datetime import date
 from threading import Barrier
 
 import pytest
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, delete, event
 from sqlmodel import Session, create_engine, select
 
 from app.agent.market import MarketBrief
@@ -16,7 +16,7 @@ from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain import gap
 from app.domain.enrichment import TextSource, WrittenText
-from app.domain.gap import CustomSkillRef
+from app.domain.gap import BASELINE_SKILL_NAME, CustomSkillRef
 from app.domain.limits import Limits
 from app.domain.market import MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
@@ -34,6 +34,7 @@ from app.models import (
     Step,
 )
 from app.roadmaps import Refusal, Roadmaps
+from app.skill_profile import custom_skill_named
 from tests.databases import first_writes_together
 
 
@@ -324,7 +325,8 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
     session: Session, graph: SkillGraph
 ) -> None:
     developer = developer_named(session)
-    rust = CustomSkill(name="Rust", name_key="rust")
+    assert developer.id is not None
+    rust = CustomSkill(developer_id=developer.id, name="Rust", name_key="rust")
     session.add(rust)
     session.commit()
     assert rust.id is not None
@@ -335,6 +337,55 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
 
     assert label(git) == graph.path_label(git)
     assert label(CustomSkillRef(rust.id)) == "Rust"
+
+
+def test_every_look_up_by_name_or_id_reads_only_the_developers_own_custom_skills(
+    session: Session, graph: SkillGraph
+) -> None:
+    ada, bo = developer_named(session), developer_named(session, "bo@example.com")
+    theirs = custom_skill_named(session, ada, graph, "RUST")
+    session.commit()
+
+    roadmaps = Roadmaps(session, graph, bo)
+
+    names = {k: v for k, v in roadmaps.skill_names().items() if isinstance(k, CustomSkillRef)}
+    assert list(names.values()) == [BASELINE_SKILL_NAME]
+    assert theirs.id is not None
+    with pytest.raises(KeyError):
+        roadmaps.labeller([CustomSkillRef(theirs.id)])(CustomSkillRef(theirs.id))
+    mine = custom_skill_named(session, bo, graph, "Rust")
+    assert (mine.name, mine.id != theirs.id) == ("Rust", True)
+    assert custom_skill_named(session, ada, graph, "rust").name == "RUST"
+
+
+def test_a_developer_without_the_baseline_skill_gets_it_with_their_next_path(
+    session: Session, graph: SkillGraph
+) -> None:
+    """The insert event misses a developer who was stored with plain SQL."""
+    developer = developer_named(session)
+    session.exec(delete(CustomSkill))
+    session.commit()
+    roadmap = roadmap_for(session, graph, developer, "Git")
+
+    Roadmaps(session, graph, developer).current_path(roadmap)
+    session.rollback()  # it was committed with the path
+
+    (baseline,) = session.exec(select(CustomSkill))
+    assert (baseline.developer_id, baseline.name) == (developer.id, BASELINE_SKILL_NAME)
+
+
+def test_a_profile_row_never_reads_another_developers_custom_skill(
+    session: Session, graph: SkillGraph
+) -> None:
+    """Only a damaged database has such a row: the skill it names must not show."""
+    ada, bo = developer_named(session), developer_named(session, "bo@example.com")
+    theirs = custom_skill_named(session, ada, graph, "RUST")
+    assert bo.id is not None
+    row = ProfileSkill(developer_id=bo.id, custom_skill_id=theirs.id, level=Level.BEGINNER, years=1)
+    session.add(row)
+    session.commit()
+
+    assert row.custom_skill is None
 
 
 def a_brief(target_domain: str | None = None) -> MarketBrief:

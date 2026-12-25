@@ -1,7 +1,8 @@
 """Two invented developers with data in every table, for tests of who can see or change what.
 
 Every text of a developer holds their marker, whoever wrote it (they, the AI or a web page),
-so that a text of one that reaches the other cannot be missed.
+so that a text of one that reaches the other cannot be missed. Both also have the custom skill
+`COMMON_SKILL`, each in a spelling of their own (`SignedIn.spelling`).
 """
 
 from collections.abc import Mapping, Sequence
@@ -50,6 +51,9 @@ from tests.conftest import (
 PYTHON, API, REST_API, SQL, POSTGRESQL = 75, 221, 377, 92, 14  # skills of the skill graph
 DOCKER, FASTAPI = 13, 430
 
+COMMON_SKILL = "common lang"
+"""A custom skill both developers have; the AI and the web spell it this way."""
+
 MODELS = (
     ModelChoice(provider="anthropic", model="test-first"),
     ModelChoice(provider="anthropic", model="test-second"),
@@ -73,8 +77,9 @@ class Outside:
     @classmethod
     def naming(cls, marker: str, skill: str) -> Self:
         """Every text the AI and the web give holds `marker`; job posts, product needs and
-        goals also name `skill`, which is not in the skill graph. The job posts are fewer than
-        a market check wants, so it searches every domain it knows of the developer."""
+        goals also name `skill` and `COMMON_SKILL`, which are not in the skill graph. The job
+        posts are fewer than a market check wants, so it searches every domain it knows of the
+        developer."""
         answers = [
             StepText(
                 objective=f"{marker} objective",
@@ -93,13 +98,14 @@ class Outside:
                 targets=[
                     SuggestedTarget(skill_id=FASTAPI, level="Beginner"),
                     SuggestedTarget(custom_skill=skill, level="Beginner", priority=2),
+                    SuggestedTarget(custom_skill=COMMON_SKILL, level="Beginner", priority=3),
                 ]
             ),
-            ProductNeedsAnswer(needs=["FastAPI", skill, f"{marker} need"]),
+            ProductNeedsAnswer(needs=["FastAPI", skill, COMMON_SKILL, f"{marker} need"]),
             PostSkills(
                 skills=[
                     PostSkill(name=name, requirement=Requirement.REQUIRED)
-                    for name in ("Python", skill, f"{marker} candidate")
+                    for name in ("Python", skill, COMMON_SKILL, f"{marker} candidate")
                 ]
             ),
         ]
@@ -135,6 +141,7 @@ class SignedIn:
     marker: str
     id: int
     client: CsrfTestClient
+    spelling: str  # how they typed `COMMON_SKILL`
     role_roadmap: int  # from a goal template, ordered by market demand
     project_roadmap: int  # from a free-text goal, ordered by product needs
 
@@ -165,7 +172,7 @@ class SignedIn:
             DomainExperience: select(DomainExperience.id).where(
                 DomainExperience.developer_id == self.id
             ),
-            CustomSkill: select(CustomSkill.id).where(CustomSkill.name == self.custom_skill),
+            CustomSkill: select(CustomSkill.id).where(CustomSkill.developer_id == self.id),
         }
         with Session(engine_of(self.client)) as session:
             return sorted({found for found in session.exec(queries[table]) if found is not None})
@@ -188,6 +195,11 @@ class SignedIn:
                 ).first(),
                 TargetCompany: session.exec(
                     select(TargetCompany.id).where(TargetCompany.roadmap_id == roadmap)
+                ).first(),
+                CustomSkill: session.exec(  # not the baseline skill, which nobody can exclude
+                    select(CustomSkill.id).where(
+                        CustomSkill.developer_id == self.id, CustomSkill.name == self.custom_skill
+                    )
                 ).first(),
             }
         usable = of_roadmap[table] if table in of_roadmap else self.ids(table)[0]
@@ -217,6 +229,7 @@ class Answers:
     years: int
     runway: str
     model: ModelChoice
+    spelling: str  # of `COMMON_SKILL`
     known: tuple[int, ...] = ()  # skills they are a beginner in
     path_changes: int = 1  # each makes a path version
     domains: tuple[str, ...] = ()  # worked in, besides the one with the marker
@@ -239,7 +252,8 @@ def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
         post("/profile/skills", skill_id=str(known), **rating)
     for known in answers.known:
         post("/profile/skills", skill_id=str(known), level="Beginner", years="1")
-    post("/profile/custom-skills", name=skill, level="Beginner", years="1")
+    for custom in (skill, answers.spelling):
+        post("/profile/custom-skills", name=custom, level="Beginner", years="1")
     post("/profile/domains", domain=f"{marker} experience", years=str(answers.years))
     for domain in answers.domains:
         post("/profile/domains", domain=domain, years=str(answers.years))
@@ -272,14 +286,15 @@ def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
     page = f"/roadmaps/{role}"
     post(f"{page}/target-companies", name=f"{marker} Corp", board=f"{marker}board")
     post(f"{page}/market")
-    post(f"{page}/additions", name=skill, level="Expert")
+    for custom in (skill, answers.spelling):
+        post(f"{page}/additions", name=custom, level="Expert")
     post(f"{page}/exclusions", skill_id=str(DOCKER))
     with Session(engine_of(client)) as session:
         developer_id = session.exec(
             select(Developer.id).where(Developer.display_name == f"{marker} Example")
         ).one()
     assert developer_id is not None
-    developer = SignedIn(marker, developer_id, client, role, project)
+    developer = SignedIn(marker, developer_id, client, answers.spelling, role, project)
 
     evidence = f"{marker} evidence: what I built, and how I tested that it works."
     link, ai_use = f"https://example.com/{marker}", f"{marker} used AI"
@@ -347,5 +362,6 @@ def rows_of(developer: SignedIn, rows: Rows) -> Rows:
     return owned
 
 
-SHARED_TABLES = frozenset({"custom_skills"})
-"""Tables whose rows belong to no developer: none is left once part F of #260 is done."""
+SHARED_TABLES = frozenset[str]()
+"""Tables whose rows belong to no developer: none. A table that belongs here holds nothing a
+developer typed."""

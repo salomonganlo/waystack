@@ -141,20 +141,32 @@ def checked_custom_name(graph: SkillGraph, name: str) -> str:
     return name
 
 
-def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
-    """The custom skill with this name's `skill_name_key`, created if new.
+def find_custom_skill(session: Session, developer: Developer, name: str) -> CustomSkill | None:
+    """The developer's own custom skill with this name's `skill_name_key`, if any."""
+    return session.exec(
+        select(CustomSkill).where(
+            CustomSkill.developer_id == developer.id,
+            CustomSkill.name_key == skill_name_key(name),
+        )
+    ).one_or_none()
+
+
+def custom_skill_named(
+    session: Session, developer: Developer, graph: SkillGraph, name: str
+) -> CustomSkill:
+    """The developer's custom skill with this name's `skill_name_key`, created if new.
 
     Graph skill names are refused.
     """
     name = checked_custom_name(graph, name)
-    key = skill_name_key(name)
-    # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused. It
-    # names no index: on Postgres, two inserts at once can clash on the unique name instead.
-    # A clash on the id is skipped too, and then no row has the key.
+    # ON CONFLICT DO NOTHING: when another request of theirs stored the key first, that row is
+    # reused. A clash on the id is skipped too, and then no row has the key.
     session.exec(
-        insert_into(session, CustomSkill).values(name=name, name_key=key).on_conflict_do_nothing()
+        insert_into(session, CustomSkill)
+        .values(developer_id=developer.id, name=name, name_key=skill_name_key(name))
+        .on_conflict_do_nothing()
     )
-    stored = session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one_or_none()
+    stored = find_custom_skill(session, developer, name)
     if stored is None:
         raise RuntimeError("a custom skill was not stored: is its id sequence behind the table?")
     return stored

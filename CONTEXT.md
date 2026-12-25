@@ -27,7 +27,7 @@ The skill graph shown by where one developer stands on each skill: known, to lea
 _Avoid_: Skill tree view, graph view
 
 **Custom skill**:
-A skill a developer has or wants that is not in the skill graph (e.g. Rust). It has no parent. On the hosted site only that developer sees it.
+A skill a developer has or wants that is not in the skill graph (e.g. Rust). It has no parent. It belongs to the developer who added it, and only they see it: another developer who types the same name has a custom skill of their own.
 _Avoid_: Unlisted skill, extra skill, free-text skill
 
 **Level**:
@@ -93,7 +93,7 @@ A developer's own change to a roadmap's gap: a skill added with a target level, 
 _Avoid_: Override, gap edit
 
 **Baseline skill**:
-A skill Waystack adds to every goal's target skills, whatever the goal (e.g. AI-assisted coding at Beginner). It is mandatory: the developer cannot exclude it (a stored exclusion is ignored), and nothing raises its level above Beginner, a developer's own add included.
+A skill Waystack adds to every goal's target skills, whatever the goal (e.g. AI-assisted coding at Beginner). Each developer has it from the start, as a custom skill of their own. It is mandatory: the developer cannot exclude it (a stored exclusion is ignored), and nothing raises its level above Beginner, a developer's own add included.
 _Avoid_: Default skill, core skill
 
 **Runway**:

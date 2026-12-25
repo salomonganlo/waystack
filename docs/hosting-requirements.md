@@ -98,7 +98,7 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Developers can download their data and delete their account themselves at any time.
 - [ ] Deletion is final and takes effect immediately, in Waystack and in Logto, after a download is offered.
       Backup copies expire within 30 days.
-- [ ] A custom skill is visible only to the developer who typed it. Today all developers share them.
+- [x] A custom skill is visible only to the developer who added it (#260).
 - [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.
 - [ ] A restore from backup applies again any deletions made since that backup.
 - [ ] The privacy notice says what is stored, where, and for how long, and that goals and evidence go to the

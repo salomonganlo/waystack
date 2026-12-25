@@ -167,7 +167,9 @@ def add_profile_custom_skill(
 ) -> ProfileSkillOut:
     """Put a custom skill in the profile, by name, and re-plan the active roadmap."""
     try:
-        custom_skill = custom_skill_named(roadmaps.session, roadmaps.graph, skill.name)
+        custom_skill = custom_skill_named(
+            roadmaps.session, roadmaps.developer, roadmaps.graph, skill.name
+        )
     except ProfileError as exc:
         raise invalid("body.name", str(exc)) from exc
     return _add(roadmaps, response, skill.as_rating(), custom_skill_id=custom_skill.id)
