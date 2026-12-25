@@ -131,3 +131,31 @@ def test_the_redactor_reads_the_label_in_the_json_keys(tmp_path: Path) -> None:
         "text": "kept",
         "data": {"organization_id": "<id>", "account_ids": 3},
     }
+
+
+def test_committed_logs_are_redacted_in_place(tmp_path: Path) -> None:
+    clean = '{"type": "user", "text": "é kept"}\n'
+    leaking = json.dumps({"text": f'cat: "accountUuid":"{ACCOUNT}"'}) + "\n"
+    log, untouched = tmp_path / "a" / "log.jsonl", tmp_path / "clean.jsonl"
+    log.parent.mkdir()
+    log.write_text(clean + leaking + clean, encoding="utf-8")
+    untouched.write_text(clean, encoding="utf-8")
+    before = untouched.stat().st_mtime_ns
+
+    assert load_script("redact_logs").main(["--in-place", str(tmp_path)]) == 0
+
+    lines = log.read_text(encoding="utf-8").splitlines(keepends=True)
+    assert lines == [clean, leaking.replace(ACCOUNT, "<id>"), clean]
+    assert untouched.stat().st_mtime_ns == before
+    assert sorted(p.name for p in tmp_path.rglob("*")) == ["a", "clean.jsonl", "log.jsonl"]
+
+
+def test_a_log_that_would_lose_a_line_is_left_alone(tmp_path: Path) -> None:
+    log = tmp_path / "log.jsonl"
+    text = json.dumps({"type": "file-history-snapshot"}) + f'\n{{"accountUuid": "{ACCOUNT}"}}\n'
+    log.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="lines"):
+        load_script("redact_logs").main(["--in-place", str(log)])
+
+    assert log.read_text(encoding="utf-8") == text

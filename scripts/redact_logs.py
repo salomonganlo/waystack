@@ -5,12 +5,15 @@ README rule: "Remove paths, emails and account IDs from your logs".
 
     python3 scripts/redact_logs.py IN.jsonl OUT.jsonl
     python3 scripts/redact_logs.py --check agent-logs/   # exit 1 if anything leaks
+    python3 scripts/redact_logs.py --in-place agent-logs/  # after a new pattern: redact the
+                                                         # exported logs again (files or folders)
 """
 
 from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +73,22 @@ def redact_file(src: Path, dst: Path) -> int:
     return kept
 
 
+def redact_in_place(path: Path) -> int:
+    """Redact an exported log again. Return how many lines changed; without any, the file is
+    not written. A log that would lose or gain a line raises ValueError and stays as it is."""
+    with tempfile.TemporaryDirectory() as folder:
+        redacted = Path(folder) / "redacted.jsonl"
+        redact_file(path, redacted)
+        after = redacted.read_bytes()
+    old, new = path.read_bytes().split(b"\n"), after.split(b"\n")
+    if len(old) != len(new):
+        raise ValueError(f"{path}: {len(old)} lines would become {len(new)}; not written")
+    changed = sum(a != b for a, b in zip(old, new))
+    if changed:
+        path.write_bytes(after)
+    return changed
+
+
 def check_tree(root: Path) -> list[str]:
     problems: list[str] = []
     for path in sorted(root.rglob("*")):
@@ -85,6 +104,12 @@ def main(argv: list[str]) -> int:
         for p in problems:
             print(f"LEAK {p}", file=sys.stderr)
         return 1 if problems else 0
+    if len(argv) > 1 and argv[0] == "--in-place":
+        for given in map(Path, argv[1:]):
+            for path in sorted(given.rglob("*.jsonl")) if given.is_dir() else [given]:
+                if changed := redact_in_place(path):
+                    print(f"redacted {changed} line(s) in {path}")
+        return 0
     if len(argv) == 2:
         n = redact_file(Path(argv[0]), Path(argv[1]))
         print(f"redacted {n} entries -> {argv[1]}")
