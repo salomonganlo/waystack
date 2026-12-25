@@ -431,12 +431,12 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 
 The browser-only checks PRs #145 and #158 asked for.
 
-1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in the next step's evidence text, link and AI-use fields, and in a folded step's (open it first) (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there (a folded step folds again: open it to see it); the gap's add form keeps what you typed too; the summary and the version history follow the new version.
+1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in the next step's evidence text, link and AI-use fields, and in a folded step's (open it first) (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there (a folded step folds again: open it to see it); the gap's add form keeps what you typed too; the summary, the version history and the header's deadline chip follow the new version (#208).
 2. **Market first:** click "Refresh market data", wait for the answer, then type evidence. Expected: the form works and "Submit for review" posts to the new version's step.
 3. **Enrichment and market in either order** **[AI]**: on a fresh role roadmap both run after the page. Expected: in the end you see the AI step text **and** the market order; neither undoes the other.
 4. Submit evidence while a refresh runs. Expected: no error; the attempt is stored.
 
-- [ ] 8.3 passes · checks #141, #152, D33, D37
+- [ ] 8.3 passes · checks #141, #152, #208, D33, D37
 
 ## 9. Target companies **[Tavily]**
 

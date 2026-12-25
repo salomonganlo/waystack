@@ -8,8 +8,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.csrf import FIELD_NAME, HEADER_NAME
-from tests.acceptance.test_cap_path import open_python_backend
+from tests.acceptance.test_cap_path import (
+    DEMAND,
+    open_clinic_project,
+    open_python_backend,
+    rank_needs,
+)
 from tests.acceptance.test_cap_profile import create_developer
+from tests.conftest import FakeMarketSearch, job_post_results, use_market_search
 
 
 def test_home_is_the_picker_when_signed_out_and_the_profile_without_a_roadmap(
@@ -212,6 +218,32 @@ def test_with_an_active_roadmap_the_chip_shows_its_learning_deadline_as_the_road
         f" left · {words}"
     )
     assert chip(client.get("/profile").text) == found  # the same chip on every page
+
+
+@pytest.mark.parametrize("update", ["market", "product-needs"])
+def test_a_market_or_product_needs_answer_brings_the_deadline_chip_up_to_date(
+    client: TestClient, today: date, update: str
+) -> None:
+    if update == "market":
+        roadmap = open_python_backend(client)
+        use_market_search(client, FakeMarketSearch(job_post_results(26, DEMAND)))
+    else:
+        roadmap = open_clinic_project(client)
+        rank_needs(client, "Docker")
+    client.post("/profile/runway", data={"duration": "12 months"})
+    before = chip(client.get(roadmap).text)
+    client.post("/profile/runway", data={"duration": "10 weeks"})  # in another tab
+
+    answer = client.post(f"{roadmap}/{update}", headers=HTMX).text
+
+    after = chip(answer)
+    assert before and before["data-on-track"] == "yes"
+    assert after and after["data-on-track"] == "no"
+    assert answer.count('id="site-header" hx-swap-oob="true"') == 1
+    page = client.get(roadmap).text
+    assert after == chip(page)
+    (next_step,) = re.findall(r'data-summary-next="([^"]+)"', answer)  # the re-planned one
+    assert f'data-summary-next="{next_step}"' in page
 
 
 def max_widths(opening_tag: str) -> set[str]:
