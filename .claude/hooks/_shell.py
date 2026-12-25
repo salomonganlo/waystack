@@ -41,6 +41,7 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
 }
 WATCH_VALUE_OPTIONS = {"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"}
 SEPARATORS = set(";&|\n()")
+PIPE = re.compile(r"(?<!\|)\|(?!\|)")  # `|`, `|&`, `)|` or `|` and a newline, but not `||`
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
 CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # an odd number of backslashes, a newline
 WORD_BREAKS = set(" \t\n;&|(")  # a `#` after one of these (or at the start) opens a comment
@@ -53,7 +54,7 @@ PLACEHOLDER_MARK = "\x00"  # never in a command typed in a terminal
 PLACEHOLDER = re.compile(rf"{PLACEHOLDER_MARK}(\d+){PLACEHOLDER_MARK}")
 SHELL_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 SHELL_S = re.compile(r"-[A-Za-z]*s[A-Za-z]*")  # read the script from stdin
-SUDO_SHELL = {"-s", "--shell", "-i", "--login"}
+SUDO_SHELL = re.compile(r"-[A-Za-z]*[is][A-Za-z]*|--shell|--login")
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
@@ -158,10 +159,11 @@ def substitution_end(text: str, start: int) -> int:
 
 
 def substitutions(text: str) -> tuple[str, list[str]]:
-    """`text` with each `$(...)` and backtick substitution outside single quotes, and each
-    `<(...)` and `>(...)` outside quotes, replaced by a placeholder and its comments (a `#`
-    that starts a word) dropped, and the commands the substitutions run. Continued lines are
-    joined first."""
+    """`text` ready for `segments`, and the commands its substitutions run. A placeholder stands
+    for each `$(...)` and backtick substitution outside single quotes, and each `<(...)` and
+    `>(...)` outside quotes. Comments (a `#` that starts a word) are dropped, continued lines
+    joined, the file descriptor of a redirection (`2>`) dropped, and an operator before a
+    redirection (`;>log`) kept apart from it."""
     text = join_lines(text)
     out: list[str] = []
     inner: list[str] = []
@@ -193,6 +195,14 @@ def substitutions(text: str) -> tuple[str, list[str]]:
             out.append(f"{PLACEHOLDER_MARK}{len(inner) - 1}{PLACEHOLDER_MARK}")
             i = end + 1
             continue
+        elif char in "<>" and quote is None:
+            word = len(out)
+            while word and out[word - 1].isdigit():
+                word -= 1
+            if not word or out[word - 1] in WORD_BREAKS | set("<>"):
+                del out[word:]
+            if out and (out[-1] in ";|()\n" or out[-2:] == ["&", "&"]):
+                out.append(" ")
         out.append(char)
         i += 1
     return "".join(out), inner
@@ -214,10 +224,12 @@ def segments(text: str, *, strict: bool = False) -> list[tuple[str, list[str]]]:
         tokens = text.split()
     out: list[tuple[str, list[str]]] = [("", [])]
     for token in tokens:
-        if set(token) <= SEPARATORS:
-            out.append((token, []))
-        else:
+        if not token or not set(token) <= SEPARATORS:  # `''` is an argument
             out[-1][1].append(token)
+        elif out[-1][1]:
+            out.append((token, []))
+        else:  # `(a) ; b`: one operator, `);`
+            out[-1] = (out[-1][0] + token, [])
     return [(operator, toks) for operator, toks in out if toks]
 
 
@@ -232,6 +244,14 @@ class Prefix:
     def value(self, variable: str, session: str) -> str:
         """What the command sees in `variable`, given the session's value."""
         return self.assigned.get(variable, "" if self.cleared else session)
+
+
+def takes_value(option: str, value_options: set[str]) -> bool:
+    """Whether the word after `option` is its value: `-u`, or a bundle that ends with it (`-iu`)."""
+    if option in value_options or not re.fullmatch(r"-[A-Za-z0-9]{2,}", option):
+        return option in value_options
+    valued = [f"-{letter}" in value_options for letter in option[1:]]
+    return valued[-1] and not any(valued[:-1])
 
 
 def unwrap(
@@ -263,7 +283,7 @@ def unwrap(
                 value = split_string(args[i : i + 2])
                 if value is not None:
                     split += shlex.split(value)
-            i += 2 if args[i] in value_options else 1
+            i += 2 if takes_value(args[i], value_options) else 1
         options = args[:i]
         if head == "command" and {"-v", "-V"} & set(options):
             return prefix, []  # `command -v x` only looks `x` up
@@ -272,7 +292,7 @@ def unwrap(
             if not sudo_keeps(options, variable):
                 prefix.cleared = True  # sudo resets the environment unless told to keep it
                 prefix.assigned.pop(variable, None)
-            if SUDO_SHELL & set(options) and not standard_input(toks)[0]:
+            if any(map(SUDO_SHELL.fullmatch, options)) and not standard_input(toks)[0]:
                 toks = ["sh", *toks]  # `sudo -s` with no command is a shell reading stdin
     return prefix, toks
 
@@ -339,8 +359,6 @@ def standard_input(args: list[str]) -> tuple[list[str], str | None, bool]:
             fed, i = body, i + 1
             continue
         if set(args[i]) & set("<>") and set(args[i]) <= set("<>&|"):
-            if words and words[-1].isdigit():
-                words.pop()  # the file descriptor of `2>`
             if args[i] == "<<<":
                 fed = args[i + 1] if i + 1 < len(args) else ""
             else:
@@ -350,6 +368,15 @@ def standard_input(args: list[str]) -> tuple[list[str], str | None, bool]:
         words.append(args[i])
         i += 1
     return words, fed, from_file
+
+
+def input_last(command: list[str]) -> list[str]:
+    """`command` without its redirections (`2>/dev/null make dev`), wherever they are, and with
+    what they feed the standard input as its last words."""
+    words, fed, from_file = standard_input(command)
+    if fed is not None:
+        return [*words, f"{HEREDOC_MARK}{fed.encode().hex()}{HEREDOC_MARK}"]
+    return [*words, "<", "-"] if from_file and words else words
 
 
 def printed(producer: list[str]) -> str | None:
@@ -366,6 +393,12 @@ def printed(producer: list[str]) -> str | None:
     return None
 
 
+def reads_input(shell_args: list[str]) -> bool:
+    """Whether a shell without `-c` runs its standard input: no script file, or `-s`."""
+    words = standard_input(shell_args)[0]
+    return any(map(SHELL_S.fullmatch, words)) or not positional(words, SHELL_VALUE_OPTIONS)
+
+
 def shell_script(args: list[str], piped: list[str]) -> str | None:
     """The command string a shell runs: the first operand after a `-c` flag (`-lc`, `-ec`…),
     else, when it reads its standard input (no script file, or `-s` whose operands are only
@@ -375,8 +408,7 @@ def shell_script(args: list[str], piped: list[str]) -> str | None:
         if SHELL_C.fullmatch(arg):
             operands = [word for word in args[i + 1 :] if not word.startswith("-")]
             return operands[0] if operands else None
-    reads_stdin = any(SHELL_S.fullmatch(arg) for arg in args)
-    if not reads_stdin and positional(args, SHELL_VALUE_OPTIONS):
+    if not reads_input(args):
         return None  # a script file
     if fed is not None:
         return fed
