@@ -57,9 +57,10 @@ TMP_PATH_RE = re.compile(r"(?:/private)?/(?:tmp|var/folders)/[^\s\"'`)\]}>,;]*")
 HOME_PATH_RE = re.compile(r"\\*/(?:Users|home)\\*/[A-Za-z0-9._-]+")
 # A machine's mDNS hostname (e.g. a Mac's "<name>-MacBook-Pro.local"), also at the end
 # of a sentence. The lookarounds keep file names (settings.local.json, .env.local) and
-# calls out; Python's threading.local is the one known name of this shape.
+# calls out; Python's threading.local is the one known name of this shape. The letter of a
+# JSON-escaped line break or tab before a `.local` folder (`\\n.local/`) is no host.
 LOCAL_HOST_RE = re.compile(
-    r"(?<![\w.-])(?!threading\.local\b)[A-Za-z0-9][A-Za-z0-9-]*\.local(?!\.?[\w-]|\()"
+    r"(?<![\w.-])(?!threading\.local\b)(?!(?<=\\)[nrt]\.local)[A-Za-z0-9][A-Za-z0-9-]*\.local(?!\.?[\w-]|\()"
 )
 
 
