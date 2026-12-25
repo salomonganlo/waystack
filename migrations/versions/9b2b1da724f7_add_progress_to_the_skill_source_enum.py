@@ -23,8 +23,8 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-OLD_SOURCE = sa.Enum("MANUAL", "GITHUB", name="skillsource")
-NEW_SOURCE = sa.Enum("MANUAL", "GITHUB", "PROGRESS", name="skillsource")
+OLD_SOURCE = sa.Enum("MANUAL", "GITHUB", name="skillsource", native_enum=False)
+NEW_SOURCE = sa.Enum("MANUAL", "GITHUB", "PROGRESS", name="skillsource", native_enum=False)
 
 
 def _profile_skill(source: sa.Enum) -> sa.Table:
@@ -40,7 +40,9 @@ def _profile_skill(source: sa.Enum) -> sa.Table:
         ),
         sa.Column(
             "level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=False,
         ),
         sa.Column("years", sa.Float(), nullable=False),

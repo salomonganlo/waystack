@@ -29,7 +29,7 @@ def checked_domain(raw: str) -> str:
     """The domain as stored: a list entry when `raw` is one ignoring case, else the free
     text with its whitespace collapsed. A blank or too long one raises `ValueError`."""
     name = " ".join(raw.split())
-    if not name or len(name) > MAX_DOMAIN_NAME:
+    if not name or len(name) > MAX_DOMAIN_NAME or "\x00" in name:  # Postgres stores no NUL
         raise ValueError(DOMAIN_ERROR)
     return next((listed for listed in DOMAINS if domain_key(listed) == domain_key(name)), name)
 

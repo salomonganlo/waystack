@@ -77,7 +77,7 @@ PICK_A_TEMPLATE = "We could not turn your goal into skills: pick one of the goal
 
 def goal_error(text: str, goal_type: str) -> str | None:
     """Why a free-text goal (its whitespace collapsed) is refused, or None."""
-    if not text or len(text) > MAX_GOAL_TEXT:
+    if not text or len(text) > MAX_GOAL_TEXT or "\x00" in text:  # Postgres stores no NUL
         return GOAL_TEXT_ERROR
     if goal_type not in GoalType:
         return GOAL_TYPE_ERROR

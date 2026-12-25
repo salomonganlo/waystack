@@ -1,8 +1,15 @@
 .DEFAULT_GOAL := help
-.PHONY: help prepare setup migrate dev run check-env seed test lint css up down seed-docker seed-docker-test
+.PHONY: help prepare setup start-database migrate dev run check-env seed test test-postgres lint css db db-down up down seed-docker seed-docker-test
+
+# Without DATABASE_URL, `dev`, `setup`, `migrate` and `seed` use the developer's waystack_dev on the
+# local Postgres. `dev` and `seed` reset only the developer's own database, so agents run the
+# commands themselves, with their own DATABASE_URL (CLAUDE.md, Commands).
+
+# The agents' and tests' role of compose.postgres.yaml, with its password for this machine only.
+TEST_POSTGRES := postgresql+psycopg://waystack_agent:local-agent@127.0.0.1:54329/waystack_test
 
 help: ## List the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
 prepare: ## Install, set git hooks, check env, build the CSS (no database; safe to repeat)
 	uv sync
@@ -11,12 +18,16 @@ prepare: ## Install, set git hooks, check env, build the CSS (no database; safe 
 	git config pull.ff only
 	$(MAKE) check-env css
 
-setup: prepare migrate ## prepare, then migrate the local database (safe to repeat)
+setup: prepare start-database migrate ## prepare, then start and migrate the local database (safe to repeat)
 
-migrate: ## Upgrade the dev database (waystack-dev.db) to the latest revision
+start-database: ## Start the local Postgres, unless DATABASE_URL names another database
+	uv run python scripts/start_database.py
+
+migrate: ## Upgrade the database of DATABASE_URL (default: waystack_dev on the local Postgres) to the latest revision
 	uv run python scripts/migrate.py
 
-dev: prepare seed ## prepare, seed the demo data (rebuilds the database), start the dev server
+dev: prepare start-database ## prepare, start the database, reset it to the demo data (an existing waystack-dev.db is kept), start the dev server
+	uv run python scripts/seed_demo.py --yes --keep-sqlite-file
 	uv run fastapi dev app/main.py
 
 run: dev ## Alias of dev
@@ -24,11 +35,14 @@ run: dev ## Alias of dev
 check-env: ## Validate the environment like the app does (names only, never values)
 	uv run python scripts/check_env.py
 
-seed: ## Reset the dev database (waystack-dev.db) to the demo data
+seed: ## Reset your dev database (waystack_dev, or the file waystack-dev.db) to the demo data
 	uv run python scripts/seed_demo.py --yes
 
 test: ## Run the tests
 	uv run pytest
+
+test-postgres: ## Run the tests on the Postgres of `make db`, in 4 processes (one waystack_test_* database per test)
+	TEST_DATABASE_URL=$(TEST_POSTGRES) uv run pytest -n 4
 
 lint: ## Run ruff and pyright
 	uv run ruff check
@@ -36,6 +50,12 @@ lint: ## Run ruff and pyright
 
 css: ## Rebuild the Tailwind stylesheet
 	uv run python scripts/build_css.py
+
+db: ## Start the local Postgres (127.0.0.1:54329) and wait until it is ready
+	docker compose -f compose.postgres.yaml up --detach --wait
+
+db-down: ## Stop the local Postgres (its volume is kept)
+	docker compose -f compose.postgres.yaml down
 
 up: ## Build and start the dev app in Docker (http://127.0.0.1:8000)
 	docker compose up --build

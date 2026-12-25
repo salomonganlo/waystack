@@ -1,10 +1,11 @@
 """The JSON API's one error shape: RFC 9457 problem details, for every error under its prefix.
 
 A route raises `ProblemError` with a `ProblemKind`; the handlers installed here also turn
-refused input, unknown routes and unexpected failures into the same shape. The pages keep
-the framework's own error answers.
+refused input, values the database cannot store, unknown routes and unexpected failures into
+the same shape. The pages keep the framework's own error answers.
 """
 
+import logging
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -19,9 +20,12 @@ from fastapi.exception_handlers import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import DataError
 from starlette.exceptions import HTTPException
 
 from app.csrf import InvalidCsrfToken
+
+logger = logging.getLogger(__name__)
 
 API_PREFIX = "/api/v1"
 PROBLEM_JSON = "application/problem+json"
@@ -224,6 +228,16 @@ async def _invalid_request(request: Request, exc: Exception) -> Response:
     return _response(_of_kind(INVALID_REQUEST, "Some values were refused: see errors.", errors))
 
 
+async def _unstorable(request: Request, exc: Exception) -> Response:
+    """Postgres refuses some values SQLite stores, such as a NUL character in text: a client
+    error, not a 500. The value itself is neither shown nor logged."""
+    logger.warning("The database refused a value: %s", type(cast(DataError, exc).orig).__name__)
+    message = "A value in this request cannot be stored."
+    if not _is_api(request):
+        return PlainTextResponse(message, HTTPStatus.UNPROCESSABLE_ENTITY)
+    return _response(_of_kind(INVALID_REQUEST, message))
+
+
 async def _unexpected_error(request: Request, exc: Exception) -> Response:
     """The server still logs and reports `exc`; the answer says nothing about it."""
     if not _is_api(request):
@@ -236,4 +250,5 @@ def install_problems(app: FastAPI) -> None:
     app.add_exception_handler(ProblemError, _problem_error)
     app.add_exception_handler(HTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _invalid_request)
+    app.add_exception_handler(DataError, _unstorable)
     app.add_exception_handler(Exception, _unexpected_error)

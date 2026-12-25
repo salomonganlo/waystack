@@ -36,8 +36,8 @@ def upgrade() -> None:
 
     # The baseline skill every goal includes (D29); a developer's own row of that name stays.
     op.execute(
-        "INSERT OR IGNORE INTO custom_skills (name, name_key)"
-        " VALUES ('AI-assisted coding', 'ai-assisted coding')"
+        "INSERT INTO custom_skills (name, name_key)"
+        " VALUES ('AI-assisted coding', 'ai-assisted coding') ON CONFLICT (name_key) DO NOTHING"
     )
 
 

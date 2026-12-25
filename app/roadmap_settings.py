@@ -36,7 +36,7 @@ def set_market_minimum(roadmaps: Roadmaps, roadmap: Roadmap, posts: int) -> None
 def set_project_description(roadmaps: Roadmaps, roadmap: Roadmap, description: str) -> None:
     """Change what a building roadmap's project is. Its product needs no longer match it."""
     text = " ".join(description.split())
-    if not text or len(text) > MAX_GOAL_TEXT:
+    if not text or len(text) > MAX_GOAL_TEXT or "\x00" in text:  # Postgres stores no NUL
         raise ValueError(DESCRIPTION_ERROR)
     roadmap.project_description = None if text == roadmap.goal_text else text
     _store(roadmaps, roadmap)

@@ -19,6 +19,7 @@ dependencies = [
     "langchain-openai>=1.8.7",
     "langchain-tavily>=0.2.18",
     "langgraph>=1.2.25",
+    "psycopg[binary]>=3.3.11",
     "pydantic-settings>=2.16.4",
     "pyjwt[crypto]>=2.15.1",
     "python-multipart>=0.0.34",
@@ -32,6 +33,7 @@ dev = [
     "pyright>=1.1.414",
     "pytailwindcss>=0.4.2",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.6",
 ]
 

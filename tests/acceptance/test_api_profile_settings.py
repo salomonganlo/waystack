@@ -28,8 +28,8 @@ from tests.conftest import (
     FakeChatModel,
     FakeGitHub,
     use_chat_models,
-    write_at_once,
 )
+from tests.databases import write_at_once
 
 PROFILE = "/api/v1/profile"
 IMPORT = f"{PROFILE}/github-import"

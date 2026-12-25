@@ -1,11 +1,10 @@
-"""The roadmap module's interface, against a real SQLite session: planning, completion and
+"""The roadmap module's interface, against a real database session: planning, completion and
 activation as one developer's `Roadmaps` sees them (D5, D15)."""
 
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
-from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -14,7 +13,7 @@ from sqlmodel import Session, create_engine, select
 
 from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
-from app.db import migrate_to_head
+from app.db import connect_args, migrate_to_head
 from app.domain import gap
 from app.domain.gap import CustomSkillRef
 from app.domain.limits import Limits
@@ -34,6 +33,7 @@ from app.models import (
     Step,
 )
 from app.roadmaps import Refusal, Roadmaps
+from tests.databases import first_writes_together
 
 
 @pytest.fixture(scope="session")
@@ -42,8 +42,8 @@ def graph() -> SkillGraph:
 
 
 @pytest.fixture
-def engine(tmp_path: Path) -> Iterator[Engine]:
-    engine = create_engine(f"sqlite:///{tmp_path / 'roadmaps.db'}")
+def engine(database_url: str) -> Iterator[Engine]:
+    engine = create_engine(database_url, connect_args=connect_args(database_url, 5))
     migrate_to_head(engine)
     yield engine
     engine.dispose()
@@ -394,7 +394,9 @@ def test_an_answer_is_dropped_when_the_question_changes_right_before_it_is_store
 
     def change_first(_conn: object, _cursor: object, statement: str, *_: object) -> None:
         nonlocal changed
-        if statement.startswith("INSERT INTO") and not changed:
+        # On Postgres the lock comes first: after it, the change would wait for this thread.
+        begins = statement.startswith("INSERT INTO") or statement.endswith("FOR NO KEY UPDATE")
+        if begins and not changed:
             changed = True
             with Session(engine) as other:
                 stored = other.get_one(Roadmap, roadmap_id)
@@ -495,23 +497,14 @@ def test_two_simultaneous_adds_to_four_named_companies_store_exactly_five(
     for name in ("CareLink", "Pulsewise", "Medly", "Nordbank"):
         assert roadmaps.add_target_company(roadmap, name, None) is None
     developer_id, roadmap_id = developer.id, roadmap.id  # read here: never in the threads
-    both_insert = Barrier(2, timeout=5)
-
-    def at_the_insert(_conn: object, _cursor: object, statement: str, *_: object) -> None:
-        if statement.startswith("INSERT INTO target_company"):
-            both_insert.wait()  # each add has done its reads: they insert together
 
     def add(name: str) -> str | None:
         with Session(engine) as own:
             theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
             return theirs.add_target_company(own.get_one(Roadmap, roadmap_id), name, None)
 
-    event.listen(engine, "before_cursor_execute", at_the_insert)
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            answers = list(pool.map(add, ["Shipfast", "Sixth Co"]))
-    finally:
-        event.remove(engine, "before_cursor_execute", at_the_insert)
+    with first_writes_together(engine), ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(add, ["Shipfast", "Sixth Co"]))
 
     session.expire_all()
     assert len(roadmaps.target_companies(roadmap)) == 5
@@ -528,23 +521,14 @@ def test_two_simultaneous_removals_of_one_company_remove_it_once(
     (company,) = roadmaps.target_companies(roadmap)
     developer_id, roadmap_id, company_id = developer.id, roadmap.id, company.id
     assert company_id is not None
-    both_delete = Barrier(2, timeout=5)
-
-    def at_the_delete(_conn: object, _cursor: object, statement: str, *_: object) -> None:
-        if statement.startswith("DELETE FROM target_company"):
-            both_delete.wait()  # each removal has done its reads: they delete together
 
     def remove(_: int) -> bool:
         with Session(engine) as own:
             theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
             return theirs.remove_target_company(own.get_one(Roadmap, roadmap_id), company_id)
 
-    event.listen(engine, "before_cursor_execute", at_the_delete)
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            answers = list(pool.map(remove, range(2)))
-    finally:
-        event.remove(engine, "before_cursor_execute", at_the_delete)
+    with first_writes_together(engine), ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(remove, range(2)))
 
     session.expire_all()
     assert roadmaps.target_companies(roadmap) == []
@@ -552,7 +536,7 @@ def test_two_simultaneous_removals_of_one_company_remove_it_once(
 
 
 def test_of_two_additions_at_once_only_the_one_that_fits_the_path_limit_is_stored(
-    engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
+    engine: Engine, session: Session, graph: SkillGraph
 ) -> None:
     roadmaps, roadmap = planned(session, graph, "Git")
     version = roadmaps.latest_version(roadmap)
@@ -560,22 +544,14 @@ def test_of_two_additions_at_once_only_the_one_that_fits_the_path_limit_is_store
     room_for_one = Limits(path_steps=len(version.steps) + 1)
     developer_id, roadmap_id = roadmaps.developer.id, roadmap.id
     session.commit()  # end the read before the others write
-    both_counted = Barrier(2)
 
     def add(name: str) -> str | None:
         with Session(engine) as own:
             theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id), room_for_one)
-            read_latest = theirs.latest_version
-
-            def read_together(target: Roadmap) -> PathVersion | None:
-                both_counted.wait(timeout=10)  # neither has written yet
-                return read_latest(target)
-
-            monkeypatch.setattr(theirs, "latest_version", read_together)
             addition = gap.GapAdjustment.add(skill_id(graph, name), Level.BEGINNER)
             return theirs.add_adjustment(own.get_one(Roadmap, roadmap_id), addition)
 
-    with ThreadPoolExecutor(2) as pool:
+    with first_writes_together(engine), ThreadPoolExecutor(2) as pool:
         refusals = list(pool.map(add, ["Docker", "Python"]))
 
     assert sorted(refusal is None for refusal in refusals) == [False, True]

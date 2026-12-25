@@ -29,7 +29,7 @@ def upgrade() -> None:
         batch_op.add_column(
             sa.Column(
                 "preferred_format",
-                sa.Enum("VIDEO", "READING", "HANDS_ON", name="learningformat"),
+                sa.Enum("VIDEO", "READING", "HANDS_ON", name="learningformat", native_enum=False),
                 nullable=False,
                 server_default="HANDS_ON",
             )

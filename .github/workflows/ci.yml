@@ -79,3 +79,76 @@ jobs:
         run: |
           uv run python scripts/build_css.py
           git diff --exit-code -- app/static/css/app.css
+
+  # The same suite on Postgres (#258): the migrations once into a template database, then a copy
+  # of it per test. `alembic check` against the models is one of the tests.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install (Python from .python-version, exact lockfile)
+        run: uv sync --frozen
+
+      - name: Start the local Postgres, with its two roles
+        run: make db
+
+      # Only here, on this job's own throwaway server: agents may not even try these on a machine
+      # that holds a developer's database (D49). The roles' local passwords are read from the
+      # Compose file, their one place.
+      - name: The agents' role is refused on the developer's database
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "54329"
+        run: |
+          as() { # as <role> <psql arguments>
+            local role=$1
+            shift
+            PGPASSWORD=$(sed -n "s/.*ROLE $role LOGIN.* PASSWORD '\(.*\)';/\1/p" compose.postgres.yaml) \
+              psql -X -v ON_ERROR_STOP=1 -U "$role" "$@" 2>&1
+          }
+          refused() { # refused <the server's words> <command>
+            local words=$1 output
+            shift
+            if output=$("$@" 2>&1); then
+              echo "::error::Not refused: $*"
+              return 1
+            fi
+            grep -F -- "$words" <<<"$output" || {
+              echo "::error::Refused for another reason: $output"
+              return 1
+            }
+          }
+          agent_sql() { as waystack_agent -d waystack_agent -c "$1"; }
+
+          # Both roles can log in: the refusals below are about the database, not the password.
+          as waystack_developer -d waystack_dev -c 'SELECT 1'
+          agent_sql 'SELECT 1'
+
+          refused 'permission denied for database "waystack_dev"' \
+            as waystack_agent -d waystack_dev -c 'SELECT 1'
+          refused 'permission denied to copy database "waystack_dev"' \
+            agent_sql 'CREATE DATABASE waystack_scratch_copy TEMPLATE waystack_dev'
+          refused 'must be owner of database waystack_dev' \
+            agent_sql 'ALTER DATABASE waystack_dev RENAME TO waystack_scratch_taken'
+          refused 'must be owner of database waystack_dev' \
+            agent_sql 'DROP DATABASE waystack_dev'
+          refused 'database "waystack_dev" already exists' \
+            agent_sql 'ALTER DATABASE waystack_scratch RENAME TO waystack_dev'
+          refused 'permission denied to set role "waystack_developer"' \
+            agent_sql 'SET ROLE waystack_developer'
+
+          # The superuser has no password left, so the one of the first start opens nothing.
+          PGPASSWORD=$(sed -n 's/.*POSTGRES_PASSWORD: //p' compose.postgres.yaml)
+          export PGPASSWORD
+          test -n "$PGPASSWORD"
+          refused 'password authentication failed for user "postgres"' \
+            psql -X -U postgres -d postgres -c 'SELECT 1'
+
+      - name: Tests on Postgres
+        run: make test-postgres

@@ -41,7 +41,9 @@ def upgrade() -> None:
 
     with op.batch_alter_table("roadmap", schema=None) as batch_op:
         batch_op.add_column(
-            sa.Column("purpose", sa.Enum("JOB", "BUILD", name="purpose"), nullable=True)
+            sa.Column(
+                "purpose", sa.Enum("JOB", "BUILD", name="purpose", native_enum=False), nullable=True
+            )
         )
         batch_op.add_column(
             sa.Column("project_description", sqlmodel.sql.sqltypes.AutoString(), nullable=True)

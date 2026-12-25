@@ -6,11 +6,13 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.exc import DataError
 
 from app.csrf import HEADER_NAME
 from tests.acceptance.test_cap_gap import PYTHON
 from tests.acceptance.test_cap_profile import create_developer
-from tests.conftest import LOCAL_URL, CsrfTestClient
+from tests.conftest import LOCAL_URL, CsrfTestClient, FakeChatModel, use_chat_models
 
 PROBLEM_JSON = "application/problem+json"
 SKILL = {"skill_id": PYTHON, "level": "Beginner", "years": 1}
@@ -116,9 +118,12 @@ def test_malformed_json_answers_the_same_shape(client: TestClient) -> None:
     assert response.json()["type"] == "urn:waystack:problem:invalid-request"
 
 
-LONE_SURROGATE = r"\ud800"  # valid JSON, but no text any database or answer can hold
+# Both are valid JSON. Half of a surrogate pair is no text any database or answer can hold, and
+# Postgres does not store a NUL.
+UNSTORABLE = [r"\ud800", r"a\u0000b"]
 
 
+@pytest.mark.parametrize("unstorable", UNSTORABLE)
 @pytest.mark.parametrize(
     ("path", "body", "location"),
     [
@@ -130,23 +135,51 @@ LONE_SURROGATE = r"\ud800"  # valid JSON, but no text any database or answer can
             '{"template_id": "python-backend", "target_domain": "%s"}',
             "body.target_domain",
         ),
-        ("roadmaps", '{"template_id": "python-backend", "%s": 1}', "body"),
+        ("goal-questions", '{"goal": "%s"}', "body.goal"),
+        ("roadmaps/free-text", '{"goal": "%s"}', "body.goal"),
+        ("roadmaps/free-text", '{"goal": "x", "target_domain": "%s"}', "body.target_domain"),
+        (
+            "roadmaps/free-text",
+            '{"goal": "x", "follow_ups": [{"question": "q", "answer": "%s"}]}',
+            "body.follow_ups.0.answer",
+        ),
+        (
+            "profile/github-import/confirmations",
+            '{"skills": [{"name": "%s", "level": "Beginner", "years": 1}]}',
+            "body.skills.0.name",
+        ),
     ],
 )
-def test_text_that_cannot_be_encoded_is_refused_in_every_body(
-    client: TestClient, path: str, body: str, location: str
+def test_text_that_cannot_be_stored_is_refused_in_every_body_before_any_ai_call(
+    client: TestClient, path: str, body: str, location: str, unstorable: str
 ) -> None:
     create_developer(client)
+    model = FakeChatModel()
+    use_chat_models(client, model)
 
     response = client.post(
         f"/api/v1/{path}",
-        content=body % LONE_SURROGATE,
+        content=body % unstorable,
         headers={"Content-Type": "application/json"},
     )
 
     assert response.status_code == 422
     assert response.json()["type"] == "urn:waystack:problem:invalid-request"
     assert [error["location"] for error in response.json()["errors"]] == [location]
+    assert model.received == []
+
+
+def test_an_unknown_field_that_cannot_be_stored_is_refused(client: TestClient) -> None:
+    create_developer(client)
+
+    response = client.post(
+        "/api/v1/roadmaps",
+        content=r'{"template_id": "python-backend", "\ud800": 1}',
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    assert [error["location"] for error in response.json()["errors"]] == ["body"]
 
 
 @pytest.mark.parametrize(
@@ -239,3 +272,21 @@ def test_every_operation_is_documented_with_its_id_and_problems(client: TestClie
                 assert response["content"][media_type]["schema"] == {
                     "$ref": "#/components/schemas/Problem"
                 }
+
+
+def test_a_value_the_database_refuses_is_a_problem_not_a_500(client: TestClient) -> None:
+    """Postgres refuses a NUL character that SQLite stores: here the refusal is made up."""
+    create_developer(client)
+    engine = cast(FastAPI, client.app).state.engine
+
+    def refuse(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith("INSERT INTO custom_skills"):
+            raise DataError(statement, {}, Exception("not storable"))
+
+    event.listen(engine, "before_cursor_execute", refuse)
+    skill = {"name": "Rust", "level": "Beginner", "years": 1}
+    response = client.post("/api/v1/profile/custom-skills", json=skill)
+
+    assert response.status_code == 422
+    assert response.headers["content-type"] == PROBLEM_JSON
+    assert response.json()["type"] == "urn:waystack:problem:invalid-request"

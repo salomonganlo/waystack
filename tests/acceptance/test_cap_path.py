@@ -2791,7 +2791,7 @@ def test_a_new_project_description_ranks_the_needs_again_and_the_diff_says_why(
     assert 'data-project-description="A booking app for clinics' in page
 
 
-@pytest.mark.parametrize("description", ["", "   ", "x" * 301])
+@pytest.mark.parametrize("description", ["", "   ", "x" * 301, "A shop\x00"])
 def test_an_unusable_project_description_is_refused_and_the_old_one_stays(
     client: TestClient, today: date, description: str
 ) -> None:

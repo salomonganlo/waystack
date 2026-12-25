@@ -130,30 +130,41 @@ def confirm_skills(
     """Store the confirmed skills in one transaction, then re-plan the active roadmap once,
     if anything changed: one path version. A skill already in the profile keeps its rating
     unless `replace` asks otherwise, and always its source (#28). A new one that is not to be
-    added has no outcome. Each outcome comes with the ID of its profile row."""
+    added has no outcome. The outcomes come in the order given, each with the ID of its
+    profile row."""
     session = roadmaps.session
-    outcomes: list[tuple[Outcome, ProfileSkill]] = []
+    outcomes: dict[int, tuple[Outcome, ProfileSkill]] = {}
     try:
-        for confirmed in confirmations:
+        for index, confirmed in sorted(
+            enumerate(confirmations), key=lambda pair: _write_order(pair[1])
+        ):
             owned = _owned(session, roadmaps.developer, confirmed)
             if owned is not None and not confirmed.replace:
-                outcomes.append((Outcome.KEPT, owned))
+                outcomes[index] = (Outcome.KEPT, owned)
             elif owned is not None:
                 owned.sqlmodel_update(confirmed.rating.model_dump())
-                outcomes.append((Outcome.REPLACED, owned))
+                outcomes[index] = (Outcome.REPLACED, owned)
             elif confirmed.add:
                 added = _new_skill(session, roadmaps.graph, roadmaps.developer, confirmed)
                 session.add(added)  # the next look-up finds it: a skill listed twice is added once
-                outcomes.append((Outcome.ADDED, added))
+                outcomes[index] = (Outcome.ADDED, added)
         session.flush()  # gives the new rows their IDs
-        stored = [(outcome, row.id or 0) for outcome, row in outcomes]
+        stored = [(outcome, row.id or 0) for _, (outcome, row) in sorted(outcomes.items())]
         session.commit()
     except (IntegrityError, StaleDataError) as exc:
         session.rollback()
         raise ProfileChanged("Your profile changed meanwhile. Try again.") from exc
-    if any(outcome is not Outcome.KEPT for outcome, _ in outcomes):
+    if any(outcome is not Outcome.KEPT for outcome, _ in stored):
         roadmaps.replan_active()
     return stored
+
+
+def _write_order(confirmed: Confirmation) -> tuple[bool, int, str]:
+    """The one order skills are written in, whatever order they are listed in: on Postgres two
+    confirmations in opposite orders would each wait for the other. Custom skills go by name,
+    as for a free-text goal, since developers share them."""
+    is_custom = confirmed.skill_id is None
+    return is_custom, confirmed.skill_id or 0, skill_name_key(confirmed.custom_name)
 
 
 def _owned(session: Session, developer: Developer, confirmed: Confirmation) -> ProfileSkill | None:

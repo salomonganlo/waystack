@@ -31,8 +31,8 @@ from tests.conftest import (
     server_error,
     timeout_error,
     use_chat_models,
-    write_at_once,
 )
+from tests.databases import write_at_once
 
 QUESTIONS_URL = "/api/v1/goal-questions"
 FREE_TEXT = f"{ROADMAPS}/free-text"
