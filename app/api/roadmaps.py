@@ -11,7 +11,7 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
+from app.domain.domains import DOMAIN_ERROR, domain_key
 from app.domain.follow_ups import MAX_QUESTIONS, FollowUp, QuestionKind, answered
 from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
 from app.domain.profile import GoalType, LearningFormat
@@ -35,6 +35,9 @@ from app.roadmap_page import (
     change_rows,
     roadmap_page_context,
 )
+from app.roadmap_settings import set_buffer as save_buffer
+from app.roadmap_settings import set_market_minimum as save_market_minimum
+from app.roadmap_settings import set_target_domain as save_target_domain
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.web import (
@@ -430,9 +433,7 @@ def set_buffer(
         and int(buffer_weeks) <= MAX_BUFFER_WEEKS
     ):
         return render_gap_view(request, roadmaps, roadmap, today, error=BUFFER_ERROR)
-    roadmap.buffer_weeks = int(buffer_weeks)
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
+    save_buffer(roadmaps, roadmap, int(buffer_weeks))
     return render_gap_view(request, roadmaps, roadmap, today)
 
 
@@ -465,9 +466,7 @@ def set_market_minimum(
         and MIN_MINIMUM_SAMPLE <= int(minimum) <= MAX_MINIMUM_SAMPLE
     ):
         return render_gap_view(request, roadmaps, roadmap, today, error=MINIMUM_ERROR)
-    roadmap.market_min_posts = int(minimum)
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
+    save_market_minimum(roadmaps, roadmap, int(minimum))
     return render_gap_view(request, roadmaps, roadmap, today)
 
 
@@ -504,13 +503,11 @@ def set_target_domain(
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     htmx = is_htmx(request)
     try:
-        roadmap.target_domain = optional_domain(domain)
+        save_target_domain(roadmaps, roadmap, domain)
     except ValueError:
         if htmx:
             return render_target_domain(request, roadmap, DOMAIN_ERROR)
         return render_gap_view(request, roadmaps, roadmap, today, page=True, error=DOMAIN_ERROR)
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
     if htmx:
         snapshot = roadmaps.market_snapshot(roadmap)
         return render_target_domain(

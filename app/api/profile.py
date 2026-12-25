@@ -10,22 +10,21 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 
 from app.api.roadmaps import goal_panel
 from app.domain.profile import Level
 from app.domain.runway import parse_runway
-from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.htmx import is_htmx
 from app.llm.factory import ChatModels
-from app.models import CustomSkill, Developer, DomainExperience, ProfileSkill
+from app.models import Developer, ProfileSkill
+from app.profile_settings import choose_model, domain_rows
 from app.roadmap_page import developer_runway
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.skill_profile import (
     ProfileError,
-    checked_custom_name,
+    custom_skill_named,
     find_profile_skill,
     graph_skill_id,
     parse_rating,
@@ -47,14 +46,6 @@ from app.web import (
 )
 
 router = APIRouter(prefix="/profile")
-
-
-def domain_rows(session: Session, developer: Developer) -> list[DomainExperience]:
-    """The developer's domain experience, by domain."""
-    rows = session.exec(
-        select(DomainExperience).where(DomainExperience.developer_id == developer.id)
-    ).all()
-    return sorted(rows, key=lambda row: row.domain_key)
 
 
 def render_skill_list(
@@ -80,22 +71,6 @@ def render_skill_list(
     )
 
 
-def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
-    """The custom skill with this name's `skill_name_key`, created if new.
-
-    Graph skill names are refused.
-    """
-    name = checked_custom_name(graph, name)
-    key = skill_name_key(name)
-    # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused.
-    session.exec(
-        sqlite_insert(CustomSkill)
-        .values(name=name, name_key=key)
-        .on_conflict_do_nothing(index_elements=[col(CustomSkill.name_key)])
-    )
-    return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
-
-
 def _no_such_skill() -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, "No such skill in your profile.")
 
@@ -114,9 +89,6 @@ class SettingsCard(StrEnum):
     DOMAINS = "domains"
     RUNWAY = "runway"
     MODEL = "model"
-
-
-UNKNOWN_MODEL = "That model is not configured: choose one from the list."
 
 
 def render_model_picker(
@@ -148,16 +120,14 @@ def set_preferred_model(
     configured models only. HTMX swaps the picker; a plain form post (no JS) is redirected
     back to it, or gets the whole page with the error."""
     htmx = is_htmx(request)
-    if preferred_model and preferred_model not in (choice.name for choice in models.choices):
+    try:
+        choose_model(roadmaps, models, preferred_model or None)
+    except ValueError as exc:
         if htmx:
-            return render_model_picker(request, roadmaps, models, UNKNOWN_MODEL)
+            return render_model_picker(request, roadmaps, models, str(exc))
         return render_profile(
-            request, roadmaps, models, today, status.HTTP_422_UNPROCESSABLE_CONTENT, UNKNOWN_MODEL
+            request, roadmaps, models, today, status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)
         )
-    developer = roadmaps.developer
-    developer.preferred_model = preferred_model or None
-    roadmaps.session.add(developer)
-    roadmaps.session.commit()
     if htmx:
         return render_model_picker(request, roadmaps, models)
     return RedirectResponse("/profile?open=model#model-picker", status.HTTP_303_SEE_OTHER)
@@ -268,7 +238,7 @@ def render_profile(
             "rows": profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer),
             "levels": list(Level),
             "options": skill_options(roadmaps.graph),
-            "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
+            "domain_rows": domain_rows(roadmaps),
             "domain_error": domain_error,
             "open_card": open_card,
             "skill_error": skill_error,

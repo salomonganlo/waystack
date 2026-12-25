@@ -13,13 +13,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
-from app.api.free_text_goals import GOAL_TEXT_ERROR
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.market import PostSearch
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType, Level
+from app.goals import GOAL_TEXT_ERROR
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step, TargetCompany
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows

@@ -16,7 +16,6 @@ from sqlalchemy import Connection, Engine, event
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlmodel import Session, create_engine, delete, select
 
-from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
 from app.domain.gap import BASELINE_SKILL_NAME
 from app.domain.github_import import FailureCause, Repo
@@ -24,6 +23,7 @@ from app.domain.profile import YEARS_ERROR
 from app.github import GitHubError
 from app.main import create_app
 from app.models import CustomSkill, Developer, PathVersion
+from app.profile_settings import UNKNOWN_MODEL
 from app.web import get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,

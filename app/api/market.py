@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 
-from app.agent.market import MarketBrief, check_market
+from app.agent.market import MarketBrief, check_market, search_failed
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.goal_templates import GoalTemplate
 from app.domain.market import MarketCheck
@@ -67,5 +67,5 @@ def _store_market(
         today,
         ai_unavailable_reason=result.reason if result else None,
         market_only=True,
-        companies_searched=not (result and result.value is None and result.failure),
+        companies_searched=not search_failed(result),
     )

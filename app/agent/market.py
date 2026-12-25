@@ -123,6 +123,12 @@ async def check_market(
         return AIResult(None, AIFailure(SEARCH_UNAVAILABLE, final=False))
 
 
+def search_failed(result: AIResult[MarketCheck | None] | None) -> bool:
+    """Whether a check (None: none was made) found nothing because its search failed: no
+    target company could be searched either."""
+    return result is not None and result.value is None and result.failure is not None
+
+
 def _cause_name(error: BaseException) -> str:
     """The class name of what really failed: the first error inside an exception group."""
     cause = error

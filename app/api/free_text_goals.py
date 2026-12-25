@@ -5,39 +5,35 @@ the roadmap carries the AI unavailable notice. With no template close enough, th
 developer is asked to pick one.
 """
 
-from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
-from sqlmodel import Session
 
 from app.agent.graph import GoalPlan, plan_goal
-from app.api.profile import custom_skill_named
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
-    RoadmapAnswers,
     open_roadmap,
     posted_follow_ups,
     render_goal_panel,
     validated_answers,
 )
-from app.domain.follow_ups import FollowUpAnswer, answered
-from app.domain.goal_interpretation import GoalTarget
-from app.domain.profile import MAX_GOAL_TEXT, GoalSource, GoalType
-from app.domain.skill_graph import SkillGraph
+from app.domain.follow_ups import answered
+from app.domain.profile import GoalType
+from app.goals import (
+    PICK_A_TEMPLATE,
+    FreeTextGoal,
+    RoadmapAnswers,
+    goal_error,
+    new_free_text_roadmap,
+)
 from app.llm.failures import AIResult
-from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, Planner, Today, flash_model_switch, release_connection
 
 router = APIRouter(prefix="/roadmaps")
-
-GOAL_TEXT_ERROR = f"Describe your goal in 1 to {MAX_GOAL_TEXT} characters."
-GOAL_TYPE_ERROR = "Choose a goal type: role, project or new stack."
-PICK_A_TEMPLATE = "We could not turn your goal into skills: pick one of the goal templates."
 
 
 @router.post("/free-text")
@@ -77,24 +73,11 @@ async def choose_free_text_goal(
     if isinstance(answers, HTMLResponse):
         return answers
     follow_ups = answered(follow_up_question or [], follow_up_answer or [])
-    kind = GoalType(goal_type)  # checked above
-    if kind is not GoalType.NEW_STACK:  # only a new stack asks "for a job, or to build?"
-        answers = answers.model_copy(update={"purpose": None})
-    goal = _FreeTextGoal(text, kind, answers, follow_ups)
+    goal = FreeTextGoal(text, GoalType(goal_type), answers, follow_ups)  # checked above
     result = await plan_goal(goal.text, goal.kind, planner, goal.follow_ups)
     return await run_in_threadpool(
         _open_planned_roadmap, request, roadmaps, today, form, goal, result
     )
-
-
-@dataclass(frozen=True, slots=True)
-class _FreeTextGoal:
-    """A valid free-text goal with its answers, ready for the planner."""
-
-    text: str
-    kind: GoalType
-    answers: RoadmapAnswers
-    follow_ups: tuple[FollowUpAnswer, ...]
 
 
 def _checked_answers(
@@ -125,11 +108,12 @@ def _open_planned_roadmap(
     roadmaps: Roadmaps,
     today: date,
     form: dict[str, str],
-    goal: _FreeTextGoal,
+    goal: FreeTextGoal,
     result: AIResult[GoalPlan | None],
 ) -> Response:
     """Open the roadmap for the planned goal; without a plan, ask to pick a template."""
-    if result.value is None:
+    roadmap = new_free_text_roadmap(roadmaps, goal, result)
+    if roadmap is None:
         return render_goal_panel(
             request,
             roadmaps,
@@ -138,40 +122,5 @@ def _open_planned_roadmap(
             notice=PICK_A_TEMPLATE,
             ai_unavailable_reason=result.reason,
         )
-    session, developer = roadmaps.session, roadmaps.developer
-    assert developer.id is not None  # a stored developer
-    roadmap = Roadmap(
-        developer_id=developer.id,
-        goal_type=goal.kind,
-        goal_text=goal.text,
-        template_id=result.value.template.id if result.value.template else None,
-        goal_source=GoalSource.AI if result.ai_available else GoalSource.FALLBACK,
-        ai_unavailable_reason=result.reason,
-        **goal.answers.model_dump(),
-        targets=_roadmap_targets(session, roadmaps.graph, result.value),
-        follow_ups=RoadmapFollowUp.storing(goal.follow_ups),
-    )
     flash_model_switch(request)
     return open_roadmap(request, roadmaps, roadmap)
-
-
-def goal_error(text: str, goal_type: str) -> str | None:
-    if not text or len(text) > MAX_GOAL_TEXT:
-        return GOAL_TEXT_ERROR
-    if goal_type not in GoalType:
-        return GOAL_TYPE_ERROR
-    return None
-
-
-def _roadmap_targets(session: Session, graph: SkillGraph, plan: GoalPlan) -> list[RoadmapTarget]:
-    return [_roadmap_target(session, graph, target) for target in plan.targets]
-
-
-def _roadmap_target(session: Session, graph: SkillGraph, target: GoalTarget) -> RoadmapTarget:
-    """A graph skill target as is; a custom skill by its stored row, created if new."""
-    if isinstance(target.skill, int):
-        return RoadmapTarget(skill_id=target.skill, level=target.level, priority=target.priority)
-    custom_skill = custom_skill_named(session, graph, target.skill)
-    return RoadmapTarget(
-        custom_skill_id=custom_skill.id, level=target.level, priority=target.priority
-    )
