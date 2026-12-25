@@ -164,7 +164,13 @@ def test_no_event_holds_a_local_path_or_a_line_of_source(
     except ValueError:
         sentry_sdk.capture_exception()  # MARKED
     stack: dict[str, Any] = {
-        "frames": [{"abs_path": f"{PROJECT_ROOT}/a.py", "context_line": "MARKED"}]
+        "frames": [
+            {
+                "abs_path": f"{PROJECT_ROOT}/a.py",
+                "filename": f"{PROJECT_ROOT}/a.py",
+                "context_line": "MARKED",
+            }
+        ]
     }
     sentry_sdk.capture_event({"stacktrace": stack, "threads": {"values": [{"stacktrace": stack}]}})
     sentry_sdk.flush()
@@ -175,6 +181,8 @@ def test_no_event_holds_a_local_path_or_a_line_of_source(
         local = (str(PROJECT_ROOT), str(Path.home()), socket.gethostname(), "MARKED")
         assert [text for text in local if text in whole] == []
         assert "SiteWarning(Period" not in whole
+    frames = sentry_transport.events[-1]["stacktrace"]["frames"]
+    assert [frame["filename"] for frame in frames] == ["a.py"]
 
 
 @pytest.mark.parametrize("typed", ["goal: Rust", "The site has used 50% of its AI budget, says I"])

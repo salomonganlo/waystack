@@ -96,7 +96,7 @@ class SiteWarning:
         if self.percent == 100:
             return (
                 f"AI calls are refused: the site's AI budget for the {self.period} is reached,"
-                " with the calls under way at their highest cost"
+                " with the calls under way at their highest cost; some may fit again once those end"
             )
         return f"The site has used {self.percent}% of its AI budget for the {self.period}"
 

@@ -13,7 +13,6 @@ from dataclasses import asdict, astuple, dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Self
-from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func
@@ -22,7 +21,7 @@ from sqlmodel import Session, col, select
 from app.db import insert_into
 from app.domain.budget import WARN_AT, Period, SiteWarning, SpendingLimit, in_dollars
 from app.error_reporting import report_site_warning
-from app.ledger import Ledger
+from app.ledger import LOST_AFTER, Ledger
 from app.llm.failures import BudgetUsedUp
 from app.llm.paid_calls import CallMeter, Outcome, PaidCall
 from app.llm.prices import FREE
@@ -48,28 +47,26 @@ class LimitPeriod:
         return SiteWarning(self.limit.period, self.start.date(), self.limit.most, percent)
 
 
+def site_periods(ledger: Ledger, *moments: datetime) -> set[LimitPeriod]:
+    """The period of each site limit that each moment is in."""
+    site = [limit for limit in ledger.budget.limits if not limit.per_developer]
+    return {LimitPeriod.of(limit, moment) for limit in site for moment in moments}
+
+
 def claim_warnings(
-    ledger: Ledger, refused: Collection[LimitPeriod] = (), settled: Collection[UUID] = ()
+    ledger: Ledger, refused: Collection[LimitPeriod] = (), settled: Collection[LimitPeriod] = ()
 ) -> list[SiteWarning]:
     """The warnings to give now, which no one else gives: at most one per limit and period, for
     the highest threshold passed; the lower ones passed with it are claimed too, so they never
-    follow it. It looks at the current periods and at those the `settled` calls belong to, which
-    ended if a call ran over midnight.
+    follow it. It looks at the current periods and at those of `settled` calls, which ended if a
+    call ran over midnight.
 
     The sum is of real costs, without the calls under way. A limit in `refused` is reached,
     whatever the sum says: the call that would pass it is never made."""
     now = ledger.clock()
     with Session(ledger.engine) as session:
-        reserved_at = col(LedgerEntry.reserved_at)
-        moments = session.exec(select(reserved_at).where(col(LedgerEntry.id).in_(settled)))
-        looked_at = {
-            LimitPeriod.of(limit, moment)
-            for moment in {now, *moments}
-            for limit in ledger.budget.limits
-            if not limit.per_developer
-        }
         passed = {used.warning(100) for used in refused}
-        for used in looked_at:
+        for used in site_periods(ledger, now) | set(settled):
             share = used.limit.percent(_settled_cost(session, used))
             passed |= {used.warning(percent) for percent in WARN_AT if share >= percent}
         if not passed:
@@ -124,9 +121,8 @@ class WarningMeter:
     def __init__(self, meter: CallMeter, ledger: Ledger) -> None:
         self._meter = meter
         self._ledger = ledger
-        self._site_limited = any(not limit.per_developer for limit in ledger.budget.limits)
         self._refused: set[LimitPeriod] = set()
-        self._settled: set[UUID] = set()
+        self._settled: set[LimitPeriod] = set()
         self._looking: asyncio.Task[None] | None = None
 
     async def before(self, call: PaidCall) -> None:
@@ -140,8 +136,10 @@ class WarningMeter:
 
     async def after(self, call: PaidCall, outcome: Outcome, cost: Decimal | None) -> None:
         await self._meter.after(call, outcome, cost)
-        if self._site_limited and call.most != FREE:
-            self._settled.add(call.id)
+        now = self._ledger.clock()
+        # No call takes as long as `LOST_AFTER`, so this one was reserved since then.
+        if call.most != FREE and (periods := site_periods(self._ledger, now, now - LOST_AFTER)):
+            self._settled |= periods
             self._look()
 
     def _look(self) -> None:

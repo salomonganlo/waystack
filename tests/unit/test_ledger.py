@@ -440,6 +440,12 @@ def test_the_parallel_calls_of_a_request_hold_one_connection_at_a_time(engine: E
     assert max(held) <= 1
 
 
+def test_the_report_shows_a_tiny_limit_in_full(engine: Engine, clock: Clock) -> None:
+    ledger = Ledger(engine, Budget(site_day=Decimal("0.000001")), clock)
+
+    assert "of 0.000001 USD (0%)" in spending_report(ledger, Period.DAY)
+
+
 # --- What a developer has used of their allowance ---
 
 

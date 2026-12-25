@@ -5,7 +5,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sized
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
@@ -15,7 +15,7 @@ from sqlalchemy import Engine, text
 from sqlmodel import create_engine
 
 import app.budget_warnings
-from app.budget_warnings import LimitPeriod, WarningMeter, claim_warnings
+from app.budget_warnings import LimitPeriod, WarningMeter, claim_warnings, site_periods
 from app.db import connect_args
 from app.domain.budget import WARN_AT, Budget, Period, SiteWarning
 from app.ledger import Ledger, LedgerMeter
@@ -40,7 +40,7 @@ def spend(ledger: Ledger, cents: int) -> list[tuple[Period, int]]:
     call = paid(cents * CENT)
     ledger.reserve(call, None)
     ledger.settle(call, Outcome.ANSWERED, call.most)
-    return percents(claim_warnings(ledger, settled=[call.id]))
+    return percents(claim_warnings(ledger))
 
 
 def test_each_threshold_is_claimed_once_in_each_period(engine: Engine, clock: Clock) -> None:
@@ -88,11 +88,12 @@ def test_a_call_that_ran_over_midnight_warns_for_the_day_it_was_reserved_in(
 ) -> None:
     ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
     clock.now = NOON.replace(hour=23, minute=59)
+    call_time = clock.now
     ledger.reserve(call := paid(9 * CENT), None)
     clock.now += timedelta(minutes=2)
     ledger.settle(call, Outcome.ANSWERED, 8 * CENT)
 
-    [warning] = claim_warnings(ledger, settled=[call.id])
+    [warning] = claim_warnings(ledger, settled=site_periods(ledger, call_time))
     assert (warning.since, warning.percent) == (TODAY, 80)
 
 
@@ -187,7 +188,8 @@ def test_calls_at_once_and_refused_ones_warn_once_each(
     assert len(lines) == len(shares)
     assert (
         "AI calls are refused: the site's AI budget for the day is reached, with the calls under"
-        " way at their highest cost (limit 0.095 USD, since 2026-12-25, UTC)"
+        " way at their highest cost; some may fit again once those end"
+        " (limit 0.095 USD, since 2026-12-25, UTC)"
     ) in lines
 
 
@@ -205,6 +207,97 @@ def test_a_developers_used_up_allowance_is_no_warning_for_the_owner(
 
     asyncio.run(run())
     assert warned == []
+
+
+def over_midnight(clock: Clock, meter: WarningMeter, call: PaidCall) -> None:
+    """The call is reserved a minute before midnight and answered a minute after it."""
+
+    async def run() -> None:
+        clock.now = NOON.replace(hour=23, minute=59)
+        async with metered(meter, call) as made:
+            made.cost = call.most
+            clock.now += timedelta(minutes=2)
+        await meter.finish()
+
+    asyncio.run(run())
+
+
+def test_the_meter_warns_for_the_day_a_call_over_midnight_was_reserved_in(
+    engine: Engine, clock: Clock, warned: list[SiteWarning]
+) -> None:
+    ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
+    over_midnight(clock, meter_of(ledger), paid(8 * CENT))
+
+    assert warned == [SiteWarning(Period.DAY, TODAY, 10 * CENT, 80)]
+
+
+def test_what_a_new_day_costs_does_not_count_for_the_one_before(
+    engine: Engine, clock: Clock, warned: list[SiteWarning]
+) -> None:
+    ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
+    clock.now = NOON + timedelta(days=1)
+    ledger.reserve(new := paid(4 * CENT), None)
+    ledger.settle(new, Outcome.ANSWERED, new.most)
+    over_midnight(clock, meter_of(ledger), paid(4 * CENT))
+
+    assert warned == []
+
+
+def test_a_failed_look_leaves_its_settled_calls_to_the_next(
+    engine: Engine, clock: Clock, warned: list[SiteWarning], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next look comes at noon, when nothing else points to the day before."""
+    ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
+    meter = meter_of(ledger)
+
+    def fail(*_: object) -> list[SiteWarning]:
+        raise RuntimeError
+
+    with monkeypatch.context() as broken:
+        broken.setattr(app.budget_warnings, "claim_warnings", fail)
+        over_midnight(clock, meter, paid(8 * CENT))
+    assert warned == []
+    clock.now = NOON + timedelta(days=1)
+
+    async def run() -> None:
+        await make(meter, paid())
+        await meter.finish()
+
+    asyncio.run(run())
+    assert warned == [SiteWarning(Period.DAY, TODAY, 10 * CENT, 80)]
+
+
+def test_after_a_long_failure_one_look_covers_all_its_calls(
+    engine: Engine, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is kept does not grow with the calls: periods, not the calls themselves."""
+    budget = Budget(site_day=100 * CENT, site_month=100 * CENT, site_year=100 * CENT)
+    meter = meter_of(Ledger(engine, budget, clock))
+    kept: list[int] = []
+
+    def fail(ledger: Ledger, refused: Sized, settled: Sized) -> list[SiteWarning]:
+        kept.append(len(settled))
+        raise RuntimeError
+
+    monkeypatch.setattr(app.budget_warnings, "claim_warnings", fail)
+
+    async def run() -> None:
+        for _ in range(8):
+            await make(meter, paid())
+            await meter.finish()
+
+    asyncio.run(run())
+    assert kept == [3] * 8
+
+
+def test_a_free_call_is_no_reason_to_look(engine: Engine, clock: Clock) -> None:
+    meter = meter_of(Ledger(engine, Budget(site_day=CENT), clock))
+
+    async def run() -> None:
+        await make(meter, paid(Decimal(0)))
+        assert len(asyncio.all_tasks()) == 1
+
+    asyncio.run(run())
 
 
 def test_a_failed_look_leaves_its_refusal_to_the_next(
@@ -236,11 +329,10 @@ def test_a_report_that_fails_stops_no_other_warning(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    reported: list[SiteWarning] = []
+    logged_before: list[int] = []
 
     def report(warning: SiteWarning) -> None:
-        reported.append(warning)
-        assert caplog.text.count("(limit ") == 3  # all of them are in the log already
+        logged_before.append(caplog.text.count("(limit "))
         raise RuntimeError("dev@example.com")
 
     monkeypatch.setattr(app.budget_warnings, "report_site_warning", report)
@@ -252,7 +344,7 @@ def test_a_report_that_fails_stops_no_other_warning(
         await meter.finish()
 
     asyncio.run(run())
-    assert len(reported) == 3
+    assert logged_before == [3, 3, 3]  # all of them were in the log already
     assert "dev@example.com" not in caplog.text
 
 
