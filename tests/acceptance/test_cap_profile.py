@@ -27,6 +27,7 @@ from app.models import CustomSkill, Developer, PathVersion
 from app.web import get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,
+    LOCAL_URL,
     TOKEN_META,
     CsrfTestClient,
     FakeChatModel,
@@ -556,7 +557,9 @@ def test_the_session_cookie_is_signed_with_the_secret_from_settings(
     cookie = client.cookies["session"]
     assert FAKE_SESSION_KEY not in cookie
 
-    forged = TestClient(create_app(settings.model_copy(update={"session_secret": None})))
+    forged = TestClient(
+        create_app(settings.model_copy(update={"session_secret": None})), base_url=LOCAL_URL
+    )
     with forged:
         forged.cookies.set("session", cookie)
         response = forged.get("/", follow_redirects=False)

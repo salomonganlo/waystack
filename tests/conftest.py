@@ -48,6 +48,7 @@ from app.web import (
 )
 
 FAKE_SESSION_KEY = "test-key"
+LOCAL_URL = "http://localhost"  # local mode refuses the test client's own `testserver`
 
 
 # A slow request shows it is working (#188): the element that sends it drops a second
@@ -80,7 +81,7 @@ class CsrfTestClient(TestClient):
     token header itself is sent as it is; `send_token=False` sends none."""
 
     def __init__(self, app: FastAPI, *, send_token: bool = True) -> None:
-        super().__init__(app)
+        super().__init__(app, base_url=LOCAL_URL)
         self.send_token = send_token
         self._token: tuple[str | None, str] | None = None  # (session cookie, its token)
 

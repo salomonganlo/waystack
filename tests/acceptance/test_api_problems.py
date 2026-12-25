@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app.csrf import HEADER_NAME
 from tests.acceptance.test_cap_gap import PYTHON
 from tests.acceptance.test_cap_profile import create_developer
-from tests.conftest import CsrfTestClient
+from tests.conftest import LOCAL_URL, CsrfTestClient
 
 PROBLEM_JSON = "application/problem+json"
 SKILL = {"skill_id": PYTHON, "level": "Beginner", "years": 1}
@@ -188,7 +188,7 @@ def test_an_unexpected_failure_answers_the_same_shape_and_tells_nothing(
         raise RuntimeError("internal words")
 
     monkeypatch.setattr("app.api.v1.profile.profile_rows", fail)
-    quiet = TestClient(cast(FastAPI, client.app), raise_server_exceptions=False)
+    quiet = TestClient(cast(FastAPI, client.app), raise_server_exceptions=False, base_url=LOCAL_URL)
     quiet.cookies = client.cookies
 
     response = quiet.get("/api/v1/profile")
