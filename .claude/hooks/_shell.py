@@ -1,4 +1,4 @@
-"""Shell parsing shared by the PreToolUse guards (guard_database, guard_secrets).
+"""Shell parsing shared by the PreToolUse guards (guard_database, guard_git, guard_secrets).
 
 Splits a Bash tool command into the simple commands a shell would run, and tells text that is
 data (quoted arguments, heredoc bodies) from text a nested shell runs. The parser only reads

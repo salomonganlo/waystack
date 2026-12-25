@@ -14,7 +14,7 @@ Participants used throughout:
 | Tavily | `app/llm/tavily.py` (Search and Extract through `langchain-tavily`) and the market post search |
 | SQLite | SQLModel tables, migrated by Alembic at startup |
 
-Decisions (Dn) are in the [decision log](../.worklog/README.md). The [manual test guide](testing/manual-test-guide.md) has the click-by-click checks.
+Decisions (Dn) are in the [decision log](../.worklog/README.md); the ones that are hard to reverse are [ADRs](adr/). The [manual test guide](testing/manual-test-guide.md) has the click-by-click checks.
 
 ## Contents
 
@@ -209,7 +209,7 @@ sequenceDiagram
 
 ## 6. LLM failure: fallback and notice
 
-The agent feature is scored on how it behaves when the LLM fails. Every AI call goes through one function, `ChatModels.ask`, which owns the outage switch, the model walk and the fallback. A failure returns a standard result with a reason, and the page shows the visible notice. Nothing breaks and nothing loops (D6, D7, D17, D21).
+The agent feature must keep working when the LLM fails. Every AI call goes through one function, `ChatModels.ask`, which owns the outage switch, the model walk and the fallback. A failure returns a standard result with a reason, and the page shows the visible notice. Nothing breaks and nothing loops (D6, D7, D17, D21).
 
 ```mermaid
 sequenceDiagram

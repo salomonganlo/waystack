@@ -18,12 +18,11 @@ def heading_ids(heading: str) -> list[int]:
 
 
 # The compact entry layout (#130, #133): after the heading, one bullet per group,
-# its fields in this order on that one line.
+# its fields in this order on that one line. Entries up to D44 end with a Commits line.
 LAYOUT = (
     ("When", "Area", "Looking back", "Context", "Options considered"),
     ("Choice", "Why"),
     ("Agent's role",),
-    ("Commits",),
 )
 FIELDS = tuple(field for line in LAYOUT for field in line)
 
@@ -32,6 +31,8 @@ def is_compact(body: str) -> bool:
     """Whether an entry's body (the lines under its heading) follows LAYOUT."""
     body = re.split(r"(?m)^##\s", body, maxsplit=1)[0]
     lines = [line for line in body.splitlines() if line.strip()]
+    if lines and lines[-1].startswith("- **Commits:**"):
+        lines.pop()
     return len(lines) == len(LAYOUT) and all(
         line.startswith("- ") and _in_order(line, fields) for line, fields in zip(lines, LAYOUT)
     )

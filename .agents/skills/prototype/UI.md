@@ -103,7 +103,7 @@ Surface the URL (and the `?variant=` keys). The user will flip through whenever 
 
 ### 6. Capture the answer and clean up
 
-Once a variant has won, capture the answer the way the [SKILL](SKILL.md) describes: if it settles a real choice, record it with `/decision` (which variant, the ones rejected, and why). Then clean up before any `/commit`:
+Once a variant has won, capture the answer the way the [SKILL](SKILL.md) describes: if it settles a real choice, record it (which variant, the ones rejected, and why). Then clean up before any `/commit`:
 
 - **Sub-shape A**: rewrite the winner properly into the existing template; delete the losing partials, the switcher, and the `variant` plumbing in the route.
 - **Sub-shape B**: promote the winning variant to a real route and template; delete the throwaway route, its partials, and the switcher.

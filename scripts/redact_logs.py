@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _leaks import find_leaks, redact_text  # noqa: E402
+from _leaks import redact_text  # noqa: E402
+from check_leaks import scan_content  # noqa: E402
 
 # Identifiers that tie a log to an account, a session or a machine.
 DROP_KEYS = {
@@ -74,10 +75,7 @@ def check_tree(root: Path) -> list[str]:
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        problems += [f"{path}: {leak}" for leak in find_leaks(text)]
-        if any(k in text for k in ('"accountUuid"', '"organizationUuid"', '"sessionId"')):
-            problems.append(f"{path}: account or session id field")
+        problems += [f"{path}: {leak}" for leak in scan_content(path.read_bytes(), "log")]
     return problems
 
 

@@ -6,7 +6,7 @@ paths:
   - "tests/**/*agent*"
 ---
 
-# Agent feature and LLM providers (scored: "how well your agent feature works, including when an LLM call fails")
+# Agent feature and LLM providers (it must keep working when an LLM call fails)
 
 - One entry point: `app/llm/factory.py` builds chat models with `langchain.chat_models.init_chat_model` from settings: `LLM_PROVIDER` (ollama | openai | anthropic | google_genai | openrouter), `LLM_MODEL`, `LLM_FALLBACKS`, `LLM_TIMEOUT_SECONDS`. OpenRouter goes through the OpenAI-compatible client with its base URL.
 - Every model call has a timeout and bounded retries; every AI call goes through `ChatModels.ask` (D21), which walks the models in order and owns the outage check, failure reason, logging and trace outcome: nodes pass prompt, `validate` and `fallback` only.

@@ -4,7 +4,7 @@ paths:
   - "pyproject.toml"
 ---
 
-# Idiomatic Python (scored by judges)
+# Idiomatic Python
 
 - Python 3.12+, managed with **uv** (`pyproject.toml`, `uv.lock`). No `requirements.txt`, no `setup.py`.
 - Type hints everywhere; `pyright` strict on `app/`. Prefer `X | None`, `list[str]`, `collections.abc` types.

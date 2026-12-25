@@ -10,8 +10,6 @@ Create the `docs/adr/` directory lazily: only when the first ADR is needed.
 # {Short title of the decision}
 
 {1-3 sentences: what's the context, what did we decide, and why.}
-
-Logged as: Dn in `.worklog/README.md`
 ```
 
 That's it. An ADR can be a single paragraph. The value is in recording *that* a decision was made and *why*, not in filling out sections.
@@ -25,7 +23,7 @@ Only include these when they add genuine value. Most ADRs won't need them.
 
 ## When a decision changes
 
-The code says _what_ the app does, and stays the source of truth for it. An ADR adds _why_. When the code moves on from an ADR, log the new decision with `/decision` (new `Dn`), write a new ADR for it, and list the old approach in its Considered Options ("we did this, and dropped it, because..."). Don't delete the old ADR, because a `Dn` entry links to it: mark it `Superseded by NNNN` at the top.
+The code says _what_ the app does, and stays the source of truth for it. An ADR adds _why_. When the code moves on from an ADR, write a new ADR, and list the old approach in its Considered Options ("we did this, and dropped it, because..."). Don't delete the old ADR, because other documents link to it: mark it `Superseded by NNNN` at the top.
 
 ## Numbering
 
