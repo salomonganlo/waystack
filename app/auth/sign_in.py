@@ -41,6 +41,9 @@ EXCHANGE_TIMEOUT_SECONDS = 10
 MAX_CODE_LENGTH = 4096
 
 
+MOVED = "moved"
+
+
 class SignInError(Exception):
     """The sign-in did not work."""
 
@@ -91,6 +94,10 @@ class PendingSignIn(BaseModel):
         """The PKCE S256 code challenge (RFC 7636)."""
         digest = hashlib.sha256(self.verifier.encode()).digest()
         return urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+def _name(host: str) -> str:
+    return host.partition(":")[0].lower()
 
 
 class _TokenAnswer(BaseModel):
@@ -171,13 +178,14 @@ class SignIn:
         return str(httpx.URL(address).copy_merge_params(parameters))
 
     @property
-    def host(self) -> str:
-        """The `Host` of the website's one address."""
-        return self.public_url.partition("://")[2].lower()
-
-    @property
     def login_page(self) -> str:
-        return f"{self.public_url}/auth/login"
+        """The website's own login page. The query says that the browser was already moved."""
+        return f"{self.public_url}/auth/login?{MOVED}=1"
+
+    def is_at_home(self, host: str) -> bool:
+        """Whether a `Host` header names the website's own address. The port does not count, as
+        it does not for cookies: `:443` is the same place."""
+        return _name(host) == _name(self.public_url.partition("://")[2])
 
     async def _endpoint(self, name: str) -> str:
         try:

@@ -7,16 +7,19 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.middleware.sessions import Session as CookieSession
 
 from app import accounts
 from app.accounts import NoVerifiedEmail, TemporaryEmail
 from app.auth.sign_in import (
     CALLBACK_PATH,
+    MOVED,
     PendingSignIn,
     SignIn,
     SignInRefused,
     SignInUnavailable,
 )
+from app.csrf import csrf_token
 from app.web import (
     PENDING_SIGN_IN_KEY,
     WEB_SESSION_KEY,
@@ -99,6 +102,15 @@ def _problem(request: Request, problem: Problem) -> Response:
     )
 
 
+def _refused(request: Request, problem: Problem) -> Response:
+    """The page for a callback that signs nobody in. It sets no cookie: the same callback may have
+    arrived twice, and a cookie made from this request's would replace the session that the other
+    one has just opened."""
+    page = _problem(request, problem)
+    request.scope["session"] = CookieSession()  # unchanged, so `SessionMiddleware` sends nothing
+    return page
+
+
 def _redirect(address: str) -> Response:
     return RedirectResponse(address, status.HTTP_303_SEE_OTHER)
 
@@ -118,14 +130,16 @@ def start_page(
 async def login(request: Request, service: Service) -> Response:
     """Send the browser to the sign-in service. Someone still signed in there comes straight
     back, with a new session."""
-    if request.headers.get("host", "").lower() != service.host:
+    if not service.is_at_home(request.headers["host"]) and MOVED not in request.query_params:
         # Another of our names: the callback comes to `PUBLIC_URL`, so its cookie must be there.
+        # Once only: a proxy may send us one and the same `Host` for every address.
         return _redirect(service.login_page)
     try:
         address, pending = await service.start()
     except SignInUnavailable:
         return _problem(request, UNAVAILABLE)
     request.session[PENDING_SIGN_IN_KEY] = pending.model_dump()
+    csrf_token(request)  # made now, for the form of a refusal: that page sets no cookie
     return _redirect(address)
 
 
@@ -134,17 +148,16 @@ async def callback(
     request: Request, session: DbSession, service: Service, now: CurrentTime
 ) -> Response:
     """Where the sign-in service sends the browser back. Only the sign-in this very browser
-    started counts, once; the way on is always the home page."""
+    started counts, and the sign-in service takes its code once. A refusal leaves the cookie as it
+    is (`_refused`); the way on is always the home page."""
     answer = request.query_params
     pending = PendingSignIn.read(request.session.get(PENDING_SIGN_IN_KEY))
     if pending is None or not pending.answers(answer.get("state", "")):
-        # The pending sign-in stays: a link from elsewhere must not end one.
-        return _problem(request, EXPIRED)
-    del request.session[PENDING_SIGN_IN_KEY]
+        return _refused(request, EXPIRED)
     if pending.expired or answer.get("iss", service.issuer) != service.issuer:  # RFC 9207
-        return _problem(request, EXPIRED)
+        return _refused(request, EXPIRED)
     if "error" in answer:
-        return _problem(request, CANCELLED)
+        return _refused(request, CANCELLED)
     try:
         person = await service.finish(answer.get("code", ""), pending)
         raw = await run_in_threadpool(
@@ -155,13 +168,13 @@ async def callback(
             previous=request.session.get(WEB_SESSION_KEY),
         )
     except SignInRefused:
-        return _problem(request, EXPIRED)
+        return _refused(request, EXPIRED)
     except SignInUnavailable:
-        return _problem(request, UNAVAILABLE)
+        return _refused(request, UNAVAILABLE)
     except NoVerifiedEmail:
-        return _problem(request, NO_VERIFIED_EMAIL)
+        return _refused(request, NO_VERIFIED_EMAIL)
     except TemporaryEmail:
-        return _problem(request, TEMPORARY_EMAIL)
+        return _refused(request, TEMPORARY_EMAIL)
     request.session.clear()  # nothing from before the sign-in lives on, its CSRF token included
     request.session[WEB_SESSION_KEY] = raw
     return _redirect("/")

@@ -194,6 +194,7 @@ def test_the_name_becomes_one_printable_line(
         {"email_verified": "true"},  # not a boolean: not trusted
         {"email": "not an address"},
         {"email": 42},
+        {"email": "\ud800@example.com"},
     ],
     ids=str,
 )
@@ -417,6 +418,19 @@ def test_activity_is_noted_at_most_once_a_day(
         {"sub": " "},
         {"sub": "x" * 256},
         {"sub": "a\x00da"},
+        {"sub": 7},
+        {"sub": "\ud800"},  # half a character: it cannot be written as UTF-8
+        {"nonce": "\ud800"},
+        {"nonce": ["a"]},
+        {"iss": ["https://auth.example.com/oidc"]},
+        {"iss": {"a": 1}},
+        {"aud": {CLIENT_ID: 1}},
+        {"aud": [7]},
+        {"exp": "soon"},
+        {"iat": [1]},
+        {"nbf": {"a": 1}},
+        {"azp": [CLIENT_ID]},
+        {"jti": 7},
     ],
     ids=str,
 )
@@ -553,8 +567,76 @@ def test_a_sign_in_from_another_of_our_names_moves_to_the_websites_address(
 ) -> None:
     answer = site.get(f"https://www.{SITE_NAME}/auth/login", follow_redirects=False)
 
-    assert answer.headers["Location"] == f"{SITE}/auth/login"
+    assert answer.headers["Location"] == f"{SITE}/auth/login?moved=1"
     assert service.requests == []
+
+
+@pytest.mark.parametrize(
+    "host",
+    [SITE_NAME, f"{SITE_NAME}:443", f"{SITE_NAME}:8443", SITE_NAME.upper(), f"www.{SITE_NAME}"],
+)
+def test_no_host_header_can_keep_the_sign_in_going_round(site: CsrfTestClient, host: str) -> None:
+    """The proxy may send the same `Host` whatever address the browser follows."""
+    address, moves = "/auth/login", 0
+    while address.startswith((SITE, "/")):
+        assert moves < 2
+        answer = site.get(address, headers={"Host": host}, follow_redirects=False)
+        address, moves = answer.headers["Location"], moves + 1
+
+    assert address.startswith("https://auth.example.com/oidc/auth?")
+    assert moves == (2 if host.startswith("www.") else 1)
+
+
+@pytest.mark.parametrize("page_first", [True, False])
+def test_the_same_callback_twice_at_once_leaves_the_person_signed_in(
+    site: CsrfTestClient, service: FakeSignInService, page_first: bool
+) -> None:
+    if page_first:
+        site.get("/")
+    callback = service.authorize(begin(site))
+    before = site.cookies[HOSTED_COOKIE]
+    late = another_browser(site)  # the same browser, whose second request left before the answer
+    late.cookies.set(HOSTED_COOKIE, before, domain=SITE_NAME)
+    assert site.get(callback, follow_redirects=False).status_code == 303
+
+    answer = late.get(callback, follow_redirects=False)
+
+    assert_problem(answer, 400, EXPIRED)
+    assert "Set-Cookie" not in answer.headers
+    assert site.get("/api/v1/profile").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [{"state": "of-another"}, {"iss": "https://evil.example.com"}, {"error": "access_denied"}],
+    ids=str,
+)
+def test_a_refused_callback_never_sets_a_cookie(
+    site: CsrfTestClient, service: FakeSignInService, refusal: dict[str, str]
+) -> None:
+    callback = httpx2.URL(service.authorize(begin(site))).copy_merge_params(refusal)
+
+    answer = site.get(callback, follow_redirects=False)
+
+    assert answer.status_code == 400
+    assert "Set-Cookie" not in answer.headers
+
+
+def test_use_another_account_works_when_the_sign_in_was_the_first_page(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    refused = sign_in(site, service, {**ADA, "email_verified": False})
+    token = re.search(r'name="csrf_token" value="([^"]+)"', refused.text)
+    assert token
+
+    answer = site.post(
+        "/auth/logout",
+        data={"csrf_token": token[1]},
+        headers={"X-CSRF-Token": ""},
+        follow_redirects=False,
+    )
+
+    assert answer.headers["Location"].startswith(f"{service.issuer}/session/end?")
 
 
 # --- When it does not work -------------------------------------------------------------------
