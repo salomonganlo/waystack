@@ -2,7 +2,7 @@
 """PreToolUse guard on Bash: git history stays as it is.
 
 Blocked, on every branch and whether or not the commits are pushed: `rebase`, `commit --amend`,
-`commit --fixup`/`--squash`, `reset --hard`, `filter-branch`, `filter-repo`, `replace`,
+`commit --fixup`/`--squash`, `commit --no-verify`, `reset --hard`, `filter-branch`, `filter-repo`, `replace`,
 `pull --rebase`, `merge --squash`, rebase settings, force and mirror pushes, pushes that delete
 a branch or a tag or skip the pre-push hook, another `core.hooksPath` than `.githooks`, and on
 GitHub: squash and rebase merges, merges and closed pull requests that delete the branch, the
@@ -50,7 +50,7 @@ GIT_OPTION = r"(?:\s+-(?:[Cc]\s+)?\S+)*"
 GH_OPTION = r"(?:\s+-(?:R\s+|-repo\s+)?\S+)*"
 REWRITE_TEXT = re.compile(
     rf"\bgit{GIT_OPTION}\s+(?:rebase|filter-branch|filter-repo)\b"
-    rf"|\bgit{GIT_OPTION}\s+commit\b[^;&|\n]*\s--amend\b"
+    rf"|\bgit{GIT_OPTION}\s+commit\b[^;&|\n]*\s--(?:amend|no-veri\w*)\b"
     rf"|\bgit{GIT_OPTION}\s+reset\b[^;&|\n]*\s--hard\b"
     rf"|\bgit{GIT_OPTION}\s+push\b[^;&|\n]*(?:--force|--mirror|--delete|--no-veri|\s-[fd]\b|\s\+\S)"
     rf"|\bgh{GH_OPTION}\s+pr{GH_OPTION}\s+merge\b[^;&|\n]*"
@@ -76,6 +76,11 @@ SQUASH_QUERY = re.compile(r"[?&]merge_method=(?:squash|rebase)\b")
 GRAPHQL_REWRITE = re.compile(r"\b(?:deleteRef|mergeMethod\s*:\s*(?:SQUASH|REBASE))\b")
 WHOLE_REPOSITORY = re.compile(r"(?:https?://[^/]+)?/?repos/[^/]+/[^/]+/?")
 HOOKS_PATH = "core.hookspath"
+COMMIT_VALUE_OPTIONS = {
+    "--message", "--file", "--reuse-message", "--reedit-message", "--template", "--author",
+    "--date", "--trailer", "--cleanup", "--pathspec-from-file",
+}  # fmt: skip
+FALSE = {"0", "f", "F", "false", "FALSE", "False"}  # as gh reads a flag's value
 PUSH_VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 
 
@@ -130,6 +135,26 @@ def check_push(args: list[str]) -> None:
         block("the push would delete a branch or a tag")
 
 
+def skips_hooks(args: list[str]) -> bool:
+    """Whether `git commit` gets `--no-verify` or `-n`, alone or bundled (`-anm x`)."""
+    value = False
+    for arg in args:
+        if value:
+            value = False
+        elif arg == "--":
+            return False
+        elif long_option(arg, "--no-verify", 8):
+            return True
+        elif arg in COMMIT_VALUE_OPTIONS:
+            value = True
+        elif re.match(r"-[A-Za-z]", arg):
+            flags = re.split(r"[mFCctuS]", arg[1:], maxsplit=1)  # the rest is a value
+            if "n" in flags[0]:
+                return True
+            value = flags[1:] == [""] and arg[-1] not in "uS"  # those two only take a glued one
+    return False
+
+
 def check_hooks_path(args: list[str]) -> None:
     """Check the arguments of a `git config` that names core.hooksPath: only reading it, and the
     documented setup, leave the checks on."""
@@ -158,6 +183,8 @@ def check_git(args: list[str]) -> None:
         long_option(arg, name, 4) for arg in rest for name in ("--amend", "--fixup", "--squash")
     ):
         block("amending or fixup commits rewrite history")
+    if sub == "commit" and skips_hooks(rest):
+        block("the commit would skip the pre-commit checks")
     if sub == "pull" and any(
         arg == "-r"
         or (long_option(arg, "--rebase", 4) and arg.partition("=")[2] not in {"false", "no"})
@@ -168,10 +195,12 @@ def check_git(args: list[str]) -> None:
         block("`git reset --hard` can drop commits and uncommitted work")
     if sub == "merge" and any(long_option(arg, "--squash", 4) for arg in rest):
         block("squash merges lose the commit trail")
+    if any(name == "--config-env" and value.lower().startswith(HOOKS_PATH) for name, value in options):
+        block("the command would skip the git hooks")
     if any(
         name == "-c"
         and value.lower().startswith(HOOKS_PATH)
-        and basename(value.partition("=")[2]) != ".githooks"  # perhaps another checkout's
+        and value.partition("=")[2] != ".githooks"
         for name, value in options
     ):
         block("the command would skip the git hooks")
@@ -206,7 +235,8 @@ def check_gh(args: list[str], body: str) -> None:
         if any(long_option(arg, "--delete-branch", 4) or short_flag(arg, "d") for arg in flags):
             block("it would delete the branch on GitHub")
     if words[:2] == ["repo", "edit"] and any(
-        arg in {"--delete-branch-on-merge", "--delete-branch-on-merge=true"} for arg in args
+        arg.partition("=")[0] == "--delete-branch-on-merge" and arg.partition("=")[2] not in FALSE
+        for arg in args
     ):
         block("GitHub would delete each merged branch")
     if words[:2] == ["release", "delete"] and "--cleanup-tag" in flags:
@@ -271,7 +301,12 @@ def check(cmd: str) -> None:
             for index in PLACEHOLDER.findall(token):
                 check(inner[int(index)])
         toks = [restore(token, inner) for token in toks]
-        rest = unwrap(toks)[1]
+        prefix, rest = unwrap(toks)
+        if any(
+            name.startswith("GIT_CONFIG_") and HOOKS_PATH in value.lower()
+            for name, value in prefix.assigned.items()
+        ):
+            block("the variable would turn the git hooks off")
         piped, producer = (producer if PIPE.search(operator) else []), rest
         if not rest:
             continue
