@@ -310,15 +310,14 @@ class World(NamedTuple):
 
 
 @pytest.fixture(scope="module")
-def shared_world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
+def shared_world(module_database_url: str) -> Iterator[World]:
     """The app with both developers: made once, as it takes most of the time."""
     with pytest.MonkeyPatch.context() as patch:
         for variable in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
             patch.delenv(variable, raising=False)  # `langsmith_isolation` starts later
-        database = tmp_path_factory.mktemp("isolation") / "test.db"
         app = create_app(
             isolated_settings(
-                database_url=f"sqlite:///{database}",
+                database_url=module_database_url,
                 session_secret=SecretStr(FAKE_SESSION_KEY),
                 sentry_dsn=None,
                 langsmith_tracing=False,
