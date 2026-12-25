@@ -15,6 +15,7 @@ Given a GitHub issue number and base branch:
 4. Audit the changes strictly for:
    - Missing or misunderstood acceptance criteria from the GitHub issue
    - Bugs, security flaws, broken edge cases, or regressions
+   - The hard rules of `CLAUDE.md`: secrets, personal details, published history, skill IDs, one Alembic head, and the five core capabilities still working when the LLM fails
    - Test integrity: verify new tests actually assert the required behavior and existing tests were not weakened or skipped
 
 Skip subjective style nitpicks or speculative abstractions.

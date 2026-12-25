@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Setup Matt Pocock's Skills
 
-> **Already run in this repo. Don't run it again:** it would overwrite the customised `docs/agents/*.md` (worklog-first decisions, public-repo rules). Edit those files by hand instead.
+> **Already run in this repo. Don't run it again:** it would overwrite the customised `docs/agents/*.md` (ADR decisions, public-repo rules). Edit those files by hand instead.
 
 Scaffold the per-repo configuration that the engineering skills assume:
 

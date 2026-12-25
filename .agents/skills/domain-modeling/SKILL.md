@@ -63,9 +63,9 @@ When a term is resolved, update `CONTEXT.md` right there. Don't batch these up: 
 
 `CONTEXT.md` should be totally devoid of implementation details. Do not treat `CONTEXT.md` as a spec, a scratch pad, or a repository for implementation decisions. It is a glossary and nothing else.
 
-### Decisions: worklog first
+### Decisions live in ADRs
 
-In this repo every real decision is logged first in `.worklog/README.md` with `/decision` (`D1`, `D2`, …). An ADR is optional on top of that: it names its `Dn`, the `Dn` entry links to it, and the two must never disagree.
+New decisions go in `docs/adr/`. `.worklog/README.md` is the frozen record of the earlier ones (`D1` to `D44`): cite an entry, never edit it. An ADR that reverses one names it ("this reverses D3").
 
 ### Offer ADRs sparingly
 

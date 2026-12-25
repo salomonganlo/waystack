@@ -1,6 +1,6 @@
 ---
 name: export-logs
-description: Export and redact all Claude Code session logs of this project into agent-logs/ and verify they are clean. Use before the final commit, before submitting, or when the user asks to update the session logs.
+description: Export and redact all Claude Code session logs of this project into agent-logs/ and verify they are clean. Use before a release, or when the user asks to update the session logs.
 ---
 
 # Export session logs

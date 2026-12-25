@@ -55,7 +55,7 @@ Give the user the command (with the full scratchpad path), or run a scenario for
 
 ### 5. Capture the answer
 
-Once the prototype has answered its question, capture the answer the way the [SKILL](SKILL.md) describes. The logic-specific mapping: the validated reducer / machine / function set is rewritten test-first into the real module under `app/` (the decision, absorbed); the runner stays in the scratchpad and is never committed. If the verdict settles a real choice, record it with `/decision`.
+Once the prototype has answered its question, capture the answer the way the [SKILL](SKILL.md) describes. The logic-specific mapping: the validated reducer / machine / function set is rewritten test-first into the real module under `app/` (the decision, absorbed); the runner stays in the scratchpad and is never committed. If the verdict settles a real choice, record it as the SKILL says.
 
 ## Anti-patterns
 
