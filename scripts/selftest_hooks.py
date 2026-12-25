@@ -106,6 +106,10 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
         {"file_path": str(ROOT / "app/x.py"), "new_string": "api_key: SecretStr"},
         0,
     ),
+    # The generated secrets of the Logto trial (#255).
+    ("guard_secrets.py", BASH, {"command": "cat trials/logto/.local/secrets.json"}, 2),
+    ("guard_secrets.py", "Read", {"file_path": str(ROOT / "trials/logto/.local/x")}, 2),
+    ("guard_secrets.py", BASH, {"command": "cat trials/logto/README.md"}, 0),
     # guard_git
     ("guard_git.py", BASH, {"command": "git rebase -i HEAD~2"}, 2),
     ("guard_git.py", BASH, {"command": "git -C . rebase main"}, 2),

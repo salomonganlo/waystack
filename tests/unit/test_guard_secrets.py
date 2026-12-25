@@ -617,3 +617,67 @@ def test_the_hook_is_plain_python_that_needs_no_project_environment() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+# The Logto trial keeps the secrets it generates and its backups there (#255).
+LOCAL = "trials/logto/.local"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cat {LOCAL}/secrets.json",
+        f"cat ./{LOCAL}/secrets.json",
+        f'cat "$ROOT/{LOCAL}/secrets.json"',
+        f"head -c 20 {LOCAL}/*",
+        "cat trials/logto/.loc*/secrets.json",
+        "cd trials/logto && cat .local/secrets.json",
+        "cd trials/logto/tests && cat ../.local/secrets.json",
+        f"cd {LOCAL} && cat secrets.json",
+        f"grep -r x {LOCAL}",
+        "grep -rn password trials/logto",
+        "grep -rn secret trials",
+        "rg -uu token trials/logto",
+        f"cp -r {LOCAL} copy",
+        f"tar czf x.tgz {LOCAL}",
+        f"jq . {LOCAL}/secrets.json",
+        f"wc -l < {LOCAL}/secrets.json",
+        f"find {LOCAL} -type f -exec cat {{}} +",
+        f"ls {LOCAL}/* | xargs cat",
+        f"F={LOCAL}/secrets.json; cat $F",
+        f"bash -c 'cat {LOCAL}/secrets.json'",
+        f"python3 -c \"print(open('{LOCAL}/secrets.json').read())\"",
+        f"docker compose exec app cat {LOCAL}/secrets.json",
+    ],
+)
+def test_reading_the_logto_trials_secrets_is_blocked(command: str) -> None:
+    assert_blocked(command)
+
+
+@pytest.mark.parametrize("tool", ["Read", "Write", "Edit"])
+def test_the_file_tools_cannot_open_the_logto_trials_secrets(tool: str) -> None:
+    for path in (f"{LOCAL}/secrets.json", str(PROJECT_ROOT / LOCAL / "backup" / "x.sql")):
+        assert run_tool(tool, file_path=path).returncode == 2
+    assert run_tool("Grep", pattern="x", path=LOCAL).returncode == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat trials/logto/README.md",
+        "ls -la trials/logto/.local",
+        "cat ~/.local/share/uv/x.toml",
+        "cat $HOME/.local/bin/env.fish",
+        "cat .claude/settings.local.json",
+        "grep -rn compose trials/logto",
+        "grep -rn --exclude-dir=.local secret trials/logto",
+        "grep -rln secret trials/logto",
+        "grep -n secret trials/logto/trial.py",
+        "rg secret trials/logto",
+        "sed -i '' 's/^name = .*/x = 1/' pyproject.toml",
+        "cd trials/logto && uv run trial.py up",
+        "git commit -m 'Block cat trials/logto/.local/secrets.json'",
+    ],
+)
+def test_other_files_of_the_trial_and_other_local_folders_pass(command: str) -> None:
+    assert_passes(command)

@@ -7,7 +7,8 @@ Exit 2 blocks the tool call and shows the reason to Claude. Input the guard cann
 a crash, block too; `onFailure: "block"` in settings.json covers a hook that cannot start.
 
 A real env file is `.env` or `.env.<name>` in any folder, in any case; `.env.example`,
-`.env.sample` and `.env.template` are templates and stay readable.
+`.env.sample` and `.env.template` are templates and stay readable. The files under
+`trials/logto/.local/` (the secrets and backups of the Logto trial) are guarded the same way.
 
 Blocked for Bash (parsed by `_shell.py`, so nested shells, `eval`, substitutions, wrappers and
 pipes into a shell are read as commands):
@@ -29,7 +30,8 @@ Out of scope, since the hook reads only the command and runs nothing:
   a filter that does not spell the name (`ls -A | grep env | xargs cat`), and commands after a
   quoted `"<<WORD"` that a later line `WORD` seems to close;
 - copies of a whole folder (`cp -r . x`, `tar czf x .`), `find . -type f -exec cat {} +`, and a
-  recursive grep of a subfolder or for text that is not key-like.
+  recursive grep of a subfolder (other than `trials`) or for text that is not key-like;
+- a recursive grep of the whole project that excludes env files but not `.local`.
 A string that is only the file's name is blocked in inline code even when nothing opens it.
 """
 
@@ -72,6 +74,8 @@ ENV_TEMPLATE = re.compile(r"\.env\.(?:example|sample|template)", re.IGNORECASE)
 ENV_MENTION = re.compile(r"\.env(?!\.(?:example|sample|template)\b)(?!\w)", re.IGNORECASE)
 # What a glob is tried against, since the hook does not look at the disk.
 REAL_NAMES = (".env", ".env.local", ".env.production", ".env.development", ".env.test")
+
+SECRETS_MENTION = re.compile(rf"{ENV_MENTION.pattern}|(?<!~/)(?<!HOME/)\.local/|logto/\.local", re.IGNORECASE)
 
 SECRET_NAME = r"[A-Za-z0-9_]*(?:API_KEY|TOKEN|SECRET|PASSWORD)\b"
 SECRET_VARIABLE = re.compile(rf"\$\{{?{SECRET_NAME}")
@@ -158,6 +162,17 @@ def is_env_name(name: str, *, dotglob: bool = False) -> bool:
     return bool(ENV_NAME.fullmatch(name)) and not ENV_TEMPLATE.fullmatch(name)
 
 
+def in_trial_secrets(path: str) -> bool:
+    """Whether a path is the `.local` folder of the Logto trial or in it: after `logto/`, or
+    relative, as from inside the trial. `~/.local` and `/x/.local` are other folders."""
+    before: list[str] = []
+    for part in path.lstrip("<>+ ").split("/"):
+        if part.startswith(".l") and fnmatch(".local", part):  # `.*` is far more often a regex
+            return before[-1:] == ["logto"] or all(name in {".", ".."} for name in before)
+        before.append(part)
+    return False
+
+
 def expand_braces(word: str) -> list[str]:
     """`a{b,c}` as `ab` and `ac`."""
     match = re.search(r"\{([^{}]*,[^{}]*)\}", word)
@@ -181,6 +196,7 @@ def names_env(word: str, *, dotglob: bool = False) -> bool:
     text = re.sub(r"\$\{\w+:?[-=+]([^{}]*)\}", r"\1", text)  # `${F:-.env}`
     return any(
         is_env_name(basename(part).lstrip("<>+ ").rstrip(), dotglob=dotglob)
+        or in_trial_secrets(part)
         for expanded in expand_braces(text)
         for part in (*re.split(r"[=@:,]", expanded), re.sub(r"^-\w", "", expanded))
     )
@@ -270,7 +286,7 @@ class Search:
             self.pattern_files.append(value)
         elif name in {"g", "--glob", "--iglob", "--include"}:
             (self.excluded if value.startswith("!") else self.included).append(value.lstrip("!"))
-        elif name == "--exclude":
+        elif name in {"--exclude", "--exclude-dir"}:
             self.excluded.append(value)
         elif name == "d" and value == "recurse":
             self.flags.add("r")
@@ -298,13 +314,21 @@ def searches_env(head: str, args: list[str]) -> bool:
         return True
     if not (search.recursive() or head == "rgrep") or not search.prints_lines():
         return False
+    keys = any(KEY_SEARCH.search(pattern) for pattern in search.patterns)
+    if keys and ".local" not in search.excluded and any(map(holds_trial, search.files)):
+        return True
     if search.included and not included:
         return False
     if any(names_env(glob, dotglob=True) for glob in search.excluded):
         return False
-    return any(KEY_SEARCH.search(pattern) for pattern in search.patterns) and any(
+    return keys and any(
         holds_project(folder) for folder in search.files or ["."]
     )
+
+
+def holds_trial(folder: str) -> bool:
+    """Whether a folder is `trials` or `trials/logto`, which hold the trial's secrets."""
+    return re.search(r"(?:^|/)trials(?:/logto)?/*$", folder) is not None
 
 
 def holds_project(folder: str) -> bool:
@@ -387,7 +411,7 @@ def files_of(head: str, args: list[str]) -> list[str]:
 def reads_env(words: list[str]) -> bool:
     """Whether a simple command, wrappers off, shows or copies a real env file."""
     head, args = basename(words[0]), words[1:]
-    if names_env(words[0]):
+    if names_env(words[0]) or (head in {"cd", "pushd"} and any(map(in_trial_secrets, args))):
         return True
     if head in GREPS or head == "rg":
         return searches_env(head, args)
@@ -433,9 +457,9 @@ def check_code(head: str, code: str, variables: dict[str, str]) -> None:
     strings = strings_of(code, "'\"`" if backticks else "'\"")
     # `".*"` is a regex far more often than a glob, so a glob must spell the name.
     if LOADS_ENV_FILE.search(code) or any(
-        ".env" in text.lower() and names_env(text) for text in strings
+        SECRETS_MENTION.search(text) and names_env(text) for text in strings
     ):
-        block("this inline code opens a .env file (or names one in a string)")
+        block("this inline code opens a .env file or a secret of the Logto trial (or names one)")
     run = [text for call in RUN_CALL.findall(code) for text in strings_of(call, "'\"")]
     if backticks:
         run += strings_of(code, "`")
@@ -563,8 +587,8 @@ def check(cmd: str, variables: dict[str, str]) -> None:
     try:
         commands = segments(mask(text), strict=True)
     except ValueError:
-        if ENV_MENTION.search(cmd):
-            block("this command names a .env file and its quotes cannot be parsed")
+        if SECRETS_MENTION.search(cmd):
+            block("this command names a .env file (or the Logto trial's .local folder) and its quotes cannot be parsed")
         commands = segments(mask(text))
     pipeline: list[list[str]] = []
     for operator, tokens in commands:
@@ -587,7 +611,7 @@ def check_simple(
     for operator, target in zip(masked, masked[1:]):
         if set(operator) & set("<>") and set(operator) <= set("<>&|") and operator != "<<<":
             if names_env(unmask(target)):
-                block("this command redirects a .env file")
+                block("this command redirects a .env file or a secret of the Logto trial")
     kept, fed, _ = standard_input(masked)
     words = [unmask(word) for word in kept]
     fed = None if fed is None else unmask(fed)
@@ -610,8 +634,8 @@ def check_simple(
         if pipeline_lists_env(pipeline) or any(map(names_env, (fed or "").split())):
             rest = [*rest, ".env"]
     if reads_env(rest):
-        block("this command reads a .env file (a recursive search can leave them out: "
-              "--exclude='.env*')")  # fmt: skip
+        block("this command reads a .env file or trials/logto/.local (a recursive search can leave "
+              "them out: --exclude='.env*' --exclude-dir=.local)")  # fmt: skip
     piped = pipeline[-1] if pipeline else []
     for code in inline_code(rest, fed, piped):
         check_code(head, code, variables)
@@ -667,9 +691,9 @@ def check_file(tool: str, tool_input: dict[str, object]) -> None:
     """Block a file tool on an env file (also through a symlink), and a key in new content."""
     given = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
     path = rel(given) if given else ""
-    if any(is_env_name(basename(name)) for name in (given, path)):
+    if any(is_env_name(basename(name)) or in_trial_secrets(name) for name in (given, path)):
         action = "reading" if tool == "Read" else "writing"
-        block(f"{action} {path} — the agent never opens real env files; ask the user to")
+        block(f"{action} {path} — the agent never opens real env files or the Logto trial's secrets; ask the user to")
     if path.startswith(FIXTURE_DIRS):
         return
     edits = tool_input.get("edits")
@@ -689,7 +713,9 @@ def check_file(tool: str, tool_input: dict[str, object]) -> None:
 def check_grep(tool_input: dict[str, object]) -> None:
     """Block the Grep tool on an env file. It skips gitignored files unless pointed at them."""
     path, glob = str(tool_input.get("path") or ""), str(tool_input.get("glob") or "")
-    if path and any(is_env_name(basename(name)) for name in (path, rel(path))):
+    if path and any(
+        is_env_name(basename(name)) or in_trial_secrets(name) for name in (path, rel(path))
+    ):
         block(f"searching {rel(path)}")
     if "env" in glob.lower() and not glob.startswith("!") and names_env(glob, dotglob=True):
         block("this search's glob takes in .env files")
