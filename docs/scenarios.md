@@ -238,7 +238,7 @@ sequenceDiagram
     R-->>B: page or partial with the standard result
     Note over B: "AI is unavailable right now — showing a standard result. Reason: ..."
     opt path enrichment only
-        B->>R: Retry AI (no automatic retry, so a failure never loops)
+        B->>R: Retry AI (no automatic retry, so a failure never loops;<br/>none after MAX_ENRICHMENT_ATTEMPTS)
     end
 ```
 

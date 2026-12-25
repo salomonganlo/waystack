@@ -1,11 +1,17 @@
 """Typed settings read from the environment (and the gitignored env file)."""
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.domain.limits import (
+    DEFAULT_MAX_ENRICHMENT_ATTEMPTS,
+    DEFAULT_MAX_PATH_STEPS,
+    Limits,
+)
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -95,6 +101,11 @@ class Settings(BaseSettings):
     # linked-page read is skipped, as it only feeds the AI review.
     ai_outage: bool = False
 
+    # What one roadmap can make the app pay for (#223): gap changes cannot grow a path past
+    # this many steps, and a path version is enriched at most this many times.
+    max_path_steps: int = Field(default=DEFAULT_MAX_PATH_STEPS, ge=1)
+    max_enrichment_attempts: int = Field(default=DEFAULT_MAX_ENRICHMENT_ATTEMPTS, ge=1)
+
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     google_api_key: SecretStr | None = None
@@ -119,6 +130,16 @@ class Settings(BaseSettings):
     sentry_environment: str = "development"
     sentry_release: str | None = None
     sentry_traces_sample_rate: float = Field(default=0.0, ge=0, le=1)
+
+    @property
+    def limits(self) -> Limits:
+        """The limits of one roadmap. A claimed enrichment holds its version for longer than
+        its AI calls can last, so a claim that expires belongs to a request that died."""
+        return Limits(
+            path_steps=self.max_path_steps,
+            enrichment_attempts=self.max_enrichment_attempts,
+            enrichment_lease=timedelta(seconds=self.llm_deadline_seconds + 30),
+        )
 
     @model_validator(mode="after")
     def _per_call_timeouts_fit_the_deadline(self) -> Self:

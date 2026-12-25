@@ -7,7 +7,14 @@ from dataclasses import replace
 from app.domain.gap import GapAdjustment, SkillKey, TargetSkill, compute_gap
 from app.domain.path import StepStatus, plan_path
 from app.domain.profile import Level
-from app.domain.replan import ChangeKind, ChangeReason, Replan, VersionStep, replan
+from app.domain.replan import (
+    ChangeKind,
+    ChangeReason,
+    Replan,
+    VersionStep,
+    path_length,
+    replan,
+)
 from app.domain.resources import Resource
 from app.domain.skill_graph import SkillGraph
 
@@ -200,3 +207,15 @@ def test_a_skill_back_in_the_gap_is_added_as_needed_for_the_goal() -> None:
     result = plan(previous=previous.steps)  # Docker removed from the profile again
 
     assert changes(result)[DOCKER] == (ChangeKind.ADDED, ChangeReason.NEEDED)
+
+
+def test_the_path_length_counts_kept_done_steps_and_the_steps_still_to_do() -> None:
+    raised: dict[SkillKey, Level] = {GIT: Level.INTERMEDIATE}
+
+    def length(*adjustments: GapAdjustment) -> int:
+        return path_length(git_done(), compute_gap(TARGETS, raised, GRAPH, adjustments))
+
+    assert length() == 4  # Git done; Python, FastAPI, Docker to do
+    assert length(GapAdjustment.add(NEXT, Level.BEGINNER)) == 7  # its two parents too
+    assert length(GapAdjustment.add(GIT, Level.EXPERT)) == 5  # Git again, one level up
+    assert length(GapAdjustment.exclude(GIT)) == 3  # the done step leaves too

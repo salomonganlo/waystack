@@ -18,6 +18,7 @@ from app.csrf import csrf_context
 from app.domain.domains import DOMAINS
 from app.domain.evidence import MAX_AI_USE
 from app.domain.goal_templates import GoalTemplate
+from app.domain.limits import Limits
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.htmx import is_htmx
@@ -160,9 +161,22 @@ def require_developer(request: Request, developer: SessionDeveloper) -> Develope
 CurrentDeveloper = Annotated[Developer, Depends(require_developer)]
 
 
-def get_roadmaps(session: DbSession, graph: Graph, developer: CurrentDeveloper) -> Roadmaps:
+def get_limits(request: Request) -> Limits:
+    """The limits on what one roadmap can make the app pay for."""
+    return request.app.state.limits
+
+
+ConfiguredLimits = Annotated[Limits, Depends(get_limits)]
+
+
+def get_roadmaps(
+    session: DbSession,
+    graph: Graph,
+    developer: CurrentDeveloper,
+    limits: ConfiguredLimits,
+) -> Roadmaps:
     """The roadmap module bound to the signed-in developer, on the request's session."""
-    return Roadmaps(session, graph, developer)
+    return Roadmaps(session, graph, developer, limits)
 
 
 CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]
