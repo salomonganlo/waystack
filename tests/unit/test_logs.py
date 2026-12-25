@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from base64 import b64encode
 
 import pytest
 
@@ -42,7 +43,10 @@ async def main():
         await asyncio.sleep(0.01)
     port = server.servers[0].sockets[0].getsockname()[1]
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    writer.write(f"GET {sys.argv[1]} HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n".encode())
+    writer.write(f"GET {sys.argv[1]} HTTP/1.1\\r\\nHost: localhost\\r\\n".encode())
+    for header in sys.argv[2:]:
+        writer.write(f"{header}\\r\\n".encode())
+    writer.write(b"\\r\\n")
     await reader.readline()
     writer.close()
     server.should_exit = True
@@ -85,3 +89,22 @@ def test_the_servers_access_log_leaves_out_every_query(path: str) -> None:
     assert f'"GET {path} HTTP/1.1" 4' in output
     assert "test-code" not in output
     assert "test-state" not in output
+
+
+def test_nor_does_the_servers_line_about_a_websocket_hold_the_query() -> None:
+    upgrade = (
+        "Connection: Upgrade",
+        "Upgrade: websocket",
+        "Sec-WebSocket-Version: 13",
+        f"Sec-WebSocket-Key: {b64encode(bytes(16)).decode()}",
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", SERVED, "/auth/callback?code=test-code", *upgrade],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    output = done.stdout + done.stderr
+    assert '"WebSocket /auth/callback" 403' in output
+    assert "test-code" not in output
