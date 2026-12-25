@@ -9,11 +9,41 @@ from alembic.config import Config
 from sqlalchemy import URL, Engine
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, SQLModel, create_engine
 
-from app.config import PROJECT_ROOT
+from app.config import PROJECT_ROOT, Settings
 
 ALEMBIC_INI = PROJECT_ROOT / "alembic.ini"
+LOCAL_POSTGRES_PORT = 54329  # compose.postgres.yaml
+SQLITE_FILE = PROJECT_ROOT / "waystack-dev.db"
+"""The developer's database before Postgres became the default (ADR 0004)."""
+
+USE_SQLITE = (
+    f"To use a SQLite file instead, which works for one more release, set"
+    f" DATABASE_URL=sqlite:///{SQLITE_FILE.name} in your env file."
+)
+START_POSTGRES = (
+    "Postgres did not answer, or another program holds its tables: start it with `make db`, stop"
+    " any other app on this database, and check DATABASE_URL."
+)
+
+
+class DatabaseUnavailable(RuntimeError):
+    """The Postgres server cannot be used; the message says what to do."""
+
+    def __init__(self) -> None:
+        super().__init__(f"{START_POSTGRES} {USE_SQLITE}")
+
+
+def earlier_file_notice(settings: Settings) -> str | None:
+    """What to tell a developer whose earlier SQLite data the new default would seem to lose."""
+    if "database_url" in settings.model_fields_set or not SQLITE_FILE.exists():
+        return None
+    return (
+        f"Waystack now keeps its data in Postgres. Your earlier data is still in"
+        f" {SQLITE_FILE.name}, untouched, but is not shown. {USE_SQLITE}"
+    )
 
 
 def migrate_to_head(engine: Engine) -> None:
@@ -55,14 +85,21 @@ def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
 
     A write that finds its rows (Postgres) or the database (SQLite) locked by another waits
     up to `busy_timeout_seconds` for it, instead of failing at once (D15). A pooled
-    connection is checked before use, so a restart of the database server costs no request.
+    connection is checked before use, so once a restarted server is back, no request fails on
+    a connection from before.
     """
     engine = create_engine(
         database_url,
         connect_args=connect_args(database_url, busy_timeout_seconds),
         pool_pre_ping=True,
     )
-    migrate_to_head(engine)
+    try:
+        migrate_to_head(engine)
+    except OperationalError as error:
+        engine.dispose()
+        if engine.dialect.name != "postgresql":
+            raise
+        raise DatabaseUnavailable from error
     return engine
 
 

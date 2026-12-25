@@ -70,7 +70,7 @@ Logto, Postgres and the MCP server have not been measured.
 
 - [ ] A supported Postgres version. Logto documents version 14 and says higher ones usually work but
       are not guaranteed, so test the chosen version in the trial.
-- [ ] Waystack's SQLite-only inserts, partial indexes and migrations ported and tested on Postgres.
+- [x] Waystack's SQLite-only inserts, partial indexes and migrations ported and tested on Postgres.
 - [ ] On the hosted site, migrations run once per release, before the new version starts. Local mode keeps
       upgrading at startup.
 

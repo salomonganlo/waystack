@@ -2,8 +2,8 @@
 
     uv run python scripts/seed_demo.py --yes
 
-Without a flag it resets only the developer's own database: the default SQLite file, or
-`waystack_dev` on the local Postgres. `--configured-database` resets whatever local one
+Without a flag it resets only the developer's own database: `waystack_dev` on the local
+Postgres, or the file `waystack-dev.db`. `--configured-database` resets whatever local one
 `DATABASE_URL` names; the Docker volume's database needs it (`make seed-docker`).
 
 The seeds go through the app itself (its routes and completion code), so they stay valid
@@ -25,7 +25,7 @@ from sqlmodel import Session, create_engine
 
 from app.config import Settings
 from app.csrf import verify_csrf
-from app.db import connect_args, not_plainly_local
+from app.db import SQLITE_FILE, DatabaseUnavailable, connect_args, not_plainly_local
 from app.domain.evidence import Evidence, Review, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph, load_skill_graph
@@ -34,9 +34,6 @@ from app.main import create_app
 from app.models import Developer, EvidenceSubmission, Roadmap, Step
 from app.roadmaps import Roadmaps
 from app.web import get_chat_models, get_link_reader, get_resource_search
-
-LOCAL_DATABASE_URL: str = Settings.model_fields["database_url"].default
-"""The developer's `waystack-dev.db`."""
 
 PYTHON_DEV = ("Maya Python", "python.dev@example.com")
 FRONTEND_DEV = ("Leo Frontend", "frontend.dev@example.com")
@@ -83,11 +80,9 @@ def reset_refusal(url: URL) -> str | None:
 def is_developers_own(database_url: str) -> bool:
     """Whether `make seed` resets this database, with no flag."""
     url = make_url(database_url)
-    return database_url == LOCAL_DATABASE_URL or (
-        url.get_backend_name() == "postgresql"
-        and url.database == "waystack_dev"
-        and reset_refusal(url) is None
-    )
+    if url.get_backend_name() == "sqlite":
+        return Path(url.database or "").resolve() == SQLITE_FILE
+    return url.database == "waystack_dev" and reset_refusal(url) is None
 
 
 def _reset_database(settings: Settings) -> None:
@@ -215,23 +210,17 @@ def main(argv: Sequence[str] | None = None, settings: Settings | None = None) ->
         return 2
     if not (args.configured_database or is_developers_own(settings.database_url)):
         print(
-            "Refusing: DATABASE_URL is neither the local default database"
-            f" ({LOCAL_DATABASE_URL}) nor waystack_dev on this machine's Postgres; to reset"
-            " another local one, add --configured-database.",
+            "Refusing: DATABASE_URL is neither waystack_dev on this machine's Postgres nor"
+            f" {SQLITE_FILE.name}; to reset another local one, add --configured-database.",
             file=sys.stderr,
         )
         return 2
     try:
         seed_demo(settings)
-    except OperationalError as error:
+    except (OperationalError, DatabaseUnavailable):
         if make_url(settings.database_url).get_backend_name() != "postgresql":
             raise
-        print(
-            f"Postgres could not be reset ({type(error.orig).__name__}): start it with"
-            " `make db`, stop any app that uses this database, and check DATABASE_URL against"
-            " compose.postgres.yaml.",
-            file=sys.stderr,
-        )
+        print(DatabaseUnavailable(), file=sys.stderr)
         return 1
     print("Seeded 3 demo developers")
     return 0

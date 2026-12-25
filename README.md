@@ -4,7 +4,7 @@
 
 **Learning paths into an unfamiliar stack, grounded in what you already know, your deadline and what the market asks for.**
 
-Built in **Python** (FastAPI, SQLModel/SQLite + Alembic, LangChain + LangGraph, Jinja2 + HTMX + Tailwind CSS). [Run it locally](#run-it-locally) with one command and no keys. It began as a hackathon entry (the `v0.0.4` tag) and continues as a public product.
+Built in **Python** (FastAPI, SQLModel/Postgres + Alembic, LangChain + LangGraph, Jinja2 + HTMX + Tailwind CSS). [Run it locally](#run-it-locally) with one command and no keys. It began as a hackathon entry (the `v0.0.4` tag) and continues as a public product.
 
 [Why](#why) · [How](#how) · [What](#what) · [Key choices and why](#key-choices-and-why) · [Scenarios](#scenarios) · [Stack](#stack) · [Run it locally](#run-it-locally) · [Tests and checks](#tests-and-checks) · [For developers](#for-developers)
 
@@ -95,7 +95,7 @@ The reasons are in the [decision records](docs/adr/).
 
 ## Key choices and why
 
-These choices describe the app as it is today. The full reasoning, the options weighed and where I overruled the agent are in the [decision log](.worklog/README.md). The [decision records](docs/adr/) say what changes next: accounts, a JSON API with a React website, and Postgres.
+These choices describe the app as it is today. The full reasoning, the options weighed and where I overruled the agent are in the [decision log](.worklog/README.md). The [decision records](docs/adr/) say what changes next: accounts, a JSON API with a React website, and Postgres (the default now; SQLite goes next).
 
 | Choice | Why | Decision |
 | --- | --- | --- |
@@ -109,14 +109,14 @@ These choices describe the app as it is today. The full reasoning, the options w
 | Market research from an allowlisted job-post search, stored as one snapshot per roadmap | A stored snapshot keeps re-plans free and offline; searches split by host group give wider coverage; company and date rules are deterministic and honest about what they drop. | [D30](.worklog/README.md#d30-market-snapshot-a-role-goal-ordered-by-job-post-counts-from-an-allowlisted-tavily-search) |
 | **Tavily** for search and for reading links | `langchain-tavily` gives Search and Extract in the LangChain stack. Search takes the allowlisted hosts and a one-month window and returns the page text the LLM reads. Extract fetches a developer's link, so our server never requests arbitrary URLs. The key is optional: without it, search is a quiet "search is off" setting, not an error. | [D6](.worklog/README.md#d6-agent-feature-llm-enriches-and-reviews-tavily-finds-and-reads-fixed-fallbacks-everywhere), [D30](.worklog/README.md#d30-market-snapshot-a-role-goal-ordered-by-job-post-counts-from-an-allowlisted-tavily-search), [D39](.worklog/README.md#d39-target-companies-searched-by-name-on-the-ats-hosts-keyword-counted-apart-from-the-market-their-domain-typed-by-the-developer) |
 | GitHub import from a public username; detected skills live only in the page until confirmed; "Keep mine" by default | No OAuth app or secret to manage; suggestions are never facts, so there is nothing to clean up or leak; the developer's own rating wins. | [D3 + D13](.worklog/README.md#d3--d13-onboarding-from-a-public-github-username-detected-skills-kept-only-in-the-page-optional-token-self-rated-levels-no-sign-in), [D44](.worklog/README.md#d44-importing-a-skill-already-in-the-profile-keep-mine-by-default-source--who-first-added-it) |
-| SQLite with Alembic in batch mode, migrated at startup | Batch mode makes column changes work on SQLite; every database reaches head through the same code path, so nobody can forget the step. | [D10 + D11 + D12](.worklog/README.md#d10--d11--d12-tailwind-css-through-its-standalone-cli-binary-from-a-python-dev-dependency-compiled-css-committed-alembic-migrations-in-batch-mode-run-by-the-app-at-startup) |
+| Alembic migrations that run on Postgres and SQLite, applied at startup | One history for both databases while SQLite is phased out ([ADR 0004](docs/adr/0004-postgres-on-a-shared-server.md)); batch mode makes column changes work on SQLite; every database reaches head through the same code path, so nobody can forget the step. | [D10 + D11 + D12](.worklog/README.md#d10--d11--d12-tailwind-css-through-its-standalone-cli-binary-from-a-python-dev-dependency-compiled-css-committed-alembic-migrations-in-batch-mode-run-by-the-app-at-startup) |
 | HTMX + Tailwind through its standalone CLI | The pages need no Node; the compiled CSS is committed, so running the app needs no build tool. | [D10 + D11 + D12](.worklog/README.md#d10--d11--d12-tailwind-css-through-its-standalone-cli-binary-from-a-python-dev-dependency-compiled-css-committed-alembic-migrations-in-batch-mode-run-by-the-app-at-startup) |
 | Model choice: Anthropic Claude by default, other providers and backups by configuration, a preferred model per developer | The developer picks who answers first; a separate notice keeps "a backup model answered" apart from "the fixed fallback answered". | [D6](.worklog/README.md#d6-agent-feature-llm-enriches-and-reviews-tavily-finds-and-reads-fixed-fallbacks-everywhere), [D23 + D25 + D26](.worklog/README.md#d23--d25--d26-the-developers-preferred-model-and-a-model-switch-notice-kept-per-request-and-flashed-across-the-free-text-redirect) |
 | Developer-written text enters prompts delimited as untrusted data | Evidence, linked pages and job posts cannot steer the reviewer. | [D32](.worklog/README.md#d32-one-labelled-delimiter-helper-wraps-every-developer-written-block-in-the-review-prompt) |
 
 ## Scenarios
 
-Each main scenario has an interaction diagram (browser, route, domain, agent, LLM, Tavily, SQLite) in [docs/scenarios.md](docs/scenarios.md), and click-by-click checks in the [manual test guide](docs/testing/manual-test-guide.md).
+Each main scenario has an interaction diagram (browser, route, domain, agent, LLM, Tavily, database) in [docs/scenarios.md](docs/scenarios.md), and click-by-click checks in the [manual test guide](docs/testing/manual-test-guide.md).
 
 | Scenario | What it shows | Diagram |
 | --- | --- | --- |
@@ -131,25 +131,27 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 ## Stack
 
-**Today:** Python with FastAPI, SQLModel on SQLite with Alembic migrations, LangChain + LangGraph (LangSmith tracing optional), and Jinja2 + HTMX templates styled with Tailwind CSS (compiled by the standalone Tailwind CLI, no Node).
+**Today:** Python with FastAPI, SQLModel on Postgres (or, for one more release, SQLite) with Alembic migrations, LangChain + LangGraph (LangSmith tracing optional), and Jinja2 + HTMX templates styled with Tailwind CSS (compiled by the standalone Tailwind CLI, no Node).
 
 **Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile, the gap (read only), goal templates, learning paths and progress so far; see [JSON API](#json-api).
 
-**Planned, not built yet:** self-hosted accounts, a React + TypeScript website in `frontend/`, an MCP server and Postgres ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
+**Planned, not built yet:** self-hosted accounts, a React + TypeScript website in `frontend/` and an MCP server ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
 
 ## Run it locally
 
-You need [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ and the dependencies) and `make`.
+You need [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ and the dependencies), `make`, and [Docker](https://docs.docker.com/get-started/get-docker/) running, for the Postgres database.
 
 ```sh
 make dev
 ```
 
-This installs the dependencies, sets the repo's git hooks (local config only), checks your environment, builds the CSS, **resets** the local database `waystack-dev.db` to the demo data, and starts the app on <http://127.0.0.1:8000>. Pick one of the three invented demo developers (`@example.com`) and go.
+This installs the dependencies, sets the repo's git hooks (local config only), checks your environment, builds the CSS, starts a local Postgres in Docker, **resets** its database `waystack_dev` to the demo data, and starts the app on <http://127.0.0.1:8000>. Pick one of the three invented demo developers (`@example.com`) and go.
 
-- Next time, to keep your data: `uv run fastapi dev app/main.py` (the app migrates its database at startup). `make seed` resets the demo data again.
+- Next time, to keep your data: `make db`, then `uv run fastapi dev app/main.py` (the app migrates its database at startup). `make seed` resets the demo data again; `make db-down` stops Postgres and keeps its data.
+- **No Docker?** For one more release, a SQLite file works too: `DATABASE_URL=sqlite:///waystack-dev.db make dev`, or put that setting in your `.env`.
+- **You ran Waystack before?** Your earlier data is still in `waystack-dev.db`; the app never touches that file unless you ask it to. To keep using it, set `DATABASE_URL=sqlite:///waystack-dev.db` in your `.env` and start the app with `uv run fastapi dev app/main.py` (`make dev` and `make seed` would reset it). Its data is not copied to Postgres.
 - `make help` lists every target.
-- Docker: `make up` serves the same app on <http://127.0.0.1:8000>; `make seed-docker` loads the demo data into it.
+- The app in Docker too: `make up` serves it, on a SQLite volume of its own, on <http://127.0.0.1:8000>; `make seed-docker` loads the demo data into it.
 
 **Keys are optional.** With none, the app runs with the standard results. To turn features on, copy `.env.example` to `.env` (gitignored, never commit it) and set only what you use:
 
@@ -190,7 +192,7 @@ uv run pytest tests/acceptance    # acceptance tests, one file per capability an
 ## For developers
 
 - **Schema:** change `app/models.py`, then `uv run alembic revision --autogenerate -m "<change>"`, review the file, and `uv run alembic check`. Agents use their own database file (`waystack-agent.db`, via `DATABASE_URL`), so they never touch yours.
-- **Postgres** is being prepared next to SQLite, which stays the default ([ADR 0004](docs/adr/0004-postgres-on-a-shared-server.md)): `make db` starts a local server in Docker, and `make test-postgres` runs the tests on it.
+- **Two databases for now** ([ADR 0004](docs/adr/0004-postgres-on-a-shared-server.md)): every change must work on Postgres and SQLite. `make test` uses SQLite files; `make test-postgres` runs the same suite on the Postgres of `make db`, in four processes.
 - **Styles:** the compiled `app/static/css/app.css` is committed; after changing classes in `app/templates/`, run `make css` (or `uv run python scripts/build_css.py --watch`).
 - **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite on SQLite and on Postgres (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the leak, skill ID and Node file checks, the guard hooks' self-test, and a CSS rebuild that must leave `app/static/css/app.css` unchanged.
 - **Skill graph:** `skills.json` can change through a pull request, but an ID is never removed or given to another skill (`python3 scripts/check_skill_ids.py`).

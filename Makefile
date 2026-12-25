@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help prepare setup migrate dev run check-env seed test test-postgres lint css db db-down up down seed-docker seed-docker-test
+.PHONY: help prepare setup start-database migrate dev run check-env seed test test-postgres lint css db db-down up down seed-docker seed-docker-test
 
 # The agents' and tests' role of compose.postgres.yaml, with its password for this machine only.
 TEST_POSTGRES := postgresql+psycopg://waystack_agent:local-agent@127.0.0.1:54329/waystack_test
@@ -14,12 +14,15 @@ prepare: ## Install, set git hooks, check env, build the CSS (no database; safe 
 	git config pull.ff only
 	$(MAKE) check-env css
 
-setup: prepare migrate ## prepare, then migrate the local database (safe to repeat)
+setup: prepare start-database migrate ## prepare, then start and migrate the local database (safe to repeat)
 
-migrate: ## Upgrade the database of DATABASE_URL (default: waystack-dev.db) to the latest revision
+start-database: ## Start the local Postgres, unless DATABASE_URL names another database
+	uv run python scripts/start_database.py
+
+migrate: ## Upgrade the database of DATABASE_URL (default: waystack_dev on the local Postgres) to the latest revision
 	uv run python scripts/migrate.py
 
-dev: prepare seed ## prepare, seed the demo data (rebuilds the database), start the dev server
+dev: prepare start-database seed ## prepare, start the database, seed the demo data (rebuilds it), start the dev server
 	uv run fastapi dev app/main.py
 
 run: dev ## Alias of dev
@@ -27,7 +30,7 @@ run: dev ## Alias of dev
 check-env: ## Validate the environment like the app does (names only, never values)
 	uv run python scripts/check_env.py
 
-seed: ## Reset your dev database (waystack-dev.db, or waystack_dev when DATABASE_URL names it) to the demo data
+seed: ## Reset your dev database (waystack_dev, or the file waystack-dev.db) to the demo data
 	uv run python scripts/seed_demo.py --yes
 
 test: ## Run the tests

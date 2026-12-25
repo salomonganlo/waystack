@@ -57,9 +57,13 @@ def _parse_fallbacks(raw: object) -> object:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
-    # The developer's own database (D34). Agents set DATABASE_URL to waystack-agent.db.
-    # A Postgres address (`postgresql+psycopg://…`) can hold a password: kept out of the repr.
-    database_url: str = Field(default=f"sqlite:///{PROJECT_ROOT / 'waystack-dev.db'}", repr=False)
+    # The developer's own database (D34), on the local server of `make db`; agents set another.
+    # The password opens nothing but that server (compose.postgres.yaml). An address can hold a
+    # real one: kept out of the repr.
+    database_url: str = Field(
+        default="postgresql+psycopg://waystack_developer:local-developer@127.0.0.1:54329/waystack_dev",
+        repr=False,
+    )
     # How long a write waits for another one to finish before it fails.
     database_busy_timeout_seconds: float = Field(default=15.0, gt=0)
     skill_graph_path: Path = PROJECT_ROOT / "skills.json"

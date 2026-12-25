@@ -179,7 +179,7 @@ def first_writes_together(engine: Engine, threads: int = 2) -> Iterator[None]:
 
     def at_a_write(_conn: object, _cursor: object, statement: str, *_: object) -> None:
         writes = statement.startswith(("INSERT", "UPDATE", "DELETE")) or statement.endswith(
-            "FOR NO KEY UPDATE"
+            ("FOR UPDATE", "FOR NO KEY UPDATE")
         )
         if writes and not getattr(met, "yes", False):
             met.yes = True

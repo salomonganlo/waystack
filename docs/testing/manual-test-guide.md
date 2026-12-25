@@ -49,7 +49,7 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 | Option | Reset the demo data | Start the app | URL |
 | --- | --- | --- | --- |
 | **A. Docker test app** (recommended: its own volume `waystack-test`, never your dev data) | then, in a second terminal, `make seed-docker-test` | first `docker compose --profile test up --build app-test` (foreground; rebuilds the image and starts only the test app) | <http://127.0.0.1:8001> |
-| **B. Local** (resets **your own** `waystack-dev.db`) | `make seed` (= `uv run python scripts/seed_demo.py --yes`) | `uv run fastapi dev app/main.py` (or `make dev`: prepare, seed, start) | <http://127.0.0.1:8000> |
+| **B. Local** (resets **your own** database: `waystack_dev` on the local Postgres, or `waystack-dev.db`) | first `make db`, then `make seed` (= `uv run python scripts/seed_demo.py --yes`) | `uv run fastapi dev app/main.py` (or `make dev`: prepare, seed, start) | <http://127.0.0.1:8000> |
 
 - Order for option A: start the test app first, then seed it from a second terminal (the seed restarts the test app so it opens the new database).
 - Expected: the seed prints "Seeded 3 demo developers". Without `--yes` it prints "Refusing: this deletes the local database. Run again with --yes." and changes nothing.
@@ -64,7 +64,7 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 | Leo Frontend | `frontend.dev@example.com` | HTML/CSS/JavaScript Advanced, React.js Intermediate, TypeScript Beginner; active "AI engineer" roadmap (version 1, 5 h/week); older "React frontend" roadmap with Docker excluded and Rust added |
 | Sam Newcomer | `new.dev@example.com` | empty profile, no roadmap: for onboarding |
 
-The table is the state right after the seed. Every click changes it, and with option B the database is your own `waystack-dev.db`, so it drifts from the table as you use the app (and an AI or Tavily key adds text the seed never wrote). Reset it (0.1) before a full pass.
+The table is the state right after the seed. Every click changes it, and with option B the database is your own, so it drifts from the table as you use the app (and an AI or Tavily key adds text the seed never wrote). Reset it (0.1) before a full pass.
 
 ### 0.3 Optional keys (names only, from `.env.example`)
 
@@ -372,9 +372,9 @@ Issues #105, #131, #198; decision D28.
 6. Change the buffer to `0` and click "Change it". Expected: the deadline moves.
 7. Click "Clear runway". Expected: "No runway set." and the roadmap is back to the target date or "No target date".
 8. On a roadmap with a runway, the learning deadline line ends with "Runway set on …." (#131).
-9. An old runway (#131). The app only asks after 30 days, so age it by hand in **your own** local database (option B in 0.1, app stopped or not): `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-40 days'), runway_end = date('now','+30 days') WHERE email = 'new.dev@example.com';"` (a 10-week runway set 40 days ago). Reload the profile. Expected: the Runway card opens by itself with "You set your runway on …. Is your runway still 10 weeks?" and "Yes, 10 weeks from today"; the roadmap page shows the same question under the learning deadline, with "Change it" (to the profile card).
+9. An old runway (#131). The app only asks after 30 days, so age it by hand in **your own** local database (option B in 0.1, app stopped or not): `docker compose -f compose.postgres.yaml exec db psql -U postgres -d waystack_dev -c "UPDATE developer SET runway_set_on = current_date - 40, runway_end = current_date + 30 WHERE email = 'new.dev@example.com';"`, or on a SQLite file `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-40 days'), runway_end = date('now','+30 days') WHERE email = 'new.dev@example.com';"` (a 10-week runway set 40 days ago). Reload the profile. Expected: the Runway card opens by itself with "You set your runway on …. Is your runway still 10 weeks?" and "Yes, 10 weeks from today"; the roadmap page shows the same question under the learning deadline, with "Change it" (to the profile card).
 10. Click "Yes, 10 weeks from today". Expected: the end moves to 10 weeks from today, "set on" is today, and the question is gone. With JavaScript off it works the same as a full-page post.
-11. A runway that has ended: `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-100 days'), runway_end = date('now','-30 days') WHERE email = 'new.dev@example.com';"`, reload. Expected: "Your runway ended on …, so every step now falls after it. Confirm or change it to measure the path again." above the same question.
+11. A runway that has ended: the same Postgres command with `current_date - 100` and `current_date - 30`, or `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-100 days'), runway_end = date('now','-30 days') WHERE email = 'new.dev@example.com';"`, reload. Expected: "Your runway ended on …, so every step now falls after it. Confirm or change it to measure the path again." above the same question.
 
 - [ ] 6 passes · checks #105, #131, #191, #198, D28
 
@@ -505,9 +505,10 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 
 ### 11.3 Run path
 
-1. `make` lists the targets. `make dev` prepares, seeds and starts (this resets your own `waystack-dev.db`, like option B in 0.1; skip it, or run it only in a fresh clone).
-2. `make check-env` with `LLM_PROVIDER=nope` in your env file. Expected: exits non-zero naming the variable; no value printed. Revert.
-3. Agent and dev databases are separate files (`waystack-agent.db`, `waystack-dev.db`); the Docker test app has its own volume.
+1. `make` lists the targets. `make dev` prepares, seeds and starts (this resets your own database, like option B in 0.1; skip it, or run it only in a fresh clone).
+2. With Docker stopped, `make start-database` exits non-zero and says how to use a SQLite file. With a `waystack-dev.db` in the folder and `DATABASE_URL` unset, it says that the file is still there.
+3. `make check-env` with `LLM_PROVIDER=nope` in your env file. Expected: exits non-zero naming the variable; no value printed. Revert.
+4. Agents use their own database (`waystack-agent.db`, or `waystack_agent` on the local Postgres), never yours; the Docker test app has its own volume.
 
 - [ ] 11.3 passes · checks #65, #135, #144, D22, D31, D34
 

@@ -16,10 +16,11 @@ from alembic.runtime.migration import MigrationContext  # noqa: E402
 from alembic.script import ScriptDirectory  # noqa: E402
 from sqlalchemy import NullPool  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 from sqlmodel import create_engine  # noqa: E402
 
 from app.config import Settings  # noqa: E402
-from app.db import ALEMBIC_INI  # noqa: E402
+from app.db import ALEMBIC_INI, DatabaseUnavailable  # noqa: E402
 from app.seed import is_developers_own, reset_refusal  # noqa: E402
 
 
@@ -48,7 +49,13 @@ def reset_command(database_url: str) -> str | None:
 
 def main() -> int:
     database_url = Settings().database_url
-    unknown = unknown_revisions(database_url)
+    try:
+        unknown = unknown_revisions(database_url)
+    except OperationalError:
+        if make_url(database_url).get_backend_name() != "postgresql":
+            raise
+        print(DatabaseUnavailable(), file=sys.stderr)
+        return 1
     if unknown:
         reset = reset_command(database_url)
         fix = (

@@ -1,29 +1,36 @@
-"""Three databases (D34): the developer's `waystack-dev.db`, the agents' `waystack-agent.db`
-(a `DATABASE_URL`) and Docker's two volumes. No test touches the developer's file."""
+"""Whose database is whose (D34, D49): the developer's `waystack_dev` on the local Postgres (or
+`waystack-dev.db`), the agents' own through `DATABASE_URL`, and Docker's two volumes. No test
+touches the developer's."""
 
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
 from sqlite3 import dbapi2
 from typing import Any
 
 import pytest
 import yaml
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.exc import OperationalError
 
+from app import db
 from app.config import PROJECT_ROOT, Settings
 from tests.conftest import isolated_settings
 from tests.scratch_repo import load_script
 from tests.unit.test_migrate_script import run_make
 
-DEV_DATABASE = PROJECT_ROOT / "waystack-dev.db"
+
+def test_the_default_database_is_the_developers_on_the_local_postgres() -> None:
+    password = re.search(r"ROLE waystack_developer LOGIN PASSWORD '(.+)'", created_at_first_start())
+
+    assert password is not None
+    assert isolated_settings().database_url == (
+        f"postgresql+psycopg://waystack_developer:{password[1]}@127.0.0.1:54329/waystack_dev"
+    )
 
 
-def test_the_default_database_is_the_developers_dev_file() -> None:
-    assert isolated_settings().database_url == f"sqlite:///{DEV_DATABASE}"
-
-
-def test_migrate_resolves_the_dev_file_unless_the_environment_says_otherwise(
+def test_migrate_resolves_the_default_unless_the_environment_says_otherwise(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
@@ -35,7 +42,7 @@ def test_migrate_resolves_the_dev_file_unless_the_environment_says_otherwise(
 
     migrate_script.main()
 
-    assert resolved == [f"sqlite:///{DEV_DATABASE}"]
+    assert resolved == [isolated_settings().database_url]
 
 
 @pytest.mark.parametrize("target", ["dev", "setup", "migrate", "seed"])
@@ -166,18 +173,101 @@ def test_ci_runs_the_suite_on_the_local_postgres_with_its_roles() -> None:
     assert runs.index("make db") < runs.index("make test-postgres")
 
 
-def test_the_documented_developer_address_uses_the_developers_role() -> None:
-    documented = (PROJECT_ROOT / ".env.example").read_text()
-    password = re.search(r"ROLE waystack_developer LOGIN PASSWORD '(.+)'", created_at_first_start())
-
-    assert password is not None
-    assert (
-        f"postgresql+psycopg://waystack_developer:{password[1]}@127.0.0.1:54329/waystack_dev"
-        in documented
-    )
-
-
 def test_the_database_address_is_not_in_the_repr_of_the_settings() -> None:
     settings = isolated_settings(database_url="postgresql+psycopg://offline.invalid/waystack_dev")
 
     assert "offline.invalid" not in repr(settings)
+
+
+SQLITE = "sqlite:///waystack-dev.db"
+LOCAL_SERVER = "postgresql+psycopg://waystack_agent@127.0.0.1:54329/waystack_agent"
+
+
+def start_database(url: str, monkeypatch: pytest.MonkeyPatch, *, docker: int | None) -> list[str]:
+    """Run scripts/start_database.py with a made-up `docker` that exits with this code (None:
+    not installed); returns its exit code, then the commands it ran."""
+    script = load_script("start_database")
+    ran: list[str] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        ran.append(" ".join(command))
+        return subprocess.CompletedProcess(command, docker or 0)
+
+    monkeypatch.setattr(script.shutil, "which", lambda _name: None if docker is None else "docker")
+    monkeypatch.setattr(script.subprocess, "run", run)
+    monkeypatch.setattr(script, "Settings", lambda: isolated_settings(database_url=url))
+    return [str(script.main()), *ran]
+
+
+@pytest.mark.parametrize("url", [isolated_settings().database_url, LOCAL_SERVER])
+def test_the_first_start_starts_the_local_postgres(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert start_database(url, monkeypatch, docker=0) == ["0", "make db"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        SQLITE,
+        "postgresql+psycopg://db.example.com/waystack",
+        "postgresql+psycopg://127.0.0.1:5432/waystack_dev",
+    ],
+)
+def test_no_server_is_started_for_another_database(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert start_database(url, monkeypatch, docker=None) == ["0"]
+
+
+@pytest.mark.parametrize("docker", [None, 1])
+def test_without_docker_the_first_start_says_how_to_go_on(
+    docker: int | None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, *_ = start_database(isolated_settings().database_url, monkeypatch, docker=docker)
+
+    assert code == "1"
+    message = capsys.readouterr().err
+    assert "Docker" in message
+    assert f"DATABASE_URL={SQLITE}" in message
+
+
+def test_the_app_says_what_to_do_when_its_postgres_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused(_engine: Engine) -> None:
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(db, "migrate_to_head", refused)
+
+    with pytest.raises(db.DatabaseUnavailable) as raised:
+        db.create_db_engine("postgresql+psycopg://user:test-key@127.0.0.1:1/waystack_test", 1)
+
+    assert "make db" in str(raised.value)
+    assert f"DATABASE_URL={SQLITE}" in str(raised.value)
+    assert "test-key" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("earlier_file", "configured", "told"),
+    [(True, None, True), (False, None, False), (True, SQLITE, False)],
+)
+def test_someone_with_an_earlier_sqlite_file_is_told_how_to_keep_using_it(
+    earlier_file: bool,
+    configured: str | None,
+    told: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file = tmp_path / "waystack-dev.db"
+    if earlier_file:
+        file.write_bytes(b"kept as it is")
+    monkeypatch.setattr(db, "SQLITE_FILE", file)
+    settings = isolated_settings(**({"database_url": configured} if configured else {}))
+
+    notice = db.earlier_file_notice(settings)
+
+    assert (notice is not None) is told
+    if notice:
+        assert f"DATABASE_URL={SQLITE}" in notice
+        assert file.read_bytes() == b"kept as it is"

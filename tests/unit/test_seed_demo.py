@@ -56,8 +56,8 @@ def connect_attempts(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 def seeded_url(
     empty_database_url: str, monkeypatch: pytest.MonkeyPatch, connect_attempts: list[object]
 ) -> str:
-    """A temporary database that stands in for the local default."""
-    monkeypatch.setattr(seed, "LOCAL_DATABASE_URL", empty_database_url)
+    """A temporary database that stands in for the developer's own."""
+    monkeypatch.setattr(seed, "is_developers_own", empty_database_url.__eq__)
     return empty_database_url
 
 
@@ -224,8 +224,16 @@ def test_a_confirmed_run_on_the_local_database_seeds_it(seeded_url: str) -> None
     assert len(dump(seeded_url)["developer"]) == 3
 
 
-def test_the_default_local_database_is_the_developers_dev_db() -> None:
-    assert isolated_settings().database_url == seed.LOCAL_DATABASE_URL
+@pytest.mark.parametrize(
+    "url",
+    [
+        isolated_settings().database_url,
+        "sqlite:///waystack-dev.db",  # from the project folder, as `make` runs
+        f"sqlite:///{PROJECT_ROOT / 'waystack-dev.db'}",
+    ],
+)
+def test_the_plain_command_resets_the_developers_own_database(url: str) -> None:
+    assert seed.is_developers_own(url)
 
 
 LOCAL = "postgresql+psycopg://127.0.0.1:1"  # nothing listens there

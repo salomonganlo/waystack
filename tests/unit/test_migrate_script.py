@@ -7,6 +7,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 from sqlmodel import create_engine
 
 from app.config import PROJECT_ROOT
@@ -87,6 +88,21 @@ def test_no_command_is_suggested_for_a_database_that_is_never_reset() -> None:
     assert migrate_script.reset_command(hosted) is None
 
 
+def test_a_postgres_that_does_not_answer_is_one_line_naming_make_db(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refused(_url: str) -> list[str]:
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(migrate_script, "unknown_revisions", refused)
+    monkeypatch.setattr(migrate_script, "Settings", isolated_settings)
+
+    assert migrate_script.main() == 1
+
+    (message,) = capsys.readouterr().err.splitlines()
+    assert "make db" in message
+
+
 def run_make(*targets: str) -> list[str]:
     result = subprocess.run(
         ["make", "-n", *targets], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True
@@ -106,6 +122,7 @@ def test_setup_runs_the_steps_in_order() -> None:
             "git config core.hooksPath .githooks",
             "scripts/check_env.py",
             "scripts/build_css.py",
+            "scripts/start_database.py",
             "scripts/migrate.py",
         ],
     )
@@ -127,7 +144,14 @@ def test_dev_prepares_then_seeds_then_serves_without_migrating() -> None:
     lines = run_make("dev")
 
     positions = order_of(
-        lines, ["uv sync", "scripts/build_css.py", "scripts/seed_demo.py", "fastapi dev"]
+        lines,
+        [
+            "uv sync",
+            "scripts/build_css.py",
+            "scripts/start_database.py",
+            "scripts/seed_demo.py",
+            "fastapi dev",
+        ],
     )
     assert positions == sorted(positions)
     assert not any("scripts/migrate.py" in line for line in lines)
