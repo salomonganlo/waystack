@@ -5,6 +5,7 @@ from typing import Annotated, Self
 from fastapi import APIRouter, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.profile import custom_skill_named
 from app.api.v1.dependencies import ApiDeveloper, ApiRoadmaps
@@ -185,10 +186,10 @@ def _add(
         added = upsert_profile_skill(
             session, developer, rating, skill_id=skill_id, custom_skill_id=custom_skill_id
         )
-    except IntegrityError as exc:  # a concurrent request added the same skill first
+    except (IntegrityError, StaleDataError) as exc:  # it was just added, or just removed
         session.rollback()
         raise ProblemError(
-            PROFILE_CHANGED, "Another request just added this skill. Try again."
+            PROFILE_CHANGED, "Another request just changed this skill. Try again."
         ) from exc
     roadmaps.replan_active()
     stored = profile_skill_of(
@@ -221,7 +222,8 @@ def rate_profile_skill(
     """Change the level and years of a profile skill, and re-plan the active roadmap."""
     profile_skill = _own_skill(roadmaps, profile_skill_id)
     rate_skill(roadmaps, profile_skill, rating.as_rating())
-    return ProfileSkillOut.of(profile_row(roadmaps.graph, profile_skill))
+    rated = _own_skill(roadmaps, profile_skill_id)  # a concurrent request may have removed it
+    return ProfileSkillOut.of(profile_row(roadmaps.graph, rated))
 
 
 @router.delete(

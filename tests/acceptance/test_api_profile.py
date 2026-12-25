@@ -1,7 +1,12 @@
 """JSON API, skill profile (#259), through the HTTP seam (TestClient + temporary SQLite)."""
 
+from collections.abc import Iterator
+from typing import Any, cast
+
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.exc import IntegrityError
 
 from tests.acceptance.test_cap_gap import API, FASTAPI, GIT, PYTHON
@@ -149,6 +154,59 @@ def test_another_developers_profile_skill_is_not_found_and_stays_as_it_is(
     assert client.get("/api/v1/profile").json()["skills"] == []
     assert client.post("/developers/1/select").status_code == 200
     assert client.get("/api/v1/profile").json() == mine
+
+
+@pytest.fixture
+def removed_meanwhile(client: TestClient) -> Iterator[None]:
+    """Another request removes the profile skill just before this one's update reaches it."""
+    engine: Engine = cast(FastAPI, client.app).state.engine
+
+    def remove_first(connection: Connection, cursor: Any, statement: str, *args: Any) -> None:
+        if statement.startswith("UPDATE profileskill"):
+            with engine.begin() as other:
+                other.execute(text("DELETE FROM profileskill"))
+
+    event.listen(engine, "before_cursor_execute", remove_first)
+    yield
+    event.remove(engine, "before_cursor_execute", remove_first)
+
+
+def test_rating_a_skill_that_another_request_removes_meanwhile_is_not_found(
+    client: TestClient, removed_meanwhile: None
+) -> None:
+    create_developer(client)
+    added = client.post(SKILLS, json={"skill_id": GIT, "level": "Beginner", "years": 1})
+
+    response = client.put(added.headers["location"], json={"level": "Expert", "years": 9})
+
+    assert response.status_code == 404
+    assert response.json()["type"] == "urn:waystack:problem:not-found"
+
+
+def test_the_page_answers_the_same_race_as_any_missing_skill(
+    client: TestClient, removed_meanwhile: None
+) -> None:
+    create_developer(client)
+    add_graph_skill(client, GIT, "Beginner", "1")
+    (skill,) = client.get("/api/v1/profile").json()["skills"]
+    form = {"level": "Expert", "years": "9"}
+
+    response = client.put(f"/profile/skills/{skill['id']}", data=form)
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "No such skill in your profile."}
+
+
+def test_adding_a_skill_again_while_another_request_removes_it_is_a_conflict(
+    client: TestClient, removed_meanwhile: None
+) -> None:
+    create_developer(client)
+    client.post(SKILLS, json={"skill_id": GIT, "level": "Beginner", "years": 1})
+
+    response = client.post(SKILLS, json={"skill_id": GIT, "level": "Expert", "years": 9})
+
+    assert response.status_code == 409
+    assert response.json()["type"] == "urn:waystack:problem:profile-changed"
 
 
 def test_the_skill_graph_is_searched_by_label(client: TestClient) -> None:

@@ -96,11 +96,15 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
     return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
 
 
+def _no_such_skill() -> HTTPException:
+    return HTTPException(status.HTTP_404_NOT_FOUND, "No such skill in your profile.")
+
+
 def _owned_profile_skill(session: Session, developer: Developer, row_id: int) -> ProfileSkill:
     """A row of this developer's profile; any other id is "not found", even if it exists."""
     profile_skill = find_profile_skill(session, developer, row_id)
     if profile_skill is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such skill in your profile.")
+        raise _no_such_skill()
     return profile_skill
 
 
@@ -355,7 +359,8 @@ def edit_skill(
         rating = parse_rating(level, years)
     except ProfileError as exc:
         return render_skill_list(request, roadmaps, today, str(exc))
-    rate_skill(roadmaps, profile_skill, rating)
+    if not rate_skill(roadmaps, profile_skill, rating):
+        raise _no_such_skill()
     return render_skill_list(request, roadmaps, today)
 
 

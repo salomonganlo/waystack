@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session, select
 
 from app.domain.profile import (
@@ -192,12 +193,18 @@ def find_profile_skill(session: Session, developer: Developer, row_id: int) -> P
     return profile_skill
 
 
-def rate_skill(roadmaps: Roadmaps, profile_skill: ProfileSkill, rating: SkillRating) -> None:
-    """Change a profile skill's level and years, and re-plan the active roadmap."""
+def rate_skill(roadmaps: Roadmaps, profile_skill: ProfileSkill, rating: SkillRating) -> bool:
+    """Change a profile skill's level and years, and re-plan the active roadmap. False, with
+    nothing changed, when a concurrent request removed the skill first."""
     profile_skill.sqlmodel_update(rating.model_dump())
     roadmaps.session.add(profile_skill)
-    roadmaps.session.commit()
+    try:
+        roadmaps.session.commit()
+    except StaleDataError:
+        roadmaps.session.rollback()
+        return False
     roadmaps.replan_active()
+    return True
 
 
 def remove_skill(roadmaps: Roadmaps, profile_skill: ProfileSkill) -> None:
