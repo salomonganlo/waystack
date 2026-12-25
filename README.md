@@ -133,7 +133,7 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Today:** Python with FastAPI, SQLModel on SQLite with Alembic migrations, LangChain + LangGraph (LangSmith tracing optional), and Jinja2 + HTMX templates styled with Tailwind CSS (compiled by the standalone Tailwind CLI, no Node).
 
-**Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile and its settings, the GitHub import, goal templates and free-text goals with their follow-up questions, the gap (read only), market demand and target companies, product needs, learning paths and progress so far; see [JSON API](#json-api).
+**Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile and its settings, the GitHub import, goal templates and free-text goals with their follow-up questions, switching roadmaps, the gap and your changes to it, market demand and target companies, product needs, learning paths with their AI text, and progress with AI-reviewed evidence so far; see [JSON API](#json-api).
 
 **Planned, not built yet:** self-hosted accounts, a React + TypeScript website in `frontend/`, an MCP server and Postgres ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
 

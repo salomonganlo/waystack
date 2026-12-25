@@ -7,23 +7,29 @@ from typing import Annotated, Self
 from fastapi import Depends, Request
 from pydantic import BaseModel, Field
 
+from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.agent.market import MarketContext
+from app.agent.path_enrichment import EnricherContext
 from app.api.v1.dependencies import ApiDeveloper
 from app.api.v1.paths import AiUnavailable
 from app.config import ModelChoice
 from app.llm.factory import ChatModels
 from app.llm.failures import AIResult, model_switch_notice
 from app.llm.switches import recorded_switches
-from app.llm.tavily import SearchPosts
+from app.llm.tavily import ReadLink, SearchPosts, SearchResources
 from app.web import (
     ConfiguredModels,
     GoalTemplates,
     Graph,
+    get_enricher_context,
+    get_link_reader,
     get_llm_deadline_seconds,
     get_market_context,
     get_market_search,
     get_planner_context,
+    get_resource_search,
+    get_reviewer_context,
 )
 
 
@@ -49,8 +55,28 @@ def api_marketer(
     return get_market_context(request, chat_models, search, deadline)
 
 
+def api_enricher(
+    request: Request,
+    chat_models: ApiChatModels,
+    search: Annotated[SearchResources | None, Depends(get_resource_search)],
+    deadline: Deadline,
+) -> EnricherContext:
+    return get_enricher_context(request, chat_models, search, deadline)
+
+
+def api_reviewer(
+    request: Request,
+    chat_models: ApiChatModels,
+    read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
+    deadline: Deadline,
+) -> ReviewerContext:
+    return get_reviewer_context(request, chat_models, read_link, deadline)
+
+
 ApiPlanner = Annotated[PlannerContext, Depends(api_planner)]
 ApiMarketer = Annotated[MarketContext, Depends(api_marketer)]
+ApiEnricher = Annotated[EnricherContext, Depends(api_enricher)]
+ApiReviewer = Annotated[ReviewerContext, Depends(api_reviewer)]
 
 
 class ChatModelOut(BaseModel):

@@ -3,7 +3,11 @@
 from fastapi import APIRouter, FastAPI
 
 from app.api.v1 import (
+    activation,
+    enrichment,
+    evidence,
     free_text_goals,
+    gap_changes,
     github_import,
     goals,
     market,
@@ -37,6 +41,10 @@ def install_api(app: FastAPI) -> None:
     router.include_router(market.router)
     router.include_router(product_needs.router)
     router.include_router(paths.router)
+    router.include_router(gap_changes.router)
+    router.include_router(enrichment.router)
+    router.include_router(evidence.router)
+    router.include_router(activation.router)
     app.include_router(router)
     install_problems(app)
     document_api(app)
