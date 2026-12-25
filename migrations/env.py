@@ -10,10 +10,11 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import Connection, NullPool
-from sqlmodel import SQLModel, create_engine
+from sqlmodel import SQLModel
 
 import app.models  # noqa: F401  (registers every table on SQLModel.metadata)
 from app.config import Settings
+from app.db import new_engine
 
 config = context.config
 target_metadata = SQLModel.metadata
@@ -64,7 +65,7 @@ def run_migrations_online() -> None:
     if connection is not None:
         _run_migrations(connection)
         return
-    engine = create_engine(Settings().database_url, poolclass=NullPool)
+    engine = new_engine(Settings().database_url, poolclass=NullPool)
     with engine.begin() as connection:
         _run_migrations(connection)
 

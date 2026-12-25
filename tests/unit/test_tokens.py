@@ -153,6 +153,46 @@ def test_accepts_a_token_for_this_api(issuer: FakeIssuer, key: SigningKey):
     assert token.scopes == {"waystack:read", "waystack:write"}
 
 
+def test_the_discovery_document_is_current_or_none_at_all(issuer: FakeIssuer):
+    """Someone is sent to these addresses: those of an issuer that is down are no use."""
+    issuer.discovery["token_endpoint"] = f"{ISSUER}/token"
+    keys = issuer.issuer_keys()
+
+    async def token_endpoint() -> str | None:
+        return (await keys.discovery()).token_endpoint
+
+    async def check() -> None:
+        assert await token_endpoint() == f"{ISSUER}/token"
+        issuer.up = False
+        issuer.now += 200
+        assert await token_endpoint() == f"{ISSUER}/token"
+        assert issuer.refreshes == 1
+        issuer.now += 200
+        for _ in range(3):  # one download is tried, not three
+            with pytest.raises(SigningKeysUnavailable):
+                await keys.discovery()
+        assert issuer.refreshes == 2
+        assert await keys.find("key-1")  # tokens can still be checked
+        issuer.up = True
+        issuer.now += 10
+        assert await token_endpoint() == f"{ISSUER}/token"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "name", ["authorization_endpoint", "token_endpoint", "end_session_endpoint"]
+)
+@pytest.mark.parametrize("address", ["https://evil.example.com/x", "http://auth.example.com/x"])
+def test_an_address_on_another_origin_spoils_the_document(
+    issuer: FakeIssuer, name: str, address: str
+):
+    issuer.discovery[name] = address
+
+    with pytest.raises(SigningKeysUnavailable):
+        asyncio.run(issuer.issuer_keys().discovery())
+
+
 def test_accepts_a_token_signed_with_rsa():
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     issuer = FakeIssuer(public_jwk(key, "key-1"))

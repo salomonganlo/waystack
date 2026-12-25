@@ -4,9 +4,10 @@ migrations, and the statements the two databases need written for them."""
 import math
 from typing import Any
 
+import psycopg
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import URL, Engine
+from sqlalchemy import URL, Engine, ExceptionContext, event
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
@@ -81,6 +82,29 @@ def not_plainly_local(url: URL) -> str | None:
     return None
 
 
+def new_engine(database_url: str | URL, **options: Any) -> Engine:
+    """The one place that makes an engine: its errors end up in logs, so they never hold a value
+    of a statement (a goal, an email, who someone is)."""
+    engine = create_engine(database_url, hide_parameters=True, **options)
+    event.listen(engine, "handle_error", _leave_out_values)
+    return engine
+
+
+def _leave_out_values(context: ExceptionContext) -> None:
+    """Postgres repeats values in its own message, which `hide_parameters` does not reach: in the
+    lines after the first (`DETAIL: Key (email)=(...) already exists`), and in the first one too
+    for a value of the wrong kind (SQLSTATE class 22). SQLite names only tables and columns."""
+    error, wrapper = context.original_exception, context.sqlalchemy_exception
+    if not isinstance(error, psycopg.Error) or error.diag.message_primary is None:
+        return  # not an answer of the server
+    said, state = str(error), error.sqlstate or ""
+    kept = "a value was refused" if state.startswith("22") else error.diag.message_primary
+    kept = f"{kept} (SQLSTATE {state})"
+    error.args = (kept,)
+    if wrapper is not None:
+        wrapper.args = (str(wrapper.args[0]).replace(said, kept), *wrapper.args[1:])
+
+
 def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
     """Create the engine and migrate its database to the latest revision (D11).
 
@@ -89,7 +113,7 @@ def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
     connection is checked before use, so once a restarted server is back, no request fails on
     a connection from before.
     """
-    engine = create_engine(
+    engine = new_engine(
         database_url,
         connect_args=connect_args(database_url, busy_timeout_seconds),
         pool_pre_ping=True,

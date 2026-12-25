@@ -1,4 +1,5 @@
-"""The profile picker: choose or create a developer."""
+"""The profile picker: choose or create a developer. Local mode only: on the hosted site people
+sign in (`app/api/accounts.py`)."""
 
 from typing import Annotated
 
@@ -10,7 +11,6 @@ from sqlmodel import Session, col, select
 
 from app.domain.profile import MAX_DISPLAY_NAME
 from app.models import Developer
-from app.roadmaps import Roadmaps
 from app.web import (
     SESSION_KEY,
     DbSession,
@@ -18,6 +18,7 @@ from app.web import (
     RowId,
     forget_developer,
     get_current_developer_id,
+    open_home,
     templates,
 )
 
@@ -81,9 +82,7 @@ def profile_picker(request: Request, session: DbSession, graph: Graph) -> Respon
     developer = session.get(Developer, developer_id) if developer_id is not None else None
     if developer is None:
         return _render_picker(request, session)
-    active = Roadmaps(session, graph, developer).active()
-    home = "/profile" if active is None else f"/roadmaps/{active.id}"
-    return RedirectResponse(home, status_code=status.HTTP_303_SEE_OTHER)
+    return open_home(session, graph, developer)
 
 
 @router.post("/developers")

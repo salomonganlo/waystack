@@ -11,10 +11,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy.exc import OperationalError, ProgrammingError  # noqa: E402
-from sqlmodel import create_engine  # noqa: E402
 
 from app.config import Settings  # noqa: E402
-from app.db import connect_args  # noqa: E402
+from app.db import connect_args, new_engine  # noqa: E402
 from app.domain.budget import Period  # noqa: E402
 from app.ledger import Ledger, spending_report  # noqa: E402
 
@@ -22,7 +21,7 @@ from app.ledger import Ledger, spending_report  # noqa: E402
 def main() -> int:
     settings = Settings()
     args = connect_args(settings.database_url, settings.database_busy_timeout_seconds)
-    engine = create_engine(settings.database_url, connect_args=args)
+    engine = new_engine(settings.database_url, connect_args=args)
     ledger = Ledger(engine, settings.budget)
     try:
         reports = [spending_report(ledger, period) for period in Period]

@@ -135,7 +135,9 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile and its settings, the GitHub import, goal templates and free-text goals with their follow-up questions, switching roadmaps, the gap and your changes to it, market demand and target companies, product needs, learning paths with their AI text, and progress with AI-reviewed evidence so far; see [JSON API](#json-api).
 
-**Planned, not built yet:** self-hosted accounts, a React + TypeScript website in `frontend/` and an MCP server ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
+**Hosted mode, not public yet:** accounts, with sign-in through a self-hosted Logto (GitHub, Google, or email and password).
+
+**Planned, not built yet:** a React + TypeScript website in `frontend/` and an MCP server ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
 
 ## Run it locally
 
@@ -173,7 +175,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 **See the AI fail on purpose.** Start with `AI_OUTAGE=true uv run fastapi dev app/main.py`: every AI call fails at once and each AI-backed screen shows the "AI is unavailable" notice with its standard result.
 
-**Local only.** There are no accounts yet: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do. The app answers only to the names `localhost`, `127.0.0.1` and `[::1]`, on any port; any other name gets "Invalid host header". `APP_MODE=hosted` is for the future public site: it lists every unsafe setting and, until accounts are built, always refuses to start.
+**Local mode has no accounts:** anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do. The app answers only to the names `localhost`, `127.0.0.1` and `[::1]`, on any port; any other name gets "Invalid host header". `APP_MODE=hosted` is for the future public site: everyone signs in, and the app lists every missing or unsafe setting and refuses to start ([requirements](docs/hosting-requirements.md)).
 
 ## JSON API
 

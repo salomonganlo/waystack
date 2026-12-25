@@ -5,6 +5,7 @@ import secrets
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 import httpx
 from fastapi import Depends, FastAPI
@@ -12,7 +13,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.accounts import LONGEST_LIFETIME
 from app.api import (
+    accounts,
     developers,
     domains,
     enrichment,
@@ -30,6 +33,8 @@ from app.api import (
     target_companies,
 )
 from app.api.v1 import install_api
+from app.auth.sign_in import SignIn
+from app.auth.tokens import IssuerKeys
 from app.config import PROJECT_ROOT, AppMode, Settings
 from app.csrf import verify_csrf
 from app.db import create_db_engine, earlier_file_notice
@@ -37,14 +42,18 @@ from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
-from app.hosting import UnsafeConfiguration, check_startup, served_hosts
+from app.hosting import NeverStoredMiddleware, UnsafeConfiguration, check_startup, served_hosts
 from app.ledger import Ledger, LedgerMeter
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
-from app.logs import show_app_logs
+from app.logs import set_up_logs
+from app.web import require_developer
 
 logger = logging.getLogger(__name__)
+
+HOSTED_COOKIE = "__Host-session"
+LOCAL_COOKIE_LIFETIME = timedelta(days=14)
 
 
 def _session_key(settings: Settings) -> str:
@@ -64,10 +73,35 @@ def _github_client(settings: Settings, http: httpx.AsyncClient) -> PublicGitHubC
     )
 
 
+@asynccontextmanager
+async def _sign_in_service(settings: Settings) -> AsyncGenerator[SignIn | None]:
+    """The hosted site's sign-in service; None in local mode."""
+    secret = settings.oidc_client_secret
+    if settings.app_mode is AppMode.LOCAL:
+        yield None
+        return
+    # `check_startup` refuses a hosted site without them.
+    assert settings.oidc_issuer and settings.oidc_client_id and secret and settings.public_url
+    # A client of its own: it adds nothing of another service to these requests.
+    async with httpx.AsyncClient() as http:
+        keys = IssuerKeys(settings.oidc_issuer, http)
+        try:
+            yield SignIn(
+                keys,
+                http,
+                client_id=settings.oidc_client_id,
+                client_secret=secret.get_secret_value(),
+                public_url=settings.public_url,
+            )
+        finally:
+            await keys.aclose()
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
-    show_app_logs()
+    set_up_logs()
     settings = settings or Settings()
     check_startup(settings)
+    hosted = settings.app_mode is AppMode.HOSTED
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -91,8 +125,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.market_min_score = settings.market_min_score
         app.state.tavily_timeout_seconds = settings.tavily_timeout_seconds
         try:
-            async with httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http:
+            async with (
+                httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http,
+                _sign_in_service(settings) as sign_in,
+            ):
                 app.state.github_client = _github_client(settings, http)
+                app.state.sign_in = sign_in
                 yield
         finally:
             app.state.engine.dispose()
@@ -102,35 +140,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
         dependencies=[Depends(verify_csrf)],
         # Without a schema there is no /docs or /redoc either: they are not public.
-        openapi_url=None if settings.app_mode is AppMode.HOSTED else "/openapi.json",
+        openapi_url=None if hosted else "/openapi.json",
     )
+    app.state.app_mode = settings.app_mode
     app.add_middleware(SwitchScopeMiddleware)
     app.add_middleware(
         SessionMiddleware,
         secret_key=_session_key(settings),
+        # `__Host-`: browsers take it only when Secure, for `/` and this very host, so no other
+        # address of the domain can set it.
+        session_cookie=HOSTED_COOKIE if hosted else "session",
+        max_age=int((LONGEST_LIFETIME if hosted else LOCAL_COOKIE_LIFETIME).total_seconds()),
         same_site="lax",
-        https_only=settings.session_https_only,
+        https_only=hosted or settings.session_https_only,
     )
+    if hosted:
+        app.add_middleware(NeverStoredMiddleware)
     # Added last, so it runs first: a request under another name reaches nothing else.
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=served_hosts(settings), www_redirect=False
     )
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
-    app.include_router(developers.router)
-    app.include_router(profile.router)
-    app.include_router(domains.router)
-    app.include_router(github_import.router)
-    app.include_router(roadmaps.router)
-    app.include_router(free_text_goals.router)
-    app.include_router(follow_ups.router)
-    app.include_router(gap_adjustments.router)
-    app.include_router(progress.router)
-    app.include_router(evidence.router)
-    app.include_router(enrichment.router)
-    app.include_router(market.router)
-    app.include_router(product_needs.router)
-    app.include_router(target_companies.router)
-    app.include_router(skill_map.router)
+    app.include_router(accounts.router if hosted else developers.router)
+    for pages in (
+        profile,
+        domains,
+        github_import,
+        roadmaps,
+        free_text_goals,
+        follow_ups,
+        gap_adjustments,
+        progress,
+        evidence,
+        enrichment,
+        market,
+        product_needs,
+        target_companies,
+        skill_map,
+    ):
+        # Every other page needs a signed-in developer: no route can forget it.
+        app.include_router(pages.router, dependencies=[Depends(require_developer)])
     install_api(app)
     return app
 

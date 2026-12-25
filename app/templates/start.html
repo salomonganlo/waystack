@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{# The hosted site's public page: what Waystack is, for someone who is not signed in. #}
+{% block content %}
+<section class="{{ ui.card }} space-y-4">
+  <h2 class="text-2xl font-semibold tracking-tight text-slate-900">Learn an unfamiliar stack, step by step</h2>
+  <p class="max-w-2xl text-slate-700">Tell Waystack what you already know and where you want to go: a role, a project or a new stack. It finds the skills you are missing, puts them in order, and keeps the path up to date as you learn.</p>
+  <p><a href="/auth/login" class="inline-block {{ ui.button }}">Sign in</a></p>
+  <p class="{{ ui.muted }}">New here? The same button creates your account. Use GitHub, Google, or your email and a password.</p>
+</section>
+{% endblock %}

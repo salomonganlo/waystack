@@ -23,11 +23,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import URL, Engine, NullPool, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
-from sqlmodel import Session, create_engine
+from sqlmodel import Session
 
 from app.config import Settings
 from app.csrf import verify_csrf
-from app.db import SQLITE_FILE, DatabaseUnavailable, connect_args, not_plainly_local
+from app.db import SQLITE_FILE, DatabaseUnavailable, connect_args, new_engine, not_plainly_local
 from app.domain.evidence import Evidence, Review, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph, load_skill_graph
@@ -101,7 +101,7 @@ def _reset_database(settings: Settings) -> None:
 def _empty_postgres(url: URL, wait_seconds: float) -> None:
     """Drop every table with its schema; a running app that holds one makes this wait."""
     args = connect_args(url.render_as_string(hide_password=False), wait_seconds)
-    with create_engine(url, poolclass=NullPool, connect_args=args).begin() as connection:
+    with new_engine(url, poolclass=NullPool, connect_args=args).begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE"))
         connection.execute(text("CREATE SCHEMA public"))
 

@@ -17,10 +17,9 @@ from alembic.script import ScriptDirectory  # noqa: E402
 from sqlalchemy import NullPool  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.exc import OperationalError  # noqa: E402
-from sqlmodel import create_engine  # noqa: E402
 
 from app.config import Settings  # noqa: E402
-from app.db import ALEMBIC_INI, DatabaseUnavailable  # noqa: E402
+from app.db import ALEMBIC_INI, DatabaseUnavailable, new_engine  # noqa: E402
 from app.seed import is_developers_own, reset_refusal  # noqa: E402
 
 
@@ -32,7 +31,7 @@ def unknown_revisions(database_url: str) -> list[str]:
     """The revisions stamped on the database that no migration file here defines."""
     scripts = ScriptDirectory.from_config(Config(ALEMBIC_INI))
     known = {script.revision for script in scripts.walk_revisions()}
-    engine = create_engine(database_url, poolclass=NullPool)
+    engine = new_engine(database_url, poolclass=NullPool)
     with engine.connect() as connection:
         stamped = MigrationContext.configure(connection).get_current_heads()
     return [revision for revision in stamped if revision not in known]

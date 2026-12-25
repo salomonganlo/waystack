@@ -90,6 +90,12 @@ class Settings(BaseSettings):
     app_mode: AppMode = AppMode.LOCAL
     # Hosted mode only: the names the site answers to. Local mode has its own fixed ones.
     allowed_hosts: Annotated[tuple[str, ...], NoDecode, BeforeValidator(_parse_names)] = ()
+    # Hosted mode only: the website's one address, where the sign-in service sends people back.
+    public_url: str | None = None
+    # Hosted mode only: the sign-in service (Logto, ADR 0002) and Waystack's registration there.
+    oidc_issuer: str | None = None
+    oidc_client_id: str | None = None
+    oidc_client_secret: SecretStr | None = None
 
     # The developer's own database (D34), on the local server of `make db`; agents set another.
     # The password opens nothing but that server (compose.postgres.yaml). An address can hold a

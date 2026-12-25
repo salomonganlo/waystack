@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{# A sign-in that did not work: what happened and what to do next (`app/api/accounts.py`). #}
+{% block title %}{{ problem.title }} · Waystack{% endblock %}
+{% block content %}
+<section class="{{ ui.card }} space-y-4">
+  <h2 class="text-lg font-semibold text-slate-900">{{ problem.title }}</h2>
+  <p class="max-w-2xl text-slate-700" role="alert">{{ problem.text }}</p>
+  <div class="flex flex-wrap items-center gap-3">
+    {% if problem.other_account %}
+    <form method="post" action="/auth/logout">
+      <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+      <button type="submit" class="{{ ui.button }}">Sign out and use another account</button>
+    </form>
+    {% else %}
+    <a href="/auth/login" class="inline-block {{ ui.button }}">{{ problem.action }}</a>
+    {% endif %}
+    <a href="/" class="text-sm font-medium text-indigo-700 hover:underline">Back to the start page</a>
+  </div>
+</section>
+{% endblock %}

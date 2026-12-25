@@ -96,13 +96,43 @@ class NanoDollars(TypeDecorator[Decimal]):
 class Developer(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     display_name: str = Field(max_length=MAX_DISPLAY_NAME)
-    email: str = Field(unique=True, index=True)
+    # Of a developer made in the profile picker (local mode); on the hosted site it is `Account`'s.
+    email: str | None = Field(default=None, unique=True, index=True)
     # The model to ask first, as `provider:model`: only the name, never a key.
     preferred_model: str | None = None
     # The date the developer needs income from their path by; only ever date math (D28).
     runway_end: date | None = None
     # The day the runway was set or last confirmed; set exactly when `runway_end` is (#131).
     runway_set_on: date | None = None
+
+
+class Account(SQLModel, table=True):
+    """How a developer signs in on the hosted site (#260): one for each developer, found by
+    `issuer` and `subject` only, never by the email."""
+
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_account_issuer_subject"),)
+
+    developer_id: int = Field(primary_key=True, foreign_key="developer.id", ondelete="CASCADE")
+    issuer: str
+    subject: str  # the person's ID at the issuer
+    email: str  # as of the last sign-in; two accounts may have the same one
+    email_verified_at: datetime  # when a sign-in first brought this email as verified
+    created_at: datetime
+    last_sign_in_at: datetime
+    last_active_at: datetime  # at most a day behind
+
+
+class WebSession(SQLModel, table=True):
+    """One signed-in browser of the hosted site (ADR 0006). The browser's cookie has the random
+    value; only its SHA-256 is here, so that a copy of the database opens no session."""
+
+    __tablename__ = "web_session"  # pyright: ignore[reportAssignmentType]
+
+    token_hash: str = Field(primary_key=True, max_length=64)
+    developer_id: int = Field(foreign_key="developer.id", ondelete="CASCADE", index=True)
+    created_at: datetime
+    last_used_at: datetime  # at most a day behind
+    expires_at: datetime = Field(index=True)  # however much it is used
 
 
 class CustomSkill(SQLModel, table=True):

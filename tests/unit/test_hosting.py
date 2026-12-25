@@ -24,6 +24,10 @@ SAFE: dict[str, Any] = {
     "session_secret": SecretStr(LONG_SECRET),
     "session_https_only": True,
     "allowed_hosts": "waystack.example.com, www.waystack.example.com",
+    "public_url": "https://waystack.example.com",
+    "oidc_issuer": "https://auth.example.com/oidc",
+    "oidc_client_id": "waystack-web",
+    "oidc_client_secret": SecretStr("test-secret"),
 }
 
 
@@ -31,12 +35,6 @@ def refusal(**changes: Any) -> str:
     with pytest.raises(UnsafeConfiguration) as refused:
         create_app(isolated_settings(**{**SAFE, **changes}))
     return str(refused.value)
-
-
-@pytest.fixture
-def with_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """As if sign-in existed. Goes away with `hosting.NO_ACCOUNTS_YET`."""
-    monkeypatch.setattr(hosting, "NO_ACCOUNTS_YET", ())
 
 
 def test_local_mode_is_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,11 +52,12 @@ def test_an_unknown_mode_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
         isolated_settings()
 
 
-def test_hosted_mode_refuses_to_start_while_there_are_no_accounts() -> None:
-    message = refusal()
+def test_a_complete_hosted_configuration_is_accepted() -> None:
+    assert hosting.startup_problems(isolated_settings(**SAFE)) == []
 
-    assert "accounts" in message
-    assert message.count("\n- ") == 1  # nothing else is wrong with this configuration
+
+def test_hosted_mode_refuses_a_site_budget_beyond_the_decided_one() -> None:
+    assert "\n- SITE_BUDGET_YEAR_USD " in refusal(site_budget_year_usd="800")
 
 
 def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
@@ -66,18 +65,20 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
         create_app(isolated_settings(app_mode="hosted", langsmith_tracing=True))
 
     message = str(refused.value)
-    assert "accounts" in message
     for name in (
         "DATABASE_URL",
         "SESSION_SECRET",
         "SESSION_HTTPS_ONLY",
         "ALLOWED_HOSTS",
+        "PUBLIC_URL",
+        "OIDC_ISSUER",
+        "OIDC_CLIENT_ID",
+        "OIDC_CLIENT_SECRET",
         "LANGSMITH_TRACING",
     ):
         assert message.count(f"\n- {name} ") == 1
 
 
-@pytest.mark.usefixtures("with_accounts")
 @pytest.mark.parametrize(
     ("changes", "name"),
     [
@@ -90,7 +91,21 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
         ({"session_secret": SecretStr("test-key")}, "SESSION_SECRET"),
         ({"session_secret": SecretStr("test-key" + " " * 40)}, "SESSION_SECRET"),
         ({"session_https_only": False}, "SESSION_HTTPS_ONLY"),
-        ({"allowed_hosts": " , "}, "ALLOWED_HOSTS"),
+        ({"public_url": None}, "PUBLIC_URL"),
+        ({"public_url": "http://waystack.example.com"}, "PUBLIC_URL"),
+        ({"public_url": "https://waystack.example.com/"}, "PUBLIC_URL"),
+        ({"public_url": "https://waystack.example.com:8443"}, "PUBLIC_URL"),
+        ({"public_url": "https://other.example.com"}, "PUBLIC_URL"),
+        ({"oidc_issuer": None}, "OIDC_ISSUER"),
+        ({"oidc_issuer": "http://auth.example.com/oidc"}, "OIDC_ISSUER"),
+        ({"oidc_issuer": "https://localhost/oidc"}, "OIDC_ISSUER"),
+        ({"oidc_issuer": "https://127.0.0.1/oidc"}, "OIDC_ISSUER"),
+        ({"oidc_issuer": "https://auth.example.com/oidc?a=b"}, "OIDC_ISSUER"),
+        ({"oidc_issuer": "https://test-user:test-password@example.com"}, "OIDC_ISSUER"),
+        ({"oidc_issuer": "https://[broken"}, "OIDC_ISSUER"),
+        ({"oidc_client_id": " "}, "OIDC_CLIENT_ID"),
+        ({"oidc_client_secret": None}, "OIDC_CLIENT_SECRET"),
+        ({"oidc_client_secret": SecretStr(" ")}, "OIDC_CLIENT_SECRET"),
         ({"langsmith_tracing": True}, "LANGSMITH_TRACING"),
         ({"site_budget_year_usd": "800"}, "SITE_BUDGET_YEAR_USD"),
         ({"site_budget_month_usd": "8.01"}, "SITE_BUDGET_MONTH_USD"),
@@ -110,7 +125,6 @@ def test_each_unsafe_setting_alone_is_refused(changes: dict[str, Any], name: str
     assert "test-" not in message
 
 
-@pytest.mark.usefixtures("with_accounts")
 def test_hosted_mode_never_starts_without_a_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "DECIDED", Budget())  # what an unset amount falls back to
 
@@ -120,7 +134,6 @@ def test_hosted_mode_never_starts_without_a_budget(monkeypatch: pytest.MonkeyPat
     assert "\n- SITE_BUDGET_* and AI_ALLOWANCE_* must all have an amount" in message
 
 
-@pytest.mark.usefixtures("with_accounts")
 def test_a_lower_budget_and_a_free_local_model_are_fine() -> None:
     settings = isolated_settings(
         **SAFE, site_budget_day_usd="0.5", llm_fallbacks="ollama:llama-test"
@@ -129,7 +142,6 @@ def test_a_lower_budget_and_a_free_local_model_are_fine() -> None:
     assert hosting.startup_problems(settings) == []
 
 
-@pytest.mark.usefixtures("with_accounts")
 @pytest.mark.parametrize(
     "address",
     [
@@ -160,7 +172,13 @@ def test_the_public_local_role_password_or_database_is_refused_however_it_is_spe
     assert not any(password in message for password in ("local-", "first-start", "%2D", "%6c"))
 
 
-@pytest.mark.usefixtures("with_accounts")
+def test_without_a_name_there_is_no_address_either() -> None:
+    message = refusal(allowed_hosts=" , ")
+
+    assert "\n- ALLOWED_HOSTS " in message
+    assert "\n- PUBLIC_URL " in message
+
+
 def test_the_sites_own_server_may_run_on_the_same_machine() -> None:
     settings = isolated_settings(
         **{**SAFE, "database_url": "postgresql://waystack_site:test-password@localhost/waystack"}
@@ -181,7 +199,6 @@ def test_every_role_password_and_database_of_the_local_server_is_known_as_public
     assert all(map(hosting.is_public_local, values))
 
 
-@pytest.mark.usefixtures("with_accounts")
 @pytest.mark.parametrize(
     "host",
     [
@@ -199,12 +216,15 @@ def test_only_full_public_names_are_allowed_hosts(host: str) -> None:
     assert "\n- ALLOWED_HOSTS " in refusal(allowed_hosts=f"waystack.example.com,{host}")
 
 
-def test_local_mode_refuses_allowed_hosts_so_a_forgotten_mode_is_noticed() -> None:
-    with pytest.raises(UnsafeConfiguration, match="APP_MODE"):
-        create_app(isolated_settings(allowed_hosts="waystack.example.com"))
+@pytest.mark.parametrize("name", hosting.HOSTED_ONLY)
+def test_local_mode_refuses_hosted_settings_so_a_forgotten_mode_is_noticed(name: str) -> None:
+    with pytest.raises(UnsafeConfiguration, match="APP_MODE") as refused:
+        create_app(isolated_settings(**{name: SAFE[name]}))
+
+    assert f"\n- {name.upper()} " in str(refused.value)
+    assert "test-" not in str(refused.value)
 
 
-@pytest.mark.usefixtures("with_accounts")
 def test_hosted_mode_answers_only_to_the_configured_names(tmp_path: Path) -> None:
     client = CsrfTestClient(create_app(isolated_settings(**SAFE)))  # no lifespan: no database
 
@@ -217,7 +237,6 @@ def test_hosted_mode_answers_only_to_the_configured_names(tmp_path: Path) -> Non
         assert status(other) == 400
 
 
-@pytest.mark.usefixtures("with_accounts")
 def test_hosted_mode_does_not_publish_the_api_docs() -> None:
     client = CsrfTestClient(create_app(isolated_settings(**SAFE)))
 
