@@ -9,5 +9,6 @@ input=$(cat)
 python3 .claude/hooks/export_session_log.py --catch-up --quiet <<<"$input" >/dev/null 2>&1 || true
 
 echo "== Waystack session =="
-echo "Reminders: no secrets · published history is never rewritten · Node only in frontend/ · decisions go in docs/adr/ · commit with /commit."
+python3 scripts/check_submission.py --brief 2>&1 || true
+echo "Reminders: no secrets · git history is never rewritten · Node only in frontend/ · log decisions with /decision · commit with /commit."
 exit 0

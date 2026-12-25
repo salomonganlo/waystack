@@ -106,7 +106,7 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
         {"file_path": str(ROOT / "app/x.py"), "new_string": "api_key: SecretStr"},
         0,
     ),
-    # guard_git. The payload names no directory, so a rewrite cannot be checked: blocked.
+    # guard_git
     ("guard_git.py", BASH, {"command": "git rebase -i HEAD~2"}, 2),
     ("guard_git.py", BASH, {"command": "git -C . rebase main"}, 2),
     ("guard_git.py", BASH, {"command": "git pull --rebase"}, 2),
@@ -127,7 +127,7 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     # Text that only mentions a command; tests/unit/test_guard_git.py has the variants.
     ("guard_git.py", BASH, {"command": "git commit -m 'Keep force pushes out'"}, 0),
     ("guard_git.py", BASH, {"command": "git push origin --delete develop"}, 2),
-    ("guard_git.py", BASH, {"command": "git push origin --delete old-branch"}, 0),
+    ("guard_git.py", BASH, {"command": "git push origin --delete old-branch"}, 2),
     # guard_readonly
     (
         "guard_readonly.py",
@@ -139,10 +139,10 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
         "guard_readonly.py",
         "Edit",
         {"file_path": str(ROOT / ".worklog/README.md"), "new_string": "x"},
-        2,
+        0,
     ),
     ("guard_readonly.py", BASH, {"command": "sed -i '' 's/a/b/' STACK_TIERS.md"}, 2),
-    ("guard_readonly.py", BASH, {"command": "echo x >> .worklog/README.md"}, 2),
+    ("guard_readonly.py", BASH, {"command": "echo x >> docs/CHALLENGE.md"}, 2),
     ("guard_readonly.py", BASH, {"command": "cat docs/CHALLENGE.md"}, 0),
     # The skill graph changes on a branch; scripts/check_skill_ids.py checks its IDs.
     (

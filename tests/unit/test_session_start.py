@@ -10,6 +10,7 @@ from types import ModuleType
 import pytest
 
 from app.config import PROJECT_ROOT
+from tests.scratch_repo import load_script
 
 HOOKS = PROJECT_ROOT / ".claude" / "hooks"
 
@@ -100,5 +101,15 @@ def test_the_session_start_message_recalls_the_rules_and_scans_nothing(tmp_path:
     )
 
     assert done.returncode == 0
-    assert "docs/adr/" in done.stdout
+    assert "/decision" in done.stdout
     assert done.stderr == ""
+
+
+def test_the_session_status_does_not_scan_for_leaks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check = load_script("check_submission")
+    monkeypatch.setattr(check, "check_leaks", lambda: pytest.fail("the scan ran"))
+
+    assert check.main(["--brief"]) == 0
+    assert "scripts/check_leaks.py" in capsys.readouterr().out

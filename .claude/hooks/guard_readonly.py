@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse guard: the project's historical records stay as they are (ADR 0001).
 
-The worklog holds decisions D1 to D44, and docs/CHALLENGE.md and STACK_TIERS.md are the brief
-of the hackathon that Waystack began with. New decisions go in docs/adr/.
+docs/CHALLENGE.md and STACK_TIERS.md are the brief of the hackathon that Waystack began with.
 """
 
 from __future__ import annotations
@@ -14,8 +13,8 @@ import sys
 from pathlib import Path
 
 PROJECT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2])
-READONLY = {"STACK_TIERS.md", "docs/CHALLENGE.md", ".worklog/README.md"}
-RECORD = r"(STACK_TIERS\.md|docs/CHALLENGE\.md|\.worklog/README\.md)"
+READONLY = {"STACK_TIERS.md", "docs/CHALLENGE.md"}
+RECORD = r"(STACK_TIERS\.md|docs/CHALLENGE\.md)"
 BASH_WRITE = re.compile(
     r"(>{1,2}\s*|\b(sed\s+-i\S*|perl\s+-p?i\S*|tee|mv|rm|cp|truncate|git\s+rm|git\s+mv)\b[^;&|]*?)"
     + RECORD
@@ -23,8 +22,10 @@ BASH_WRITE = re.compile(
 
 
 def block(what: str) -> None:
-    print(f"Blocked by guard_readonly: {what} is a read-only historical record. "
-          "Write new decisions in docs/adr/ instead.", file=sys.stderr)
+    print(
+        f"Blocked by guard_readonly: {what} is a read-only historical record.",
+        file=sys.stderr,
+    )
     sys.exit(2)
 
 

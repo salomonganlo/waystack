@@ -1,21 +1,14 @@
 #!/usr/bin/env bash
-# Reject non-fast-forward pushes (published history is never rewritten), deleting main,
-# develop or a tag, two Alembic heads, Node files outside frontend/, and leaks in any
-# commit being pushed, not only in the final files.
+# Reject non-fast-forward pushes (history is never rewritten), deletions, two Alembic
+# heads, Node files outside frontend/, and leaks in any commit being pushed, not only in
+# the final files. Unfinished submission items only warn; /submission-check runs --final.
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
 pushes=$(cat)
 [[ -z "$pushes" ]] && exit 0 # everything is up to date: nothing is sent
 zero=0000000000000000000000000000000000000000
 while read -r local_ref local_sha remote_ref remote_sha; do
-  if [[ "$local_sha" == "$zero" ]]; then # a deletion: sends no commit
-    case "$remote_ref" in
-      refs/heads/main | refs/heads/develop) ;;
-      refs/heads/*) continue ;;
-    esac
-    echo "pre-push: deleting $remote_ref is not allowed" >&2
-    exit 1
-  fi
+  [[ "$local_sha" == "$zero" ]] && { echo "pre-push: deleting $remote_ref is not allowed" >&2; exit 1; }
   if [[ "$remote_sha" != "$zero" ]] && ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
     echo "pre-push: $remote_ref is not a fast-forward — history rewrite refused." >&2
     exit 1
@@ -30,4 +23,6 @@ if [[ -f "$root/scripts/check_node_files.py" ]]; then
   python3 "$root/scripts/check_node_files.py" || {
     echo "pre-push: Node files belong in frontend/." >&2; exit 1; }
 fi
+python3 "$root/scripts/check_submission.py" --skip-leaks || {
+  echo "pre-push: a hard rule fails (see ❌ above)." >&2; exit 1; }
 exit 0

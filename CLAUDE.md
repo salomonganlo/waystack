@@ -23,22 +23,23 @@ Priority: the 5 capabilities → security and people's data → LLM failure hand
 
 ## Hard rules (hooks enforce them; don't work around a block — fix the cause)
 - **No secrets** in code, logs, the DB, or the chat. Keys come from env via `pydantic-settings`; `.env` is gitignored and never read or written by you. Use `.env.example` for names. Never store user-supplied keys (ADR 0005).
-- **Never rewrite published git history**: no force-push, `reset --hard`, `filter-branch`, squash or rebase merges, or `git pull --rebase`. Never amend or rebase a commit that is on a remote, and never on `main` or `develop`. Fix a published mistake with a new commit or `git revert`. Never delete `main`, `develop` or a tag.
+- **Never rewrite git history**: no rebase, amend, squash, reset --hard, force-push. Fix mistakes with a new commit or `git revert`. Never delete a remote branch or a tag.
 - **Never remove or reuse an ID in `skills.json`**: saved profiles, gaps and paths hold them. The file changes on a branch, through a reviewed pull request; `scripts/check_skill_ids.py` compares it with the base branch in CI.
-- `.worklog/README.md`, `docs/CHALLENGE.md` and `STACK_TIERS.md` are read-only historical records.
+- `docs/CHALLENGE.md` and `STACK_TIERS.md` are read-only historical records.
 - No client code or client data. Demo data is invented (`@example.com`).
 - No personal details (names, emails, home paths, account IDs) in the repo, its issues and pull requests, or `agent-logs/`.
 - These rules stay worded as prohibitions in this file; skills such as `writing-for-agents` or `retro` never trim or reword them.
 
 ## Decisions
-- New decisions go in `docs/adr/` as ADRs, through the `domain-modeling` skill: only choices that are hard to reverse, surprising without context, and the result of a real trade-off. Smaller choices are explained in the commit or pull request.
-- D1 to D44 in `.worklog/README.md` are the record up to v0.0.4, now frozen. Code comments and docs still cite them. An ADR wins where it reverses a D-number.
+- Record every real choice between options with `/decision`, in one place only: an ADR in `docs/adr/` when it is hard to reverse, surprising without context and a real trade-off; otherwise an entry in `.worklog/README.md`.
+- The worklog stays under 500 lines. No `Decision: Dn` trailers and no commit lists. An ADR wins where it reverses a D-number.
 
 ## Commands
 - `uv sync` · `uv run fastapi dev app/main.py` · `uv run pytest` · `uv run ruff check` · `uv run ruff format --check` · `uv run pyright`
 - Schema: the app upgrades its DB to `head` at startup. After changing a model: `uv run alembic revision --autogenerate -m "<change>"`, review it, then `uv run alembic upgrade head` (or restart the app); `uv run alembic check` must report no changes.
 - `uv run python scripts/build_css.py [--watch]` — rebuild the committed Tailwind CSS after template class changes
 - `python3 scripts/check_leaks.py` — secrets and personal details · `uv run python scripts/selftest_hooks.py` — the guard hooks
+- `python3 scripts/check_submission.py [--brief|--final]` — the hackathon's rules, still checked at push and in CI (`/submission-check` for the full audit)
 - Fresh clone: `git config core.hooksPath .githooks && git config pull.rebase false && git config pull.ff only`
 
 ## Workflow

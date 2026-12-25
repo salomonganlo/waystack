@@ -13,11 +13,11 @@ Bring a branch up to date with `git fetch origin && git merge --no-commit --no-f
 
 4. Discover the project's **automated checks** and run them — typically typecheck, then tests, then format. Fix anything the merge broke.
 
-5. **Finish the merge.** Stage everything and commit through the Skill tool "commit", every time, even when nothing conflicted. A shared branch is brought up to date by a merge, never a rebase: published history is never rewritten. Never push: the orchestrator pushes after review.
+5. **Finish the merge.** Stage everything and commit through the Skill tool "commit", every time, even when nothing conflicted. A shared branch is brought up to date by a merge, never a rebase: git history is never rewritten. Never push: the orchestrator pushes after review.
 
 ## Project notes
 
 - `app/static/css/app.css` is generated: take either side, run `uv run python scripts/build_css.py`, and stage the result.
-- `.worklog/README.md` is a frozen record: take the side of `develop`.
+- `.worklog/README.md`: keep every entry of both sides. If both added the same Dn, renumber this branch's entry and its mentions.
 - Alembic: after every merge, `uv run alembic heads` lists exactly one head. With two, set the `down_revision` of this branch's new migration to the other head.
 - The pre-commit hook rejects staged conflict markers and a second Alembic head. git skips it for a merge it commits on its own, so the `pre-merge-commit` hook stops every such merge: it stays in progress, and you finish it with step 5. Only `git merge --no-verify` gets past that; the `post-merge` hook then warns, and you fix it in a follow-up commit. The Stop hook skips the test suite while a merge is in progress.

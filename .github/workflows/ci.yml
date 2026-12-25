@@ -24,7 +24,7 @@ jobs:
       # Actions are pinned to a full commit SHA (a tag can be moved), the release in a comment.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the skill ID check compares with the base branch
+          fetch-depth: 0 # the skill ID check compares with the base branch, the submission check reads the log
 
       # Every tracked file, session logs of any size included (#255). It needs no install.
       - name: No secrets or personal details
@@ -71,6 +71,9 @@ jobs:
 
       - name: Node files stay in frontend/
         run: python3 scripts/check_node_files.py
+
+      - name: Submission rules
+        run: python3 scripts/check_submission.py --skip-leaks
 
       - name: Committed stylesheet is up to date
         run: |

@@ -1,4 +1,4 @@
-# Work log (frozen at D44: a historical record, new decisions are in [docs/adr/](../docs/adr/)): real choices that shaped Waystack, and why (each Dn's commits end with a `Decision: Dn` trailer; history is never rewritten)
+# Work log: real choices that shaped Waystack, and why (choices that are hard to reverse are in [docs/adr/](../docs/adr/); up to D44, each Dn's commits end with a `Decision: Dn` trailer; history is never rewritten)
 ## About your build
 | Stack you built in              | Python: FastAPI, SQLModel, LangChain, LangGraph, LangSmith                           |
 | ------------------------------- | ------------------------------------------------------------------------------------ |

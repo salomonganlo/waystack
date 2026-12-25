@@ -17,6 +17,7 @@
       "Bash(git log:*)",
       "Bash(git show:*)",
       "Bash(git add:*)",
+      "Bash(python3 scripts/check_submission.py:*)",
       "Bash(python3 scripts/redact_logs.py:*)",
       "Bash(python3 .claude/hooks/export_session_log.py:*)"
     ],

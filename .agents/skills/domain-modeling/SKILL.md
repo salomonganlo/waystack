@@ -65,7 +65,7 @@ When a term is resolved, update `CONTEXT.md` right there. Don't batch these up: 
 
 ### Decisions live in ADRs
 
-New decisions go in `docs/adr/`. `.worklog/README.md` is the frozen record of the earlier ones (`D1` to `D44`): cite an entry, never edit it. An ADR that reverses one names it ("this reverses D3").
+Those go in `docs/adr/`. Other real choices go in `.worklog/README.md` (`/decision`), never in both. An ADR that reverses one names it ("this reverses D3").
 
 ### Offer ADRs sparingly
 

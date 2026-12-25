@@ -415,16 +415,12 @@ def push(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.parametrize("name", ["main", "develop", "v1"])
-def test_a_push_never_deletes_main_develop_or_a_tag(pushed_repo: Path, name: str) -> None:
+@pytest.mark.parametrize("name", ["main", "develop", "side", "v1"])
+def test_a_push_never_deletes_a_branch_or_a_tag(pushed_repo: Path, name: str) -> None:
     result = push(pushed_repo, "--delete", name)
 
     assert result.returncode != 0
     assert "is not allowed" in result.stderr
-
-
-def test_a_push_can_delete_another_branch(pushed_repo: Path) -> None:
-    assert push(pushed_repo, "--delete", "side").returncode == 0
 
 
 def test_a_push_that_is_not_a_fast_forward_is_refused(pushed_repo: Path) -> None:
@@ -471,6 +467,7 @@ def system_python_is_before_3_10() -> bool:
         ["check_conflict_markers.py"],
         ["check_alembic_heads.py", "--staged"],
         ["check_node_files.py"],
+        ["check_submission.py", "--brief"],
         ["check_skill_ids.py", "--base", "HEAD"],
         # The hook runs it with the project's Python (the app has 3.12 syntax), but the
         # script itself stays 3.9-safe: here on a route file 3.9 can parse.
