@@ -364,6 +364,17 @@ The live check asked for in PR #161 (#159).
 
 - [ ] 5.8 passes · checks #89, #98, #99, D23 + D25 + D26
 
+### 5.9 A used-up AI allowance
+
+Costs nothing: every paid call is refused before it is made.
+
+1. Start the app with your AI key set and `AI_ALLOWANCE_DAY_USD=0.000001`, and open a roadmap whose steps have no AI text yet.
+2. Expected: the standard text, and "AI is unavailable right now — showing a standard result. Reason: your AI allowance for today is used up; it resets on … (UTC)."
+3. Reload the page more than five times. Expected: the same notice, never "tried 5 times": a refused attempt does not count.
+4. Run `uv run python scripts/ai_spending.py`. Expected: nothing was added for these requests.
+
+- [ ] 5.9 passes · checks #261, D58
+
 ## 6. Runway and learning deadline
 
 Issues #105, #131, #198; decision D28.

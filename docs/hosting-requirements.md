@@ -85,9 +85,11 @@ Logto, Postgres and the MCP server have not been measured.
 
 - [ ] AI and Tavily together cost at most **100 (USD or EUR) a year**, split into monthly and daily limits
       (ADR 0005).
-- [ ] The app enforces the limit before each call; provider-side spending limits are set as a second barrier.
-- [ ] AI features need a signed-in, verified account, with an allowance and a rate limit per developer.
-- [ ] At a limit, the fixed fallback shows with a notice that says why.
+- [x] The app enforces the limit before each call.
+- [ ] Provider-side spending limits are set as a second barrier.
+- [x] Each developer has an allowance and a rate limit.
+- [ ] AI features need a signed-in, verified account.
+- [x] At a limit, the fixed fallback shows with a notice that says why.
 - [ ] No one's own API key is stored. MCP users bring their own assistant; people who clone the
       project put their key in their local environment file.
 
