@@ -154,6 +154,15 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 
 - [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, D3 + D13, D44
 
+### 1.4 Your account: download and delete
+
+1. As a developer you don't need any more, click the name in the header. Expected: "Your account", with "Download your data" above "Delete this profile".
+2. Click "Download my data". Expected: a file `waystack-export-<date>.json` with your skills by name, every path version and every evidence attempt.
+3. Type `delete` and click "Delete this profile". Expected: "Nothing was deleted" and which words to type.
+4. Type `delete everything` and click again. Expected: "Your data is deleted"; the profile is gone from the picker, and the other profiles are as they were.
+
+- [ ] 1.4 passes · checks #262, D61
+
 ## 2. Gap analysis
 
 Capability 2. Issues #4, #5, #106, #136, #153, #196; decisions D4, D18, D29 + D35.
@@ -374,6 +383,16 @@ Costs nothing: every paid call is refused before it is made.
 4. Run `uv run python scripts/ai_spending.py`. Expected: nothing was added for these requests.
 
 - [ ] 5.9 passes · checks #261, D58
+
+### 5.10 How much is used, and the owner's warnings **[AI]**
+
+1. Without any `AI_ALLOWANCE_…` value, open the profile. Expected: no "AI allowance" card under "Settings".
+2. Restart with `AI_ALLOWANCE_DAY_USD=0.20`, `AI_ALLOWANCE_MONTH_USD=0.35` and `SITE_BUDGET_DAY_USD=0.02`, and open the profile. Expected: "AI allowance · …% used …", closed; opened, a line for this month and one for today, each with a percentage and the day it starts again, and no amount of money.
+3. Make a new role roadmap, then open the profile again. Expected: both percentages went up. As another developer: theirs did not.
+4. Read the server's log while roadmaps are made. Expected: at most one line each of "The site has used 50% of its AI budget for the day (limit 0.02 USD, since …, UTC)", "… 80% …" and "AI calls are refused: the site's AI budget for the day is reached …"; a jump may skip a lower one, and calls under way can bring the last one first. Restart and go on: none comes again that day. Restart with `SITE_BUDGET_DAY_USD=0.03`: they may come once more, for that limit.
+5. Run `uv run python scripts/ai_spending.py`. Expected: "of 0.02 USD (…%)" next to today's total, and "most by 1 developer (without deleted accounts)" next to the allowance.
+
+- [ ] 5.10 passes · checks #261, D62
 
 ## 6. Runway and learning deadline
 
@@ -636,3 +655,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #198 | Refused runway keeps the typed value | 6 |
 | #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
+| #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |

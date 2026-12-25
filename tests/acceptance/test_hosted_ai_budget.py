@@ -39,10 +39,10 @@ class Site:
     def engine(self) -> Engine:
         return engine_of(self.first)
 
-    def browser_of(self, person: dict[str, Any]) -> CsrfTestClient:
+    def browser_of(self, person: dict[str, Any], *, prove: bool = False) -> CsrfTestClient:
         browser = hosted_browser(self._app)
         browser.portal = self.first.portal
-        assert sign_in(browser, self._service, person).status_code == 303
+        assert sign_in(browser, self._service, person, prove=prove).status_code == 303
         return browser
 
     def id_of(self, person: dict[str, Any]) -> int:
@@ -75,7 +75,7 @@ def refusal(answer: httpx2.Response) -> str | None:
 
 
 def test_the_decided_budget_holds_without_any_setting(site: Site) -> None:
-    assert site._app.state.chat_models.meter._ledger.budget == DECIDED  # pyright: ignore[reportPrivateUsage]
+    assert site._app.state.ledger.budget == DECIDED
 
 
 def test_a_call_is_the_signed_in_developers_whoever_the_request_names(site: Site) -> None:
@@ -99,6 +99,27 @@ def test_the_limit_of_a_minute_is_the_developers_in_all_their_browsers(site: Sit
     assert refusal(ask(site.browser_of(dict(ADA)))) == TOO_MANY_REQUESTS  # signed in again
     assert refusal(ask(bo)) is None
     assert site.charged() == {site.id_of(dict(ADA)): PER_MINUTE, site.id_of(BO): 1}
+
+
+def test_signing_up_again_after_a_deletion_gives_no_new_allowance(
+    site: Site, caplog: pytest.LogCaptureFixture
+) -> None:
+    ada = site.browser_of(dict(ADA))
+    for _ in range(PER_MINUTE):
+        assert refusal(ask(ada)) is None
+    ada.cookies.clear()
+    ada = site.browser_of(dict(ADA), prove=True)
+    assert ada.post("/account/deletion", data={"confirmation": "delete everything"}).is_success
+    with Session(site.engine) as session:
+        (kept,) = set(session.exec(select(LedgerEntry.email_fingerprint)))
+    assert kept
+
+    again = {**ADA, "sub": "ada-again"}
+    assert refusal(ask(site.browser_of(again))) == TOO_MANY_REQUESTS
+    assert refusal(ask(site.browser_of(BO))) is None
+
+    assert site.charged() == {None: PER_MINUTE, site.id_of(BO): 1}
+    assert kept not in caplog.text
 
 
 def test_an_allowance_is_the_developers_in_all_their_browsers(site: Site) -> None:

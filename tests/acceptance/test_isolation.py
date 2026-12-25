@@ -27,7 +27,7 @@ of both developers: fill it in `tests/two_developers.py`.
 """
 
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -39,8 +39,9 @@ from fastapi import FastAPI
 from fastapi.routing import iter_route_contexts
 from pydantic import SecretStr
 from sqlalchemy import Engine
-from sqlmodel import SQLModel
+from sqlmodel import Session, SQLModel
 
+from app.account_deletion import delete_developer
 from app.api.v1.problems import API_PREFIX
 from app.config import AppMode
 from app.domain.budget import Budget
@@ -58,7 +59,7 @@ from app.models import (
     Step,
     TargetCompany,
 )
-from app.web import get_github_client, get_link_reader, get_today
+from app.web import get_github_client, get_link_reader, get_now, get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,
     TODAY,
@@ -170,6 +171,10 @@ ROUTES: dict[str, Public | OwnData] = {
     "POST /profile/github-import": OwnData(form={"username": "octocat"}),
     "POST /profile/github-import/confirm-selected": OwnData(form=DETECTED),
     "GET /skill-map": OwnData(),
+    # Pages: Your account
+    "GET /account": OwnData(),
+    "GET /account/export": OwnData(),
+    "POST /account/deletion": OwnData(form={"confirmation": "delete everything"}),
     # Pages: goals and roadmaps
     "GET /roadmaps/new": OwnData(),
     "POST /roadmaps": OwnData(form={"template_id": "data-engineer"}),
@@ -213,6 +218,10 @@ ROUTES: dict[str, Public | OwnData] = {
     "DELETE /api/v1/profile/runway": OwnData(),
     "GET /api/v1/profile/preferred-model": OwnData(),
     "PUT /api/v1/profile/preferred-model": OwnData(json={"preferred_model": MODELS[0].name}),
+    "GET /api/v1/profile/ai-allowance": OwnData(),
+    # JSON API: Your account
+    "GET /api/v1/account/export": OwnData(),
+    "POST /api/v1/account/deletion": OwnData(json={"confirmation": "delete everything"}),
     # JSON API: goals and roadmaps
     "GET /api/v1/goal-templates": OwnData(),
     "GET /api/v1/roadmaps": OwnData(),
@@ -321,6 +330,12 @@ class World(NamedTuple):
     engine: Engine
     before: Rows  # what the database holds when a test starts
     second_alone: Rows  # what it held before the first developer signed up
+    second_cookies: httpx2.Cookies  # a deletion signs the second developer out
+
+    def put_back(self) -> None:
+        """Everything as it was when the test started."""
+        restore(self.engine, self.before)
+        self.second.client.cookies = self.second_cookies
 
 
 @pytest.fixture(scope="module", params=AppMode)
@@ -372,6 +387,8 @@ def shared_world(world_mode: AppMode, world_database_url: str) -> Iterator[World
         app.dependency_overrides[get_github_client] = lambda: FakeGitHub([repo])
         app.dependency_overrides[get_link_reader] = lambda: None
         app.dependency_overrides[get_today] = lambda: TODAY - timedelta(days=30)
+        started = datetime.now(UTC)  # a proof of who they are lasts for minutes only
+        app.dependency_overrides[get_now] = lambda: started
         with new_browser(app) as nobody:
             browsers = new_browser(app), new_browser(app)
             for browser in browsers:
@@ -408,7 +425,8 @@ def shared_world(world_mode: AppMode, world_database_url: str) -> Iterator[World
             app.dependency_overrides[get_today] = lambda: TODAY
             engine = engine_of(nobody)
             before = dump(engine)
-            yield World(world_mode, first, second, nobody, engine, before, second_alone)
+            cookies = httpx2.Cookies(second.client.cookies)
+            yield World(world_mode, first, second, nobody, engine, before, second_alone, cookies)
 
 
 @pytest.fixture
@@ -418,7 +436,7 @@ def world(shared_world: World) -> Iterator[World]:
     Outside.naming(second.marker, second.custom_skill).answer(second.client)
     yield shared_world
     if dump(shared_world.engine) != shared_world.before:
-        restore(shared_world.engine, shared_world.before)
+        shared_world.put_back()
 
 
 def usable_ids(developer: SignedIn, route: str) -> dict[str, int]:
@@ -726,7 +744,7 @@ def test_a_valid_request_neither_shows_nor_changes_anothers_data(world: World, r
     answer nor what the AI and the searches are asked."""
     second, how = world.second, cast(OwnData, ROUTES[route])
     for headers in [{}] if API_PREFIX in route else [{}, HTMX]:
-        restore(world.engine, world.before)
+        world.put_back()
         asked = Outside.naming(second.marker, second.custom_skill)
         asked.answer(second.client)
 
@@ -817,6 +835,91 @@ def test_a_session_does_not_pay_for_a_request_that_brings_a_token(world: World, 
     assert answer.status_code == (401 if API_PREFIX in route else 303)
     assert not asked.was_sent()
     assert dump(world.engine) == world.before
+
+
+# --- Downloading and deleting (#262) ---------------------------------------------------------
+
+
+def _texts(value: object) -> Iterator[str]:
+    """Every text in a stored value, inside JSON too."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for part in cast(Mapping[str, object], value).values():
+            yield from _texts(part)
+    elif isinstance(value, list | tuple):
+        for part in cast(list[object], value):
+            yield from _texts(part)
+
+
+def test_the_download_holds_every_text_of_the_developer(world: World) -> None:
+    """Whatever column it is in: a new one that `app/data_export.py` leaves out fails here."""
+    second = world.second
+    file = second.client.get("/account/export").json()
+    exported = {text.casefold() for text in _texts(file)}
+
+    stored = {
+        (table, column, text)
+        for table, rows in rows_of(second, world.before).items()
+        for row in rows
+        for column, value in row.items()
+        for text in _texts(value)
+        if second.marker.casefold() in text.casefold() and column != "name_key"
+    }
+    assert len(stored) > 20
+    assert {found for found in stored if found[2].casefold() not in exported} == set()
+    versions = [len(roadmap["path_versions"]) for roadmap in file["roadmaps"]]
+    assert sum(versions) == len(rows_of(second, world.before)["path_version"])
+    evidence = [len(roadmap["evidence"]) for roadmap in file["roadmaps"]]
+    assert sum(evidence) == len(rows_of(second, world.before)["evidence_submission"])
+
+
+class _Asked(list[Any]):
+    """What a fake was asked; `then` runs at the first question, before its answer."""
+
+    def __init__(self, then: Callable[[], object]) -> None:
+        super().__init__()
+        self._then = [then]
+
+    def append(self, asked: Any) -> None:
+        super().append(asked)
+        while self._then:
+            self._then.pop()()
+
+    def extend(self, asked: Iterable[Any]) -> None:
+        for one in asked:
+            self.append(one)
+
+
+@pytest.mark.parametrize("route", ASKS)
+def test_a_developer_deleted_while_the_ai_answers_leaves_nothing(world: World, route: str) -> None:
+    """The answer comes back to nobody: nothing of it is stored, and the request is answered
+    as signed out, or with its result, never as a server error."""
+    second = world.second
+
+    def delete() -> None:
+        with Session(world.engine) as session:
+            delete_developer(session, second.id, None, now=datetime.now(UTC))
+
+    asked = Outside.naming(second.marker, second.custom_skill)
+    # One hook for the three: whichever is asked first.
+    once = _Asked(delete)
+    asked.model.received = asked.resources.queries = once
+    asked.market.searches = cast(Any, once)
+    asked.answer(second.client)
+
+    answer = send(second.client, route, usable_ids(second, route), follow_redirects=False)
+
+    assert once, "nothing was asked"
+    assert answer.status_code < 500, answer.text
+    assert world.first.marker.casefold() not in everything_in(answer).casefold()
+    after = dump(world.engine)
+    assert not any(rows_of(second, after).values())
+    assert after["developer"] == rows_of(world.first, after)["developer"]
+    for table, rows in after.items():
+        if table not in SHARED_TABLES | {"paid_call"}:
+            assert rows == rows_of(world.first, after)[table], f"left in {table}"
+            assert rows == rows_of(world.first, world.before)[table]
 
 
 # --- The same custom skill, named for the second developer -----------------------------------

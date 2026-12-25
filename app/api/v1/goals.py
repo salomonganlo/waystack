@@ -20,7 +20,7 @@ from app.api.v1.problems import (
     invalid,
     problem_responses,
 )
-from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef, UtcDatetime
+from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef
 from app.domain.domains import MAX_DOMAIN_NAME
 from app.domain.follow_ups import (
     MAX_QUESTION_LENGTH,
@@ -44,6 +44,7 @@ from app.goals import (
 )
 from app.models import DEFAULT_HOURS_PER_WEEK, Roadmap
 from app.roadmaps import Roadmaps
+from app.utc import UtcDatetime
 from app.web import GoalTemplates, Today
 
 router = APIRouter(tags=["Goals and roadmaps"])

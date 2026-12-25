@@ -22,10 +22,12 @@ from app.accounts import (
 )
 from app.db import connect_args, migrate_to_head
 from app.domain import gap
+from app.kept_usage import Fingerprints
 from app.models import Account, CustomSkill, Developer, WebSession
 from tests.databases import first_writes_together, needs_postgres
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
+FINGERPRINTS = Fingerprints.from_secret("test-key")
 ADA = Person(
     issuer="https://auth.example.com/oidc",
     subject="ada",
@@ -45,7 +47,7 @@ def engine(database_url: str) -> Iterator[Engine]:
 
 def enter(engine: Engine, person: Person = ADA, now: datetime = NOW) -> str:
     with Session(engine) as session:
-        return sign_in(session, person, now=now)
+        return sign_in(session, person, FINGERPRINTS, now=now)
 
 
 def developer_id(engine: Engine, raw: str, now: datetime = NOW) -> int | None:
@@ -166,7 +168,7 @@ def test_a_sign_in_and_a_request_of_the_session_it_ends_do_not_block_each_other(
 
     def again() -> str:
         with Session(engine) as session:
-            return sign_in(session, ADA, now=later, previous=raw)
+            return sign_in(session, ADA, FINGERPRINTS, now=later, previous=raw)
 
     with (
         first_writes_together(engine, pause_between_writes=0.1),

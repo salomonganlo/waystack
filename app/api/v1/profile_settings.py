@@ -4,7 +4,7 @@ preferred model. None of them re-plans a path."""
 from datetime import date
 from typing import Self
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.v1.ai import ChatModelOut
@@ -21,6 +21,7 @@ from app.api.v1.problems import (
 )
 from app.api.v1.profile import Years
 from app.api.v1.schemas import RequestModel
+from app.domain.budget import AllowanceUse, Period
 from app.domain.domains import DOMAINS, MAX_DOMAIN_NAME, checked_domain, domain_key
 from app.domain.runway import MAX_RUNWAY_MONTHS, RunwayStatus, parse_runway
 from app.llm.factory import ChatModels
@@ -35,7 +36,7 @@ from app.profile_settings import (
 )
 from app.roadmap_page import developer_runway
 from app.roadmaps import Roadmaps
-from app.web import ConfiguredModels, RowId, Today
+from app.web import ConfiguredModels, RowId, Today, own_allowance_use
 
 router = APIRouter(prefix="/profile", tags=["Profile settings"])
 
@@ -255,3 +256,36 @@ def set_preferred_model(
     except ValueError as exc:
         raise invalid("body.preferred_model", str(exc)) from exc
     return _model_out(roadmaps, models)
+
+
+class AllowanceUseOut(BaseModel):
+    """How much of the AI allowance is used in one period, a calendar one in UTC."""
+
+    period: Period
+    percent_used: int = Field(
+        ge=0,
+        le=100,
+        description="Rounded down, with calls under way at their highest cost. A call that does"
+        " not fit in what is left is refused, so AI can stop a little before 100.",
+    )
+    resets_on: date = Field(description="The day the next period starts, at 00:00 UTC.")
+
+    @classmethod
+    def of(cls, use: AllowanceUse) -> Self:
+        return cls(period=use.period, percent_used=use.percent, resets_on=use.resets_on)
+
+
+class AllowanceOut(BaseModel):
+    """The developer's own AI allowance."""
+
+    periods: list[AllowanceUseOut] = Field(
+        description="The month and the day; empty where no allowance applies."
+    )
+
+
+@router.get("/ai-allowance", operation_id="get_ai_allowance")
+def get_ai_allowance(request: Request, roadmaps: ApiRoadmaps) -> AllowanceOut:
+    """How much of your AI allowance you have used, and when it starts again. On the hosted
+    site it belongs to your email address, so earlier use with it counts too."""
+    used = own_allowance_use(request, roadmaps.session, roadmaps.developer)
+    return AllowanceOut(periods=[AllowanceUseOut.of(use) for use in used])

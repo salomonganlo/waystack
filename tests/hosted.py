@@ -6,7 +6,7 @@ import hashlib
 import json
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
 from unittest.mock import patch
@@ -32,6 +32,10 @@ SITE = f"https://{SITE_NAME}"
 ISSUER = "https://auth.example.com/oidc"
 CLIENT_ID = "waystack-web"
 CLIENT_SECRET = "test-secret:/+"  # with characters that Basic must encode
+APP_ID = "waystack-server"  # the machine-to-machine application
+APP_SECRET = "test-app-secret:/+"
+
+API_TOKEN = "test-api-token"
 
 ADA: Mapping[str, Any] = {
     "sub": "ada",
@@ -70,6 +74,11 @@ class FakeSignInService:
     key_id: str = "key-1"
     grants: dict[str, Grant] = field(default_factory=dict[str, Grant])
     requests: list[str] = field(default_factory=list[str])
+    asked_again: bool = True  # someone sent to prove who they are has to do so
+    users: set[str] = field(default_factory=set[str])  # who can be deleted there
+    api_status: int | None = None  # what the Management API answers instead
+    api_body: bytes = b""
+    while_deleting: Callable[[], object] = lambda: None
 
     def __post_init__(self) -> None:
         self.published = [public_jwk(self.signing_key, self.key_id)]
@@ -95,6 +104,10 @@ class FakeSignInService:
         assert sent["redirect_uri"] == f"{self.site}/auth/callback"
         assert sent["code_challenge_method"] == "S256"
         assert {"openid", "email"} <= set(sent["scope"].split())
+        if "max_age" in sent and self.asked_again:
+            claims = {**claims, "auth_time": int(time.time())}
+        if isinstance(claims.get("sub"), str):
+            self.users.add(claims["sub"])
         code = secrets.token_urlsafe(16)
         self.grants[code] = Grant(sent, claims)
         back = {"code": code, "state": sent["state"], "iss": self.issuer}
@@ -102,8 +115,15 @@ class FakeSignInService:
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request.url.path)
+        return self.answer_the_app(request)
+
+    def answer_the_app(self, request: httpx.Request) -> httpx.Response:
+        """The same for what the app asks by itself, in the background too: `requests` holds
+        only what someone's sign-in asks."""
         if not self.up:
             raise httpx.ConnectError("the sign-in service is down")
+        if request.url.path.startswith("/api/"):
+            return self._management_api(request)
         match request.url.path.removeprefix(urlsplit(self.issuer).path):
             case "/.well-known/openid-configuration":
                 return _json(self.discovery())
@@ -128,9 +148,22 @@ class FakeSignInService:
             return httpx.Response(self.token_status, stream=_Body(self.token_body or b"{}"))
         encoded = request.headers["authorization"].removeprefix("Basic ")
         client_id, _, secret = base64.b64decode(encoded).decode().partition(":")
-        if (unquote_plus(client_id), unquote_plus(secret)) != (CLIENT_ID, CLIENT_SECRET):
-            return _json({"error": "invalid_client"}, 401)
         form = query_of(f"?{request.content.decode()}")
+        for_app = form["grant_type"] == "client_credentials"
+        known = (APP_ID, APP_SECRET) if for_app else (CLIENT_ID, CLIENT_SECRET)
+        if (unquote_plus(client_id), unquote_plus(secret)) != known:
+            return _json({"error": "invalid_client"}, 401)
+        if for_app:
+            assert form["resource"] == "https://default.logto.app/api"
+            assert "delete:users" in form["scope"].split()
+            return _json(
+                {
+                    "access_token": API_TOKEN,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "scope": "all",
+                }
+            )
         grant = self.grants.pop(form["code"], None)  # a code works once
         digest = hashlib.sha256(form["code_verifier"].encode()).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -149,6 +182,19 @@ class FakeSignInService:
                 "id_token": self.id_token or self.sign(grant),
             }
         )
+
+    def _management_api(self, request: httpx.Request) -> httpx.Response:
+        """`DELETE /api/users/{id}` as Logto 1.47.0 answers it."""
+        assert request.headers["authorization"] == f"Bearer {API_TOKEN}"
+        self.while_deleting()
+        if self.api_status is not None:
+            return httpx.Response(self.api_status, stream=_Body(self.api_body))
+        subject = request.url.path.removeprefix("/api/users/")
+        assert request.method == "DELETE"
+        if subject not in self.users:
+            return _json({"code": "entity.not_found", "message": "Not found"}, 404)
+        self.users.remove(subject)
+        return httpx.Response(204, stream=_Body(b""))
 
     def sign(self, grant: Grant) -> str:
         now = int(time.time())
@@ -194,6 +240,8 @@ def hosted_settings(database_url: str, **changes: Any) -> Settings:
         "oidc_issuer": ISSUER,
         "oidc_client_id": CLIENT_ID,
         "oidc_client_secret": SecretStr(CLIENT_SECRET),
+        "logto_management_app_id": APP_ID,
+        "logto_management_app_secret": SecretStr(APP_SECRET),
         "sentry_dsn": None,
         "langsmith_tracing": False,
         "ai_outage": False,
@@ -205,7 +253,10 @@ def hosted_app(database_url: str, service: FakeSignInService) -> FastAPI:
     """The hosted site on a test database, with `service` as its sign-in service."""
     # A test database is SQLite, or public: hosted mode refuses both (tests/unit/test_hosting.py).
     with patch("app.main.check_startup"):
-        app = create_app(hosted_settings(database_url))
+        app = create_app(
+            hosted_settings(database_url),
+            sign_in_transport=httpx.MockTransport(service.answer_the_app),
+        )
     sign_in = service.service()
     app.dependency_overrides[get_sign_in] = lambda: sign_in
     return app
@@ -219,15 +270,22 @@ def service_of(client: CsrfTestClient) -> SignIn:
     return cast(FastAPI, client.app).dependency_overrides[get_sign_in]()
 
 
-def begin(client: CsrfTestClient) -> str:
-    """Click "Sign in": the address at the sign-in service."""
-    sent = client.get("/auth/login", follow_redirects=False)
+def begin(client: CsrfTestClient, *, prove: bool = False) -> str:
+    """Click "Sign in" (or, with `prove`, "Sign in again to delete"): the address at the
+    sign-in service."""
+    link = "/auth/login?prove=1" if prove else "/auth/login"
+    sent = client.get(link, follow_redirects=False)
     assert sent.status_code == 303, sent.text
     return sent.headers["Location"]
 
 
 def sign_in(
-    client: CsrfTestClient, service: FakeSignInService, claims: Mapping[str, Any] = ADA
+    client: CsrfTestClient,
+    service: FakeSignInService,
+    claims: Mapping[str, Any] = ADA,
+    *,
+    prove: bool = False,
 ) -> httpx2.Response:
     """Sign in from start to end; the answer to the callback."""
-    return client.get(service.authorize(begin(client), claims), follow_redirects=False)
+    address = service.authorize(begin(client, prove=prove), claims)
+    return client.get(address, follow_redirects=False)

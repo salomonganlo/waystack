@@ -55,6 +55,9 @@ NOT_FOUND = ProblemKind("not-found", HTTPStatus.NOT_FOUND, "Not found")
 INVALID_REQUEST = ProblemKind(
     "invalid-request", HTTPStatus.UNPROCESSABLE_ENTITY, "The request is not valid"
 )
+RECENT_SIGN_IN_NEEDED = ProblemKind(
+    "recent-sign-in-needed", HTTPStatus.FORBIDDEN, "You have to sign in again first"
+)
 WRITE_PROBLEMS = (UNREADABLE_BODY, INVALID_CSRF_TOKEN)
 """What every write can answer, before its route runs."""
 
@@ -196,19 +199,24 @@ def _of_kind(kind: ProblemKind, detail: str, errors: Sequence[FieldError] | None
     )
 
 
-def _is_api(request: Request) -> bool:
-    path = request.url.path
-    return path == API_PREFIX or path.startswith(f"{API_PREFIX}/")
-
-
 async def _problem_error(request: Request, exc: Exception) -> Response:
     error = cast(ProblemError, exc)
     return _response(_of_kind(error.kind, error.detail, error.errors), error.headers)
 
 
+def problem_answer(kind: ProblemKind, detail: str) -> Response:
+    """A problem for a handler to give: raising `ProblemError` there is too late."""
+    return _response(_of_kind(kind, detail))
+
+
+def is_api(request: Request) -> bool:
+    path = request.url.path
+    return path == API_PREFIX or path.startswith(f"{API_PREFIX}/")
+
+
 async def _http_error(request: Request, exc: Exception) -> Response:
     error = cast(HTTPException, exc)
-    if not _is_api(request):
+    if not is_api(request):
         return await http_exception_handler(request, error)
     if isinstance(error, InvalidCsrfToken):
         return _response(_of_kind(INVALID_CSRF_TOKEN, error.detail))
@@ -219,7 +227,7 @@ async def _http_error(request: Request, exc: Exception) -> Response:
 
 async def _invalid_request(request: Request, exc: Exception) -> Response:
     error = cast(RequestValidationError, exc)
-    if not _is_api(request):
+    if not is_api(request):
         return await request_validation_exception_handler(request, error)
     errors = [
         FieldError(location=".".join(map(str, found["loc"])), message=found["msg"])
@@ -233,14 +241,14 @@ async def _unstorable(request: Request, exc: Exception) -> Response:
     error, not a 500. The value itself is neither shown nor logged."""
     logger.warning("The database refused a value: %s", type(cast(DataError, exc).orig).__name__)
     message = "A value in this request cannot be stored."
-    if not _is_api(request):
+    if not is_api(request):
         return PlainTextResponse(message, HTTPStatus.UNPROCESSABLE_ENTITY)
     return _response(_of_kind(INVALID_REQUEST, message))
 
 
 async def _unexpected_error(request: Request, exc: Exception) -> Response:
     """The server still logs and reports `exc`; the answer says nothing about it."""
-    if not _is_api(request):
+    if not is_api(request):
         return PlainTextResponse("Internal Server Error", status_code=500)
     return _response(_plain_problem(HTTPStatus.INTERNAL_SERVER_ERROR))
 

@@ -229,16 +229,21 @@ async def read_document(http: httpx.AsyncClient, request: httpx.Request) -> byte
     request.headers["Accept"] = "application/json"
     # Uncompressed, so that a small answer cannot unpack into a huge one.
     request.headers["Accept-Encoding"] = "identity"
-    body = bytearray()
     response = await http.send(request, stream=True, follow_redirects=False)
     try:
         response.raise_for_status()  # a redirect is an error too
-        async for chunk in response.aiter_raw():
-            body += chunk
-            if len(body) > MAX_DOCUMENT_BYTES:
-                raise UntrustedAnswer("the answer is too large")
+        return await read_body(response)
     finally:
         await response.aclose()
+
+
+async def read_body(response: httpx.Response) -> bytes:
+    """The body of a streamed answer, or `UntrustedAnswer` when it is too long."""
+    body = bytearray()
+    async for chunk in response.aiter_raw():
+        body += chunk
+        if len(body) > MAX_DOCUMENT_BYTES:
+            raise UntrustedAnswer("the answer is too large")
     return bytes(body)
 
 

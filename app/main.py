@@ -1,5 +1,6 @@
 """Application entry point: `uv run fastapi dev app/main.py`."""
 
+import asyncio
 import logging
 import secrets
 import sys
@@ -10,9 +11,11 @@ from datetime import timedelta
 import httpx
 from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import Engine
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.account_deletion import SignInRemovals
 from app.accounts import LONGEST_LIFETIME
 from app.api import (
     accounts,
@@ -31,10 +34,13 @@ from app.api import (
     roadmaps,
     skill_map,
     target_companies,
+    your_account,
 )
 from app.api.v1 import install_api
+from app.auth.logto import LogtoUsers
 from app.auth.sign_in import SignIn
 from app.auth.tokens import IssuerKeys
+from app.budget_warnings import WarningMeter
 from app.config import PROJECT_ROOT, AppMode, Settings
 from app.csrf import verify_csrf
 from app.db import create_db_engine, earlier_file_notice
@@ -43,6 +49,7 @@ from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
 from app.hosting import NeverStoredMiddleware, UnsafeConfiguration, check_startup, served_hosts
+from app.kept_usage import Fingerprints
 from app.ledger import Ledger, LedgerMeter
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
@@ -74,30 +81,51 @@ def _github_client(settings: Settings, http: httpx.AsyncClient) -> PublicGitHubC
 
 
 @asynccontextmanager
-async def _sign_in_service(settings: Settings) -> AsyncGenerator[SignIn | None]:
-    """The hosted site's sign-in service; None in local mode."""
-    secret = settings.oidc_client_secret
+async def _sign_in_service(
+    settings: Settings, engine: Engine, transport: httpx.AsyncBaseTransport | None
+) -> AsyncGenerator[tuple[SignIn, SignInRemovals] | tuple[None, None]]:
+    """The hosted site's sign-in service, and what deletes people there, which also tries again
+    in the background; neither in local mode."""
+    secret, app_secret = settings.oidc_client_secret, settings.logto_management_app_secret
     if settings.app_mode is AppMode.LOCAL:
-        yield None
+        yield None, None
         return
     # `check_startup` refuses a hosted site without them.
     assert settings.oidc_issuer and settings.oidc_client_id and secret and settings.public_url
+    assert settings.logto_management_app_id and app_secret
     # A client of its own: it adds nothing of another service to these requests.
-    async with httpx.AsyncClient() as http:
+    async with httpx.AsyncClient(transport=transport) as http:
         keys = IssuerKeys(settings.oidc_issuer, http)
+        users = LogtoUsers(
+            keys,
+            http,
+            app_id=settings.logto_management_app_id,
+            app_secret=app_secret.get_secret_value(),
+        )
+        removals = SignInRemovals(engine, users)
+        trying_again = asyncio.create_task(removals.run())
         try:
-            yield SignIn(
+            sign_in = SignIn(
                 keys,
                 http,
                 client_id=settings.oidc_client_id,
                 client_secret=secret.get_secret_value(),
                 public_url=settings.public_url,
             )
+            yield sign_in, removals
         finally:
+            trying_again.cancel()
+            await asyncio.wait({trying_again})
             await keys.aclose()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    sign_in_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    """The app. `sign_in_transport` carries the requests to the sign-in service: tests give one
+    that answers itself."""
     set_up_logs()
     settings = settings or Settings()
     check_startup(settings)
@@ -115,7 +143,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = create_db_engine(
             settings.database_url, settings.database_busy_timeout_seconds
         )
-        meter = LedgerMeter(Ledger(app.state.engine, settings.budget))
+        ledger = app.state.ledger = Ledger(app.state.engine, settings.budget)
+        meter = WarningMeter(LedgerMeter(ledger), ledger)
         app.state.chat_models = build_chat_models(settings, meter=meter)
         app.state.limits = settings.limits
         app.state.llm_deadline_seconds = settings.llm_deadline_seconds
@@ -127,12 +156,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             async with (
                 httpx.AsyncClient(timeout=settings.github_timeout_seconds) as http,
-                _sign_in_service(settings) as sign_in,
+                _sign_in_service(settings, app.state.engine, sign_in_transport) as (
+                    sign_in,
+                    removals,
+                ),
             ):
                 app.state.github_client = _github_client(settings, http)
                 app.state.sign_in = sign_in
+                app.state.sign_in_removals = removals
                 yield
         finally:
+            await meter.finish()
             app.state.engine.dispose()
 
     app = FastAPI(
@@ -142,11 +176,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Without a schema there is no /docs or /redoc either: they are not public.
         openapi_url=None if hosted else "/openapi.json",
     )
+    session_key = _session_key(settings)
+    app.state.email_fingerprints = Fingerprints.from_secret(session_key) if hosted else None
     app.state.app_mode = settings.app_mode
     app.add_middleware(SwitchScopeMiddleware)
     app.add_middleware(
         SessionMiddleware,
-        secret_key=_session_key(settings),
+        secret_key=session_key,
         # `__Host-`: browsers take it only when Secure, for `/` and this very host, so no other
         # address of the domain can set it.
         session_cookie=HOSTED_COOKIE if hosted else "session",
@@ -162,6 +198,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(accounts.router if hosted else developers.router)
+    # Says itself who may open it: more than the other pages do (#262).
+    app.include_router(your_account.router)
     for pages in (
         profile,
         domains,
@@ -181,6 +219,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Every other page needs a signed-in developer: no route can forget it.
         app.include_router(pages.router, dependencies=[Depends(require_developer)])
     install_api(app)
+    your_account.answer_deleted_developers(app)
     return app
 
 

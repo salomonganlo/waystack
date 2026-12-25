@@ -161,6 +161,7 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ),
     ("guard_database.py", BASH, {"command": "uv run alembic current"}, 2),
     ("guard_database.py", BASH, {"command": "uv run python scripts/ai_spending.py"}, 2),
+    ("guard_database.py", BASH, {"command": "uv run python scripts/deletion_records.py --save x"}, 2),
     ("guard_database.py", BASH, {"command": "uv run python -c 'import app.main'"}, 2),
     ("guard_database.py", BASH, {"command": "uv run alembic heads"}, 0),
     ("guard_database.py", BASH, {"command": "dropdb -h 127.0.0.1 -p 54329 waystack_dev"}, 2),

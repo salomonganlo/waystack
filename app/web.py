@@ -1,6 +1,7 @@
 """Shared web plumbing: templates and the request-scoped dependencies."""
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Annotated
 
@@ -11,12 +12,14 @@ from sqlalchemy import Engine
 from sqlmodel import Session
 
 from app import accounts
+from app.accounts import SignedIn
 from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.agent.market import MarketContext
 from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT, AppMode
 from app.csrf import SESSION_TOKEN_KEY, csrf_context
+from app.domain.budget import AllowanceUse
 from app.domain.domains import DOMAINS
 from app.domain.evidence import MAX_AI_USE
 from app.domain.goal_templates import GoalTemplate
@@ -24,6 +27,8 @@ from app.domain.limits import Limits
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.htmx import is_htmx
+from app.kept_usage import Fingerprints
+from app.ledger import Ledger
 from app.llm.asking import ask_for
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
@@ -140,6 +145,14 @@ def get_now() -> datetime:
     return datetime.now(UTC)
 
 
+def get_email_fingerprints(request: Request) -> Fingerprints | None:
+    """What a deleted account's AI use of this month is kept under; None in local mode."""
+    return request.app.state.email_fingerprints
+
+
+EmailFingerprints = Annotated[Fingerprints | None, Depends(get_email_fingerprints)]
+
+
 # A row id in a URL: one a Postgres INTEGER can hold, so a huge one is refused (422), not a 500.
 MAX_ROW_ID = 2**31 - 1
 RowId = Annotated[int, Path(ge=1, le=MAX_ROW_ID)]
@@ -155,6 +168,7 @@ CurrentTime = Annotated[datetime, Depends(get_now)]
 # picker; on the hosted site the random value of a web session, never an ID.
 SESSION_KEY = "developer_id"
 WEB_SESSION_KEY = "web_session"
+ACCOUNT_PAGE = "/account"
 PENDING_SIGN_IN_KEY = "sign_in"  # a sign-in this browser started (`app/auth/sign_in.py`)
 
 
@@ -171,39 +185,90 @@ def forget_developer(request: Request) -> None:
         del request.session[key]
 
 
+def get_signed_in(request: Request, session: DbSession, now: CurrentTime) -> SignedIn | None:
+    """Whose web session the cookie brings; None in local mode, where there are none. A request
+    with an `Authorization` header is judged by it alone, never by its cookie (ADR 0006)."""
+    raw = request.session.get(WEB_SESSION_KEY)
+    if "authorization" in request.headers or not is_hosted(request) or not isinstance(raw, str):
+        return None
+    signed_in = accounts.signed_in(session, raw, now=now)
+    if signed_in is not None:
+        request.state.developer_id = signed_in.developer.id
+    return signed_in
+
+
+WebSignedIn = Annotated[SignedIn | None, Depends(get_signed_in)]
+
+
 def get_session_developer(
-    request: Request, session: DbSession, now: CurrentTime
+    request: Request, session: DbSession, signed_in: WebSignedIn
 ) -> Developer | None:
     """The one place that says who is signed in: on the hosted site the developer of the web
-    session, in local mode the one chosen in the picker. A request with an `Authorization`
-    header is judged by it alone, never by its cookie (ADR 0006), and no token is accepted yet."""
+    session, unless it only opens "Your account"; in local mode the one chosen in the picker.
+    No token is accepted yet."""
     if "authorization" in request.headers:
         return None
     if is_hosted(request):
-        raw = request.session.get(WEB_SESSION_KEY)
-        if not isinstance(raw, str):
-            return None
-        return accounts.signed_in_developer(session, raw, now=now)
+        return signed_in.developer if signed_in and signed_in.opens_everything else None
     developer_id = get_current_developer_id(request)
-    return session.get(Developer, developer_id) if developer_id is not None else None
+    developer = session.get(Developer, developer_id) if developer_id is not None else None
+    if developer is not None:
+        request.state.developer_id = developer.id
+    return developer
 
 
 SessionDeveloper = Annotated[Developer | None, Depends(get_session_developer)]
 
 
-def require_developer(request: Request, developer: SessionDeveloper) -> Developer:
+def signed_out(request: Request, *, forget: bool = True) -> HTTPException:
+    """What a page answers without a developer: back to the start page or the picker."""
+    if forget and "authorization" not in request.headers:  # else it says nothing of the cookie
+        forget_developer(request)
+    if is_hosted(request) and is_htmx(request):
+        # Leave the page: htmx would follow a redirect and put the start page inside it.
+        return HTTPException(status.HTTP_401_UNAUTHORIZED, headers={"HX-Redirect": "/"})
+    return HTTPException(status.HTTP_303_SEE_OTHER, headers={"Location": "/"})
+
+
+def require_developer(
+    request: Request, developer: SessionDeveloper, signed_in: WebSignedIn
+) -> Developer:
     """The signed-in developer; without one, back to the start page or the picker."""
     if developer is None:
-        if "authorization" not in request.headers:  # else it says nothing about the cookie
-            forget_developer(request)
-        if is_hosted(request) and is_htmx(request):
-            # Leave the page: htmx would follow a redirect and put the start page inside it.
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, headers={"HX-Redirect": "/"})
-        raise HTTPException(status.HTTP_303_SEE_OTHER, headers={"Location": "/"})
+        # A session that only opens "Your account" stays: the start page leads there.
+        raise signed_out(request, forget=signed_in is None)
     return developer
 
 
 CurrentDeveloper = Annotated[Developer, Depends(require_developer)]
+
+
+@dataclass(frozen=True, slots=True)
+class AccountHolder:
+    """Whose data "Your account" downloads and deletes."""
+
+    developer: Developer
+    signed_in: SignedIn | None  # None in local mode: there are no accounts
+
+
+def get_account_holder(developer: SessionDeveloper, signed_in: WebSignedIn) -> AccountHolder | None:
+    """Who is signed in, for "Your account" only: also someone whose email Waystack refuses
+    today, who opens no other page (#262)."""
+    if signed_in is not None:
+        return AccountHolder(signed_in.developer, signed_in)
+    return AccountHolder(developer, None) if developer else None
+
+
+SessionAccountHolder = Annotated[AccountHolder | None, Depends(get_account_holder)]
+
+
+def require_account_holder(request: Request, holder: SessionAccountHolder) -> AccountHolder:
+    if holder is None:
+        raise signed_out(request)
+    return holder
+
+
+CurrentAccountHolder = Annotated[AccountHolder, Depends(require_account_holder)]
 
 
 def get_limits(request: Request) -> Limits:
@@ -225,6 +290,15 @@ def get_roadmaps(
 
 
 CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]
+
+
+def own_allowance_use(
+    request: Request, session: Session, developer: Developer
+) -> list[AllowanceUse]:
+    """How much of their AI allowance the signed-in developer has used; empty without one."""
+    assert developer.id is not None  # a stored developer
+    ledger: Ledger = request.app.state.ledger
+    return ledger.allowance_use(session, developer.id)
 
 
 def open_home(session: Session, graph: SkillGraph, developer: Developer) -> RedirectResponse:

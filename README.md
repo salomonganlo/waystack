@@ -80,6 +80,7 @@ Built solo with Claude Code as the coding agent. The practice is written down an
 - **Market demand:** a role path ordered by job-post demand, with suggested skills outside your goal.
 - **Target companies:** up to five per roadmap, matched by name or by their job board address, with the skills their posts ask for.
 - **Product needs:** for a project goal, the path starts with what the first working version needs.
+- **Your data:** the "Your account" page downloads everything Waystack holds of you as one JSON file, or deletes it for good after a typed confirmation.
 - **Small comforts:** a header deadline chip, gap forms that work without JavaScript, and a leave-page prompt when you have typed answers you have not sent.
 
 ### Coming next
@@ -164,7 +165,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 | `LLM_DEADLINE_SECONDS`, `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES` | how long one page waits for the AI in all (default 30 s; each step's text is its own call, side by side) and for each call (4 s, 2 retries); `(retries + 1) x timeout` must stay under the deadline |
 | `LLM_MAX_OUTPUT_TOKENS` | the most tokens an older model can write (e.g. 4096), when it refuses every call because the app asks for more |
 | `MAX_PATH_STEPS`, `MAX_ENRICHMENT_ATTEMPTS` | the limits on paid calls: how far added skills may grow a path (default 40 steps), and how often the AI is tried on one path version (5) |
-| `SITE_BUDGET_YEAR_USD`, `SITE_BUDGET_MONTH_USD`, `SITE_BUDGET_DAY_USD`, `AI_ALLOWANCE_MONTH_USD`, `AI_ALLOWANCE_DAY_USD` | the most to spend on AI and search calls, for everyone and for each developer (no limit unless set); `uv run python scripts/ai_spending.py` prints what was spent today, this month and this year |
+| `SITE_BUDGET_YEAR_USD`, `SITE_BUDGET_MONTH_USD`, `SITE_BUDGET_DAY_USD`, `AI_ALLOWANCE_MONTH_USD`, `AI_ALLOWANCE_DAY_USD` | the most to spend on AI and search calls, for everyone and for each developer (no limit unless set); `uv run python scripts/ai_spending.py` prints what was spent today, this month and this year, with the percentage of each limit; the profile page shows a developer their share, and the log warns at 50, 80 and 100% of a site limit |
 | `TAVILY_API_KEY` | job market search, target companies, step resources, reading evidence links |
 | `GITHUB_TOKEN` | a higher GitHub rate limit for the import (it works without one); sent only to `https://api.github.com` |
 | `SESSION_SECRET` | sessions that survive a restart |

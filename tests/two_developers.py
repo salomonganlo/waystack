@@ -259,7 +259,7 @@ def sign_up(
         post("/developers", display_name=name, email=email)
     else:
         person = {"sub": marker, "name": name, "email": email, "email_verified": True}
-        _done(sign_in(client, service, person))
+        _done(sign_in(client, service, person, prove=True))  # else they could not delete it
     for known in (PYTHON, API, REST_API, SQL, POSTGRESQL):  # a short path makes fast tests
         post("/profile/skills", skill_id=str(known), **rating)
     for known in answers.known:
@@ -377,6 +377,6 @@ def rows_of(developer: SignedIn, rows: Rows) -> Rows:
 HOSTED_TABLES = frozenset({"account", "web_session"})
 """Tables only the hosted site fills: in local mode nobody signs in."""
 
-SHARED_TABLES = frozenset[str]()
-"""Tables whose rows belong to no developer: none. A table that belongs here holds nothing a
-developer typed."""
+SHARED_TABLES = frozenset({"account_deletion", "budget_warning"})
+"""Tables whose rows belong to no developer: a deletion record, which outlives its developer, and
+the warnings about the site's budget. A table that belongs here holds nothing a developer typed."""

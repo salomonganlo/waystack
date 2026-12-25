@@ -5,18 +5,18 @@ import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from sqlalchemy import Engine, delete, text
+from sqlalchemy import Engine, delete, func, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, create_engine, select
 
 from app.db import connect_args, migrate_to_head
 from app.domain.budget import TOO_MANY_REQUESTS, UNCHECKED, UNKNOWN_PRICE, Budget, Period
-from app.ledger import LOST_AFTER, Ledger, LedgerMeter, spending_report
+from app.ledger import LOST_AFTER, RESERVING, Ledger, LedgerMeter, spending_report
 from app.llm.asking import AIRequest, ask_for, current_request
 from app.llm.failures import CallRefused
 from app.llm.paid_calls import Outcome, PaidCall, metered
@@ -440,6 +440,56 @@ def test_the_parallel_calls_of_a_request_hold_one_connection_at_a_time(engine: E
     assert max(held) <= 1
 
 
+def test_the_report_shows_a_tiny_limit_in_full(engine: Engine, clock: Clock) -> None:
+    ledger = Ledger(engine, Budget(site_day=Decimal("0.000001")), clock)
+
+    assert "of 0.000001 USD (0%)" in spending_report(ledger, Period.DAY)
+
+
+# --- What a developer has used of their allowance ---
+
+
+def used(engine: Engine, ledger: Ledger, developer_id: int) -> list[tuple[Period, int, date]]:
+    with Session(engine) as session:
+        uses = ledger.allowance_use(session, developer_id)
+    return [(use.period, use.percent, use.resets_on) for use in uses]
+
+
+def test_a_developer_has_used_what_their_own_calls_cost_this_month_and_today(
+    engine: Engine, clock: Clock
+) -> None:
+    ledger = Ledger(engine, Budget(developer_month=40 * CENT, developer_day=20 * CENT), clock)
+    clock.now = NOON - timedelta(days=1)
+    ledger.reserve(paid(10 * CENT), AIRequest(1))
+    clock.now = NOON
+    ledger.reserve(call := paid(9 * CENT), AIRequest(1))
+    ledger.reserve(paid(20 * CENT), AIRequest(2))
+
+    month, day = date(2027, 1, 1), date(2026, 12, 26)
+    assert used(engine, ledger, 1) == [(Period.MONTH, 47, month), (Period.DAY, 45, day)]
+    assert used(engine, ledger, 2) == [(Period.MONTH, 50, month), (Period.DAY, 100, day)]
+
+    ledger.settle(call, Outcome.ANSWERED, CENT)  # its real cost
+    assert used(engine, ledger, 1) == [(Period.MONTH, 27, month), (Period.DAY, 5, day)]
+    clock.now += timedelta(days=1)
+    assert used(engine, ledger, 1)[1] == (Period.DAY, 0, date(2026, 12, 27))
+
+
+def test_without_an_allowance_there_is_nothing_to_show(engine: Engine, clock: Clock) -> None:
+    ledger = Ledger(engine, Budget(site_day=CENT), clock)
+    assert used(engine, ledger, 1) == []
+
+
+@needs_postgres
+def test_reading_the_allowance_does_not_wait_for_a_reservation(engine: Engine) -> None:
+    ledger = Ledger(engine, Budget(developer_day=CENT))
+    with Session(engine) as reserving:
+        reserving.exec(select(func.pg_advisory_xact_lock(RESERVING)))
+        with Session(engine) as session:
+            session.exec(text("SET LOCAL statement_timeout = '2s'"))  # pyright: ignore[reportCallIssue, reportArgumentType]
+            assert ledger.allowance_use(session, 1)
+
+
 # --- Many requests at once, on a server with many connections ---
 
 
@@ -533,5 +583,19 @@ def test_the_report_adds_up_each_period_by_kind(engine: Engine, clock: Clock) ->
     today = spending_report(ledger, Period.DAY)
     assert "since 2026-12-25" in today
     assert "0.0100 USD" in today
-    assert "of 0.80 USD" in today
+    assert "of 0.80 USD (1%)" in today
     assert "no site budget is set" in spending_report(ledger, Period.MONTH)
+    assert "developer" not in today
+
+
+def test_the_report_shows_the_most_one_developer_spent_and_names_nobody(
+    engine: Engine, clock: Clock
+) -> None:
+    ledger = Ledger(engine, Budget(developer_day=20 * CENT), clock)
+    for developer_id, most in ((1, CENT), (2, 4 * CENT), (2, 5 * CENT)):
+        ledger.reserve(paid(most), AIRequest(developer_id))
+    ledger.reserve(paid(15 * CENT), None)  # the app's own call: nobody's allowance
+
+    today = spending_report(ledger, Period.DAY)
+
+    assert "most by 1 developer (without deleted accounts) 0.0900 USD  of 0.20 USD (45%)" in today

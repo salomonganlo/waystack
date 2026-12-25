@@ -366,7 +366,7 @@ class Roadmaps:
         profile_skills = self.session.exec(
             select(ProfileSkill).where(ProfileSkill.developer_id == self.developer.id)
         ).all()
-        return {_profile_key(ps): ps.level for ps in profile_skills}
+        return {ps.skill: ps.level for ps in profile_skills}
 
     def gap(self, roadmap: Roadmap, adjustments: Sequence[GapAdjustment] | None = None) -> Gap:
         """The roadmap's gap now: its targets against the profile, after its adjustments."""
@@ -973,10 +973,3 @@ class Roadmaps:
             ).all()
             if custom_skill_id is not None
         }
-
-
-def _profile_key(profile_skill: ProfileSkill) -> SkillKey:
-    if profile_skill.skill_id is not None:
-        return profile_skill.skill_id
-    assert profile_skill.custom_skill_id is not None  # a row is a graph or a custom skill
-    return CustomSkillRef(profile_skill.custom_skill_id)

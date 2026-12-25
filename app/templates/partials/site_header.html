@@ -1,5 +1,5 @@
 {# Every signed-in page's header (#186, #225), one row: the nav (the active roadmap once, named
-   by its goal), then the deadline chip, the developer and Switch developer (Sign out on the hosted site), which wrap below
+   by its goal), then the deadline chip, the developer (a link to Your account) and Switch developer (Sign out on the hosted site), which wrap below
    as one group on narrow screens. Swapped out of band when a partial changes it.
    Plain links and a plain form: it works without JavaScript. #}
 {% set h = site_header %}{% set active = h.active %}{# the active roadmap, or none #}
@@ -21,7 +21,7 @@
         {%- else %}Learning deadline {{ chip.date.day }} {{ chip.date.strftime("%b") }} · {{ weeks }} · {{ "on track" if chip.on_track else "behind" }}{% endif -%}
       </a>
       {% endif %}
-      <span title="{{ h.developer.display_name }}" class="max-w-32 truncate font-medium text-slate-900" data-developer-name>{{ h.developer.display_name }}</span>
+      <a href="/account" title="Your account · {{ h.developer.display_name }}" aria-label="Your account: {{ h.developer.display_name }}" class="max-w-32 truncate rounded px-1.5 py-1 font-medium text-slate-900 underline decoration-slate-300 underline-offset-4 hover:bg-slate-100 hover:decoration-slate-500 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-800"{% if h.current == "account" %} aria-current="page"{% endif %} data-developer-name>{{ h.developer.display_name }}</a>
       <form method="post" action="{{ '/auth/logout' if hosted else '/developers/switch' }}">
         <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
         <button type="submit" class="whitespace-nowrap rounded-md border border-slate-300 bg-white px-1.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">{{ "Sign out" if hosted else "Switch developer" }}</button>

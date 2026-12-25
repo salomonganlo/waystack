@@ -42,6 +42,7 @@ from app.web import (
     Graph,
     RowId,
     Today,
+    own_allowance_use,
     templates,
 )
 
@@ -240,6 +241,7 @@ def render_profile(
             "options": skill_options(roadmaps.graph),
             "domain_rows": domain_rows(roadmaps),
             "domain_error": domain_error,
+            "ai_allowance": own_allowance_use(request, roadmaps.session, roadmaps.developer),
             "open_card": open_card,
             "skill_error": skill_error,
             **goal_panel(request, roadmaps),

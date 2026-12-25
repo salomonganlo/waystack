@@ -26,6 +26,7 @@ PARTIAL_INDEXES = {
     "uq_roadmap_one_active_per_developer": "WHERE is_active",
     "uq_roadmap_one_per_goal_template": "WHERE goal_source = 'TEMPLATE'",
     "ix_paid_call_open": "WHERE status = 'RESERVED'",
+    "ix_paid_call_email_fingerprint": "WHERE email_fingerprint IS NOT NULL",
 }
 
 

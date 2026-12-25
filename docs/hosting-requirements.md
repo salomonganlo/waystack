@@ -1,8 +1,9 @@
 # Hosting requirements
 
 What must be true before Waystack opens to the public. Status: **draft**, from the public hosting
-grilling. Built so far: hosted mode (`APP_MODE=hosted`), its startup refusals, and accounts with
-sign-in through Logto, tested with an invented sign-in service only.
+grilling. Built so far: hosted mode (`APP_MODE=hosted`), its startup refusals, accounts with sign-in
+through Logto, and the download and deletion of someone's data; all of Logto's part tested with an
+invented sign-in service only.
 
 Items marked *(estimate)* are starting values; the load test confirms or changes them.
 
@@ -47,6 +48,10 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Valid certificates that renew automatically; HTTP redirects to HTTPS.
 - [ ] Secure cookies on, and a fixed session secret. Hosted mode refuses to start without
       `SESSION_HTTPS_ONLY=true` and a `SESSION_SECRET` of at least 32 characters.
+- [ ] The operator knows what changing `SESSION_SECRET` does: everyone is signed out, and people who deleted
+      their account this month and sign up again get a new AI allowance once, because the key of the email
+      fingerprints comes from it. So does, once, a second account with the address of a living account
+      that has not signed in since the change. Fingerprints already stored still go at the end of the month.
 - [ ] `APP_MODE=hosted`, and `ALLOWED_HOSTS` lists the site's names; any other `Host` gets a 400. The
       proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1`, as nginx does by
       default for `proxy_pass http://127.0.0.1:...`, would get past local mode's
@@ -78,7 +83,21 @@ Logto, Postgres and the MCP server have not been measured.
       or a phone number only: Waystack opens no account without a verified email.
 - [ ] GitHub and Google as social connectors, asking for the email address. Social sign-up must also
       ask for a verified email when the connector gives none. GitHub only after the check below.
+- [ ] Checked whether people can change their email in Logto by themselves (its account center or Account
+      API), and only to an address verified by a code. Waystack takes the new one at the next sign-in, and
+      the AI use stays with the old address too. Each verified address has its own allowance, so
+      a changed one gives no more than a second sign-up would.
 - [ ] No users created by hand in the console: Logto calls any main email verified, a typed one included.
+- [ ] A second application, of type **Machine-to-machine**, with which Waystack deletes the Logto user of
+      someone who deletes their account. Its ID and secret in `LOGTO_MANAGEMENT_APP_ID` and
+      `LOGTO_MANAGEMENT_APP_SECRET`. Its role has the fewest permissions the pinned version accepts:
+      - `delete:users` of the Logto Management API and nothing else, on a version that takes it;
+      - on **1.47.0**, `all` of that API: this version refuses any other token. The secret can then change
+        everything in Logto, so it is guarded like the database password, and the role is reduced to
+        `delete:users` after the upgrade. Waystack asks for both and gets what the role has.
+- [ ] Tried with a real Logto and an invented account: "Sign in again to delete" asks for the password
+      again although the browser is signed in, for social sign-in too, and the deletion removes the user.
+      If Logto does not ask or does not say when (`auth_time`), Waystack refuses and nobody can delete.
 - [ ] `PRIVATE_KEY_ROTATION_GRACE_PERIOD` above 300 (seconds; Logto's default is 0). Waystack keeps the
       signing keys for up to 5 minutes, so a new key must be published before Logto signs with it.
 - [ ] Waystack's server can reach `<ENDPOINT>` over HTTPS. If it can't, nobody can sign in; people already
@@ -127,14 +146,31 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 
 ## Privacy
 
-- [ ] Developers can download their data and delete their account themselves at any time.
-- [ ] Deletion is final and takes effect immediately, in Waystack and in Logto, after a download is offered.
-      Backup copies expire within 30 days.
-- [ ] Disabling or deleting a user in Logto does not end their Waystack session, which lasts up to 30 days:
-      the deletion work must delete their `web_session` rows too, and give the operator a way to do so.
+- [x] Developers can download their data and delete their account themselves at any time, on "Your
+      account" or through the API; also when Waystack refuses their email today.
+- [x] Deletion is final and takes effect immediately in Waystack, after a download is offered. Logto comes
+      right after. If it does not answer, Waystack tries again by itself with growing waits, up to 6 hours
+      apart, and refuses that person's sign-in meanwhile.
+- [x] Neither signing up again after a deletion nor changing the email gives a new AI allowance: it belongs
+      to the address, in capital or small letters. When an account gets another email or is deleted, this
+      month's calls in the ledger get a keyed fingerprint (HMAC-SHA256) of the email they were made with,
+      which is **still personal data**, until the calendar month ends (UTC). The app then removes it, at its
+      next look (every 30 seconds) or its next start; a backup can hold it for up to 30 days more. "Your
+      account" says so before the deletion, and the privacy notice says the same, also for a changed email.
+      Whoever gets the address within the month starts with the use so far, and sees a percentage only.
+- [ ] An alert on `ERROR` log lines of `app.account_deletion`: a deletion that Logto has not done after an
+      hour; a wrong ID, secret or role of the machine-to-machine application, also soon after each start;
+      deleted accounts of another `OIDC_ISSUER`.
+- [ ] Logto's audit log keeps the deleted user's ID, address and browser: rows older than 30 days are
+      deleted from it by a scheduled job. Backup copies expire within 30 days.
+- [ ] The AI providers and Tavily keep what they were sent (goals, evidence, descriptions, search terms) by
+      their own rules, outside a deletion. "Your account" says so; the privacy notice links those rules.
+- [ ] The operator knows that disabling or deleting a user **in Logto** does not end their Waystack
+      session, which lasts up to 30 days. Their `web_session` rows are deleted by hand:
+      `DELETE FROM web_session WHERE developer_id = (SELECT developer_id FROM account WHERE subject = '<Logto user ID>')`.
 - [x] A custom skill is visible only to the developer who added it (#260).
 - [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.
-- [ ] A restore from backup applies again any deletions made since that backup.
+- [ ] A restore from backup applies again any deletions made since that backup (next section).
 - [ ] The privacy notice says what is stored, where, and for how long, and that goals and evidence go to the
       AI provider and search terms go to Tavily.
 - [ ] LangSmith tracing is off, because traces hold goals and evidence. Hosted mode refuses to start with it.
@@ -146,11 +182,40 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 - [ ] Logto's configuration and signing keys are included.
 - [ ] Targets: lose at most 24 hours of data, and be back within 4 hours *(estimate)*.
 - [ ] A full restore onto a clean machine done once before launch, then every three months.
+- [ ] The deletion records are saved at least every hour and moved off the server at once, **apart from** the
+      database's backup: `uv run python scripts/deletion_records.py --save deletions-<date and hour>.jsonl`.
+      - Each run writes a file of its own, and the copies of the last 7 days are kept, never only the newest.
+      - Each file holds Logto user IDs, so it is encrypted, and deleted after 7 days: "Your account" says that
+        the note of a deletion stays for up to ten weeks (35 days in the database, then 30 in its backups;
+        the copies are gone before that).
+      - A run that fails (exit code other than 0) raises an alert. It leaves no file, or the earlier one.
+
+**Before a restore, stop the hourly saving**, or it saves the old database's records as if they were the
+newest. **After the restore, before the site opens again**, because the backup brings back people who have
+deleted their account since:
+
+1. Restore both databases. Visitors stay out, but Waystack's server can reach Logto.
+2. Start the app once, so that it brings the database up to date.
+3. `uv run python scripts/deletion_records.py --apply <newest copy>`, with the site's own `APP_MODE`,
+   `SESSION_SECRET` and `OIDC_ISSUER`. It only shows whom it would delete. An empty or incomplete file is
+   refused: take the copy before it.
+4. The same with `--yes`. It deletes these people from Waystack again and keeps their AI use of this month
+   as the deletion did; applying twice is fine. The running app then deletes them from Logto.
+5. Wait until no row of `account_deletion` **with the configured `OIDC_ISSUER`** has an empty
+   `sign_in_removed_at`. The app never works off the rows of another issuer: the script and the app's log
+   say how many there are, and these people are deleted there by hand.
+6. Start the hourly saving again, and open the site.
+7. Deletions made after the newest copy are lost with it. If there may be any, say so publicly.
+8. The ledger misses the AI calls made since the backup: until the month ends, compare it with
+   the providers' own bills.
 
 ## Monitoring
 
 - [ ] An uptime check from outside the server for the website, the API and sign-in.
-- [ ] Alerts for low disk, high memory, failed backups, expiring certificates, and 50%, 80% and 100% of the AI budget.
+- [ ] Alerts for low disk, high memory, failed backups, and expiring certificates.
+- [x] The app warns once per period at 50%, 80% and 100% of the site's AI budget: a log line, and an event in error
+      reporting where `SENTRY_DSN` is set.
+- [ ] Error reporting tells the owner about each new issue, so that these warnings reach them.
 - [ ] Error reports and logs hold no emails, goals, evidence, tokens or keys.
 
 ## Load test with Grafana k6
@@ -193,6 +258,9 @@ manual recovery are not.
 
 ## Go-live gate
 
+- [ ] What "Your account" promises about deletions is true, and only the operator can make it so: backups
+      expire within 30 days, Logto's audit log is cleaned every day, the deletion records are saved outside
+      the server and those copies expire after 7 days. Each has run and was checked, not only set up.
 - [ ] Every box above is ticked, or its exception is written in the decision log.
 - [ ] Security review done, with no serious finding open.
 - [ ] The two GitHub address checks under "Sign-in" passed, or GitHub sign-in is left out.

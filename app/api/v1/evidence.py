@@ -25,12 +25,13 @@ from app.api.v1.problems import (
     ProblemError,
     problem_responses,
 )
-from app.api.v1.schemas import RequestModel, UtcDatetime
+from app.api.v1.schemas import RequestModel
 from app.domain.evidence import EVIDENCE_ERRORS, MAX_AI_USE, MAX_TEXT, MIN_TEXT, Verdict
 from app.evidence import PendingReview, review, start_review, store_review
 from app.llm.failures import AIResult
 from app.models import EvidenceSubmission, Roadmap
 from app.roadmaps import Refusal, Roadmaps
+from app.utc import UtcDatetime
 from app.web import RowId, Today, release_connection
 
 router = APIRouter(

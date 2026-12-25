@@ -216,6 +216,22 @@ _Avoid_: Fallback warning, provider error
 One browser's signed-in time on the hosted site. It ends when the developer signs out there, after 14 days without use, or after 30 days.
 _Avoid_: Login, token
 
+**Your account**:
+The page where a developer downloads their data export or deletes everything they have, in either mode.
+_Avoid_: Settings, account settings
+
+**Data export**:
+One file with everything Waystack holds of one developer, made when they ask for it and kept nowhere.
+_Avoid_: Backup, dump, report
+
+**Deletion record**:
+What stays for some weeks after a developer deleted their account: which sign-in account it was and whether the sign-in service has removed it too. It holds no name and no email.
+_Avoid_: Tombstone, soft delete
+
+**Email fingerprint**:
+What the ledger keeps, until the month ends, of the email that calls were made with, once the account has another email or is deleted, so that neither gives a new AI allowance. It is made with a secret key and is still personal data.
+_Avoid_: Anonymous ID, hash
+
 **Hosted site**:
 The public Waystack, where developers need an account and the site budget applies.
 _Avoid_: Production, cloud version
@@ -229,11 +245,11 @@ An AI assistant a developer already has (e.g. Claude, ChatGPT) that they allow t
 _Avoid_: Plugin, bot, integration
 
 **AI allowance**:
-How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over.
+How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over. It belongs to the email address: whoever has the address next starts with what was used. The developer sees the percentage they have used, never the money.
 _Avoid_: Credits, tokens, quota
 
 **Site budget**:
-The most the hosted site may spend on AI and search for everyone together in a calendar day, month and year (UTC). Once it is used up, the fixed fallbacks answer until the next period.
+The most the hosted site may spend on AI and search for everyone together in a calendar day, month and year (UTC). Once it is used up, the fixed fallbacks answer until the next period. The owner is warned at 50, 80 and 100%.
 _Avoid_: Credits, global quota
 
 **Ledger**:
@@ -243,6 +259,7 @@ _Avoid_: Log, usage table
 ## Relationships
 
 - On the **Hosted site**, a **Developer** has one **Account**, an **AI allowance**, and any number of **Connected assistants**.
+- Deleting an **Account** deletes its **Developer** with all they own at once and leaves one **Deletion record**; the **Ledger** keeps the cost of their calls, this month's with an **Email fingerprint**.
 - A **Developer** has one **Skill profile** and many **Roadmaps**; one **Roadmap** is active.
 - A **Developer** has at most one **Runway** and their **Domain experience**, both shared by all their **Roadmaps**.
 - A **Detected skill** comes from one or more **Import sources**, each with its **Clues**; it joins the **Skill profile** only once the developer confirms it.
