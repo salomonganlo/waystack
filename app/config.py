@@ -58,8 +58,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     # The developer's own database (D34). Agents set DATABASE_URL to waystack-agent.db.
-    database_url: str = f"sqlite:///{PROJECT_ROOT / 'waystack-dev.db'}"
-    # How long a write waits for another one to finish before "database is locked".
+    # A Postgres address (`postgresql+psycopg://…`) can hold a password: kept out of the repr.
+    database_url: str = Field(default=f"sqlite:///{PROJECT_ROOT / 'waystack-dev.db'}", repr=False)
+    # How long a write waits for another one to finish before it fails.
     database_busy_timeout_seconds: float = Field(default=15.0, gt=0)
     skill_graph_path: Path = PROJECT_ROOT / "skills.json"
     goal_templates_path: Path = PROJECT_ROOT / "app" / "data" / "goal_templates.json"

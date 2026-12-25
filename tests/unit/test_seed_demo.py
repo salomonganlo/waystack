@@ -1,11 +1,9 @@
 """The demo seed command: three invented developers, idempotent, local database only."""
 
 import socket
-import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +29,7 @@ from app.models import (
 )
 from app.roadmaps import Roadmaps
 from tests.conftest import isolated_settings
+from tests.databases import stored_rows
 
 PYTHON_DEV = "python.dev@example.com"
 FRONTEND_DEV = "frontend.dev@example.com"
@@ -54,12 +53,11 @@ def connect_attempts(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
 @pytest.fixture
 def seeded_url(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connect_attempts: list[object]
+    empty_database_url: str, monkeypatch: pytest.MonkeyPatch, connect_attempts: list[object]
 ) -> str:
     """A temporary database that stands in for the local default."""
-    url = f"sqlite:///{tmp_path / 'demo.db'}"
-    monkeypatch.setattr(seed, "LOCAL_DATABASE_URL", url)
-    return url
+    monkeypatch.setattr(seed, "LOCAL_DATABASE_URL", empty_database_url)
+    return empty_database_url
 
 
 @pytest.fixture
@@ -74,15 +72,7 @@ def engine(seeded_url: str) -> Iterator[Engine]:
 
 def dump(url: str) -> dict[str, list[tuple[Any, ...]]]:
     """Every row of every table, without the clock-made created_at columns."""
-    path = url.removeprefix("sqlite:///")
-    with closing(sqlite3.connect(path)) as db:
-        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        state: dict[str, list[tuple[Any, ...]]] = {}
-        for table in sorted(tables):
-            columns = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
-            keep = ", ".join(f'"{c}"' for c in columns if c != "created_at")
-            state[table] = list(db.execute(f'SELECT {keep} FROM "{table}" ORDER BY 1'))
-        return state
+    return stored_rows(create_engine(url), without="created_at")
 
 
 def developer(session: Session, email: str) -> Developer:
@@ -198,7 +188,7 @@ def test_it_refuses_without_confirmation(
 
     assert code != 0
     assert "--yes" in capsys.readouterr().err
-    assert not Path(seeded_url.removeprefix("sqlite:///")).exists()
+    assert dump(seeded_url) == {}
 
 
 def test_it_refuses_a_database_that_is_not_the_local_default(
@@ -212,7 +202,7 @@ def test_it_refuses_a_database_that_is_not_the_local_default(
     assert code != 0
     assert "local" in capsys.readouterr().err
     assert elsewhere.read_text() == "not to be touched"
-    assert not Path(seeded_url.removeprefix("sqlite:///")).exists()
+    assert dump(seeded_url) == {}
 
 
 def test_the_container_flag_seeds_the_configured_database_wherever_it_is(
@@ -235,3 +225,11 @@ def test_a_confirmed_run_on_the_local_database_seeds_it(seeded_url: str) -> None
 
 def test_the_default_local_database_is_the_developers_dev_db() -> None:
     assert isolated_settings().database_url == seed.LOCAL_DATABASE_URL
+
+
+@pytest.mark.parametrize("name", ["waystack", "logto", "postgres"])
+def test_it_never_resets_a_postgres_database_that_is_not_a_local_one(name: str) -> None:
+    hosted = f"postgresql+psycopg://offline.invalid/{name}"
+
+    with pytest.raises(ValueError, match=name):
+        seed.main(["--yes", "--configured-database"], isolated_settings(database_url=hosted))

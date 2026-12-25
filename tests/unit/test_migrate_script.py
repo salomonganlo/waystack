@@ -1,7 +1,6 @@
 """`make migrate`: upgrade the local database; a foreign revision stops with a one-line fix."""
 
 import subprocess
-from pathlib import Path
 
 import pytest
 from alembic import command
@@ -18,23 +17,22 @@ migrate_script = load_script("migrate")
 
 
 @pytest.fixture
-def database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    path = tmp_path / "scratch.db"
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
-    return path
+def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("DATABASE_URL", empty_database_url)
+    return empty_database_url
 
 
-def stamped_revision(path: Path) -> str | None:
-    with create_engine(f"sqlite:///{path}").connect() as connection:
+def stamped_revision(url: str) -> str | None:
+    with create_engine(url).connect() as connection:
         return connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
 
 
-def test_a_new_database_is_migrated_to_head(database: Path) -> None:
+def test_a_new_database_is_migrated_to_head(database: str) -> None:
     assert migrate_script.main() == 0
     assert stamped_revision(database) == migrate_script.head_revision()
 
 
-def test_a_database_that_is_behind_is_upgraded_to_head(database: Path) -> None:
+def test_a_database_that_is_behind_is_upgraded_to_head(database: str) -> None:
     config = Config(ALEMBIC_INI)
     previous = ScriptDirectory.from_config(config).get_revision("head").down_revision
     assert isinstance(previous, str)
@@ -46,16 +44,16 @@ def test_a_database_that_is_behind_is_upgraded_to_head(database: Path) -> None:
     assert stamped_revision(database) == migrate_script.head_revision()
 
 
-def test_migrating_twice_succeeds(database: Path) -> None:
+def test_migrating_twice_succeeds(database: str) -> None:
     assert migrate_script.main() == 0
     assert migrate_script.main() == 0
 
 
 def test_a_database_stamped_with_an_unknown_revision_stops_with_one_line_naming_make_seed(
-    database: Path, capsys: pytest.CaptureFixture[str]
+    database: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert migrate_script.main() == 0
-    with create_engine(f"sqlite:///{database}").begin() as connection:
+    with create_engine(database).begin() as connection:
         connection.execute(text("UPDATE alembic_version SET version_num = 'from_another_branch'"))
     capsys.readouterr()
 

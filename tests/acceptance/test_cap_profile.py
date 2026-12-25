@@ -2,17 +2,14 @@
 
 import logging
 import re
-import sqlite3
-from contextlib import closing
 from datetime import UTC, date, datetime
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, Engine, event
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlmodel import Session, create_engine, delete, select
 
@@ -33,8 +30,8 @@ from tests.conftest import (
     FakeGitHub,
     busy_text,
     use_chat_models,
-    write_at_once,
 )
+from tests.databases import another_connection, stored_rows, write_at_once
 
 
 def test_without_a_session_the_root_page_shows_the_profile_picker(client: TestClient) -> None:
@@ -569,8 +566,9 @@ def test_no_secret_value_is_stored_in_the_database(client: TestClient, settings:
     create_developer(client)
     add_custom_skill(client, "Rust")
 
-    database_file = Path(settings.database_url.removeprefix("sqlite:///"))
-    assert FAKE_SESSION_KEY.encode() not in database_file.read_bytes()
+    stored = str(stored_rows(create_engine(settings.database_url)))
+    assert "Rust" in stored
+    assert FAKE_SESSION_KEY not in stored
 
 
 # --- Import from GitHub: detected skills the developer confirms ------------------------------
@@ -966,9 +964,9 @@ def test_importing_writes_nothing_until_a_detected_skill_is_confirmed(
     import_github(client)
 
     assert "No skills yet" in client.get("/profile").text
-    database = Path(settings.database_url.removeprefix("sqlite:///")).read_bytes()
-    for from_github in (b"shop-api", b"dev-example", b"Rust", b"pyproject"):
-        assert from_github not in database
+    stored = str(stored_rows(create_engine(settings.database_url)))
+    for from_github in ("shop-api", "dev-example", "Rust", "pyproject"):
+        assert from_github not in stored
 
 
 def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_source(
@@ -1851,12 +1849,13 @@ def test_two_identical_domain_submits_at_once_store_one_row_with_the_last_years(
         if raced or not statement.startswith("INSERT INTO domain_experience"):
             return
         raced.append(True)
-        with closing(sqlite3.connect(str(engine.url.database), timeout=0)) as other:
+        with another_connection(engine).begin() as other:
             other.execute(
-                "INSERT INTO domain_experience (developer_id, domain, domain_key, years)"
-                " VALUES (1, 'fintech', 'fintech', 1)"
+                text(
+                    "INSERT INTO domain_experience (developer_id, domain, domain_key, years)"
+                    " VALUES (1, 'fintech', 'fintech', 1)"
+                )
             )
-            other.commit()
 
     event.listen(engine, "before_cursor_execute", other_request)
     try:

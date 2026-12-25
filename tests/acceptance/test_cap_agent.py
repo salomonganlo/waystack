@@ -103,8 +103,8 @@ from tests.conftest import (
     use_link_reader,
     use_market_search,
     use_resource_search,
-    write_at_once,
 )
+from tests.databases import write_at_once
 
 HTMX = {"HX-Request": "true"}
 NOTICE = "AI is unavailable right now — showing a standard result"

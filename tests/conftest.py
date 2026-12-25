@@ -4,7 +4,6 @@ import re
 import socket
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -13,6 +12,7 @@ from typing import Any, cast
 
 import anthropic
 import httpx2  # the HTTP client the Anthropic SDK is built on
+import psycopg
 import pytest
 import sentry_sdk
 from fastapi import FastAPI
@@ -26,13 +26,16 @@ from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import Runnable, RunnableLambda
 from langsmith.schemas import LangSmithInfo
 from langsmith.utils import get_env_var
+from psycopg.conninfo import conninfo_to_dict
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
-from sqlalchemy import Engine
+from sqlalchemy import NullPool
+from sqlmodel import create_engine
 
 from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME, SAFE_METHODS
+from app.db import migrate_to_head
 from app.domain.github_import import Repo
 from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
@@ -46,6 +49,7 @@ from app.web import (
     get_resource_search,
     get_today,
 )
+from tests.databases import SERVER, as_text, is_test_database, postgres_database
 
 FAKE_SESSION_KEY = "test-key"
 
@@ -255,15 +259,6 @@ def use_chat_models(
     return chat_models
 
 
-def write_at_once(engine: Engine) -> None:
-    """Commit a write from another connection that never waits for a lock: it fails with
-    "database is locked" while any request holds a write transaction open."""
-    assert engine.url.database
-    with closing(sqlite3.connect(engine.url.database, timeout=0)) as other:
-        other.execute("UPDATE developer SET display_name = display_name")
-        other.commit()
-
-
 DEV_DATABASE_NAME = "waystack-dev.db"
 
 
@@ -271,7 +266,8 @@ DEV_DATABASE_NAME = "waystack-dev.db"
 def never_the_dev_database(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test that opens the developer's `waystack-dev.db` fails (D34): tests use a file
     of their own under `tmp_path`. Raw sqlite3 calls `sqlite3.connect`; SQLAlchemy and Alembic
-    call `dbapi2.connect`: both are guarded."""
+    call `dbapi2.connect`: both are guarded. On Postgres (`psycopg.connect`), a test opens
+    only a `waystack_test` database, and none at all without `TEST_DATABASE_URL` (#258)."""
     real_connect = sqlite3.connect
 
     def connect(database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
@@ -279,6 +275,15 @@ def never_the_dev_database(monkeypatch: pytest.MonkeyPatch) -> None:
             raise AssertionError(f"a test opened the developer's {DEV_DATABASE_NAME}")
         return real_connect(database, *args, **kwargs)
 
+    real_postgres = psycopg.connect
+
+    def connect_postgres(conninfo: str = "", **kwargs: Any) -> psycopg.Connection[Any]:
+        name = kwargs.get("dbname") or conninfo_to_dict(conninfo).get("dbname")
+        if SERVER is None or not is_test_database(name):
+            raise AssertionError(f"a test opened the Postgres database {name}")
+        return real_postgres(conninfo, **kwargs)
+
+    monkeypatch.setattr(psycopg, "connect", connect_postgres)
     monkeypatch.setattr(sqlite3, "connect", connect)
     monkeypatch.setattr(dbapi2, "connect", connect)  # SQLAlchemy and Alembic
 
@@ -357,10 +362,42 @@ def isolated_settings(**values: Any) -> Settings:
     return Settings(_env_file=None, **values)  # pyright: ignore[reportCallIssue]
 
 
+@pytest.fixture(scope="session")
+def migrated_template() -> Iterator[str | None]:
+    """On Postgres, the name of a database at the latest revision that tests copy."""
+    if SERVER is None:
+        yield None
+        return
+    with postgres_database(SERVER) as url:
+        migrate_to_head(create_engine(url, poolclass=NullPool))
+        assert url.database is not None
+        yield url.database
+
+
 @pytest.fixture
-def settings(tmp_path: Path) -> Settings:
+def empty_database_url(tmp_path: Path) -> Iterator[str]:
+    """A database of the test's own with no tables: a SQLite file, or one on Postgres."""
+    if SERVER is None:
+        yield f"sqlite:///{tmp_path / 'test.db'}"
+        return
+    with postgres_database(SERVER) as url:
+        yield as_text(url)
+
+
+@pytest.fixture
+def database_url(tmp_path: Path, migrated_template: str | None) -> Iterator[str]:
+    """A database of the test's own to migrate to head: on Postgres it is there already."""
+    if SERVER is None or migrated_template is None:
+        yield f"sqlite:///{tmp_path / 'test.db'}"
+        return
+    with postgres_database(SERVER, migrated_template) as url:
+        yield as_text(url)
+
+
+@pytest.fixture
+def settings(database_url: str) -> Settings:
     return isolated_settings(
-        database_url=f"sqlite:///{tmp_path / 'test.db'}",
+        database_url=database_url,
         session_secret=SecretStr(FAKE_SESSION_KEY),
     )
 
@@ -372,7 +409,7 @@ def fake_github() -> FakeGitHub:
 
 @pytest.fixture
 def client(settings: Settings, fake_github: FakeGitHub) -> Iterator[CsrfTestClient]:
-    """The app over a fresh temporary SQLite file; the context runs the lifespan.
+    """The app over a fresh temporary database; the context runs the lifespan.
 
     GitHub, the chat models and Tavily are always fakes: no test reaches the network or
     needs a key. Unless a test serves its own, no chat model or Tavily key is configured.
