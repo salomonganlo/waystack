@@ -231,10 +231,10 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 
 1. As Maya Python, click "Skill map" in the header. Expected: "The skill graph by where you stand against your active roadmap, Python backend." (the goal links to the roadmap), a count "… known · … to learn · … done" and the legend "Known", "To learn", "Done", "Not needed".
 2. Expected: one card per tree of the skill graph with her skills: Python "Intermediate" (known), Git "Intermediate · done", SQL "Beginner → Intermediate" with a "Step 3" link; AI-assisted coding under "Outside the graph"; the trees with nothing known or needed folded under "Rest of the graph (N trees, nothing known or needed)".
-3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step lands on its one-line summary and leaves it folded until you click it (#219).
+3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step (a later "Step N") lands on it and opens it; it stays open when the market or AI answer redraws the path, unless you fold it again. With JavaScript off it lands on the one-line summary, folded (#219).
 4. As Sam Newcomer (empty profile), expected: no "Skill map" link in the header; opening `/skill-map` says "Your map is empty for now. Add your skills to your skill profile to see where you stand."
 
-- [ ] 3.5 passes · checks #190
+- [ ] 3.5 passes · checks #190, #219
 
 ## 4. Progress check
 
