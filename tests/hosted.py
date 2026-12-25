@@ -14,9 +14,9 @@ from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 import httpx
 import httpx2
-import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import FastAPI
+from jwt.api_jws import PyJWS
 from pydantic import SecretStr
 
 from app.api.accounts import get_sign_in
@@ -161,8 +161,10 @@ class FakeSignInService:
             **grant.claims,
             **self.id_token_claims,
         }
-        return jwt.encode(
-            {name: value for name, value in claims.items() if value is not None},
+        given = {name: value for name, value in claims.items() if value is not None}
+        # `jwt.encode` would refuse to sign a claim of the wrong type.
+        return PyJWS().encode(
+            json.dumps(given).encode(),
             self.signing_key,
             algorithm="ES384",
             headers={"kid": self.key_id, **self.header},

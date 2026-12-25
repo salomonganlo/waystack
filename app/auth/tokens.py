@@ -300,7 +300,8 @@ async def _verified_claims(
                 "enforce_minimum_key_length": True,
             },
         )
-    except (jwt.PyJWTError, ValueError) as error:  # ValueError: text that is not UTF-8
+    # ValueError: text that is not UTF-8. TypeError: a claim of a type PyJWT did not expect.
+    except (jwt.PyJWTError, ValueError, TypeError) as error:
         # The kind of error only: PyJWT's own messages can quote the token.
         raise InvalidToken(f"Token refused: {type(error).__name__}") from None
     # PyJWT accepts a token for several audiences if ours is one of them; we do not.
@@ -323,7 +324,8 @@ async def verified_id_claims(
     if claims.get("azp", client_id) != client_id:
         raise InvalidToken("ID token issued to another client")
     sent = claims.get("nonce")
-    if not isinstance(sent, str) or not compare_digest(sent.encode(), nonce.encode()):
+    # Escaped, because JSON can hold half a character (a lone surrogate), which UTF-8 cannot.
+    if not isinstance(sent, str) or not compare_digest(ascii(sent), ascii(nonce)):
         raise InvalidToken("ID token of another sign-in")
     return claims
 
