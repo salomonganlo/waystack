@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,8 @@ def test_github_needs_no_token_and_an_optional_one_is_never_shown(
         "LANGSMITH_API_KEY",
         "LANGSMITH_PROJECT",
         "SESSION_HTTPS_ONLY",
+        "MAX_PATH_STEPS",
+        "MAX_ENRICHMENT_ATTEMPTS",
     ],
 )
 def test_every_setting_is_named_in_the_example_env_file_with_an_empty_value(name: str) -> None:
@@ -146,3 +149,21 @@ def test_per_call_timeouts_shorter_than_the_deadline_are_accepted() -> None:
 
 def test_the_env_example_names_the_overall_ai_deadline() -> None:
     assert "LLM_DEADLINE_SECONDS=\n" in ENV_EXAMPLE.read_text()
+
+
+def test_the_limits_on_paid_calls_have_defaults() -> None:
+    limits = isolated_settings().limits
+
+    assert (limits.path_steps, limits.enrichment_attempts) == (40, 5)
+
+
+def test_an_enrichment_claim_outlives_the_ai_deadline() -> None:
+    limits = isolated_settings(llm_deadline_seconds=100).limits
+
+    assert limits.enrichment_lease > timedelta(seconds=100)
+
+
+@pytest.mark.parametrize("name", ["max_path_steps", "max_enrichment_attempts"])
+def test_a_limit_is_at_least_one(name: str) -> None:
+    with pytest.raises(ValidationError):
+        isolated_settings(**{name: 0})

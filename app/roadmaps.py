@@ -26,6 +26,7 @@ from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
+from app.domain import gap as gap_rules
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.gap import (
     BASELINE_SKILL_NAME,
@@ -37,6 +38,7 @@ from app.domain.gap import (
     with_baseline,
 )
 from app.domain.goal_templates import GoalTemplate
+from app.domain.limits import Limits, too_many_steps
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
@@ -64,7 +66,7 @@ from app.domain.product_needs import (
 )
 from app.domain.profile import Level, SkillSource
 from app.domain.progress import completed, raised_level
-from app.domain.replan import ChangeReason, Shift, Shifts, replan
+from app.domain.replan import ChangeReason, Shift, Shifts, path_length, replan
 from app.domain.runway import refreshed_runway_end
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.domain.target_companies import (
@@ -88,6 +90,8 @@ from app.models import (
     TargetCompany,
 )
 
+DEFAULT_LIMITS = Limits()
+
 
 class Refusal(StrEnum):
     """Why a step cannot be completed now. The words shown for it belong to the routes."""
@@ -99,10 +103,17 @@ class Refusal(StrEnum):
 class Roadmaps:
     """The roadmap module for one developer."""
 
-    def __init__(self, session: Session, graph: SkillGraph, developer: Developer) -> None:
+    def __init__(
+        self,
+        session: Session,
+        graph: SkillGraph,
+        developer: Developer,
+        limits: Limits = DEFAULT_LIMITS,
+    ) -> None:
         self.session = session
         self.graph = graph
         self.developer = developer
+        self.limits = limits
 
     def active(self) -> Roadmap | None:
         """The developer's one active roadmap, if any."""
@@ -191,6 +202,35 @@ class Roadmaps:
                 .order_by(col(GapAdjustment.created_at), col(GapAdjustment.id))
             ).all()
         )
+
+    def add_adjustment(self, roadmap: Roadmap, adjustment: gap_rules.GapAdjustment) -> str | None:
+        """Store a gap adjustment of the roadmap, or say why not (nothing is then stored,
+        a custom skill just made for it included): it would grow the path past its limit."""
+        assert roadmap.id is not None  # a stored roadmap
+        row = GapAdjustment.storing(roadmap.id, adjustment)
+        return self._change_gap(roadmap, lambda: self.session.add(row))
+
+    def undo_adjustment(self, roadmap: Roadmap, adjustment: GapAdjustment) -> str | None:
+        """Undo one of the roadmap's gap adjustments, or say why not: undoing an exclusion
+        brings its steps back, which may be past the path's limit."""
+        return self._change_gap(roadmap, lambda: self.session.delete(adjustment))
+
+    def _change_gap(self, roadmap: Roadmap, change: Callable[[], None]) -> str | None:
+        """Make the `change` unless the path would grow past the limit: a change that adds no
+        step is fine even above it. Counted after the change, with the roadmap's row locked
+        (SQLite has one writer at a time anyway), so two changes at once cannot both pass."""
+        self.session.refresh(roadmap, with_for_update=True)
+        latest = self.latest_version(roadmap)
+        previous = [step.as_version_step() for step in latest.steps] if latest else []
+        before = path_length(previous, self.gap(roadmap))
+        change()
+        self.session.flush()
+        after = path_length(previous, self.gap(roadmap))
+        if after > max(before, self.limits.path_steps):
+            self.session.rollback()
+            return too_many_steps(self.limits.path_steps)
+        self.session.commit()
+        return None
 
     def profile_levels(self) -> dict[SkillKey, Level]:
         profile_skills = self.session.exec(
