@@ -18,8 +18,8 @@ from sqlalchemy.exc import OperationalError
 from app import db, main
 from app.config import PROJECT_ROOT, Settings
 from tests.conftest import isolated_settings
+from tests.makefile import commands_of
 from tests.scratch_repo import load_script
-from tests.unit.test_migrate_script import run_make
 
 
 def test_the_default_database_is_the_developers_on_the_local_postgres() -> None:
@@ -48,7 +48,7 @@ def test_migrate_resolves_the_default_unless_the_environment_says_otherwise(
 
 @pytest.mark.parametrize("target", ["dev", "setup", "migrate", "seed"])
 def test_the_developer_targets_set_no_database_of_their_own(target: str) -> None:
-    text = "\n".join(run_make(target))
+    text = "\n".join(commands_of(target))
 
     assert "DATABASE_URL" not in text
     assert "waystack-agent" not in text
@@ -96,7 +96,7 @@ def test_compose_gives_the_dev_app_and_the_test_app_each_their_own_volume() -> N
 
 
 def test_seed_docker_test_resets_the_test_volume_then_restarts_app_test() -> None:
-    lines = run_make("seed-docker-test")
+    lines = commands_of("seed-docker-test")
 
     seed = next(i for i, line in enumerate(lines) if "seed_demo.py" in line)
     restart = next(i for i, line in enumerate(lines) if "restart" in line)
@@ -160,8 +160,8 @@ def test_starting_postgres_starts_no_app_and_no_app_container_uses_it() -> None:
 
 
 def test_one_command_starts_postgres_and_one_runs_the_tests_on_it() -> None:
-    assert run_make("db") == ["docker compose -f compose.postgres.yaml up --detach --wait"]
-    (tests,) = run_make("test-postgres")
+    assert commands_of("db") == ["docker compose -f compose.postgres.yaml up --detach --wait"]
+    (tests,) = commands_of("test-postgres")
     # The address in the one form the database hook accepts.
     address = r"postgresql\+psycopg://waystack_agent:[\w.~!*+=:-]+@127\.0\.0\.1:54329/waystack_test"
     assert re.fullmatch(rf"TEST_DATABASE_URL={address} uv run pytest -n 4", tests)

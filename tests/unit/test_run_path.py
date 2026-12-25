@@ -2,10 +2,11 @@
 
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.makefile import make
 
 ROOT = Path(__file__).parents[2]
 TARGETS = [
@@ -14,12 +15,6 @@ TARGETS = [
 ]  # fmt: skip
 
 needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
-
-
-def make(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["make", "-C", str(ROOT), *args], capture_output=True, text=True, check=False
-    )
 
 
 @needs_make

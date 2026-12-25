@@ -1,7 +1,5 @@
 """`make migrate`: upgrade the local database; a foreign revision stops with a one-line fix."""
 
-import subprocess
-
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -13,6 +11,7 @@ from sqlmodel import create_engine
 from app.config import PROJECT_ROOT
 from app.db import ALEMBIC_INI
 from tests.conftest import isolated_settings
+from tests.makefile import commands_of, make
 from tests.scratch_repo import load_script
 
 migrate_script = load_script("migrate")
@@ -103,20 +102,13 @@ def test_a_postgres_that_does_not_answer_is_one_line_naming_make_db(
     assert "make db" in message
 
 
-def run_make(*targets: str) -> list[str]:
-    result = subprocess.run(
-        ["make", "-n", *targets], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True
-    )
-    return [line for line in result.stdout.splitlines() if line.strip()]
-
-
 def order_of(lines: list[str], steps: list[str]) -> list[int]:
     return [next(i for i, line in enumerate(lines) if step in line) for step in steps]
 
 
 def test_setup_runs_the_steps_in_order() -> None:
     positions = order_of(
-        run_make("setup"),
+        commands_of("setup"),
         [
             "uv sync",
             "git config core.hooksPath .githooks",
@@ -131,7 +123,7 @@ def test_setup_runs_the_steps_in_order() -> None:
 
 
 def test_setup_sets_the_three_git_settings_locally_only() -> None:
-    git_lines = [line for line in run_make("setup") if "git config" in line]
+    git_lines = [line for line in commands_of("setup") if "git config" in line]
 
     assert sorted(git_lines) == [
         "git config core.hooksPath .githooks",
@@ -141,7 +133,7 @@ def test_setup_sets_the_three_git_settings_locally_only() -> None:
 
 
 def test_dev_prepares_then_seeds_then_serves_without_migrating() -> None:
-    lines = run_make("dev")
+    lines = commands_of("dev")
 
     positions = order_of(
         lines,
@@ -158,14 +150,14 @@ def test_dev_prepares_then_seeds_then_serves_without_migrating() -> None:
 
 
 def test_setup_is_the_dev_preparation_then_migrate() -> None:
-    prepare, setup = run_make("prepare"), run_make("setup")
+    prepare, setup = commands_of("prepare"), commands_of("setup")
 
     assert setup[: len(prepare)] == prepare
     assert "scripts/migrate.py" in setup[-1]
 
 
 def test_run_is_an_alias_of_dev() -> None:
-    assert run_make("run") == run_make("dev")
+    assert commands_of("run") == commands_of("dev")
 
 
 def test_help_lists_every_target() -> None:
@@ -175,9 +167,7 @@ def test_help_lists_every_target() -> None:
         for line in makefile.splitlines()
         if line[:1].isalpha() and ":" in line and "## " in line
     ]
-    listed = subprocess.run(
-        ["make", "help"], cwd=PROJECT_ROOT, capture_output=True, text=True, check=True
-    ).stdout
+    listed = make("help").stdout
 
     assert {"setup", "migrate"} <= set(targets)
     for target in targets:
