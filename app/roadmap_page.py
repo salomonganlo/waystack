@@ -566,6 +566,7 @@ def roadmap_page_context(
     today: date,
     page: bool = False,
     error: str | None = None,
+    refused_suggestion: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enriched_version: int | None = None,
@@ -588,6 +589,8 @@ def roadmap_page_context(
     The notice shows the version's enrichment state only on the page or in the answer to an
     enrichment request (of version number `enriched_version`); an `ai_unavailable_reason`
     of the request overrides it and swaps the notice into the page's slot out of band.
+    A `refused_suggestion` that is no longer offered has no row to show the `error` in: it is
+    dropped, and the error shows under the gap form.
     """
     steps = version.steps
     upcoming = next_step(steps)
@@ -606,6 +609,9 @@ def roadmap_page_context(
     companies = company_rows(
         target_companies, company_groups if companies_searched else None, label
     )
+    suggestions = suggestion_rows(market_suggestions, graph, label)
+    needs = None if product_needs is None else needs_panel(product_needs, graph, label)
+    offered = {row.name for row in (*suggestions, *(needs.suggestions if needs else ()))}
     return {
         "developer": developer,
         "roadmap": roadmap,
@@ -652,17 +658,18 @@ def roadmap_page_context(
             search_on=market_search_on,
             new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
         ),
-        "market_suggestions": suggestion_rows(market_suggestions, graph, label),
+        "market_suggestions": suggestions,
         "target_companies": companies,
         "shared_domain": shared_domain(
             (company.domain for company in target_companies), roadmap.target_domain
         ),
         "auto_market": page or ask_market,
-        "needs": None if product_needs is None else needs_panel(product_needs, graph, label),
+        "needs": needs,
         "auto_needs": auto_needs,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,
+        "refused_suggestion": refused_suggestion if refused_suggestion in offered else None,
         "header_oob": not page,
         "feedback": feedback,
         "ai_unavailable": notice is not None,

@@ -9,7 +9,8 @@
     </label>
     <button type="submit" class="{{ ui.button_secondary }}">Save</button>
   </form>
+  {# The market answer swaps its parts out of band; what is left to do here is to drop this line. #}
   {% if refresh_market %}
-  <p data-market-auto hx-post="/roadmaps/{{ roadmap.id }}/market" hx-trigger="load" hx-target="#gap-view" hx-swap="outerHTML" class="mt-2 text-sm text-slate-500">Checking the job market for this domain…</p>
+  <p data-market-auto hx-post="/roadmaps/{{ roadmap.id }}/market" hx-trigger="load" hx-target="this" hx-swap="delete" class="mt-2 text-sm text-slate-500">Checking the job market for this domain…</p>
   {% endif %}
 </div>

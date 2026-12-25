@@ -2735,6 +2735,30 @@ def test_a_free_text_goal_whose_every_model_fails_shows_only_the_ai_unavailable_
     assert SWITCH not in client.get("/profile").text  # nothing is left to show later
 
 
+@pytest.mark.parametrize("way", [["switch", "1/select"], ["1/select"]], ids=["switch", "pick"])
+def test_the_next_developer_never_sees_the_previous_ones_model_switch_notice(
+    client: CsrfTestClient, way: list[str]
+) -> None:
+    """Through "Switch developer", or a picker still open in another tab (#207)."""
+    create_developer(client, "Leo Example", "leo@example.com")
+    create_developer(client, "Maya Example", "maya@example.com")
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=INTERPRETATION),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    token = {HEADER_NAME: client.page_token()}  # sent by hand: reading it again shows a page
+    assert "HX-Redirect" in post_goal(client).headers  # not followed: the notice waits
+
+    pages = [client.post(f"/developers/{step}", headers=token) for step in way]
+
+    assert {page.status_code for page in pages} == {200}  # the session kept its CSRF token
+    assert not [page.url for page in pages if SWITCH in page.text]
+    assert "Leo Example" in pages[-1].text
+    assert client.page_token() == token[HEADER_NAME]
+
+
 # --- Market snapshot: job post search, its fallback and the runway's privacy (D30) ---------
 
 
@@ -3117,6 +3141,7 @@ def test_the_market_answer_swaps_only_the_market_panel_and_the_step_list(
     assert swapped_out_of_band(response, "what-changed-slot")
     assert swapped_out_of_band(response, "roadmap-summary")  # progress and next step (#192)
     assert swapped_out_of_band(response, "history-slot")  # the new version, last on the page
+    assert swapped_out_of_band(response, "site-header")  # its deadline chip (#208)
     assert 'id="gap-view"' not in response and 'id="gap"' not in response
     for gap_form in ("/additions", "/exclusions", "/adjustments"):
         assert gap_form not in response
@@ -3187,6 +3212,49 @@ def test_the_ai_enrichment_after_the_market_answer_keeps_the_market_order_and_pa
     assert [skill for skill, *_ in levels(page)] == MARKET_ORDER
     assert 'data-market-search="' in page and "data-market-post" in page
     assert "AI objective 1" in page
+
+
+@pytest.mark.parametrize("panel", ["market", "product-needs"])
+def test_an_answer_that_arrives_after_its_panel_was_redrawn_can_still_land(
+    client: TestClient, today: date, panel: str
+) -> None:
+    """The AI text can redraw the page while a slower search runs (#285). The swap itself is
+    checked live, in both orders; this holds the markup and the script that make it work."""
+    if panel == "market":
+        path = ai_enriched_role_page(client)
+    else:
+        path = open_clinic_project(client)
+        use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["Docker"])))
+    page = client.get(path).text
+
+    redrawn = enrich(client, page).text  # the AI text first: the panel that asked is replaced
+    answer = client.post(f"{path}/{panel}", headers=HTMX).text
+
+    assert swapped_out_of_band(redrawn, "gap-view")
+    for element in (panel, "path", "what-changed-slot", "roadmap-summary", "history-slot"):
+        assert f'id="{element}"' in redrawn, element  # the answer finds each by its id
+        assert swapped_out_of_band(answer, element), element
+    assert swapped_out_of_band(answer, "site-header")
+    linked = re.search(r'<script src="([^"]*/static/js/late-answers\.js)" defer></script>', page)
+    assert linked
+    script = client.get(linked[1])
+    assert script.status_code == 200
+    assert '"htmx:beforeRequest"' in script.text and '"htmx:beforeOnLoad"' in script.text
+
+
+def test_a_new_target_domains_market_request_removes_only_its_own_line(
+    client: TestClient, today: date
+) -> None:
+    """The market answer holds out-of-band parts only: swapped in place of the gap view, as
+    this request once asked, it left the page without one (#285)."""
+    path = open_python_backend(client)
+    use_demand_search(client)
+
+    saved = client.post(f"{path}/target-domain", data={"domain": "fintech"}, headers=HTMX).text
+
+    (asking,) = opening_tags(saved, "data-market-auto")
+    assert f'hx-post="{path}/market"' in asking and 'hx-trigger="load"' in asking
+    assert 'hx-target="this"' in asking and 'hx-swap="delete"' in asking
 
 
 def test_the_full_page_without_javascript_shows_the_market_panel_and_step_list_in_place(
@@ -3823,6 +3891,7 @@ def test_the_product_needs_answer_swaps_only_its_panel_and_the_step_list(
     assert swapped_out_of_band(response, "what-changed-slot")
     assert swapped_out_of_band(response, "roadmap-summary")  # progress and next step (#192)
     assert swapped_out_of_band(response, "history-slot")  # the new version, last on the page
+    assert swapped_out_of_band(response, "site-header")  # its deadline chip (#208)
     assert 'id="gap-view"' not in response and 'id="gap"' not in response
     assert 'id="ai-notice"' not in response
     assert "data-needs-auto" not in response  # never asks again by itself: no loop

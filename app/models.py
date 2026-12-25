@@ -242,7 +242,7 @@ class MarketSnapshot(SQLModel, table=True):
     # The search the posts came from.
     scope: SearchScope = Field(sa_type=stored_as_text(SearchScope))
     domain: str | None = None  # the domain that search named, if any
-    target_domain: str | None = None  # the roadmap's target domain when taken
+    target_domain: str | None = None  # the target domain the check was asked about
     query: str
     widened: bool  # the first search of the plan gave too few posts
     # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (required, or

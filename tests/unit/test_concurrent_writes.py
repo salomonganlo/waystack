@@ -13,6 +13,7 @@ from sqlmodel import Session, col, create_engine, select
 
 from app.agent.evidence_review import EvidenceReview
 from app.agent.graph import GoalPlan
+from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain.evidence import Review, Verdict
@@ -22,7 +23,7 @@ from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph, load_skill_graph
-from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES
+from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES, NamedCompany
 from app.evidence import PendingReview, start_review, store_review
 from app.github_import import Confirmation, Outcome, ProfileChanged, confirm_skills
 from app.goals import (
@@ -242,6 +243,14 @@ def check_naming(company: str) -> MarketCheck:
     return MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,), (group,))
 
 
+def brief(domain: str | None = None, *companies: NamedCompany) -> MarketBrief:
+    """What the market check was asked about, when it was asked."""
+    return MarketBrief("Python backend", domain, None, 1, {}, companies)
+
+
+CARELINK = NamedCompany("CareLink", "carelink")
+
+
 @pytest.mark.parametrize("checked_before", [True, False])
 def test_a_company_removed_while_a_market_check_is_stored_leaves_no_posts(
     engine: Engine, graph: SkillGraph, roadmap_id: int, checked_before: bool
@@ -253,14 +262,15 @@ def test_a_company_removed_while_a_market_check_is_stored_leaves_no_posts(
         roadmap = session.get_one(Roadmap, roadmap_id)
         roadmaps.add_target_company(roadmap, "CareLink", None)
         if checked_before:
-            roadmaps.store_market(roadmap, check_naming("CareLink"), TODAY)
+            roadmaps.store_market(roadmap, brief(None, CARELINK), check_naming("CareLink"), TODAY)
         (company,) = roadmaps.target_companies(roadmap)
         assert company.id is not None
         company_id = company.id
 
     def refresh(roadmaps: Roadmaps) -> object:
         roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
-        return roadmaps.store_market(roadmap, check_naming("CareLink"), TODAY).number
+        check = check_naming("CareLink")
+        return roadmaps.store_market(roadmap, brief(None, CARELINK), check, TODAY).number
 
     def remove(roadmaps: Roadmaps) -> object:
         roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)

@@ -16,6 +16,7 @@ from app.web import (
     DbSession,
     Graph,
     RowId,
+    forget_developer,
     get_current_developer_id,
     templates,
 )
@@ -67,6 +68,7 @@ def _render_picker(
 
 
 def _open_profile(request: Request, developer: Developer) -> RedirectResponse:
+    forget_developer(request)  # another one may still be signed in
     request.session[SESSION_KEY] = developer.id
     return RedirectResponse("/profile", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -125,9 +127,9 @@ def create_developer(
 
 @router.post("/developers/switch")
 def switch_developer(request: Request) -> RedirectResponse:
-    """Sign the developer out (the session forgets them; its CSRF token stays) and go back
-    to the picker: a plain form post, so it works without JavaScript."""
-    request.session.pop(SESSION_KEY, None)
+    """Sign the developer out (the session forgets them and their pending notices; its CSRF
+    token stays) and go back to the picker: a plain form post, so it works without JavaScript."""
+    forget_developer(request)
     return RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
 
 

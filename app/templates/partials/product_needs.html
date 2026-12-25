@@ -46,8 +46,10 @@
         <form hx-post="/roadmaps/{{ roadmap.id }}/additions">
           <input type="hidden" name="name" value="{{ suggestion.name }}">
           <input type="hidden" name="level" value="Beginner">
+          <input type="hidden" name="from_suggestion" value="true">
           <button type="submit" class="{{ ui.button_secondary }}">Add to gap at Beginner</button>
         </form>
+        {% if error and refused_suggestion == suggestion.name %}<p class="w-full {{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
       </li>
       {% endfor %}
     </ul>
