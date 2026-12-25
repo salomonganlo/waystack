@@ -13,6 +13,7 @@ from app.config import ModelChoice
 from app.domain.github_import import FailureCause
 from app.domain.profile import Level
 from app.github import GitHubError
+from app.github_import import MAX_CONFIRMED_SKILLS
 from app.models import ProfileSkill
 from app.web import get_today
 from tests.acceptance.test_api_roadmaps import make_roadmap, problem_type
@@ -205,6 +206,21 @@ def test_one_refused_skill_refuses_all(
     assert refused_at(refused) == [location]
     assert profile_skills(client) == {}
     assert refused_at(client.post(CONFIRM, json={"skills": []})) == ["body.skills"]
+
+
+def test_one_confirmation_takes_at_most_the_maximum_of_skills(client: TestClient) -> None:
+    create_developer(client)
+    skills = [
+        {"name": f"Skill {n}", "level": "Beginner", "years": 1}
+        for n in range(MAX_CONFIRMED_SKILLS + 1)
+    ]
+
+    refused = client.post(CONFIRM, json={"skills": skills})
+    assert refused_at(refused) == ["body.skills"]
+    assert profile_skills(client) == {}
+
+    assert client.post(CONFIRM, json={"skills": skills[1:]}).status_code == 200
+    assert len(profile_skills(client)) == MAX_CONFIRMED_SKILLS
 
 
 def test_a_confirmation_that_clashes_with_another_request_stores_nothing(

@@ -22,6 +22,7 @@ from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.github_import import (
     INVALID_USERNAME,
+    MAX_CONFIRMED_SKILLS,
     Confirmation,
     DetectedRow,
     ImportScan,
@@ -179,7 +180,7 @@ class ChosenSkills(RequestModel):
         }
     )
 
-    skills: list[ChosenSkill] = Field(min_length=1)
+    skills: list[ChosenSkill] = Field(min_length=1, max_length=MAX_CONFIRMED_SKILLS)
 
 
 class ConfirmedSkill(BaseModel):

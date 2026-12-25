@@ -19,6 +19,7 @@ from app.domain.profile import Level
 from app.domain.skill_graph import SkillGraph
 from app.github_import import (
     INVALID_USERNAME,
+    MAX_CONFIRMED_SKILLS,
     Confirmation,
     DetectedRow,
     ImportScan,
@@ -132,6 +133,9 @@ NOTHING_SELECTED = (
     "Select at least one skill that is not in your profile yet,"
     " or use the suggested values of one that is."
 )
+TOO_MANY_SELECTED = (
+    f"Add at most {MAX_CONFIRMED_SKILLS} skills at once: untick some, and add them afterwards."
+)
 MISMATCHED_ENTRIES = "The detected skills could not be read: reload the list and try again."
 
 
@@ -203,6 +207,8 @@ def confirm_selected_skills(
             for entry in zip(keys, levels, all_years, strict=True)
             if entry[0] in chosen | use_suggested
         ]
+        if len(confirmations) > MAX_CONFIRMED_SKILLS:
+            raise ProfileError(TOO_MANY_SELECTED)
         outcomes = Counter(outcome for outcome, _ in confirm_skills(roadmaps, confirmations))
         if not outcomes[Outcome.ADDED] and not outcomes[Outcome.REPLACED]:
             raise ProfileError(NOTHING_SELECTED)

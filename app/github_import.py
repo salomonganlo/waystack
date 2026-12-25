@@ -35,6 +35,10 @@ from app.skill_profile import (
     profile_skill_of,
 )
 
+MAX_CONFIRMED_SKILLS = 200
+"""The skills one confirmation may hold: room for the whole skill graph and as many custom
+skills. The page posts up to 4 fields for each, and a form may hold 1,000."""
+
 INVALID_USERNAME = (
     "Enter a valid GitHub username: up to 39 letters, digits or single hyphens,"
     " not starting or ending with a hyphen."
