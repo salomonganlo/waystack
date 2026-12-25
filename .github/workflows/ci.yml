@@ -48,6 +48,10 @@ jobs:
       - name: Tests
         run: uv run pytest
 
+      # Sample payloads with fake values through each Claude Code guard hook (#254).
+      - name: Guard hooks self-test
+        run: uv run python scripts/selftest_hooks.py
+
       - name: Schema has one head, upgrades cleanly and matches the models
         env:
           DATABASE_URL: sqlite:///${{ runner.temp }}/ci.db # throwaway, never a developer database
