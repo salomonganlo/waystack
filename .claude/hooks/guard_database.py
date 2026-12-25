@@ -29,18 +29,38 @@ The same rule covers the Postgres clients `psql`, `createdb`, `dropdb`, `pg_rest
 host, the port and the database, in options, an address or PGHOST, PGPORT and PGDATABASE.
 `createuser`, `dropuser` and `pg_dumpall` act on the whole server, so they are always blocked,
 and so are `\\connect` and a CREATE, DROP or ALTER DATABASE on another name in SQL the hook can
-see. Out of scope: SQL in a file (`psql -f x.sql`), role changes in SQL, clients not listed.
+see. They also pass through `docker exec waystack-…` and `docker compose exec`, where the host
+and the port may be left out; in any other container, and in `docker run`, they are blocked.
+
+`docker compose down -v`, `docker volume rm` of a Waystack volume (or of a name the hook cannot
+read), `docker volume prune --all` and `docker system prune --volumes` are blocked: they would
+destroy the developer's Postgres data.
+
+Out of scope: SQL in a file (`psql -f x.sql`), role changes in SQL, clients not listed, a client
+run over `ssh`, the app run inside a container (`docker compose exec app alembic …`), and a `cd`
+into another Compose project before `docker compose exec`.
 """
 
 from __future__ import annotations
 
+import getopt
 import json
 import os
 import sys
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _postgres import PORT, REDIRECTS, VARIABLES, client_problem, is_client, url_problem
+from _docker import COMPOSE_VARIABLES, container_command, docker_call, volume_problem
+from _postgres import (
+    PORT,
+    REDIRECTS,
+    VARIABLES,
+    client_problem,
+    is_client,
+    mentions_client,
+    url_problem,
+)
 from _shell import (
     ASSIGNMENT,
     PLACEHOLDER,
@@ -56,7 +76,7 @@ from _shell import (
 )
 
 VAR = "DATABASE_URL"
-WATCHED = (VAR, *VARIABLES)
+WATCHED = (VAR, *VARIABLES, *COMPOSE_VARIABLES)
 FORBIDDEN = ("waystack-dev.db", "waystack.db")
 ALEMBIC_WRITES = {"upgrade", "downgrade", "stamp", "revision", "merge"}
 ALEMBIC_VALUE_OPTIONS = {"-c", "--config", "-n", "--name", "-x"}
@@ -65,16 +85,34 @@ DRY_RUN = {"--dry-run", "--just-print", "--recon"}
 MAKE_VALUE_FLAGS = set("CEfIjlOoW")  # in a bundle, the rest of the word is their value
 
 
-def block(reason: str) -> None:
-    print(
-        f"Blocked by guard_database: {reason}. Agent work uses the agent database: prefix the "
-        f"command with {VAR}=sqlite:///<checkout>/waystack-agent.db or "
-        f"{VAR}=postgresql+psycopg://<user>:<password>@127.0.0.1:{PORT}/waystack_agent "
-        f"(psql and the like: -h 127.0.0.1 -p {PORT} -d waystack_agent). waystack-dev.db and "
-        "waystack_dev are the developer's.",
-        file=sys.stderr,
-    )
+DATABASE_TIP = (
+    f"Agent work uses the agent database: prefix the command with "
+    f"{VAR}=sqlite:///<checkout>/waystack-agent.db or "
+    f"{VAR}=postgresql+psycopg://<user>:<password>@127.0.0.1:{PORT}/waystack_agent "
+    f"(psql and the like: -h 127.0.0.1 -p {PORT} -d waystack_agent). waystack-dev.db and "
+    "waystack_dev are the developer's."
+)
+CONTAINER_TIP = (
+    "Use `docker compose exec <service> psql -d waystack_agent` in this checkout, or a client on "
+    f"this machine with -h 127.0.0.1 -p {PORT} -d waystack_agent."
+)
+VOLUME_TIP = (
+    "The developer's Postgres data lives in a volume. Stop the containers without deleting "
+    "volumes, and ask the developer to delete one."
+)
+
+
+def block(reason: str, tip: str = DATABASE_TIP) -> None:
+    print(f"Blocked by guard_database: {reason}. {tip}", file=sys.stderr)
     sys.exit(2)
+
+
+class Place(Enum):
+    """Where a command runs."""
+
+    HOST = "this machine"
+    OURS = "a Waystack container"
+    FOREIGN = "another container, or one the guard cannot tell"
 
 
 def python_target(args: list[str]) -> tuple[str, list[str], bool] | None:
@@ -156,36 +194,69 @@ def assign(env: dict[str, str], assigned: dict[str, str], *, exported: bool) -> 
     }
 
 
-def check(cmd: str, env: dict[str, str]) -> None:
+def check_docker(words: list[str], piped: list[str], env: dict[str, str]) -> None:
+    """Check a docker command: the volumes it deletes and the Postgres client it runs."""
+    try:
+        call = docker_call(words, env)
+        problem = volume_problem(call)
+        if problem:
+            block(f"`docker {call.verb}` {problem}", VOLUME_TIP)
+        run = container_command(call, env)
+    except getopt.GetoptError as error:
+        reason = f"`docker` has an option the guard cannot read ({error.msg})"
+        if {"down", "volume", "prune"} & set(words):
+            block(f"{reason} and may delete a volume", VOLUME_TIP)
+        if mentions_client(" ".join(words)):
+            block(reason, CONTAINER_TIP)
+        return
+    if run is not None:
+        if run.command:
+            check_command(run.command, piped, run.env, Place.OURS if run.ours else Place.FOREIGN)
+    elif call.verb in {"run", "compose run"} and mentions_client(" ".join(call.args)):
+        block(
+            f"`docker {call.verb}` starts a Postgres client in a new container, where the guard "
+            "cannot tell which server it reaches",
+            CONTAINER_TIP,
+        )
+
+
+def check(cmd: str, env: dict[str, str], place: Place = Place.HOST) -> None:
     text, inner = substitutions(fold_heredocs(cmd))
     producer: list[str] = []
     for operator, toks in segments(text):
         for token in toks:
             for index in PLACEHOLDER.findall(token):
-                check(inner[int(index)], env)
+                check(inner[int(index)], env, place)
         toks = [restore(token, inner) for token in toks]
         prefix, rest = unwrap(toks, VAR)
         piped, producer = (producer if operator in {"|", "|&"} else []), rest
         if rest:
-            check_command(toks, piped, env)
+            check_command(toks, piped, env, place)
         else:
             env = assign(env, prefix.assigned, exported=prefix.exported)
 
 
-def check_command(toks: list[str], piped: list[str], env: dict[str, str]) -> None:
+def check_command(toks: list[str], piped: list[str], env: dict[str, str], place: Place) -> None:
     """Check one simple command, given what is piped into it and the session's variables."""
     prefix, rest = unwrap(toks, VAR)
     seen = {name: unwrap(toks, name)[0].value(name, env.get(name, "")) for name in WATCHED}
     script = nested_script(rest, piped)
     if script is not None:
-        check(script, seen)
+        check(script, seen, place)
         return
     words, _ = strip_uv_run(rest)
     tool = basename(words[0]) if words else ""
     if is_client(tool):
-        problem = client_problem(tool, words[1:], piped, seen)
+        if place is Place.FOREIGN:
+            block(f"`{tool}` runs in a container that is not surely Waystack's", CONTAINER_TIP)
+        problem = client_problem(tool, words[1:], piped, seen, container=place is not Place.HOST)
         if problem:
             block(f"`{tool}` {problem}")
+        return
+    if place is not Place.HOST:
+        return  # the app in a container is out of scope
+    if tool in {"docker", "docker-compose"}:
+        check_docker([tool, *words[1:]], piped, seen)
         return
     found = touches_database(rest)
     if found is None:

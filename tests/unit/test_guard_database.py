@@ -847,3 +847,123 @@ def test_the_postgres_variables_of_the_session_count() -> None:
     assert blocked("psql", **(session | {"PGDATABASE": "waystack_dev"}))
     assert blocked("psql", **(session | {"PGSERVICE": "production"}))
     assert blocked("PGDATABASE=waystack_dev; psql", **session)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker exec waystack-postgres-1 psql -U waystack -d waystack_scratch",
+        "docker exec -it -u postgres waystack-postgres-1 createdb waystack_scratch_258",
+        "docker container exec waystack-postgres-1 dropdb waystack_scratch_258",
+        "docker compose exec -T postgres psql -U waystack waystack_agent -c 'select 1'",
+        "docker compose -f compose.yaml --profile test exec db psql -d waystack_test",
+        "docker-compose exec db psql -h localhost -p 5432 -d waystack_test",
+        "docker compose exec db psql postgresql://waystack@localhost:5432/waystack_test",
+        "docker compose exec -e PGDATABASE=waystack_scratch db psql -c 'select 1'",
+        "docker compose exec db bash -c 'psql -d waystack_scratch'",
+        "docker compose exec -T db psql -d waystack_scratch <<'EOF'\nselect 1;\nEOF",
+        # No Postgres client: as before.
+        "docker compose up --build",
+        "docker compose --profile test down",
+        "docker compose down --remove-orphans -t 5",
+        "docker compose exec app ls /data",
+        "docker compose run --rm app python scripts/seed_demo.py --yes --configured-database",
+        "docker exec other-web-1 ls",
+        "docker ps -a",
+        "docker logs -f waystack-postgres-1",
+        "docker",
+        "docker volume ls",
+        "docker volume rm other_cache",
+        "docker volume prune -f",
+        "docker system prune -f",
+        "git commit -m 'Block docker compose down -v'",
+    ],
+)
+def test_docker_on_an_agent_database_or_without_a_client_passes(command: str) -> None:
+    assert not blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker exec waystack-postgres-1 psql",
+        "docker exec waystack-postgres-1 psql -d waystack_dev",
+        "docker exec waystack-postgres-1 dropdb waystack_dev",
+        "docker exec waystack-postgres-1 dropuser waystack",
+        "docker exec waystack-postgres-1 psql -h db.example.com -d waystack_scratch",
+        "docker exec waystack-postgres-1 psql -h localhost -p 6000 -d waystack_scratch",
+        "docker exec -e PGHOST=db.example.com waystack-postgres-1 psql -d waystack_scratch",
+        "docker exec --env=PGSERVICE=x waystack-postgres-1 psql -d waystack_scratch",
+        "docker exec --env-file x.txt waystack-postgres-1 psql -d waystack_scratch",
+        "docker exec waystack-postgres-1 env PGHOST=db.example.com psql -d waystack_scratch",
+        "docker compose exec db psql -d waystack_dev",
+        "docker compose exec db bash -c 'dropdb waystack_dev'",
+        "docker compose exec -T db bash <<'EOF'\ndropdb waystack_dev\nEOF",
+        "docker compose exec -T db psql -d waystack_test <<'EOF'\ndrop database waystack_dev\nEOF",
+        "echo 'dropdb waystack_dev' | docker compose exec -T db sh",
+        # Another product's container, or one the hook cannot tell.
+        "docker exec other-postgres-1 psql -d waystack_scratch",
+        "docker exec other-postgres-1 sh -c 'psql -d waystack_scratch'",
+        "docker exec my-waystack-1 psql -d waystack_scratch",
+        "docker exec $CONTAINER psql -d waystack_scratch",
+        "docker exec $(docker ps -q) psql -d waystack_scratch",
+        "docker -H ssh://example.com exec waystack-postgres-1 psql -d waystack_scratch",
+        "docker --context prod exec waystack-postgres-1 psql -d waystack_scratch",
+        "docker compose -p other exec db psql -d waystack_scratch",
+        "docker compose -f ../other/compose.yaml exec db psql -d waystack_scratch",
+        "docker compose --project-directory ../other exec db psql -d waystack_scratch",
+        "COMPOSE_PROJECT_NAME=other docker compose exec db psql -d waystack_scratch",
+        "export COMPOSE_FILE=../other/compose.yaml; docker compose exec db psql waystack_test",
+        # A new container is a client on some other server.
+        "docker run --rm postgres:17 psql -h host.docker.internal -d waystack_scratch",
+        "docker compose run --rm db dropdb -h db waystack_dev",
+        "docker run --rm postgres:17 bash -c 'pg_dump -h 10.0.0.5 x'",
+        # Options the guard cannot read.
+        "docker exec --unknown waystack-postgres-1 psql -d waystack_scratch",
+    ],
+)
+def test_a_postgres_client_in_another_container_or_database_is_blocked(command: str) -> None:
+    assert blocked(command)
+
+
+def test_the_session_variables_do_not_enter_a_container() -> None:
+    session = {"PGDATABASE": "waystack_scratch", "PGHOST": "db.example.com"}
+
+    assert blocked("docker compose exec db psql", **session)
+    assert not blocked("docker compose exec -e PGDATABASE db psql", **session)
+    assert blocked("docker compose exec -e PGDATABASE -e PGHOST db psql", **session)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker compose down -v",
+        "docker compose down --volumes",
+        "docker compose down --volumes=true",
+        "docker compose down --vol",
+        "docker compose down db -v",
+        "docker compose down -vt 5 2>&1",
+        "docker compose --profile test -p waystack down -v",
+        "docker-compose down -v",
+        "docker volume rm waystack_waystack-postgres",
+        "docker volume remove -f x waystack-postgres",
+        "docker volume rm $(docker volume ls -q)",
+        "docker volume rm $VOLUME",
+        "docker volume ls -q | xargs docker volume rm",
+        "docker volume prune -a",
+        "docker volume prune -fa",
+        "docker volume prune --all --force",
+        "docker volume prune --filter all=1",
+        "docker system prune --volumes -f",
+        "docker system prune -af --volumes",
+        "timeout 60 docker compose down -v",
+        "bash -c 'docker compose down -v'",
+    ],
+)
+def test_deleting_the_postgres_volume_is_blocked(command: str) -> None:
+    code, message = verdict(command)
+
+    assert code == 2
+    assert "volume" in message
+    assert "DATABASE_URL" not in message  # no address makes this safe
+    assert len(message.strip().splitlines()) == 1

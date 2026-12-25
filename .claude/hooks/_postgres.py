@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from _shell import printed, standard_input
 
 PORT = "54329"
+CONTAINER_PORT = "5432"  # the same server, seen from inside its container
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # libpq reads these even when the address names a host: they lead to another server.
 REDIRECTS = ("PGHOSTADDR", "PGSERVICE")
@@ -105,6 +106,10 @@ def is_client(name: str) -> bool:
     return name in CLIENTS or name in WHOLE_SERVER
 
 
+def mentions_client(text: str) -> bool:
+    return any(is_client(word) for word in re.findall(r"\w+", text))
+
+
 def sql_problem(sql: str) -> str | None:
     """Why SQL given on the command line leaves the database the client was given."""
     if CONNECT.search(sql):
@@ -115,10 +120,12 @@ def sql_problem(sql: str) -> str | None:
     return None
 
 
-def client_problem(tool: str, args: list[str], piped: list[str], env: dict[str, str]) -> str | None:
+def client_problem(
+    tool: str, args: list[str], piped: list[str], env: dict[str, str], *, container: bool
+) -> str | None:
     """Why an agent may not run this Postgres client, given what is piped into it and the
     variables it sees. Every host, port and database it names must be allowed, not only the
-    one that wins."""
+    one that wins. In Waystack's own `container` the server is the local one by default."""
     args, fed, _ = standard_input(args)
     if len(args) == 1 and args[0] in INFORMATION:
         return None
@@ -143,7 +150,11 @@ def client_problem(tool: str, args: list[str], piped: list[str], env: dict[str, 
             return "uses --create, which writes to the database named in the archive"
     else:
         databases += operands[:1]
-    names = [name for name in databases if not (client.takes_url and allowed_url(name, {PORT}))]
+    allowed_hosts = LOOPBACK | {""} if container else LOOPBACK
+    allowed_ports = {CONTAINER_PORT, ""} if container else {PORT}
+    names = [
+        name for name in databases if not (client.takes_url and allowed_url(name, allowed_ports))
+    ]
     if not databases:
         names = [env.get("PGDATABASE", "")]
     if not all(NAME.fullmatch(name) for name in names):
@@ -152,7 +163,7 @@ def client_problem(tool: str, args: list[str], piped: list[str], env: dict[str, 
     if names:  # an address names its own host and port
         hosts = hosts or [env.get("PGHOST", "")]
         ports = ports or [env.get("PGPORT", "")]
-    if not set(hosts) <= LOOPBACK or not set(ports) <= {PORT}:
+    if not set(hosts) <= allowed_hosts or not set(ports) <= allowed_ports:
         return "does not name the local Waystack server"
     if tool in {"createdb", "dropdb"}:
         others = given("-T", "--template", "--maintenance-db")
