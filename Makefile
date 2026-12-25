@@ -1,8 +1,8 @@
 .DEFAULT_GOAL := help
 .PHONY: help prepare setup migrate dev run check-env seed test test-postgres lint css db db-down up down seed-docker seed-docker-test
 
-# The server of compose.postgres.yaml: a user and password for this machine only.
-TEST_POSTGRES := postgresql+psycopg://waystack:local-only@127.0.0.1:54329/waystack_test
+# The agents' and tests' role of compose.postgres.yaml, with its password for this machine only.
+TEST_POSTGRES := postgresql+psycopg://waystack_agent:local-agent@127.0.0.1:54329/waystack_test
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -16,7 +16,7 @@ prepare: ## Install, set git hooks, check env, build the CSS (no database; safe 
 
 setup: prepare migrate ## prepare, then migrate the local database (safe to repeat)
 
-migrate: ## Upgrade the dev database (waystack-dev.db) to the latest revision
+migrate: ## Upgrade the database of DATABASE_URL (default: waystack-dev.db) to the latest revision
 	uv run python scripts/migrate.py
 
 dev: prepare seed ## prepare, seed the demo data (rebuilds the database), start the dev server
@@ -27,7 +27,7 @@ run: dev ## Alias of dev
 check-env: ## Validate the environment like the app does (names only, never values)
 	uv run python scripts/check_env.py
 
-seed: ## Reset the dev database (waystack-dev.db) to the demo data
+seed: ## Reset your dev database (waystack-dev.db, or waystack_dev when DATABASE_URL names it) to the demo data
 	uv run python scripts/seed_demo.py --yes
 
 test: ## Run the tests

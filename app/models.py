@@ -49,7 +49,7 @@ DEFAULT_HOURS_PER_WEEK = 5
 
 def stored_as_text(members: type[StrEnum]) -> Enum:
     """The column type of every enum here: its member name as text on both databases. A
-    Postgres enum type would need its own `ALTER TYPE` migration for each new member (D45)."""
+    Postgres enum type would need its own `ALTER TYPE` migration for each new member (D48)."""
     return Enum(members, native_enum=False)
 
 

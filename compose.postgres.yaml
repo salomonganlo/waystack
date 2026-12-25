@@ -10,10 +10,8 @@ services:
     ports:
       - "127.0.0.1:54329:5432"
     environment:
-      # For this machine only: the port is open on 127.0.0.1 alone, and nothing hosted uses them.
-      POSTGRES_USER: waystack
-      POSTGRES_PASSWORD: local-only
-      POSTGRES_DB: waystack_dev # the developer's
+      # Only for the first start, which then takes this superuser's password away (below).
+      POSTGRES_PASSWORD: first-start-only
     volumes:
       - waystack-postgres:/var/lib/postgresql # from version 18 on, the folder above PGDATA
     configs:
@@ -21,17 +19,26 @@ services:
         target: /docker-entrypoint-initdb.d/databases.sql
     healthcheck:
       # Over TCP: the server that runs the first-start scripts only has a socket.
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "waystack", "-d", "waystack_dev"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
       interval: 2s
       timeout: 3s
       retries: 30
 
 configs:
   databases: # run once, while the volume is empty
+    # Two roles, neither a superuser, with passwords for this machine only: the port is open on
+    # 127.0.0.1 alone, and nothing hosted uses them. Agents and tests get waystack_agent, which
+    # cannot connect to the developer's database, copy it or rename it: that takes its owner.
+    # The superuser keeps no password, so it opens nothing from outside the container.
     content: |
-      CREATE DATABASE waystack_agent;
-      CREATE DATABASE waystack_scratch;
-      CREATE DATABASE waystack_test;
+      CREATE ROLE waystack_developer LOGIN PASSWORD 'local-developer';
+      CREATE ROLE waystack_agent LOGIN CREATEDB PASSWORD 'local-agent';
+      CREATE DATABASE waystack_dev OWNER waystack_developer;
+      REVOKE ALL ON DATABASE waystack_dev FROM PUBLIC;
+      CREATE DATABASE waystack_agent OWNER waystack_agent;
+      CREATE DATABASE waystack_scratch OWNER waystack_agent;
+      CREATE DATABASE waystack_test OWNER waystack_agent;
+      ALTER ROLE postgres PASSWORD NULL;
 
 volumes:
   waystack-postgres:

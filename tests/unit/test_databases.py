@@ -112,16 +112,33 @@ def test_postgres_runs_on_this_machine_only_with_its_data_on_a_volume() -> None:
     assert "waystack-postgres" in compose["volumes"]
 
 
-def test_the_local_postgres_has_a_database_for_each_use() -> None:
-    compose = postgres_compose()
-    created = compose["configs"]["databases"]["content"]
+def created_at_first_start() -> str:
+    return postgres_compose()["configs"]["databases"]["content"]
 
-    assert compose["services"]["db"]["environment"]["POSTGRES_DB"] == "waystack_dev"
-    assert re.findall(r"^CREATE DATABASE (\w+);$", created, re.MULTILINE) == [
-        "waystack_agent",
-        "waystack_scratch",
-        "waystack_test",
-    ]
+
+def test_the_agent_role_owns_every_local_database_but_the_developers() -> None:
+    owners = dict(
+        re.findall(r"^CREATE DATABASE (\w+) OWNER (\w+);$", created_at_first_start(), re.MULTILINE)
+    )
+
+    assert owners == {
+        "waystack_dev": "waystack_developer",
+        "waystack_agent": "waystack_agent",
+        "waystack_scratch": "waystack_agent",
+        "waystack_test": "waystack_agent",
+    }
+
+
+def test_only_the_developers_role_can_connect_to_their_database() -> None:
+    sql = created_at_first_start()
+    roles = dict(re.findall(r"^CREATE ROLE (\w+) (.+) PASSWORD '[^']+';$", sql, re.MULTILINE))
+
+    assert "REVOKE ALL ON DATABASE waystack_dev FROM PUBLIC;" in sql
+    assert "GRANT" not in sql
+    assert "ALTER ROLE postgres PASSWORD NULL;" in sql  # no superuser over the open port
+    # Neither is a superuser. The tests create databases; that alone copies or renames no
+    # database of another owner.
+    assert roles == {"waystack_developer": "LOGIN", "waystack_agent": "LOGIN CREATEDB"}
 
 
 def test_starting_postgres_starts_no_app_and_no_app_container_uses_it() -> None:
@@ -138,16 +155,26 @@ def test_one_command_starts_postgres_and_one_runs_the_tests_on_it() -> None:
     assert run_make("db") == ["docker compose -f compose.postgres.yaml up --detach --wait"]
     (tests,) = run_make("test-postgres")
     # The address in the one form the database hook accepts.
-    address = r"postgresql\+psycopg://\w+:[\w.~!*+=:-]+@127\.0\.0\.1:54329/waystack_test"
+    address = r"postgresql\+psycopg://waystack_agent:[\w.~!*+=:-]+@127\.0\.0\.1:54329/waystack_test"
     assert re.fullmatch(rf"TEST_DATABASE_URL={address} uv run pytest", tests)
 
 
-def test_ci_runs_the_suite_on_the_same_postgres_version() -> None:
+def test_ci_runs_the_suite_on_the_local_postgres_with_its_roles() -> None:
     workflow = yaml.safe_load((PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text())
-    job = workflow["jobs"]["postgres"]
+    runs = [step.get("run") for step in workflow["jobs"]["postgres"]["steps"]]
 
-    assert job["services"]["postgres"]["image"] == "postgres:18-alpine"
-    assert "make test-postgres" in [step.get("run") for step in job["steps"]]
+    assert runs.index("make db") < runs.index("make test-postgres")
+
+
+def test_the_documented_developer_address_uses_the_developers_role() -> None:
+    documented = (PROJECT_ROOT / ".env.example").read_text()
+    password = re.search(r"ROLE waystack_developer LOGIN PASSWORD '(.+)'", created_at_first_start())
+
+    assert password is not None
+    assert (
+        f"postgresql+psycopg://waystack_developer:{password[1]}@127.0.0.1:54329/waystack_dev"
+        in documented
+    )
 
 
 def test_the_database_address_is_not_in_the_repr_of_the_settings() -> None:

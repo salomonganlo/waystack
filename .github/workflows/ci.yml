@@ -85,20 +85,6 @@ jobs:
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: waystack
-          POSTGRES_PASSWORD: local-only # this job's own throwaway server
-          POSTGRES_DB: waystack_test
-        ports:
-          - 127.0.0.1:54329:5432
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U waystack -d waystack_test"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -108,6 +94,9 @@ jobs:
 
       - name: Install (Python from .python-version, exact lockfile)
         run: uv sync --frozen
+
+      - name: Start the local Postgres, with its two roles
+        run: make db
 
       - name: Tests on Postgres
         run: make test-postgres
