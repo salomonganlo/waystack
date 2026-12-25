@@ -296,6 +296,14 @@ def get_path_version(roadmaps: ApiRoadmaps, roadmap: OwnRoadmap, number: RowId) 
     return _version_out(roadmaps, version)
 
 
+def own_step(roadmaps: Roadmaps, roadmap: Roadmap, step_id: int) -> Step:
+    """A step of one of the roadmap's path versions; any other ID is not found."""
+    step = roadmaps.find_step(roadmap, step_id)
+    if step is None:
+        raise ProblemError(NOT_FOUND, "No such step.")
+    return step
+
+
 @router.post(
     "/steps/{step_id}/completion",
     operation_id="complete_step",
@@ -307,13 +315,16 @@ def complete_step(
 ) -> PathOut:
     """Self-report a step of the current path as done. It raises the skill's level in the
     profile and re-plans; the answer is the new path, with new step IDs."""
-    step = roadmaps.find_step(roadmap, step_id)
-    if step is None:
-        raise ProblemError(NOT_FOUND, "No such step.")
-    match roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED):
+    step = own_step(roadmaps, roadmap, step_id)
+    if refusal := roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED):
+        raise refused_step(refusal, "Nothing changed: read the path again.")
+    return path_out(roadmaps, roadmap, today)
+
+
+def refused_step(refusal: Refusal, detail: str) -> ProblemError:
+    """The problem of a step that cannot be completed now."""
+    match refusal:
         case Refusal.ALREADY_DONE:
-            raise ProblemError(STEP_ALREADY_DONE, "Nothing changed.")
+            return ProblemError(STEP_ALREADY_DONE, detail)
         case Refusal.STALE_STEP:
-            raise ProblemError(STALE_STEP, "Nothing changed: read the path again.")
-        case None:
-            return path_out(roadmaps, roadmap, today)
+            return ProblemError(STALE_STEP, detail)
