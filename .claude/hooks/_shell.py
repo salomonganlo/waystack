@@ -63,19 +63,60 @@ def basename(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
+def heredoc_start(line: str, open_quotes: list[str]) -> re.Match[str] | None:
+    """The first `<<EOF` of `line` that opens a heredoc: not in quotes and not in a comment, but
+    also inside a `"$(...)"`. `open_quotes` holds the quotes and brackets still open at the start
+    of the line, the innermost last, and is brought up to the end of the line."""
+    found: re.Match[str] | None = None
+    i = 0
+    while i < len(line):
+        char, inside = line[i], open_quotes[-1] if open_quotes else ""
+        i += 1
+        if inside == "'":
+            if char == "'":
+                open_quotes.pop()
+        elif char == "\\":
+            i += 1
+        elif char == inside[-1:] and inside:
+            open_quotes.pop()
+        elif inside == "$'":
+            continue
+        elif char in '"`':
+            open_quotes.append(char)
+        elif char == "$" and line.startswith("(", i):
+            open_quotes.append(")")
+            i += 1
+        elif inside == '"':
+            continue
+        elif char == "'":
+            open_quotes.append("$'" if line[: i - 1].endswith("$") else "'")
+        elif char == "(":
+            open_quotes.append(")")
+        elif char == "#" and (i == 1 or line[i - 2] in WORD_BREAKS):
+            break
+        elif char == "<" and (match := HEREDOC.match(line, i - 1)):
+            found = found or match
+            i = match.end()
+    return found
+
+
 def fold_heredocs(cmd: str) -> str:
     """The command with each heredoc (its `<<EOF`, body and delimiter line) folded into one
     word that carries the body, so that only a shell reading it runs the body."""
     kept: list[str] = []
     opened: tuple[int, re.Match[str], list[str]] | None = None
+    open_quotes: list[str] = []
     lines = cmd.split("\n")
     for number, line in enumerate(lines):
         if opened is None:
-            while HEREDOC.search(line) and CONTINUATION.search(f"{line}\n") and lines[number + 1 :]:
+            before = open_quotes.copy()
+            match = heredoc_start(line, open_quotes)
+            while match and CONTINUATION.search(f"{line}\n") and lines[number + 1 :]:
                 # The `<<EOF` line goes on: the body starts after its last continued line.
                 line = f"{line[:-1]}{lines.pop(number + 1)}"
+                open_quotes = before.copy()
+                match = heredoc_start(line, open_quotes)
             kept.append(line)
-            match = HEREDOC.search(line)
             opened = (len(kept) - 1, match, []) if match else None
         elif line.strip() != opened[1].group(2):
             opened[2].append(line)
