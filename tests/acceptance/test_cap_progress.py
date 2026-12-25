@@ -50,7 +50,14 @@ from tests.acceptance.test_cap_profile import (
     profile_row,
     profile_skill_id,
 )
-from tests.conftest import CsrfTestClient, FakeChatModel, busy_text, opening_tags, use_chat_models
+from tests.conftest import (
+    LOCAL_URL,
+    CsrfTestClient,
+    FakeChatModel,
+    busy_text,
+    opening_tags,
+    use_chat_models,
+)
 
 
 def completion_url(page: str, position: int) -> str:
@@ -335,7 +342,7 @@ def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
     async def complete_and_meanwhile_open_the_picker() -> tuple[bool, int, bool, httpx2.Response]:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(
-            transport=transport, base_url="http://testserver", cookies=dict(client.cookies)
+            transport=transport, base_url=LOCAL_URL, cookies=dict(client.cookies)
         ) as http:
             completion = asyncio.create_task(
                 http.post(completion_url(page, 1), headers=HTMX | token_header)

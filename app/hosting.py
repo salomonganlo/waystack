@@ -1,0 +1,84 @@
+"""Local or hosted: what each mode refuses to start with, and the host names it answers to."""
+
+import re
+
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+from app.config import AppMode, Settings
+
+# Local mode answers only to these, on any port: `make dev`, and Docker's published port.
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+MIN_SESSION_SECRET_LENGTH = 32
+
+# A full public name such as waystack.example.com: no wildcard, scheme, port or IP address.
+_PUBLIC_NAME = re.compile(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", re.I)
+
+# REMOVE WITH THE SIGN-IN PULL REQUEST (#260), once the profile picker is local only. Until
+# then a hosted site would let anyone open any profile, so hosted mode never starts.
+NO_ACCOUNTS_YET: tuple[str, ...] = (
+    "APP_MODE cannot be hosted yet: accounts are not built, so anyone could open any profile",
+)
+
+
+class UnsafeConfiguration(Exception):
+    """The app must not start like this. The message names settings, never their values."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__(
+            "\n- ".join(["Waystack refuses to start with this configuration:", *problems])
+        )
+
+
+def startup_problems(settings: Settings) -> list[str]:
+    """Every reason not to start, one line each; empty when the configuration is safe."""
+    if settings.app_mode is AppMode.HOSTED:
+        return _hosted_problems(settings)
+    if settings.allowed_hosts:  # a server whose APP_MODE was forgotten or misspelt
+        return ["ALLOWED_HOSTS is only for the hosted site: set APP_MODE=hosted, or leave it empty"]
+    return []
+
+
+def check_startup(settings: Settings) -> None:
+    """Raise `UnsafeConfiguration` naming every problem at once, if there is any."""
+    if problems := startup_problems(settings):
+        raise UnsafeConfiguration(problems)
+
+
+def served_hosts(settings: Settings) -> tuple[str, ...]:
+    """The only `Host` names the app answers to, on any port."""
+    return settings.allowed_hosts if settings.app_mode is AppMode.HOSTED else LOCAL_HOSTS
+
+
+def _hosted_problems(settings: Settings) -> list[str]:
+    problems = [*NO_ACCOUNTS_YET]
+    # The default is the local server, with a password that is public in this repository.
+    default = Settings.model_fields["database_url"].default
+    if settings.database_url == default or not _is_postgres(settings.database_url):
+        problems.append(
+            "DATABASE_URL must be the site's own postgresql:// address, not SQLite or the"
+            " local default"
+        )
+    secret = settings.session_secret
+    if secret is None or len(secret.get_secret_value().strip()) < MIN_SESSION_SECRET_LENGTH:
+        problems.append(
+            f"SESSION_SECRET must be set, to at least {MIN_SESSION_SECRET_LENGTH} random characters"
+        )
+    if not settings.session_https_only:
+        problems.append("SESSION_HTTPS_ONLY must be true, so cookies travel over HTTPS only")
+    if not settings.allowed_hosts or not all(map(_PUBLIC_NAME.fullmatch, settings.allowed_hosts)):
+        problems.append(
+            "ALLOWED_HOSTS must list the site's full names, e.g. waystack.example.com"
+            " (no scheme, port, wildcard or IP address)"
+        )
+    if settings.langsmith_tracing:
+        problems.append("LANGSMITH_TRACING must be off: traces hold what developers type")
+    return problems
+
+
+def _is_postgres(database_url: str) -> bool:
+    try:
+        return make_url(database_url).get_backend_name() == "postgresql"
+    except (ArgumentError, ValueError):  # ValueError: a port that is not a number
+        return False

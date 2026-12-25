@@ -171,11 +171,11 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 **See the AI fail on purpose.** Start with `AI_OUTAGE=true uv run fastapi dev app/main.py`: every AI call fails at once and each AI-backed screen shows the "AI is unavailable" notice with its standard result.
 
-**Local only.** By design there are no accounts: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do.
+**Local only.** There are no accounts yet: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do. The app answers only to the names `localhost`, `127.0.0.1` and `[::1]`, on any port; any other name gets "Invalid host header". `APP_MODE=hosted` is for the future public site: it lists every unsafe setting and, until accounts are built, always refuses to start.
 
 ## JSON API
 
-Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. No other website may call the API from a browser.
+Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. The one exception: a request under a host name the app does not answer to gets a plain-text 400. No other website may call the API from a browser.
 
 ## Tests and checks
 

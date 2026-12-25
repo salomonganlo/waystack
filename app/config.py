@@ -1,6 +1,7 @@
 """Typed settings read from the environment (and the gitignored env file)."""
 
 from datetime import timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -15,6 +16,14 @@ from app.domain.limits import (
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class AppMode(StrEnum):
+    """`local`: one person's clone, with the profile picker. `hosted`: the public site."""
+
+    LOCAL = "local"
+    HOSTED = "hosted"
+
 
 type LLMProvider = Literal["anthropic", "openai", "google_genai", "ollama", "openrouter"]
 
@@ -52,16 +61,33 @@ def _parse_fallbacks(raw: object) -> object:
     if not isinstance(raw, str):
         return raw
     choices: list[dict[str, str]] = []
-    for pair in filter(None, (part.strip() for part in raw.split(","))):
+    pairs = filter(None, (part.strip() for part in raw.split(",")))
+    for number, pair in enumerate(pairs, start=1):
         provider, separator, model = pair.partition(":")
         if not separator:
-            raise ValueError(f"LLM_FALLBACKS entry {pair!r} is not provider:model")
+            # Its place only: a key may have been pasted here by mistake.
+            raise ValueError(f"LLM_FALLBACKS entry {number} is not provider:model")
         choices.append({"provider": provider.strip(), "model": model.strip()})
     return choices
 
 
+def _parse_names(raw: object) -> object:
+    """`"a.example.com, b.example.com"` → the names, in order; anything else as is."""
+    if not isinstance(raw, str):
+        return raw
+    return tuple(filter(None, (part.strip() for part in raw.split(","))))
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
+    # `hide_input_in_errors`: else a failed cross-field check quotes the values, keys included.
+    model_config = SettingsConfigDict(
+        env_file=".env", extra="ignore", env_ignore_empty=True, hide_input_in_errors=True
+    )
+
+    # What each mode refuses to start with is in `app/hosting.py`.
+    app_mode: AppMode = AppMode.LOCAL
+    # Hosted mode only: the names the site answers to. Local mode has its own fixed ones.
+    allowed_hosts: Annotated[tuple[str, ...], NoDecode, BeforeValidator(_parse_names)] = ()
 
     # The developer's own database (D34), on the local server of `make db`; agents set another.
     # The password opens nothing but that server (compose.postgres.yaml). An address can hold a
