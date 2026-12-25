@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from app.config import AppMode
-from app.domain.budget import DECIDED, REQUEST_LIMITS, Budget, Period, SpendingLimit
+from app.domain.budget import DECIDED, REQUEST_LIMITS, Budget, Period, SpendingLimit, in_dollars
 from tests.conftest import isolated_settings
 
 NEW_YEARS_EVE = datetime(2026, 12, 31, 23, 59, 59, tzinfo=UTC)
@@ -77,3 +77,11 @@ def test_hosted_mode_starts_with_the_decided_amounts() -> None:
     ]
     lower = isolated_settings(app_mode=AppMode.HOSTED, site_budget_day_usd="0.5").budget
     assert (lower.site_day, lower.site_month) == (Decimal("0.5"), Decimal(8))
+
+
+@pytest.mark.parametrize(
+    ("amount", "shown"),
+    [("0.8", "0.80"), ("80", "80.00"), ("0.125", "0.125"), ("0.000001", "0.000001")],
+)
+def test_an_amount_shows_enough_digits(amount: str, shown: str) -> None:
+    assert in_dollars(Decimal(amount)) == shown

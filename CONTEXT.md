@@ -245,11 +245,11 @@ An AI assistant a developer already has (e.g. Claude, ChatGPT) that they allow t
 _Avoid_: Plugin, bot, integration
 
 **AI allowance**:
-How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over.
+How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over. The developer sees the percentage they have used, never the money.
 _Avoid_: Credits, tokens, quota
 
 **Site budget**:
-The most the hosted site may spend on AI and search for everyone together in a calendar day, month and year (UTC). Once it is used up, the fixed fallbacks answer until the next period.
+The most the hosted site may spend on AI and search for everyone together in a calendar day, month and year (UTC). Once it is used up, the fixed fallbacks answer until the next period. The owner is warned at 50, 80 and 100%.
 _Avoid_: Credits, global quota
 
 **Ledger**:

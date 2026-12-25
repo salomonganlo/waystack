@@ -39,7 +39,7 @@ def test_the_command_prints_the_day_the_month_and_the_year_by_kind(
     for period in ("Today", "This month", "This year"):
         assert period in result.stdout
     assert result.stdout.count("search_posts") == 3
-    assert "0.0080 USD  of 0.80 USD" in result.stdout
+    assert "0.0080 USD  of 0.80 USD (1%)" in result.stdout
 
 
 def test_a_database_without_a_ledger_gets_a_plain_message(

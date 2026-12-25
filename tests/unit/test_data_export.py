@@ -38,6 +38,7 @@ EXPORTED = {
 LEFT_OUT = {
     "running_check": "says for minutes which request is at work; its question is only a digest",
     "account_deletion": "only of people who are deleted: nobody who can download has one",
+    "budget_warning": "about the whole site's budget: nothing of any developer",
 }
 
 

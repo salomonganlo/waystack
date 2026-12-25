@@ -2,11 +2,13 @@
 was not, why — in words fit for the developer, never raw provider text."""
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from langchain_core.exceptions import OutputParserException
 from pydantic import ValidationError
 
 from app.config import ModelChoice
+from app.domain.budget import SpendingLimit
 from app.domain.unusable_answer import UnusableAnswer
 
 SWITCHED_OFF = "AI switched off"  # the one phrase for the outage switch, wherever it shows
@@ -44,6 +46,15 @@ class CallRefused(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class BudgetUsedUp(CallRefused):
+    """The call would pass `limit`, in the period that started at `since`."""
+
+    def __init__(self, limit: SpendingLimit, now: datetime) -> None:
+        super().__init__(limit.used_up(now))
+        self.limit = limit
+        self.since = limit.period.start(now)
 
 
 class CutOffAnswer(UnusableAnswer):

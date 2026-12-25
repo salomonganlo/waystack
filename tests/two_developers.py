@@ -377,6 +377,6 @@ def rows_of(developer: SignedIn, rows: Rows) -> Rows:
 HOSTED_TABLES = frozenset({"account", "web_session"})
 """Tables only the hosted site fills: in local mode nobody signs in."""
 
-SHARED_TABLES = frozenset({"account_deletion"})
-"""Tables whose rows belong to no developer: a deletion record outlives its developer. A table
-that belongs here holds nothing a developer typed."""
+SHARED_TABLES = frozenset({"account_deletion", "budget_warning"})
+"""Tables whose rows belong to no developer: a deletion record, which outlives its developer, and
+the warnings about the site's budget. A table that belongs here holds nothing a developer typed."""

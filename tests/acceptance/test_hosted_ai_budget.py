@@ -75,7 +75,7 @@ def refusal(answer: httpx2.Response) -> str | None:
 
 
 def test_the_decided_budget_holds_without_any_setting(site: Site) -> None:
-    assert site._app.state.chat_models.meter._ledger.budget == DECIDED  # pyright: ignore[reportPrivateUsage]
+    assert site._app.state.ledger.budget == DECIDED
 
 
 def test_a_call_is_the_signed_in_developers_whoever_the_request_names(site: Site) -> None:

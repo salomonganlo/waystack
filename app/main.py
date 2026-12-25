@@ -40,6 +40,7 @@ from app.api.v1 import install_api
 from app.auth.logto import LogtoUsers
 from app.auth.sign_in import SignIn
 from app.auth.tokens import IssuerKeys
+from app.budget_warnings import WarningMeter
 from app.config import PROJECT_ROOT, AppMode, Settings
 from app.csrf import verify_csrf
 from app.db import create_db_engine, earlier_file_notice
@@ -142,7 +143,8 @@ def create_app(
         app.state.engine = create_db_engine(
             settings.database_url, settings.database_busy_timeout_seconds
         )
-        meter = LedgerMeter(Ledger(app.state.engine, settings.budget))
+        ledger = app.state.ledger = Ledger(app.state.engine, settings.budget)
+        meter = WarningMeter(LedgerMeter(ledger), ledger)
         app.state.chat_models = build_chat_models(settings, meter=meter)
         app.state.limits = settings.limits
         app.state.llm_deadline_seconds = settings.llm_deadline_seconds
@@ -164,6 +166,7 @@ def create_app(
                 app.state.sign_in_removals = removals
                 yield
         finally:
+            await meter.finish()
             app.state.engine.dispose()
 
     app = FastAPI(

@@ -19,6 +19,7 @@ from app.agent.market import MarketContext
 from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT, AppMode
 from app.csrf import SESSION_TOKEN_KEY, csrf_context
+from app.domain.budget import AllowanceUse
 from app.domain.domains import DOMAINS
 from app.domain.evidence import MAX_AI_USE
 from app.domain.goal_templates import GoalTemplate
@@ -27,6 +28,7 @@ from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.htmx import is_htmx
 from app.kept_usage import Fingerprints
+from app.ledger import Ledger
 from app.llm.asking import ask_for
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
@@ -288,6 +290,15 @@ def get_roadmaps(
 
 
 CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]
+
+
+def own_allowance_use(
+    request: Request, session: Session, developer: Developer
+) -> list[AllowanceUse]:
+    """How much of their AI allowance the signed-in developer has used; empty without one."""
+    assert developer.id is not None  # a stored developer
+    ledger: Ledger = request.app.state.ledger
+    return ledger.allowance_use(session, developer.id)
 
 
 def open_home(session: Session, graph: SkillGraph, developer: Developer) -> RedirectResponse:

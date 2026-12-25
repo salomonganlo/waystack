@@ -37,6 +37,7 @@ APP_TABLES = {
     "account",
     "web_session",
     "account_deletion",
+    "budget_warning",
 }
 
 
