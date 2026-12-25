@@ -26,7 +26,7 @@ def test_the_layout_loads_scripts_from_its_own_origin_only(client: TestClient) -
     sources = SCRIPT_SRC.findall(client.get("/").text)
 
     assert sources, "the layout loads no script"
-    assert [src for src in sources if urlsplit(src).netloc not in {"", "testserver"}] == []
+    assert [src for src in sources if urlsplit(src).netloc not in {"", "localhost"}] == []
 
 
 def test_the_layout_loads_htmx_from_static(client: TestClient) -> None:
