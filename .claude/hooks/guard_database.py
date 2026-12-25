@@ -55,7 +55,11 @@ where the host and the port may be left out, on this machine's Docker, and in Co
 `docker compose down -v`, `docker volume rm` of a Waystack volume (or of a name the hook cannot
 read), `docker volume prune --all`, `docker system prune --volumes`, `docker run` with a
 Waystack volume and changes under /var/lib/postgresql or $PGDATA in a container are blocked:
-they could destroy the developer's Postgres data.
+they could destroy the developer's Postgres data. So are `make seed-docker` and any docker command
+that runs `seed_demo` outside `app-test`: they reset the developer's Docker data.
+
+The developer's SQLite file, `waystack-dev.db`, may be read and copied, never changed, moved or
+deleted, also by a redirection, `git clean -x` or `git stash --all` (`_sqlite_file.py`).
 
 With no DATABASE_URL, these still reach the developer's database unseen: a script file that
 imports the app (`python x.py`, `python < x.py`), code in a shell variable, code that hides its
@@ -103,6 +107,7 @@ from _postgres import (
     mentions_client,
     url_problem,
 )
+from _sqlite_file import FILE, file_problem
 from _shell import (
     ASSIGNMENT,
     HEREDOC_WORD,
@@ -195,6 +200,17 @@ VOLUME_TIP = (
     "The developer's Postgres data lives in a volume. Stop the containers without deleting "
     "volumes, and ask the developer to delete one."
 )
+
+SEED_TIP = (
+    "`app` holds the developer's own Docker data. Use `make seed-docker-test` (the service "
+    "`app-test`), or ask the developer to run it."
+)
+FILE_TIP = (
+    "The developer's waystack-dev.db may only be read (`sqlite3 -readonly`) or copied. Work on "
+    "waystack-agent.db, and ask the developer to change their own file."
+)
+SEEDS = re.compile(r"\bseed_demo\b")
+TEST_SERVICE = re.compile(r"(?:waystack[-_])?app-test(?:[-_]\d+)?")
 
 
 def block(reason: str, tip: str = DATABASE_TIP) -> None:
@@ -411,7 +427,14 @@ def check_assigned(assigned: dict[str, str], env: dict[str, str], place: Place) 
 
 
 def check_docker(words: list[str], piped: list[str], session: Session) -> None:
-    """Check a docker command: the volumes it deletes and the Postgres client it runs."""
+    """Check a docker command: the data it resets, the volumes it deletes and the Postgres client
+    it runs."""
+    if (
+        {"run", "exec"} & set(words)
+        and SEEDS.search(spelled(words))
+        and not any(map(TEST_SERVICE.fullmatch, words))
+    ):
+        block("`docker` would reset the developer's Docker data", SEED_TIP)
     try:
         call = docker_call(words, session.env, session.directory)
         problem = volume_problem(call)
@@ -489,6 +512,8 @@ def check(cmd: str, session: Session) -> None:
                     session = outer.pop()
             for index in PLACEHOLDER.findall(" ".join(toks)):
                 check(inner[int(index)], session)
+            if session.place is Place.HOST:
+                check_redirections([restore(token, inner) for token in toks])
             prefix, rest = unwrap(command, VAR)
             piped, producer = (producer if PIPE.search(operator) else []), rest
             if not rest:
@@ -500,6 +525,32 @@ def check(cmd: str, session: Session) -> None:
                 session = replace(session, directory=follow(session.directory, target))
             else:
                 check_command(command, piped, replace(session, text=piped_text))
+
+
+def check_redirections(toks: list[str]) -> None:
+    for operator, target in zip(toks, toks[1:]):
+        if ">" in operator and set(operator) <= set("<>&|") and FILE.search(target):
+            block("a redirection writes to the developer's database file", FILE_TIP)
+
+
+def check_file(words: list[str], piped: list[str], session: Session, *, from_xargs: bool) -> None:
+    """Check that the command leaves the developer's SQLite file as it is."""
+    code = ""
+    if basename(words[0]).startswith("python"):
+        arguments, fed, _ = standard_input(words[1:])
+        call = python_call(arguments)
+        code = call.code or ("" if call.module or call.script else fed or session.text)
+    problem = file_problem(
+        words,
+        piped,
+        session.directory,
+        readers=READERS,
+        reads=only_reads(words),
+        from_xargs=from_xargs,
+        code=code,
+    )
+    if problem:
+        block(f"the developer's database file: {problem}", FILE_TIP)
 
 
 def check_command(command: list[str], piped: list[str], session: Session) -> None:
@@ -520,6 +571,11 @@ def check_command(command: list[str], piped: list[str], session: Session) -> Non
     if not words:
         return
     tool = basename(words[0])
+    if place is Place.HOST:
+        wrappers = map(basename, command[: len(command) - len(rest)])
+        check_file(words, piped, session, from_xargs="xargs" in wrappers)
+        if tool == "make" and "seed-docker" in words and not dry_run(words[1:]):
+            block("`make seed-docker` would reset the developer's Docker data", SEED_TIP)
     if is_client(tool):
         if place is Place.FOREIGN:
             block(f"`{tool}` runs in a container that is not surely Waystack's", CONTAINER_TIP)

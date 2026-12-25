@@ -184,6 +184,16 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_database.py", BASH, {"command": "docker compose exec db psql -d waystack_scratch"}, 0),
     ("guard_database.py", BASH, {"command": "docker compose down -v"}, 2),
     ("guard_database.py", BASH, {"command": "docker compose down"}, 0),
+    # The developer's Docker data and SQLite file (#255).
+    ("guard_database.py", BASH, {"command": "make seed-docker"}, 2),
+    ("guard_database.py", BASH, {"command": "docker compose run --rm app python scripts/seed_demo.py --yes"}, 2),
+    ("guard_database.py", BASH, {"command": "make seed-docker-test"}, 0),
+    ("guard_database.py", BASH, {"command": "rm -f waystack-dev.db"}, 2),
+    ("guard_database.py", BASH, {"command": "sqlite3 waystack-dev.db 'delete from developer'"}, 2),
+    ("guard_database.py", BASH, {"command": "sqlite3 waystack-dev.db 'select 1'"}, 0),
+    ("guard_database.py", BASH, {"command": "rm -f waystack-agent.db"}, 0),
+    ("guard_database.py", BASH, {"command": "git clean -fdx"}, 2),
+    ("guard_database.py", BASH, {"command": "git clean -fd"}, 0),
     # guard_readonly
     (
         "guard_readonly.py",
