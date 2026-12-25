@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _shell import (
     HEREDOC_WORD,
+    PIPE,
     PLACEHOLDER,
     SHELLS,
     basename,
@@ -170,7 +171,7 @@ def check(cmd: str) -> None:
                 check(inner[int(index)])
         toks = [restore(token, inner) for token in toks]
         rest = unwrap(toks)[1]
-        piped, producer = (producer if operator in {"|", "|&"} else []), rest
+        piped, producer = (producer if PIPE.search(operator) else []), rest
         if not rest:
             continue
         head = basename(rest[0])

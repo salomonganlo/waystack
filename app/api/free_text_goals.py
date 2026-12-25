@@ -15,7 +15,6 @@ from fastapi.responses import HTMLResponse, Response
 from sqlmodel import Session
 
 from app.agent.graph import GoalPlan, plan_goal
-from app.api.profile import custom_skill_named
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
     RoadmapAnswers,
@@ -30,6 +29,7 @@ from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.llm.failures import AIResult
 from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
 from app.roadmaps import Roadmaps
+from app.skill_profile import custom_skill_named
 from app.web import CurrentRoadmaps, Planner, Today, flash_model_switch, release_connection
 
 router = APIRouter(prefix="/roadmaps")

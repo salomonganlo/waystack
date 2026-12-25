@@ -140,10 +140,17 @@ def get_current_developer_id(request: Request) -> int | None:
     return developer_id if isinstance(developer_id, int) else None
 
 
-def require_developer(request: Request, session: DbSession) -> Developer:
-    """The developer chosen in the picker; without one, back to the picker."""
+def get_session_developer(request: Request, session: DbSession) -> Developer | None:
+    """The developer chosen in the picker, as the signed session cookie names them."""
     developer_id = get_current_developer_id(request)
-    developer = session.get(Developer, developer_id) if developer_id is not None else None
+    return session.get(Developer, developer_id) if developer_id is not None else None
+
+
+SessionDeveloper = Annotated[Developer | None, Depends(get_session_developer)]
+
+
+def require_developer(request: Request, developer: SessionDeveloper) -> Developer:
+    """The developer chosen in the picker; without one, back to the picker."""
     if developer is None:
         request.session.clear()
         raise HTTPException(status.HTTP_303_SEE_OTHER, headers={"Location": "/"})

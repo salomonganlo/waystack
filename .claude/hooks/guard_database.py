@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse guard on Bash: agent work never touches the developer's database (D34).
+"""PreToolUse guard on Bash: agent work never touches the developer's database (D34, #258).
 
 Blocks an alembic (upgrade, downgrade, stamp, revision, merge), seed, migrate or app-run
 command whose effective DATABASE_URL is unset or names `waystack-dev.db` (or the old
@@ -13,51 +13,192 @@ are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`�
 `echo`/`printf` piped into a shell, a heredoc or here-string fed to a shell (also
 `bash -s args`, `sudo -s`, `sudo -i`) or to a `cat` piped into one, the string of
 `env -S`, and the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`,
-`caffeinate`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word (`if`, `do`,
-`{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh | bash`,
+`caffeinate`, `stdbuf`, `watch`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word
+(`if`, `do`, `{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh | bash`,
 `curl … | sh`), since the hook cannot see what they send. Read-only commands, pytest (its
-tests use temporary files), `command -v` and `make -n` (also bundled, `-nB`) pass. Input
-the guard cannot read or a command it cannot parse (it crashes) is blocked.
+tests use temporary SQLite files), `command -v` and `make -n` (also bundled, `-nB`) pass. Input
+the guard cannot read or a command it cannot parse (it crashes) is blocked. Redirections are
+taken off first, wherever they are.
+
+Postgres is an allowlist, where SQLite is a blocklist: an address that does not start with
+`sqlite` passes only when it is a loopback host, port 54329 and an agent, scratch or test
+database (`_postgres.py` has the names), with no query, no `%` and no variable, and when
+neither PGHOSTADDR nor PGSERVICE is set. `make target DATABASE_URL=x` is read too. SQLite
+users: an address the hook cannot resolve, such as `DATABASE_URL=$URL`, is blocked as well,
+since it may be Postgres (`sqlite:///$PWD/x.db` passes). pytest and `make test` may run with no
+address or a SQLite one; a Postgres DATABASE_URL follows the same rule, and TEST_DATABASE_URL
+may only name `waystack_test` or `waystack_test_<suffix>`.
+
+The same rule covers the Postgres clients `psql`, `pgcli`, `createdb`, `dropdb`, `pg_restore`,
+`pgbench`, `vacuumdb`, `reindexdb`, `clusterdb` and `pg_dump` (it only reads, but not the
+developer's data or another product's): they name the host, the port and the database, in
+options, an address or PGHOST, PGPORT and PGDATABASE (`psql -l` needs no database).
+`createuser`, `dropuser` and `pg_dumpall` act on the whole server, so they are always blocked,
+and so are `\\connect` and a CREATE, DROP or ALTER DATABASE that names another database in SQL
+the hook can see: every literal text of the pipeline a client is in. `\\!` is always blocked.
+`alembic current` and `check` connect, so they need an allowed address when it is Postgres.
+
+Any other command with a client's name as a word is blocked, since it may run it (`find -exec`,
+`parallel`, `podman`, `su -c`, `$PSQL` when the line names a client…). The exceptions are the
+READERS, which only read or print text or install things, unless a word of theirs runs a
+command (RUNS_COMMAND). A substitution inside any command is checked by itself too.
+READERS may also contain any address as text; every other command is blocked when its words,
+heredoc or variables hold a Postgres address that is not allowed. A DATABASE_URL or
+TEST_DATABASE_URL set on the command line is checked whatever the command.
+
+In a container, clients pass only through `docker exec waystack-…` and `docker compose exec`,
+where the host and the port may be left out, on this machine's Docker, and in Compose while
+`cd`, `-f` and `--project-directory` stay in this repository; never in `docker run`.
+
+`docker compose down -v`, `docker volume rm` of a Waystack volume (or of a name the hook cannot
+read), `docker volume prune --all`, `docker system prune --volumes`, `docker run` with a
+Waystack volume and changes under /var/lib/postgresql or $PGDATA in a container are blocked:
+they could destroy the developer's Postgres data.
+
+Out of scope, since the hook reads only the command and runs nothing: SQL and commands in files
+(`psql -f x.sql`, `bash x.sh`) or built at run time (a client's name in a glob, a variable set
+elsewhere, or an alias; SQL that `sed` or a program writes), role changes in SQL, clients not
+listed, what `xargs` adds to a client, a volume mounted through a variable, the app run inside
+a container (`docker compose exec app alembic …`), a program other than the listed ones that
+reads a forbidden address from the session's variables, a file, a pipe, a bare `X=address`
+or pieces it joins itself, a `<<` in arithmetic whose word is also a later line, a folder
+changed by `env -C`, and what `uv run --env-file` sets for the tests.
 """
 
 from __future__ import annotations
 
+import getopt
 import json
 import os
+import re
 import sys
+from dataclasses import dataclass, replace
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _docker import (
+    COMPOSE_VARIABLES,
+    DOCKER_VARIABLES,
+    container_command,
+    docker_call,
+    follow,
+    volume_problem,
+)
+from _postgres import (
+    PORT,
+    REDIRECTS,
+    VARIABLES,
+    address_problem,
+    client_problem,
+    is_client,
+    mentions_client,
+    url_problem,
+)
 from _shell import (
+    ASSIGNMENT,
+    HEREDOC_WORD,
+    PIPE,
     PLACEHOLDER,
+    SHELLS,
     basename,
     fold_heredocs,
+    heredoc_body,
+    input_last,
     nested_script,
     positional,
+    reads_input,
     restore,
     segments,
+    standard_input,
     strip_uv_run,
     substitutions,
     unwrap,
 )
 
 VAR = "DATABASE_URL"
+TEST_VAR = "TEST_DATABASE_URL"  # the database the tests use, when it is not a temporary file
+WATCHED = (VAR, TEST_VAR, *VARIABLES, *DOCKER_VARIABLES, *COMPOSE_VARIABLES)
 FORBIDDEN = ("waystack-dev.db", "waystack.db")
 ALEMBIC_WRITES = {"upgrade", "downgrade", "stamp", "revision", "merge"}
 ALEMBIC_VALUE_OPTIONS = {"-c", "--config", "-n", "--name", "-x"}
 MAKE_TARGETS = {"dev", "run", "seed", "setup", "migrate"}
 DRY_RUN = {"--dry-run", "--just-print", "--recon"}
+ALEMBIC_READS = {"current", "check"}  # they connect too
+# They only read or print text, or install things: a client's name is data to them.
+READERS = set(
+    "grep egrep fgrep rg git gh echo printf cat bat sed awk gawk head tail less more man tldr "
+    "which type whereis hash ls find tree stat file du df wc sort uniq cut tr tee diff cmp jq yq "
+    "curl wget test [ [[ true false : cd pushd popd for case select brew apt apt-get ruff pyright "
+    "pytest".split()
+)
+# Except when a word of theirs matches this: then they run a command.
+RUNS_COMMAND = {
+    "find": re.compile(r"-(?:exec|ok|delete).*"),
+    "sed": re.compile(
+        r"(?s:.*)(?:(?:^|[;{}\n/$\d])\s*e(?:\s.*|$)|s(\W)(?:(?!\1).)*\1(?:(?!\1).)*\1\w*e)(?s:.*)"
+    ),
+    "awk": re.compile(r"(?s:.*)(?:\bsystem\s*\(|\|\s*(?:\"|getline))(?s:.*)"),
+    "git": re.compile(r"(?s:bisect|foreach|--exec.*|!.*|alias\..*|[\w-]+(?:\.[\w-]+)+=.*)"),
+    "gh": re.compile(r"alias"),
+    "rg": re.compile(r"--pre(?:=.*)?"),
+}
+RUNS_COMMAND["gawk"] = RUNS_COMMAND["awk"]
+# They may run what is piped into them, in a way the shell parser does not follow.
+MORE_SHELLS = {"ksh", "mksh", "ash", "csh", "tcsh", "fish", "su", "gosu", "runuser"}
+UNCLEAR = re.compile(r"[$`*?{]")  # in a command's name: the shell decides what runs
+DATA_FOLDER = re.compile(r"/var/lib/postgresql|PGDATA")
+OPENERS = {"{", "if", "while", "until", "for", "case", "select"}
+CLOSERS = {"}", "fi", "done", "esac"}
+GROUP_WORDS = OPENERS | CLOSERS | {"!", "then", "else", "elif", "do"}
 MAKE_VALUE_FLAGS = set("CEfIjlOoW")  # in a bundle, the rest of the word is their value
 
 
-def block(reason: str) -> None:
-    print(
-        f"Blocked by guard_database: {reason}. Agent work uses the agent database: prefix the "
-        f"command with {VAR}=sqlite:///<checkout>/waystack-agent.db (waystack-dev.db is the "
-        "developer's).",
-        file=sys.stderr,
-    )
+DATABASE_TIP = (
+    f"Agent work uses the agent database: prefix the command with "
+    f"{VAR}=sqlite:///<checkout>/waystack-agent.db or "
+    f"{VAR}=postgresql+psycopg://<user>:<password>@127.0.0.1:{PORT}/waystack_agent "
+    f"(psql and the like: -h 127.0.0.1 -p {PORT} -d waystack_agent). waystack-dev.db and "
+    "waystack_dev are the developer's."
+)
+CONTAINER_TIP = (
+    "Use `docker compose exec <service> psql -d waystack_agent` in this checkout, or a client on "
+    f"this machine with -h 127.0.0.1 -p {PORT} -d waystack_agent."
+)
+TESTS_TIP = (
+    f"Run the tests without it, or with {TEST_VAR}=postgresql+psycopg://<user>:<password>@"
+    f"127.0.0.1:{PORT}/waystack_test."
+)
+VOLUME_TIP = (
+    "The developer's Postgres data lives in a volume. Stop the containers without deleting "
+    "volumes, and ask the developer to delete one."
+)
+
+
+def block(reason: str, tip: str = DATABASE_TIP) -> None:
+    print(f"Blocked by guard_database: {reason}. {tip}", file=sys.stderr)
     sys.exit(2)
+
+
+class Place(Enum):
+    """Where a command runs."""
+
+    HOST = "this machine"
+    OURS = "a Waystack container"
+    FOREIGN = "another container, or one the guard cannot tell"
+
+
+@dataclass(frozen=True)
+class Session:
+    """What a command starts from: the watched variables, its folder (None once a `cd` went
+    where the guard cannot follow), the whole command line, where it runs, and the text that
+    may be piped into it."""
+
+    env: dict[str, str]
+    directory: Path | None
+    line: str
+    place: Place = Place.HOST
+    text: str = ""
 
 
 def python_target(args: list[str]) -> tuple[str, list[str], bool] | None:
@@ -86,12 +227,15 @@ def dry_run(make_args: list[str]) -> bool:
     return False
 
 
-def touches_database(toks: list[str]) -> tuple[str, bool] | None:
-    """(what the command is, whether `uv run --env-file` was given) when it writes a database."""
-    toks, env_file = strip_uv_run(toks)
-    if not toks:
-        return None
-    head, rest = basename(toks[0]), toks[1:]
+@dataclass(frozen=True)
+class DatabaseUse:
+    what: str
+    writes: bool = True
+
+
+def database_use(words: list[str]) -> DatabaseUse | None:
+    """What the command does to the database its DATABASE_URL names."""
+    head, rest = basename(words[0]), words[1:]
     if head.startswith("python"):
         target = python_target(rest)
         if target is None:
@@ -99,50 +243,252 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
         name = basename(target[0]).rsplit(".", 1)
         stem = name[-1] if target[2] else name[0]
         if stem in {"seed_demo", "migrate"}:
-            return stem, env_file
+            return DatabaseUse(stem)
         head, rest = stem, target[1]
     if head == "alembic":
-        words = positional(rest, ALEMBIC_VALUE_OPTIONS)
-        return (f"alembic {words[0]}", env_file) if words and words[0] in ALEMBIC_WRITES else None
+        action = (positional(rest, ALEMBIC_VALUE_OPTIONS) or [""])[0]
+        if action in ALEMBIC_WRITES | ALEMBIC_READS:
+            return DatabaseUse(f"alembic {action}", writes=action in ALEMBIC_WRITES)
     if head == "fastapi":
-        words = positional(rest, set())
-        return (f"fastapi {words[0]}", env_file) if words and words[0] in {"dev", "run"} else None
+        action = (positional(rest, set()) or [""])[0]
+        return DatabaseUse(f"fastapi {action}") if action in {"dev", "run"} else None
     if head == "uvicorn":
-        return "uvicorn", env_file
+        return DatabaseUse("uvicorn")
     if head == "make" and not dry_run(rest):
         hit = [word for word in positional(rest, set()) if word in MAKE_TARGETS]
-        return (f"make {hit[0]}", env_file) if hit else None
+        return DatabaseUse(f"make {hit[0]}") if hit else None
     return None
 
 
-def check(cmd: str, url: str) -> None:
-    text, inner = substitutions(fold_heredocs(cmd))
-    producer: list[str] = []
-    for operator, toks in segments(text):
-        for token in toks:
-            for index in PLACEHOLDER.findall(token):
-                check(inner[int(index)], url)
-        toks = [restore(token, inner) for token in toks]
-        prefix, rest = unwrap(toks, VAR)
-        piped, producer = (producer if operator in {"|", "|&"} else []), rest
-        if prefix.exported and not rest:
-            url = prefix.assigned.get(VAR, url)
-            continue
-        if not rest:
-            continue
-        script = nested_script(rest, piped)
-        if script is not None:
-            check(script, prefix.value(VAR, url))
-            continue
-        found = touches_database(rest)
-        if found is None:
-            continue
-        what, env_file = found
-        effective = prefix.value(VAR, "" if env_file else url)
-        if not effective:
-            block(f"`{what}` with {VAR} unset would use the developer's database")
-        if any(name in effective for name in FORBIDDEN):
-            block(f"`{what}` is aimed at the developer's database")
+def runs_tests(words: list[str]) -> bool:
+    head, rest = basename(words[0]), words[1:]
+    if head == "make":
+        return "test" in positional(rest, set()) and not dry_run(rest)
+    if head.startswith("python"):
+        target = python_target(rest)
+        return target is not None and target[2] and target[0] in {"pytest", "coverage"}
+    return head in {"pytest", "coverage"}
+
+
+def only_reads(words: list[str]) -> bool:
+    """Whether a client's name in `words` is only text to the command."""
+    head, rest = basename(words[0]), words[1:]
+    if head == "npx":
+        return (positional(rest, set()) or [""])[0].startswith("ctx7")
+    if head not in READERS:
+        return "pytest" in words and runs_tests(words)
+    runs = RUNS_COMMAND.get(head)
+    return runs is None or not any(map(runs.fullmatch, rest))
+
+
+def make_override(words: list[str], variable: str = VAR) -> str:
+    """The address `make target DATABASE_URL=x` gives its recipes, over the environment's."""
+    if basename(words[0]) != "make":
+        return ""
+    found = [match[2] for match in map(ASSIGNMENT.match, words) if match and match[1] == variable]
+    return found[-1] if found else ""
+
+
+def is_sqlite(url: str) -> bool:
+    return url.startswith("sqlite")
+
+
+def assign(env: dict[str, str], assigned: dict[str, str], *, exported: bool) -> dict[str, str]:
+    """The environment after `export A=x`, or after a bare `A=x`, which only changes a variable
+    that is already exported. A redirect counts at once: a later `export NAME` is not read."""
+    return env | {
+        name: value
+        for name, value in assigned.items()
+        if name in WATCHED
+        and (exported or name in REDIRECTS or (env.get(name) and not is_sqlite(value)))
+    }
+
+
+def spelled(words: list[str]) -> str:
+    """The text of a command: its words and heredocs, with the newlines `echo` prints."""
+    return " ".join(heredoc_body(word) or word for word in words).replace("\\n", "\n")
+
+
+def check_tests(words: list[str], env: dict[str, str]) -> None:
+    """Check the addresses the tests see; without one they use temporary SQLite files."""
+    for variable in (VAR, TEST_VAR):
+        for url in (env[variable], make_override(words, variable)):
+            if is_sqlite(url) or not url:
+                continue
+            problem = url_problem(url, env, tests=variable == TEST_VAR)
+            if problem:
+                block(f"the {variable} of the tests {problem}", TESTS_TIP)
+
+
+def check_assigned(assigned: dict[str, str], env: dict[str, str], place: Place) -> None:
+    """Check the addresses a command line sets, whatever the command does with them."""
+    for name in (VAR, TEST_VAR):
+        url = assigned.get(name, "")
+        if url and not is_sqlite(url):
+            tests, container = name == TEST_VAR, place is not Place.HOST
+            problem = url_problem(url, env, tests=tests, container=container)
+            if problem:
+                block(f"{name} {problem}", TESTS_TIP if tests else DATABASE_TIP)
+
+
+def check_docker(words: list[str], piped: list[str], session: Session) -> None:
+    """Check a docker command: the volumes it deletes and the Postgres client it runs."""
+    try:
+        call = docker_call(words, session.env, session.directory)
+        problem = volume_problem(call)
+        if problem:
+            block(f"`docker {call.verb}` {problem}", VOLUME_TIP)
+        run = container_command(call, session.env)
+    except getopt.GetoptError as error:
+        reason = f"`docker` has an option the guard cannot read ({error.msg})"
+        if {"down", "volume", "prune"} & set(words):
+            block(f"{reason} and may delete a volume", VOLUME_TIP)
+        if mentions_client(spelled(words)):
+            block(reason, CONTAINER_TIP)
+        return
+    if run is not None:
+        if run.command:
+            place = Place.OURS if run.ours else Place.FOREIGN
+            check_assigned(run.env, run.env, place)
+            inside = replace(session, env=run.env, place=place, directory=run.directory)
+            check_command(run.command, piped, inside)
+        return
+    problem = address_problem(spelled(call.args), container=False)
+    if problem:
+        block(f"`docker {call.verb}` {problem}")
+    if call.verb in {"run", "compose run"} and mentions_client(spelled(call.args)):
+        block(
+            f"`docker {call.verb}` starts a Postgres client in a new container, where the guard "
+            "cannot tell which server it reaches",
+            CONTAINER_TIP,
+        )
+
+
+Command = tuple[str, list[str]]  # the operator before it, and its words
+
+
+def pipelines(commands: list[Command]) -> list[list[Command]]:
+    """`commands` cut where a pipeline ends; a group (`{ a; b; } | c`) stays whole."""
+    found: list[list[Command]] = [[]]
+    depth = 0
+    for operator, toks in commands:
+        for char in operator:
+            if char in "()":
+                depth = max(0, depth + (1 if char == "(" else -1))
+            elif depth == 0 and found[-1] and not PIPE.search(operator):
+                found.append([])
+        for tok in toks:
+            if tok not in GROUP_WORDS:
+                break
+            depth = max(0, depth + (tok in OPENERS) - (tok in CLOSERS))
+        found[-1].append((operator, toks))
+    return found
+
+
+def check(cmd: str, session: Session) -> None:
+    folded = fold_heredocs(cmd)
+    for heredoc in HEREDOC_WORD.finditer(folded):
+        if heredoc[1]:  # an unquoted delimiter: the shell runs the substitutions of the body
+            for command in substitutions(re.sub(r"['\"#]", " ", heredoc_body(heredoc[0]) or ""))[1]:
+                check(command, session)
+        if heredoc[2]:  # no closing line, so perhaps no heredoc: the next lines are commands
+            check(heredoc_body(heredoc[0]) or "", session)
+    text, inner = substitutions(folded)
+    outer: list[Session] = []  # the sessions to return to after a `( subshell )`
+    for pipeline in pipelines(segments(text)):
+        commands = [
+            (operator, toks, input_last([restore(token, inner) for token in toks]))
+            for operator, toks in pipeline
+        ]
+        piped_text = "\n".join([session.text, *(spelled(words) for _, _, words in commands)])
+        producer: list[str] = []
+        for operator, toks, command in commands:
+            for char in operator:
+                if char == "(":
+                    outer.append(session)
+                elif char == ")" and outer:
+                    session = outer.pop()
+            for index in PLACEHOLDER.findall(" ".join(toks)):
+                check(inner[int(index)], session)
+            prefix, rest = unwrap(command, VAR)
+            piped, producer = (producer if PIPE.search(operator) else []), rest
+            if not rest:
+                check_assigned(prefix.assigned, session.env, session.place)
+                env = assign(session.env, prefix.assigned, exported=prefix.exported)
+                session = replace(session, env=env)
+            elif rest[0] in {"cd", "pushd", "popd"}:
+                target = (positional(rest[1:], set()) or [""])[0]
+                session = replace(session, directory=follow(session.directory, target))
+            else:
+                check_command(command, piped, replace(session, text=piped_text))
+
+
+def check_command(command: list[str], piped: list[str], session: Session) -> None:
+    """Check one simple command, its redirections off, given the command piped into it."""
+    env, place = session.env, session.place
+    prefix, rest = unwrap(command, VAR)
+    if not standard_input(rest)[0]:
+        return  # `env` or `command -v x`, or the `}` of a group
+    seen = {name: unwrap(command, name)[0].value(name, env.get(name, "")) for name in WATCHED}
+    session = replace(session, env=seen)
+    assigned = unwrap(command)[0].assigned  # all of them, those `sudo` drops too
+    check_assigned(assigned, seen, place)
+    script = nested_script(rest, piped)
+    if script is not None:
+        check(script, session)
+        return
+    words, env_file = strip_uv_run(rest)
+    if not words:
+        return
+    tool = basename(words[0])
+    if is_client(tool):
+        if place is Place.FOREIGN:
+            block(f"`{tool}` runs in a container that is not surely Waystack's", CONTAINER_TIP)
+        problem = client_problem(
+            tool, words[1:], session.text, seen, container=place is not Place.HOST
+        )
+        if problem:
+            block(f"`{tool}` {problem}")
+        return
+    if tool in {"docker", "docker-compose"} and place is Place.HOST:
+        check_docker([tool, *words[1:]], piped, session)
+        return
+    if not only_reads(words):
+        check_unknown(words, session)
+        problem = address_problem(
+            spelled([*words, *assigned.values()]), container=place is not Place.HOST
+        )
+        if problem:
+            block(f"`{tool}` {problem}")
+    if place is not Place.HOST:
+        return  # the app in a container is out of scope
+    if runs_tests(words):
+        check_tests(words, seen)
+    use = database_use(words)
+    if use is None:
+        return
+    effective = prefix.value(VAR, "") if env_file else seen[VAR]
+    if use.writes and not effective:
+        block(f"`{use.what}` with {VAR} unset would use the developer's database")
+    if use.writes and any(name in effective for name in FORBIDDEN):
+        block(f"`{use.what}` is aimed at the developer's database")
+    for url in (effective, make_override(words)):
+        problem = url_problem(url, seen) if url and not is_sqlite(url) else None
+        if problem:
+            block(f"`{use.what}` {problem}")
+
+
+def check_unknown(words: list[str], session: Session) -> None:
+    """Block a command that may run a client, or change Postgres's files in a container."""
+    tool, text = basename(words[0]), spelled(words)
+    if UNCLEAR.search(words[0]):
+        text = session.line
+    elif tool in MORE_SHELLS or (tool in SHELLS and reads_input(words[1:])):
+        text = session.text
+    if mentions_client(text):
+        block(f"`{tool}` may run a Postgres client in a way the guard cannot read", CONTAINER_TIP)
+    if session.place is not Place.HOST and DATA_FOLDER.search(f"{session.directory} {text}"):
+        block(f"`{tool}` may change the files of a Postgres server", VOLUME_TIP)
 
 
 def main() -> None:
@@ -153,7 +499,10 @@ def main() -> None:
     try:
         if data.get("tool_name") != "Bash":
             sys.exit(0)
-        check((data.get("tool_input") or {}).get("command", ""), os.environ.get(VAR, ""))
+        env = {name: os.environ.get(name, "") for name in WATCHED}
+        directory = Path(data.get("cwd") or Path(__file__).resolve().parent)
+        command = (data.get("tool_input") or {}).get("command", "")
+        check(command, Session(env, directory, line=command))
     except Exception as error:  # a guard that crashes must not let the command through
         print(
             f"Blocked by guard_database: it could not parse the command ({error!r}). Rerun it "

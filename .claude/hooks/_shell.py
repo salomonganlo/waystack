@@ -31,6 +31,7 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     "nice": ({"-n", "--adjustment"}, 0),
     "time": (set(), 0),
     "caffeinate": ({"-t", "-w"}, 0),
+    "stdbuf": ({"-i", "-o", "-e"}, 0),
     "xargs": ({"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, 0),
     "exec": ({"-a"}, 0),
     "command": (set(), 0),
@@ -38,8 +39,12 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     # Reserved words of a compound command (`if x; then y; fi`): the command after them runs.
     **dict.fromkeys(RESERVED_WORDS, (set[str](), 0)),
 }
+WATCH_VALUE_OPTIONS = {"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"}
 SEPARATORS = set(";&|\n()")
+PIPE = re.compile(r"(?<!\|)\|(?!\|)")  # `|`, `|&`, `)|` or `|` and a newline, but not `||`
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
+CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # an odd number of backslashes, a newline
+WORD_BREAKS = set(" \t\n;&|(")  # a `#` after one of these (or at the start) opens a comment
 PROCESS = {"<(", ">("}  # process substitution, a command like `$(...)` outside quotes
 HEREDOC_MARK = "\x01"
 # The body in hex, after `x` when its delimiter is unquoted (the shell expands the body) and `u`
@@ -49,7 +54,7 @@ PLACEHOLDER_MARK = "\x00"  # never in a command typed in a terminal
 PLACEHOLDER = re.compile(rf"{PLACEHOLDER_MARK}(\d+){PLACEHOLDER_MARK}")
 SHELL_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
 SHELL_S = re.compile(r"-[A-Za-z]*s[A-Za-z]*")  # read the script from stdin
-SUDO_SHELL = {"-s", "--shell", "-i", "--login"}
+SUDO_SHELL = re.compile(r"-[A-Za-z]*[is][A-Za-z]*|--shell|--login")
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 
@@ -58,15 +63,60 @@ def basename(word: str) -> str:
     return word.rsplit("/", 1)[-1]
 
 
+def heredoc_start(line: str, open_quotes: list[str]) -> re.Match[str] | None:
+    """The first `<<EOF` of `line` that opens a heredoc: not in quotes and not in a comment, but
+    also inside a `"$(...)"`. `open_quotes` holds the quotes and brackets still open at the start
+    of the line, the innermost last, and is brought up to the end of the line."""
+    found: re.Match[str] | None = None
+    i = 0
+    while i < len(line):
+        char, inside = line[i], open_quotes[-1] if open_quotes else ""
+        i += 1
+        if inside == "'":
+            if char == "'":
+                open_quotes.pop()
+        elif char == "\\":
+            i += 1
+        elif char == inside[-1:] and inside:
+            open_quotes.pop()
+        elif inside == "$'":
+            continue
+        elif char in '"`':
+            open_quotes.append(char)
+        elif char == "$" and line.startswith("(", i):
+            open_quotes.append(")")
+            i += 1
+        elif inside == '"':
+            continue
+        elif char == "'":
+            open_quotes.append("$'" if line[: i - 1].endswith("$") else "'")
+        elif char == "(":
+            open_quotes.append(")")
+        elif char == "#" and (i == 1 or line[i - 2] in WORD_BREAKS):
+            break
+        elif char == "<" and (match := HEREDOC.match(line, i - 1)):
+            found = found or match
+            i = match.end()
+    return found
+
+
 def fold_heredocs(cmd: str) -> str:
     """The command with each heredoc (its `<<EOF`, body and delimiter line) folded into one
     word that carries the body, so that only a shell reading it runs the body."""
     kept: list[str] = []
     opened: tuple[int, re.Match[str], list[str]] | None = None
-    for line in cmd.split("\n"):
+    open_quotes: list[str] = []
+    lines = cmd.split("\n")
+    for number, line in enumerate(lines):
         if opened is None:
+            before = open_quotes.copy()
+            match = heredoc_start(line, open_quotes)
+            while match and CONTINUATION.search(f"{line}\n") and lines[number + 1 :]:
+                # The `<<EOF` line goes on: the body starts after its last continued line.
+                line = f"{line[:-1]}{lines.pop(number + 1)}"
+                open_quotes = before.copy()
+                match = heredoc_start(line, open_quotes)
             kept.append(line)
-            match = HEREDOC.search(line)
             opened = (len(kept) - 1, match, []) if match else None
         elif line.strip() != opened[1].group(2):
             opened[2].append(line)
@@ -82,8 +132,11 @@ def fold(
     lines: list[str], index: int, heredoc: re.Match[str], body: list[str], *, closed: bool = True
 ) -> None:
     """Replace the `<<EOF` of `lines[index]` with a word that carries `body`."""
+    text = "\n".join(body)
+    if not heredoc[1]:
+        text = CONTINUATION.sub(r"\1", text)
     flags = ("" if heredoc[1] else "x") + ("" if closed else "u")
-    word = f"{HEREDOC_MARK}{flags}{'\n'.join(body).encode().hex()}{HEREDOC_MARK}"
+    word = f"{HEREDOC_MARK}{flags}{text.encode().hex()}{HEREDOC_MARK}"
     line = lines[index]
     lines[index] = f"{line[: heredoc.start()]} {word} {line[heredoc.end() :]}"
 
@@ -92,6 +145,34 @@ def heredoc_body(word: str) -> str | None:
     """The body a word made by `fold_heredocs` carries, or None for any other word."""
     match = HEREDOC_WORD.fullmatch(word)
     return bytes.fromhex(match[3]).decode() if match else None
+
+
+def join_lines(text: str) -> str:
+    """`text` with its continued lines (a backslash before the newline) joined as a shell does:
+    not inside single quotes, and not in a comment."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'":
+            if text[i + 1 : i + 2] != "\n":
+                out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (not out or out[-1] in WORD_BREAKS):
+            stop = text.find("\n", i)
+            stop = len(text) if stop < 0 else stop
+            out.append(text[i:stop])
+            i = stop
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
 
 
 def substitution_end(text: str, start: int) -> int:
@@ -119,9 +200,12 @@ def substitution_end(text: str, start: int) -> int:
 
 
 def substitutions(text: str) -> tuple[str, list[str]]:
-    """`text` with each `$(...)` and backtick substitution outside single quotes, and each
-    `<(...)` and `>(...)` outside quotes, replaced by a placeholder and its comments (a `#`
-    that starts a word) dropped, and the commands the substitutions run."""
+    """`text` ready for `segments`, and the commands its substitutions run. A placeholder stands
+    for each `$(...)` and backtick substitution outside single quotes, and each `<(...)` and
+    `>(...)` outside quotes. Comments (a `#` that starts a word) are dropped, continued lines
+    joined, the file descriptor of a redirection (`2>`) dropped, and an operator before a
+    redirection (`;>log`) kept apart from it."""
+    text = join_lines(text)
     out: list[str] = []
     inner: list[str] = []
     quote: str | None = None
@@ -138,7 +222,7 @@ def substitutions(text: str) -> tuple[str, list[str]]:
             quote = "'"
         elif char == '"':
             quote = None if quote else '"'
-        elif char == "#" and quote is None and (i == 0 or text[i - 1] in " \t\n;&|("):
+        elif char == "#" and quote is None and (not out or out[-1] in WORD_BREAKS):
             stop = text.find("\n", i)  # a comment: dropped, its newline kept
             i = len(text) if stop < 0 else stop
             continue
@@ -152,6 +236,14 @@ def substitutions(text: str) -> tuple[str, list[str]]:
             out.append(f"{PLACEHOLDER_MARK}{len(inner) - 1}{PLACEHOLDER_MARK}")
             i = end + 1
             continue
+        elif char in "<>" and quote is None:
+            word = len(out)
+            while word and out[word - 1].isdigit():
+                word -= 1
+            if not word or out[word - 1] in WORD_BREAKS | set("<>"):
+                del out[word:]
+            if out and (out[-1] in ";|()\n" or out[-2:] == ["&", "&"]):
+                out.append(" ")
         out.append(char)
         i += 1
     return "".join(out), inner
@@ -173,10 +265,12 @@ def segments(text: str, *, strict: bool = False) -> list[tuple[str, list[str]]]:
         tokens = text.split()
     out: list[tuple[str, list[str]]] = [("", [])]
     for token in tokens:
-        if set(token) <= SEPARATORS:
-            out.append((token, []))
-        else:
+        if not token or not set(token) <= SEPARATORS:  # `''` is an argument
             out[-1][1].append(token)
+        elif out[-1][1]:
+            out.append((token, []))
+        else:  # `(a) ; b`: one operator, `);`
+            out[-1] = (out[-1][0] + token, [])
     return [(operator, toks) for operator, toks in out if toks]
 
 
@@ -191,6 +285,14 @@ class Prefix:
     def value(self, variable: str, session: str) -> str:
         """What the command sees in `variable`, given the session's value."""
         return self.assigned.get(variable, "" if self.cleared else session)
+
+
+def takes_value(option: str, value_options: set[str]) -> bool:
+    """Whether the word after `option` is its value: `-u`, or a bundle that ends with it (`-iu`)."""
+    if option in value_options or not re.fullmatch(r"-[A-Za-z0-9]{2,}", option):
+        return option in value_options
+    valued = [f"-{letter}" in value_options for letter in option[1:]]
+    return valued[-1] and not any(valued[:-1])
 
 
 def unwrap(
@@ -222,7 +324,7 @@ def unwrap(
                 value = split_string(args[i : i + 2])
                 if value is not None:
                     split += shlex.split(value)
-            i += 2 if args[i] in value_options else 1
+            i += 2 if takes_value(args[i], value_options) else 1
         options = args[:i]
         if head == "command" and {"-v", "-V"} & set(options):
             return prefix, []  # `command -v x` only looks `x` up
@@ -231,7 +333,7 @@ def unwrap(
             if not sudo_keeps(options, variable):
                 prefix.cleared = True  # sudo resets the environment unless told to keep it
                 prefix.assigned.pop(variable, None)
-            if SUDO_SHELL & set(options) and not standard_input(toks)[0]:
+            if any(map(SUDO_SHELL.fullmatch, options)) and not standard_input(toks)[0]:
                 toks = ["sh", *toks]  # `sudo -s` with no command is a shell reading stdin
     return prefix, toks
 
@@ -298,8 +400,6 @@ def standard_input(args: list[str]) -> tuple[list[str], str | None, bool]:
             fed, i = body, i + 1
             continue
         if set(args[i]) & set("<>") and set(args[i]) <= set("<>&|"):
-            if words and words[-1].isdigit():
-                words.pop()  # the file descriptor of `2>`
             if args[i] == "<<<":
                 fed = args[i + 1] if i + 1 < len(args) else ""
             else:
@@ -309,6 +409,15 @@ def standard_input(args: list[str]) -> tuple[list[str], str | None, bool]:
         words.append(args[i])
         i += 1
     return words, fed, from_file
+
+
+def input_last(command: list[str]) -> list[str]:
+    """`command` without its redirections (`2>/dev/null make dev`), wherever they are, and with
+    what they feed the standard input as its last words."""
+    words, fed, from_file = standard_input(command)
+    if fed is not None:
+        return [*words, f"{HEREDOC_MARK}{fed.encode().hex()}{HEREDOC_MARK}"]
+    return [*words, "<", "-"] if from_file and words else words
 
 
 def printed(producer: list[str]) -> str | None:
@@ -325,6 +434,12 @@ def printed(producer: list[str]) -> str | None:
     return None
 
 
+def reads_input(shell_args: list[str]) -> bool:
+    """Whether a shell without `-c` runs its standard input: no script file, or `-s`."""
+    words = standard_input(shell_args)[0]
+    return any(map(SHELL_S.fullmatch, words)) or not positional(words, SHELL_VALUE_OPTIONS)
+
+
 def shell_script(args: list[str], piped: list[str]) -> str | None:
     """The command string a shell runs: the first operand after a `-c` flag (`-lc`, `-ec`…),
     else, when it reads its standard input (no script file, or `-s` whose operands are only
@@ -334,8 +449,7 @@ def shell_script(args: list[str], piped: list[str]) -> str | None:
         if SHELL_C.fullmatch(arg):
             operands = [word for word in args[i + 1 :] if not word.startswith("-")]
             return operands[0] if operands else None
-    reads_stdin = any(SHELL_S.fullmatch(arg) for arg in args)
-    if not reads_stdin and positional(args, SHELL_VALUE_OPTIONS):
+    if not reads_input(args):
         return None  # a script file
     if fed is not None:
         return fed
@@ -343,10 +457,16 @@ def shell_script(args: list[str], piped: list[str]) -> str | None:
 
 
 def nested_script(command: list[str], piped: list[str]) -> str | None:
-    """The text `command` runs as shell commands: what a shell is given, or `eval`'s words."""
+    """The text `command` runs as shell commands: what a shell is given, or the words of `eval`
+    and `watch`."""
     head = basename(command[0])
     if head in SHELLS:
         return shell_script(command[1:], piped)
+    if head == "watch":
+        i = 1
+        while i < len(command) and command[i].startswith("-"):
+            i += 2 if command[i] in WATCH_VALUE_OPTIONS else 1
+        return " ".join(command[i:])
     return " ".join(command[1:]) if head == "eval" else None
 
 

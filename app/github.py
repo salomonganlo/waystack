@@ -1,4 +1,4 @@
-"""The public GitHub API, read without a token: a developer's repos, read for detection clues."""
+"""The public GitHub API, token optional: a developer's repos, read for detection clues."""
 
 import asyncio
 import logging
@@ -10,46 +10,33 @@ from typing import Protocol
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from app.domain.github_import import READ_MANIFESTS, Repo, is_clue_file
+from app.domain.github_import import READ_MANIFESTS, FailureCause, Repo, is_clue_file
 
 logger = logging.getLogger(__name__)
 
 
 class GitHubError(Exception):
-    """GitHub could not answer; `str(error)` is a friendly message to show on the page."""
+    """GitHub did not serve a request; `cause` decides what the page says about it."""
 
-    default_message = "GitHub could not be reached. You can still add your skills by hand."
-
-    def __init__(self) -> None:
-        super().__init__(self.default_message)
-
-
-class GitHubUserNotFound(GitHubError):
-    default_message = (
-        "No public GitHub user has that username. Check the spelling, or add your skills by hand."
-    )
-
-
-class GitHubRateLimited(GitHubError):
-    default_message = (
-        "GitHub is limiting requests from this server right now. Try again in a while,"
-        " or add your skills by hand."
-    )
-
-
-class GitHubTimeout(GitHubError):
-    default_message = "GitHub took too long to answer. Try again, or add your skills by hand."
+    def __init__(self, cause: FailureCause = FailureCause.OTHER) -> None:
+        super().__init__(cause)
+        self.cause = cause
 
 
 @dataclass(frozen=True, slots=True)
 class GitHubScan:
-    """The repos read for a username; `complete` is False when some could not be read."""
+    """The repos read for a username, and the cause of failure of each one left out."""
 
     repos: list[Repo]
-    complete: bool = True
+    failures: tuple[FailureCause, ...] = ()
 
 
 class GitHubClient(Protocol):
+    @property
+    def has_token(self) -> bool:
+        """Whether a token is configured, so the page does not suggest setting one."""
+        ...
+
     async def scan(self, username: str) -> GitHubScan:
         """Read the user's public repos for clues; raise a `GitHubError` when GitHub fails."""
         ...
@@ -76,17 +63,38 @@ class _Tree(BaseModel):
 
 _LISTING = TypeAdapter(list[_RepoMeta])
 _LANGUAGES = TypeAdapter(dict[str, int])
-_RATE_LIMITED = frozenset({403, 429})
 MAX_REPOS = 30
 MAX_MANIFEST_BYTES = 256_000
 
 
-class _NotFound(GitHubError):
-    """404: the user, repo or file does not exist (or is not public)."""
-
-
 class _EmptyRepo(GitHubError):
     """409 from the trees endpoint: the repo has no commits yet, so no files."""
+
+
+def _is_github_api(url: httpx.URL) -> bool:
+    """Whether `url` is at the origin `https://api.github.com`, the only one sent the token."""
+    # httpx lower-cases the host and drops the scheme's default port.
+    return (url.scheme, url.host, url.port, url.userinfo) == ("https", "api.github.com", None, b"")
+
+
+def _is_rate_limit(response: httpx.Response) -> bool:
+    """GitHub's primary limit answers 403 or 429 with no requests remaining; a secondary one
+    may send Retry-After, or only say so in its message. Any other 403 is a plain refusal."""
+    if response.status_code == 429:
+        return True
+    return response.status_code == 403 and (
+        response.headers.get("x-ratelimit-remaining") == "0"
+        or "retry-after" in response.headers
+        or "rate limit" in response.text.casefold()
+    )
+
+
+def _failure_cause(response: httpx.Response) -> FailureCause:
+    if _is_rate_limit(response):
+        return FailureCause.RATE_LIMIT
+    if response.status_code == 404:
+        return FailureCause.NOT_FOUND
+    return FailureCause.SERVER_ERROR if response.is_server_error else FailureCause.OTHER
 
 
 class PublicGitHubClient:
@@ -104,10 +112,12 @@ class PublicGitHubClient:
         self._http = http
         self._api_url = api_url.rstrip("/")
         self._raw_url = raw_url.rstrip("/")
-        self._api_headers = {"Accept": "application/vnd.github+json"}
-        if token:
-            self._api_headers["Authorization"] = f"Bearer {token}"
+        self._token = token
         self._slots = asyncio.Semaphore(concurrency)
+
+    @property
+    def has_token(self) -> bool:
+        return bool(self._token)
 
     async def scan(self, username: str) -> GitHubScan:
         try:
@@ -122,8 +132,6 @@ class PublicGitHubClient:
                     },
                 )
             )
-        except _NotFound as exc:
-            raise GitHubUserNotFound from exc
         except ValidationError as exc:
             raise GitHubError from exc
         own = [(meta, meta.pushed_at) for meta in listing if not meta.fork and meta.pushed_at][
@@ -132,11 +140,17 @@ class PublicGitHubClient:
         results = await asyncio.gather(
             *(self._repo(meta, pushed_at) for meta, pushed_at in own), return_exceptions=True
         )
-        for result in results:  # a repo GitHub would not serve is left out; a bug is not
-            if isinstance(result, BaseException) and not isinstance(result, GitHubError):
-                raise result
-        repos = [result for result in results if isinstance(result, Repo)]
-        return GitHubScan(repos=repos, complete=len(repos) == len(own))
+        repos: list[Repo] = []
+        failures: list[FailureCause] = []
+        for result in results:
+            match result:
+                case Repo():
+                    repos.append(result)
+                case GitHubError():  # a repo GitHub would not serve is left out
+                    failures.append(result.cause)
+                case bug:
+                    raise bug
+        return GitHubScan(repos=repos, failures=tuple(failures))
 
     async def _repo(self, meta: _RepoMeta, pushed_at: datetime) -> Repo:
         async with self._slots:
@@ -179,30 +193,35 @@ class PublicGitHubClient:
             return ""  # its presence still counts
 
     async def _api(self, path: str, params: Mapping[str, str | int] | None = None) -> bytes:
-        return await self._get(f"{self._api_url}{path}", headers=self._api_headers, params=params)
+        url = httpx.URL(f"{self._api_url}{path}")
+        headers = {"Accept": "application/vnd.github+json"}
+        if self._token and _is_github_api(url):
+            headers["Authorization"] = f"Bearer {self._token}"
+        return await self._get(url, headers=headers, params=params)
 
     async def _get(
         self,
-        url: str,
+        url: httpx.URL | str,
         *,
         headers: Mapping[str, str],
         params: Mapping[str, str | int] | None = None,
     ) -> bytes:
         try:
-            response = await self._http.get(url, headers=headers, params=params)
+            # A redirect is never followed, so it cannot carry the token to another host.
+            response = await self._http.get(
+                url, headers=headers, params=params, follow_redirects=False
+            )
         except httpx.TimeoutException as exc:
-            raise GitHubTimeout from exc
-        except httpx.TransportError as exc:
+            raise GitHubError(FailureCause.TIMEOUT) from exc
+        except httpx.RequestError as exc:
             raise GitHubError from exc
         match response.status_code:
             case 200:
                 return response.content
-            case status if status in _RATE_LIMITED:
-                raise GitHubRateLimited
-            case 404:
-                raise _NotFound
             case 409:
                 raise _EmptyRepo
             case status:
-                logger.warning("GitHub answered %s from %s", status, response.request.url.host)
-                raise GitHubError
+                cause = _failure_cause(response)
+                if cause in {FailureCause.SERVER_ERROR, FailureCause.OTHER}:
+                    logger.warning("GitHub answered %s from %s", status, response.request.url.host)
+                raise GitHubError(cause)

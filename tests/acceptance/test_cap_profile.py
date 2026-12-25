@@ -16,9 +16,9 @@ from sqlmodel import Session, create_engine, delete, select
 from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
 from app.domain.gap import BASELINE_SKILL_NAME
-from app.domain.github_import import Repo
+from app.domain.github_import import FailureCause, Repo
 from app.domain.profile import YEARS_ERROR
-from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
+from app.github import GitHubError
 from app.main import create_app
 from app.models import CustomSkill, Developer, PathVersion
 from app.web import get_today
@@ -1213,20 +1213,21 @@ def test_use_suggested_for_a_skill_not_in_the_profile_adds_nothing(
 
 
 @pytest.mark.parametrize(
-    ("error", "message"),
+    ("cause", "message"),
     [
-        (GitHubUserNotFound(), "No public GitHub user has that username"),
-        (GitHubRateLimited(), "GitHub is limiting requests"),
-        (GitHubTimeout(), "GitHub took too long to answer"),
-        (GitHubError(), "GitHub could not be reached"),
+        (FailureCause.NOT_FOUND, "No public GitHub user has that username"),
+        (FailureCause.RATE_LIMIT, "GitHub is limiting requests"),
+        (FailureCause.TIMEOUT, "GitHub took too long to answer"),
+        (FailureCause.SERVER_ERROR, "GitHub had an error on its side"),
+        (FailureCause.OTHER, "GitHub could not be reached"),
     ],
-    ids=["unknown-user-404", "rate-limited-403-429", "timeout", "network-error"],
+    ids=["unknown-user-404", "rate-limited-403-429", "timeout", "server-error", "other"],
 )
 def test_a_github_failure_shows_a_friendly_message_and_manual_entry_still_works(
-    client: TestClient, fake_github: FakeGitHub, error: GitHubError, message: str
+    client: TestClient, fake_github: FakeGitHub, cause: FailureCause, message: str
 ) -> None:
     create_developer(client)
-    fake_github.error = error
+    fake_github.error = GitHubError(cause)
 
     response = import_github(client)
 
@@ -1251,18 +1252,74 @@ def test_an_invalid_username_is_refused_before_any_request_to_github(
     assert fake_github.usernames == []
 
 
-def test_a_partial_import_says_some_repos_could_not_be_read(
+def test_a_partial_import_says_why_some_repos_could_not_be_read(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
     create_developer(client)
     fake_github.repos = DEMO_REPOS
-    fake_github.complete = False
+    fake_github.failures = (FailureCause.TIMEOUT, FailureCause.NOT_FOUND)
 
     response = import_github(client)
 
     assert response.status_code == 200
-    assert "Some repositories could not be read" in response.text
+    total = len(DEMO_REPOS) + 2
+    assert f"2 of {total} repositories could not be read" in response.text
+    assert "not found on GitHub (1); GitHub took too long to answer (1)" in response.text
+    assert "limit" not in detected_notice(response.text)
     detected_item(response.text, f'data-skill-id="{PYTHON}"')
+
+
+def detected_notice(page: str) -> str:
+    """The first status or alert message of the import result."""
+    match = re.search(r'<p[^>]*role="(?:status|alert)">([^<]*)</p>', page)
+    assert match is not None
+    return match[1]
+
+
+def test_an_import_that_reads_no_repo_gives_the_cause_and_not_a_lack_of_skills(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.failures = (FailureCause.SERVER_ERROR,)
+
+    page = import_github(client).text
+
+    assert "No repository could be read: GitHub had an error on its side." in page
+    assert "No skills could be detected" not in page
+
+
+def test_a_partial_import_without_any_skill_still_gives_the_cause(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = [
+        Repo(name="notes", pushed_at=pushed("2025-01-01"), languages={}, topics=(), files={})
+    ]
+    fake_github.failures = (FailureCause.TIMEOUT,)
+
+    page = import_github(client).text
+
+    assert "1 of 2 repositories could not be read" in page
+    assert "No skills could be detected" in page
+
+
+@pytest.mark.parametrize("has_token", [True, False])
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "partial"])
+def test_a_rate_limited_import_suggests_a_token_only_when_none_is_set(
+    client: TestClient, fake_github: FakeGitHub, refused: bool, has_token: bool
+) -> None:
+    create_developer(client)
+    fake_github.has_token = has_token
+    if refused:
+        fake_github.error = GitHubError(FailureCause.RATE_LIMIT)
+    else:
+        fake_github.repos = DEMO_REPOS
+        fake_github.failures = (FailureCause.RATE_LIMIT,)
+
+    page = import_github(client).text
+
+    assert "GitHub is limiting requests" in page
+    assert ("setting GITHUB_TOKEN" in page) is not has_token
 
 
 def test_a_user_without_usable_public_repos_is_told_so(

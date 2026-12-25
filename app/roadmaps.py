@@ -110,6 +110,21 @@ class Roadmaps:
             select(Roadmap).where(Roadmap.developer_id == self.developer.id, col(Roadmap.is_active))
         ).first()
 
+    def find(self, roadmap_id: int) -> Roadmap | None:
+        """A roadmap of this developer; None for any other id, even one that exists."""
+        roadmap = self.session.get(Roadmap, roadmap_id)
+        if roadmap is None or roadmap.developer_id != self.developer.id:
+            return None
+        return roadmap
+
+    def find_step(self, roadmap: Roadmap, step_id: int) -> Step | None:
+        """A step of one of the roadmap's path versions; None for any other id."""
+        return self.session.exec(
+            select(Step)
+            .join(PathVersion)
+            .where(Step.id == step_id, PathVersion.roadmap_id == roadmap.id)
+        ).first()
+
     def activate(self, roadmap: Roadmap) -> None:
         """Make `roadmap` (new or stored) the developer's one active roadmap. The others
         stay as they are, only inactive. An `IntegrityError` (a concurrent request opened the

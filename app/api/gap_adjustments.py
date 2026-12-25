@@ -13,7 +13,6 @@ from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 from sqlmodel import Session
 
-from app.api.profile import ProfileError, custom_skill_named
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain import gap
 from app.domain.profile import Level
@@ -21,6 +20,7 @@ from app.domain.skill_graph import SkillGraph
 from app.htmx import is_htmx
 from app.models import GapAdjustment, Roadmap
 from app.roadmaps import Roadmaps
+from app.skill_profile import ProfileError, custom_skill_named
 from app.web import CurrentRoadmaps, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")

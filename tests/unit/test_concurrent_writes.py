@@ -11,7 +11,6 @@ from sqlalchemy import Engine, text, update
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, create_engine, select
 
-from app.api.profile import custom_skill_named
 from app.config import PROJECT_ROOT
 from app.db import connect_args, insert_into, migrate_to_head
 from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
@@ -30,6 +29,8 @@ from app.models import (
     TargetCompany,
 )
 from app.roadmaps import Refusal, Roadmaps
+from app.skill_profile import custom_skill_named
+from tests.acceptance.test_cap_profile import create_developer
 from tests.databases import another_connection, first_writes_together, needs_postgres
 
 pytestmark = needs_postgres
@@ -302,3 +303,13 @@ def test_a_nul_character_is_refused_not_an_error(client: TestClient) -> None:
     form = {"display_name": "Ada\x00", "email": "ada@example.com"}
 
     assert client.post("/developers", data=form).status_code == 422
+
+
+def test_the_json_api_answers_a_nul_character_as_a_problem(client: TestClient) -> None:
+    create_developer(client)
+    skill = {"name": "Ru\x00st", "level": "Beginner", "years": 1}
+
+    response = client.post("/api/v1/profile/custom-skills", json=skill)
+
+    assert response.status_code == 422
+    assert response.json()["type"] == "urn:waystack:problem:invalid-request"

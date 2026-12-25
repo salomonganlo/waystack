@@ -128,6 +128,48 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_git.py", BASH, {"command": "git commit -m 'Keep force pushes out'"}, 0),
     ("guard_git.py", BASH, {"command": "git push origin --delete develop"}, 2),
     ("guard_git.py", BASH, {"command": "git push origin --delete old-branch"}, 2),
+    # guard_database (#258); tests/unit/test_guard_database.py has the variants.
+    (
+        "guard_database.py",
+        BASH,
+        {"command": "DATABASE_URL=postgresql://127.0.0.1:54329/waystack_dev uv run alembic upgrade head"},
+        2,
+    ),
+    (
+        "guard_database.py",
+        BASH,
+        {"command": "DATABASE_URL=postgresql://db.example.com/waystack_agent make migrate"},
+        2,
+    ),
+    (
+        "guard_database.py",
+        BASH,
+        {"command": "DATABASE_URL=postgresql://127.0.0.1:54329/waystack_agent uv run alembic upgrade head"},
+        0,
+    ),
+    (
+        "guard_database.py",
+        BASH,
+        {"command": "DATABASE_URL=sqlite:///waystack-dev.db make migrate"},
+        2,
+    ),
+    (
+        "guard_database.py",
+        BASH,
+        {"command": "DATABASE_URL=sqlite:///waystack-agent.db make migrate"},
+        0,
+    ),
+    ("guard_database.py", BASH, {"command": "dropdb -h 127.0.0.1 -p 54329 waystack_dev"}, 2),
+    ("guard_database.py", BASH, {"command": "psql -h 127.0.0.1 -p 54329 -d waystack_scratch"}, 0),
+    (
+        "guard_database.py",
+        BASH,
+        {"command": "docker exec other-postgres-1 psql -d waystack_scratch"},
+        2,
+    ),
+    ("guard_database.py", BASH, {"command": "docker compose exec db psql -d waystack_scratch"}, 0),
+    ("guard_database.py", BASH, {"command": "docker compose down -v"}, 2),
+    ("guard_database.py", BASH, {"command": "docker compose down"}, 0),
     # guard_readonly
     (
         "guard_readonly.py",

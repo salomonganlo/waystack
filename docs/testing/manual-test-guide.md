@@ -77,7 +77,7 @@ To check "no Tavily key" with a key in your env file, comment its `TAVILY_API_KE
 | `ANTHROPIC_API_KEY` (default provider), or `LLM_PROVIDER` + `LLM_MODEL` with `OPENAI_API_KEY` / `GOOGLE_API_KEY` / `OPENROUTER_API_KEY` / `OLLAMA_BASE_URL` | every **[AI]** scenario |
 | `LLM_FALLBACKS` (`provider:model` pairs) | a second model, for the model switch notice (5.8) |
 | `TAVILY_API_KEY` | **[Tavily]**: market search, target companies, step resources, reading evidence links |
-| `GITHUB_TOKEN` | optional: raises GitHub's rate limit for the import (60 → 5000 requests an hour) |
+| `GITHUB_TOKEN` | optional: raises GitHub's rate limit for the import (60 → 5000 requests an hour); sent only to `https://api.github.com` |
 | `SESSION_SECRET` | sessions survive a restart |
 | `LANGSMITH_TRACING` + `LANGSMITH_API_KEY` | optional tracing (not part of this guide) |
 
@@ -139,7 +139,7 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 ### 1.3 Import from GitHub **[GitHub]**
 
 1. As Sam Newcomer, under "Import from GitHub", enter a public username with a few repositories (e.g. `octocat`) and click "Import". Expected: "Reading public repositories…", then a list of detected skills, each **ticked**, with its clues listed under it (language, topic or manifest file; the list is labelled "Clues" for screen readers, and the word "Evidence" is gone from the import, #114), a suggested level and years. Above the list: "A skill already in your profile keeps your rating unless you pick "Use suggested"." No row has its own "Confirm" or "Reject". An "Add the N selected skills" button sits above and below the list (N = the number of ticked rows), with "Select all / none" next to it. Nothing is in the profile yet.
-2. If GitHub limited the read, expected: "Some repositories could not be read (GitHub limits requests without sign-in), so a few skills may be missing."
+2. If GitHub limited the read, expected above the list, with your own counts: "3 of 12 repositories could not be read, so some skills may be missing: GitHub is limiting requests from this server." followed, when no token is set, by "This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit."
 3. Untick one row. Expected: both buttons now read one fewer ("Add the N selected skills"; "Add the 1 selected skill" for one).
 4. Click "Select all / none". Expected: every row ticked (a second click unticks them all; "Add the 0 selected skills"). Tick them back, then untick one again.
 5. Change the level and years of a ticked row, then click "Add the N selected skills" once. Expected: "Adding your skills…" with a spinner and both buttons disabled while it runs, then "N skills added to your profile." in place of the list; the ticked skills appear in the table with Source `github` and the edited level and years; the unticked one is not added.
@@ -149,7 +149,8 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 8. With a roadmap active, import again and add several skills in one click, then open the roadmap's version history. Expected: one new path version for the whole click, not one per skill.
 9. Enter a username that does not exist (e.g. `no-such-user-000000000`). Expected: "No public GitHub user has that username. Check the spelling, or add your skills by hand."
 
-- Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand."; offline "GitHub could not be reached. You can still add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
+- Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand." (plus "This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit." when none is set); offline "GitHub could not be reached or gave an unexpected answer. You can still add your skills by hand."; GitHub 5xx "GitHub had an error on its side. Try again later, or add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
+- Partial import: the list, under a notice with the real causes, e.g. "3 of 12 repositories could not be read, so some skills may be missing: GitHub is limiting requests from this server (2); GitHub took too long to answer (1)."
 
 - [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, D3 + D13, D44
 

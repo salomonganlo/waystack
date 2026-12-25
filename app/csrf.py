@@ -19,6 +19,10 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
+class InvalidCsrfToken(HTTPException):
+    """A state-changing request without the session's token."""
+
+
 def csrf_token(request: Request) -> str:
     """The session's token, made on first use."""
     token = request.session.get(SESSION_TOKEN_KEY)
@@ -66,4 +70,4 @@ async def verify_csrf(
     ):
         return
     headers = {"HX-Refresh": "true"} if is_htmx(request) else None
-    raise HTTPException(status.HTTP_403_FORBIDDEN, "Missing or invalid CSRF token.", headers)
+    raise InvalidCsrfToken(status.HTTP_403_FORBIDDEN, "Missing or invalid CSRF token.", headers)
