@@ -5,6 +5,7 @@ import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +19,7 @@ from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain.evidence import Review, Verdict
+from app.domain.gap import GapAdjustment
 from app.domain.goal_interpretation import GoalTarget
 from app.domain.goal_templates import load_goal_templates
 from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
@@ -120,14 +122,18 @@ def at_once[T](
 
     def run(request: Callable[[Roadmaps], T]) -> T:
         this_thread.request = request
-        with Session(engine) as session:
-            return request(Roadmaps(session, graph, session.get_one(Developer, 1)))
+        return in_session(engine, graph, request)
 
     with (
         first_writes_together(engine, len(requests), leads=leads if in_order else None),
         ThreadPoolExecutor(max_workers=len(requests)) as pool,
     ):
         return list(pool.map(run, requests))
+
+
+def in_session[T](engine: Engine, graph: SkillGraph, request: Callable[[Roadmaps], T]) -> T:
+    with Session(engine) as session:
+        return request(Roadmaps(session, graph, session.get_one(Developer, 1)))
 
 
 def completing(roadmap_id: int, position: int) -> Callable[[Roadmaps], Refusal | None]:
@@ -411,6 +417,31 @@ def test_a_missing_baseline_skill_made_by_two_views_at_once_is_one_row(
     assert at_once(engine, graph, view, view) == [1, 1]
     with Session(engine) as session:
         assert len(session.exec(select(CustomSkill)).all()) == 1
+
+
+def test_a_missing_baseline_skill_is_no_deadlock_between_a_view_and_a_gap_change(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    """Both need the baseline row and the roadmap: they must take them in the same order."""
+    git = graph.find_by_name("Git")
+    assert git is not None
+    with Session(engine) as session:
+        session.exec(delete(Step))
+        session.exec(delete(PathVersion))
+        session.exec(delete(CustomSkill))
+        session.commit()
+
+    def view(roadmaps: Roadmaps) -> object:
+        return roadmaps.current_path(roadmaps.session.get_one(Roadmap, roadmap_id)).number
+
+    def change(roadmaps: Roadmaps) -> object:
+        adjustment = GapAdjustment.exclude(git.id)
+        return roadmaps.add_adjustment(roadmaps.session.get_one(Roadmap, roadmap_id), adjustment)
+
+    with first_writes_together(engine, pause_between_writes=0.3), ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(partial(in_session, engine, graph), (view, change)))
+
+    assert answers == [1, None]
 
 
 def test_a_custom_skill_whose_id_is_taken_is_an_error_not_a_silent_skip(

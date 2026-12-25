@@ -123,7 +123,14 @@ class ProfileSkill(SQLModel, table=True):
     developer_id: int = Field(foreign_key="developer.id", index=True)
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    custom_skill: CustomSkill | None = Relationship()
+    # Only their own: a damaged SQLite file can hold the ID of somebody else's.
+    custom_skill: CustomSkill | None = Relationship(
+        sa_relationship_kwargs={
+            "primaryjoin": "and_(ProfileSkill.custom_skill_id == CustomSkill.id,"
+            " ProfileSkill.developer_id == CustomSkill.developer_id)",
+            "viewonly": True,
+        }
+    )
     level: Level = Field(sa_type=stored_as_text(Level))
     years: int
     source: SkillSource = Field(default=SkillSource.MANUAL, sa_type=stored_as_text(SkillSource))
