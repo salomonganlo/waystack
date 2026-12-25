@@ -52,8 +52,9 @@ Logto, Postgres and the MCP server have not been measured.
       default for `proxy_pass http://127.0.0.1:...`, would get past local mode's
       host check. A health check inside the container sends one of the allowed names as `Host`.
 - [ ] `PUBLIC_URL` is the website's address. A sign-in started under another allowed name moves there first.
-- [ ] The proxy's and the app's access logs leave out the query string of `/auth/callback`: it holds
-      the sign-in code, which works once, for a short time, and only with Waystack's secret.
+- [ ] The proxy's access log leaves out the query string of `/auth/callback`: it holds the sign-in
+      code, which works once, for a short time, and only with Waystack's secret. The app's own access
+      log leaves out every query string.
 - [ ] The API accepts browser requests only from the Waystack website address; no other origin is allowed.
 
 ## Sign-in
@@ -76,13 +77,25 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Sign-up with an **email address, verified by a code**, and a password. No sign-up with a user name
       or a phone number only: Waystack opens no account without a verified email.
 - [ ] GitHub and Google as social connectors, asking for the email address. Social sign-up must also
-      ask for a verified email when the connector gives none. Check with a GitHub account whose public
-      email is not verified that Logto does not call it verified: Waystack trusts Logto's `email_verified`.
+      ask for a verified email when the connector gives none. GitHub only after the check below.
 - [ ] No users created by hand in the console: Logto calls any main email verified, a typed one included.
 - [ ] `PRIVATE_KEY_ROTATION_GRACE_PERIOD` above 300 (seconds; Logto's default is 0). Waystack keeps the
       signing keys for up to 5 minutes, so a new key must be published before Logto signs with it.
 - [ ] Waystack's server can reach `<ENDPOINT>` over HTTPS. If it can't, nobody can sign in; people already
       signed in carry on.
+
+**Before GitHub sign-in goes live: can an unverified address take over an account?** Waystack trusts
+Logto's `email_verified`, but Logto 1.47.0 reports it for any main email. Its GitHub connector takes the
+public address of the GitHub profile first, without checking that it is verified. Logto may also offer to
+link a new social identity to the existing user with the same address. Together, someone who puts a
+victim's address on their own GitHub profile could be linked to the victim's Logto user, get the same
+`sub`, and so **open the victim's Waystack account**. Try both with a real Logto and invented accounts:
+
+- [ ] A GitHub account with an unverified address: that address does not arrive as a verified email.
+- [ ] The same GitHub account, with the address of an existing email-and-password user: it cannot be linked
+      to that user without proof that the address is theirs.
+- [ ] If either is possible, GitHub is left out, or a connector is used that sends only the verified
+      primary address.
 
 **Trial before building on Logto.** On the self-hosted version, check that:
 
@@ -115,6 +128,8 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Developers can download their data and delete their account themselves at any time.
 - [ ] Deletion is final and takes effect immediately, in Waystack and in Logto, after a download is offered.
       Backup copies expire within 30 days.
+- [ ] Disabling or deleting a user in Logto does not end their Waystack session, which lasts up to 30 days:
+      the deletion work must delete their `web_session` rows too, and give the operator a way to do so.
 - [x] A custom skill is visible only to the developer who added it (#260).
 - [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.
 - [ ] A restore from backup applies again any deletions made since that backup.
@@ -178,6 +193,7 @@ manual recovery are not.
 
 - [ ] Every box above is ticked, or its exception is written in the decision log.
 - [ ] Security review done, with no serious finding open.
+- [ ] The two GitHub address checks under "Sign-in" passed, or GitHub sign-in is left out.
 - [ ] Privacy notice and terms published.
 - [ ] Written permission to use `skills.json` in a public product, or our own skill list in its place.
 - [ ] Any hackathon terms accepted at registration checked for public hosting.
