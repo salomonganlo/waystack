@@ -30,6 +30,8 @@ URL = re.compile(
     r"(?P<host>[a-z0-9.]+|\[::1\])(?::(?P<port>[0-9]+))?/(?P<name>[a-z0-9_]+)"
 )
 
+ADDRESS = re.compile(r"\bpostgres(?:ql)?(?:\+\w+)?://[^\s'\"`)>;]*", re.IGNORECASE)
+
 
 def allowed_url(url: str, ports: set[str], names: re.Pattern[str] = NAME) -> bool:
     match = URL.fullmatch(url)
@@ -41,15 +43,26 @@ def allowed_url(url: str, ports: set[str], names: re.Pattern[str] = NAME) -> boo
     )
 
 
+def address_problem(text: str, *, container: bool) -> str | None:
+    """Why a program may not get `text`: a Postgres address in it is not allowed."""
+    ports = {CONTAINER_PORT, ""} if container else {PORT}
+    if all(allowed_url(address, ports) for address in ADDRESS.findall(text)):
+        return None
+    return "is given an address that is not a local agent, scratch or test database"
+
+
 def redirect_problem(env: dict[str, str]) -> str | None:
     found = [name for name in REDIRECTS if env.get(name)]
     return f"has {found[0]} set, which can lead to another server" if found else None
 
 
-def url_problem(url: str, env: dict[str, str], *, tests: bool = False) -> str | None:
+def url_problem(
+    url: str, env: dict[str, str], *, tests: bool = False, container: bool = False
+) -> str | None:
     """Why the app, or the `tests` with their own variable, may not use this address (any that
     is not SQLite)."""
-    if not allowed_url(url, {PORT}, TEST_NAME if tests else NAME):
+    ports = {CONTAINER_PORT, ""} if container else {PORT}
+    if not allowed_url(url, ports, TEST_NAME if tests else NAME):
         allowed = "test database" if tests else "agent, scratch or test database"
         return f"is aimed at an address that is not a local {allowed}"
     return redirect_problem(env)
@@ -90,6 +103,7 @@ CLIENTS = {
         "verbose no-privileges no-acl single-transaction if-exists no-comments section= "
         "disable-triggers no-tablespaces strict-names",
     ),
+    "pgcli": Client("d:u:lv", "dbname= user= list less-chatty no-warn auto-vertical-output"),
     # No -d: it means --debug or --dbname, depending on the version.
     "pgbench": Client(
         "b:c:CD:f:F:iI:j:lL:M:nNP:qrR:s:St:T:v",
@@ -203,4 +217,4 @@ def client_problem(
         others = given("-T", "--template", "--maintenance-db")
         if not all(name in SYSTEM_DATABASES or NAME.fullmatch(name) for name in others):
             return "uses another database as its template or maintenance database"
-    return (sql_problem(text) if tool == "psql" else None) or redirect_problem(env)
+    return (sql_problem(text) if tool in {"psql", "pgcli"} else None) or redirect_problem(env)

@@ -1308,3 +1308,111 @@ def test_other_ways_to_the_developers_data_are_blocked(command: str) -> None:
 )
 def test_commands_that_only_read_print_or_install_pass(command: str) -> None:
     assert not blocked(command)
+
+
+# Final review of #258: a forbidden address counts whatever program gets it.
+DEV_ADDRESS = f"postgresql+psycopg://waystack:local@{SERVER}/waystack_dev"
+REMOTE_ADDRESS = "postgresql://db.example.com/prod"
+AGENT_ADDRESS = f"postgresql+psycopg://waystack:local@{SERVER}/waystack_agent"
+CONNECT_CODE = "import psycopg; psycopg.connect('{}')"
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "uv run python scripts/x.py",
+        "uv run python -c 'print(1)'",
+        "uv run python - <<'EOF'\nprint(1)\nEOF",
+        "./run.sh",
+    ],
+)
+def test_an_assigned_address_is_checked_for_every_program(program: str) -> None:
+    for address in (DEV_ADDRESS, REMOTE_ADDRESS):
+        assert blocked(f"DATABASE_URL={address} {program}")
+        assert blocked(f"TEST_DATABASE_URL={address} {program}")
+        assert blocked(f"export DATABASE_URL={address}; {program}")
+        assert blocked(f"env DATABASE_URL={address} {program}")
+        assert blocked(f"OTHER_URL={address} {program}")
+    assert not blocked(f"DATABASE_URL={AGENT_ADDRESS} {program}")
+    assert not blocked(f"export DATABASE_URL={AGENT_ADDRESS}; {program}")
+    assert not blocked(f"DATABASE_URL=sqlite:///x.db {program}")
+    assert blocked(f"TEST_DATABASE_URL={AGENT_ADDRESS} {program}")
+    assert not blocked(f"{TEST_PG}/waystack_test {program}")
+
+
+def test_an_address_in_the_words_of_a_program_is_checked() -> None:
+    for address in (DEV_ADDRESS, REMOTE_ADDRESS, "postgres://127.0.0.1/x", "POSTGRES://h/x"):
+        code = CONNECT_CODE.format(address)
+        assert blocked(f'uv run python -c "{code}"')
+        assert blocked(f"uv run python - <<'EOF'\n{code}\nEOF")
+        assert blocked(f"python x.py --url={address}")
+        assert blocked(f"docker run -e DATABASE_URL={address} app")
+        assert blocked(f"docker compose exec -e DATABASE_URL={address} app python x.py")
+    code = CONNECT_CODE.format(AGENT_ADDRESS)
+    assert not blocked(f'uv run python -c "{code}"')
+    assert not blocked(f"uv run python - <<'EOF'\n{code}\nEOF")
+    inside = "postgresql://waystack@localhost:5432/waystack_agent"
+    assert not blocked(f"docker compose exec -e DATABASE_URL={inside} app python x.py")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git commit -m 'Block {DEV_ADDRESS}'",
+        f"git commit -F - <<'MSG'\nBlock it\n\n{DEV_ADDRESS}\nMSG",
+        f"gh pr create --body \"$(cat <<'EOF'\nIt's {REMOTE_ADDRESS}\nEOF\n)\"",
+        f"grep -rn '{REMOTE_ADDRESS}' docs",
+        "rg 'postgresql://' app",
+        f"cat > notes.md <<'EOF'\nDon't use {DEV_ADDRESS}\nEOF",
+    ],
+)
+def test_an_address_that_is_only_text_passes(command: str) -> None:
+    assert not blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker compose exec db bash -c 'rm -rf $PGDATA/*'",
+        "docker compose exec db sh -c 'rm -rf \"${PGDATA}\"'",
+    ],
+)
+def test_pgdata_is_the_data_folder(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"grep -n '<<EOF' x\npsql {LOCAL} -d waystack_dev",
+        f"grep -n '<<EOF' x\npsql {LOCAL} -d waystack_dev\ncat <<EOF\ntext\nEOF",
+        "grep -n \"<<'SQL'\" x | head\ndocker compose down -v",
+        "grep -n \"<<'SQL'\" x | head\ndocker compose down -v\nSQL",
+        "echo it\\'s '<<EOF'\nmake dev\nEOF",
+        "ls # <<EOF\nmake dev\nEOF",
+        "echo 'two\nlines <<EOF'\nmake dev\nEOF",
+        "echo \"$(ls '<<EOF')\"\nmake dev\nEOF",
+    ],
+)
+def test_a_quoted_heredoc_mark_does_not_hide_the_next_lines(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > a.md <<'EOF'\ndon't\nEOF\ncat > b.md <<'EOF'\nmake dev\nEOF",
+        'git commit -m "$(cat <<\'EOF\'\nIt\'s "fine"\n\nmake dev\nEOF\n)" && git status',
+        "echo 'it' \"it's\" && cat <<EOF\nmake dev\nEOF",
+        "ls # don't\ncat <<EOF\nmake dev\nEOF",
+    ],
+)
+def test_a_real_heredoc_after_quotes_stays_data(command: str) -> None:
+    assert not blocked(command)
+
+
+def test_pgcli_is_a_client() -> None:
+    assert blocked("pgcli waystack_dev")
+    assert blocked(f"pgcli {LOCAL} -d waystack_dev")
+    assert blocked("pgcli --dsn production")
+    assert not blocked(f"pgcli {LOCAL} -d waystack_agent")

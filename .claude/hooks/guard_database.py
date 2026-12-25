@@ -29,7 +29,7 @@ since it may be Postgres (`sqlite:///$PWD/x.db` passes). pytest and `make test` 
 address or a SQLite one; a Postgres DATABASE_URL follows the same rule, and TEST_DATABASE_URL
 may only name `waystack_test` or `waystack_test_<suffix>`.
 
-The same rule covers the Postgres clients `psql`, `createdb`, `dropdb`, `pg_restore`,
+The same rule covers the Postgres clients `psql`, `pgcli`, `createdb`, `dropdb`, `pg_restore`,
 `pgbench`, `vacuumdb`, `reindexdb`, `clusterdb` and `pg_dump` (it only reads, but not the
 developer's data or another product's): they name the host, the port and the database, in
 options, an address or PGHOST, PGPORT and PGDATABASE (`psql -l` needs no database).
@@ -42,6 +42,9 @@ Any other command with a client's name as a word is blocked, since it may run it
 `parallel`, `podman`, `su -c`, `$PSQL` when the line names a client…). The exceptions are the
 READERS, which only read or print text or install things, unless a word of theirs runs a
 command (RUNS_COMMAND). A substitution inside any command is checked by itself too.
+READERS may also contain any address as text; every other command is blocked when its words,
+heredoc or variables hold a Postgres address that is not allowed. A DATABASE_URL or
+TEST_DATABASE_URL set on the command line is checked whatever the command.
 
 In a container, clients pass only through `docker exec waystack-…` and `docker compose exec`,
 where the host and the port may be left out, on this machine's Docker, and in Compose while
@@ -49,15 +52,17 @@ where the host and the port may be left out, on this machine's Docker, and in Co
 
 `docker compose down -v`, `docker volume rm` of a Waystack volume (or of a name the hook cannot
 read), `docker volume prune --all`, `docker system prune --volumes`, `docker run` with a
-Waystack volume and changes under /var/lib/postgresql in a container are blocked: they could
-destroy the developer's Postgres data.
+Waystack volume and changes under /var/lib/postgresql or $PGDATA in a container are blocked:
+they could destroy the developer's Postgres data.
 
 Out of scope, since the hook reads only the command and runs nothing: SQL and commands in files
 (`psql -f x.sql`, `bash x.sh`) or built at run time (a client's name in a glob, a variable set
 elsewhere, or an alias; SQL that `sed` or a program writes), role changes in SQL, clients not
 listed, what `xargs` adds to a client, a volume mounted through a variable, the app run inside
-a container (`docker compose exec app alembic …`), a folder changed by `env -C`, and what
-`uv run --env-file` sets for the tests.
+a container (`docker compose exec app alembic …`), a program other than the listed ones that
+reads a forbidden address from the session's variables, a file, a pipe, a bare `X=address`
+or pieces it joins itself, a `<<` in arithmetic whose word is also a later line, a folder
+changed by `env -C`, and what `uv run --env-file` sets for the tests.
 """
 
 from __future__ import annotations
@@ -84,6 +89,7 @@ from _postgres import (
     PORT,
     REDIRECTS,
     VARIABLES,
+    address_problem,
     client_problem,
     is_client,
     mentions_client,
@@ -141,7 +147,7 @@ RUNS_COMMAND["gawk"] = RUNS_COMMAND["awk"]
 # They may run what is piped into them, in a way the shell parser does not follow.
 MORE_SHELLS = {"ksh", "mksh", "ash", "csh", "tcsh", "fish", "su", "gosu", "runuser"}
 UNCLEAR = re.compile(r"[$`*?{]")  # in a command's name: the shell decides what runs
-DATA_FOLDER = "/var/lib/postgresql"
+DATA_FOLDER = re.compile(r"/var/lib/postgresql|PGDATA")
 OPENERS = {"{", "if", "while", "until", "for", "case", "select"}
 CLOSERS = {"}", "fi", "done", "esac"}
 GROUP_WORDS = OPENERS | CLOSERS | {"!", "then", "else", "elif", "do"}
@@ -314,6 +320,17 @@ def check_tests(words: list[str], env: dict[str, str]) -> None:
                 block(f"the {variable} of the tests {problem}", TESTS_TIP)
 
 
+def check_assigned(assigned: dict[str, str], env: dict[str, str], place: Place) -> None:
+    """Check the addresses a command line sets, whatever the command does with them."""
+    for name in (VAR, TEST_VAR):
+        url = assigned.get(name, "")
+        if url and not is_sqlite(url):
+            tests, container = name == TEST_VAR, place is not Place.HOST
+            problem = url_problem(url, env, tests=tests, container=container)
+            if problem:
+                block(f"{name} {problem}", TESTS_TIP if tests else DATABASE_TIP)
+
+
 def check_docker(words: list[str], piped: list[str], session: Session) -> None:
     """Check a docker command: the volumes it deletes and the Postgres client it runs."""
     try:
@@ -332,9 +349,14 @@ def check_docker(words: list[str], piped: list[str], session: Session) -> None:
     if run is not None:
         if run.command:
             place = Place.OURS if run.ours else Place.FOREIGN
+            check_assigned(run.env, run.env, place)
             inside = replace(session, env=run.env, place=place, directory=run.directory)
             check_command(run.command, piped, inside)
-    elif call.verb in {"run", "compose run"} and mentions_client(spelled(call.args)):
+        return
+    problem = address_problem(spelled(call.args), container=False)
+    if problem:
+        block(f"`docker {call.verb}` {problem}")
+    if call.verb in {"run", "compose run"} and mentions_client(spelled(call.args)):
         block(
             f"`docker {call.verb}` starts a Postgres client in a new container, where the guard "
             "cannot tell which server it reaches",
@@ -369,6 +391,8 @@ def check(cmd: str, session: Session) -> None:
         if heredoc[1]:  # an unquoted delimiter: the shell runs the substitutions of the body
             for command in substitutions(re.sub(r"['\"#]", " ", heredoc_body(heredoc[0]) or ""))[1]:
                 check(command, session)
+        if heredoc[2]:  # no closing line, so perhaps no heredoc: the next lines are commands
+            check(heredoc_body(heredoc[0]) or "", session)
     text, inner = substitutions(folded)
     outer: list[Session] = []  # the sessions to return to after a `( subshell )`
     for pipeline in pipelines(segments(text)):
@@ -389,6 +413,7 @@ def check(cmd: str, session: Session) -> None:
             prefix, rest = unwrap(command, VAR)
             piped, producer = (producer if PIPE.search(operator) else []), rest
             if not rest:
+                check_assigned(prefix.assigned, session.env, session.place)
                 env = assign(session.env, prefix.assigned, exported=prefix.exported)
                 session = replace(session, env=env)
             elif rest[0] in {"cd", "pushd", "popd"}:
@@ -406,6 +431,8 @@ def check_command(command: list[str], piped: list[str], session: Session) -> Non
         return  # `env` or `command -v x`, or the `}` of a group
     seen = {name: unwrap(command, name)[0].value(name, env.get(name, "")) for name in WATCHED}
     session = replace(session, env=seen)
+    assigned = unwrap(command)[0].assigned  # all of them, those `sudo` drops too
+    check_assigned(assigned, seen, place)
     script = nested_script(rest, piped)
     if script is not None:
         check(script, session)
@@ -428,6 +455,11 @@ def check_command(command: list[str], piped: list[str], session: Session) -> Non
         return
     if not only_reads(words):
         check_unknown(words, session)
+        problem = address_problem(
+            spelled([*words, *assigned.values()]), container=place is not Place.HOST
+        )
+        if problem:
+            block(f"`{tool}` {problem}")
     if place is not Place.HOST:
         return  # the app in a container is out of scope
     if runs_tests(words):
@@ -455,7 +487,7 @@ def check_unknown(words: list[str], session: Session) -> None:
         text = session.text
     if mentions_client(text):
         block(f"`{tool}` may run a Postgres client in a way the guard cannot read", CONTAINER_TIP)
-    if session.place is not Place.HOST and DATA_FOLDER in f"{session.directory} {text}":
+    if session.place is not Place.HOST and DATA_FOLDER.search(f"{session.directory} {text}"):
         block(f"`{tool}` may change the files of a Postgres server", VOLUME_TIP)
 
 
