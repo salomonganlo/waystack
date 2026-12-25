@@ -74,6 +74,7 @@ def test_the_enrichment_answers_with_the_path_the_ai_wrote(client: TestClient) -
     assert path["steps"][0]["ai_pairing_tip"] == "AI tip 1"
     assert path["steps"][0]["resources"][0]["url"] == GOOD_RESULTS[0][1]
     assert [step["id"] for step in path["steps"]] == [step["id"] for step in before["steps"]]
+    assert path.pop("model_switch") is None  # said of the request, not of the path
     assert client.get(f"{url}/path").json() == path
 
 
@@ -174,7 +175,7 @@ def test_used_up_attempts_are_a_problem_and_the_path_says_so(limited: LimitedCli
     assert (response.status_code, problem_type(response)) == (409, "enrichment-used-up")
     assert "AI was tried 1 time for this path version" in response.json()["detail"]
     assert (model.received, search.queries) == ([], [])
-    assert client.get(f"{url}/path").json() == last
+    assert {**client.get(f"{url}/path").json(), "model_switch": None} == last
 
 
 def test_a_path_whose_only_attempt_died_says_that_the_ai_is_unavailable(
@@ -222,6 +223,23 @@ def test_the_developers_preferred_model_is_asked_first(client: TestClient) -> No
     enrich(client, url)
 
     assert (len(step_prompts(preferred)), first.received) == (STEPS, [])
+
+
+def test_text_by_another_model_than_the_preferred_one_says_so(client: TestClient) -> None:
+    url = make_roadmap(client)
+    use_chat_models(
+        client,
+        FakeChatModel(by_prompt=step_texts(range(1, STEPS + 1))),
+        FakeChatModel(error=server_error()),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    client.put("/api/v1/profile/preferred-model", json={"preferred_model": OPENAI.name})
+
+    path = enrich(client, url).json()
+
+    assert path["ai_unavailable"] is None
+    assert path["model_switch"]["first"]["name"] == OPENAI.name
+    assert path["model_switch"]["answered_by"]["name"] == ANTHROPIC.name
 
 
 def test_no_connection_is_held_while_the_ai_writes(client: TestClient) -> None:

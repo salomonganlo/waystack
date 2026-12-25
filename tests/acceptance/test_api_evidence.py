@@ -14,7 +14,7 @@ from tests.acceptance.test_api_roadmaps import (
     make_roadmap,
     problem_type,
 )
-from tests.acceptance.test_cap_agent import IN_TIME, SlowChatModel, timed
+from tests.acceptance.test_cap_agent import ANTHROPIC, IN_TIME, OPENAI, SlowChatModel, timed
 from tests.acceptance.test_cap_agent import deadline_client as deadline_client
 from tests.acceptance.test_cap_gap import GIT
 from tests.acceptance.test_cap_profile import create_developer
@@ -176,6 +176,26 @@ def test_a_failed_ai_gives_no_verdict_keeps_the_attempt_and_says_why(
     assert [attempt["verdict"] for attempt in client.get(evidence).json()] == [None]
     done = client.post(evidence.replace("/evidence", "/completion"))
     assert done.json()["steps"][0]["status"] == "done_self_reported"
+
+
+def test_a_review_by_another_model_than_the_preferred_one_says_so(client: TestClient) -> None:
+    url = make_roadmap(client)
+    _, evidence = first_step(client, url)
+    use_chat_models(
+        client,
+        FakeChatModel(answer=NOT_YET),
+        FakeChatModel(error=server_error()),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    before = submit(client, evidence).json()
+    client.put("/api/v1/profile/preferred-model", json={"preferred_model": OPENAI.name})
+
+    answer = submit(client, evidence).json()
+
+    assert before["model_switch"] is None
+    assert (answer["verdict"], answer["ai_unavailable"]) == ("not_yet", None)
+    assert answer["model_switch"]["first"]["name"] == OPENAI.name
+    assert answer["model_switch"]["answered_by"]["name"] == ANTHROPIC.name
 
 
 def test_the_outage_switch_gives_no_verdict_and_asks_no_model(client: TestClient) -> None:

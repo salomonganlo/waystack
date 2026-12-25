@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from fastapi.concurrency import run_in_threadpool
 
 from app.agent.path_enrichment import Enrichment, enrich_path
-from app.api.v1.ai import ApiEnricher
+from app.api.v1.ai import AiAnswer, ApiEnricher, model_switch
 from app.api.v1.dependencies import ApiRoadmaps, OwnRoadmap
 from app.api.v1.paths import PathOut, path_out
 from app.api.v1.problems import (
@@ -33,6 +33,10 @@ from app.web import Today, release_connection
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/path", tags=["Learning path"])
 
 
+class EnrichedPathOut(PathOut, AiAnswer):
+    """The path after the AI wrote what it could of it."""
+
+
 @router.post(
     "/enrichment",
     operation_id="enrich_path",
@@ -40,7 +44,7 @@ router = APIRouter(prefix="/roadmaps/{roadmap_id}/path", tags=["Learning path"])
 )
 async def enrich_current_path(
     roadmaps: ApiRoadmaps, roadmap: OwnRoadmap, today: Today, enricher: ApiEnricher
-) -> PathOut:
+) -> EnrichedPathOut:
     """Have the AI write what is still to do of the current path: the text and resources of
     its steps, and the summary of its last re-plan. The order, the levels and the step IDs
     never change. What the AI could not write keeps its standard text, and `ai_unavailable`
@@ -79,8 +83,9 @@ def _answer(
     started: StartedEnrichment | None,
     enrichment: Enrichment | None,
     search_on: bool,
-) -> PathOut:
+) -> EnrichedPathOut:
     """Store the enrichment, if one was made, and answer with the path as it is now."""
     if started is not None and enrichment is not None:
         store_enrichment(roadmaps, started, enrichment, search_on=search_on)
-    return path_out(roadmaps, roadmap, today)
+    path = path_out(roadmaps, roadmap, today)
+    return EnrichedPathOut(**dict(path), model_switch=model_switch())

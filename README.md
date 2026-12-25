@@ -175,7 +175,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. The one exception: a request under a host name the app does not answer to gets a plain-text 400. No other website may call the API from a browser.
 
-When an AI or search call fails, the answer is still a success with the standard result, and `ai_unavailable` says why; `model_switch` says when another model than your preferred one answered.
+When an AI or search call fails, the answer is still a success with the standard result, and `ai_unavailable` says why. The one exception: a free-text goal that no goal template is close to cannot be replaced by a standard result, so it gets a 422, `goal-template-needed`, that asks to choose a template. `model_switch` says when another model than your preferred one answered.
 
 ## Tests and checks
 

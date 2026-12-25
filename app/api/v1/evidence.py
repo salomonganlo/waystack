@@ -12,7 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.agent.evidence_review import EvidenceReview
-from app.api.v1.ai import ApiReviewer
+from app.api.v1.ai import AiAnswer, ApiReviewer, ai_unavailable, model_switch
 from app.api.v1.dependencies import ApiRoadmaps, OwnRoadmap
 from app.api.v1.paths import AiUnavailable, PathOut, own_step, path_out, refused_step
 from app.api.v1.problems import (
@@ -95,7 +95,7 @@ class EvidenceOut(BaseModel):
         )
 
 
-class ReviewOut(BaseModel):
+class ReviewOut(AiAnswer):
     """The review of the evidence just submitted, and the path after it."""
 
     verdict: Verdict | None = Field(description="None when the AI was unavailable.")
@@ -169,6 +169,7 @@ def _answer(
         verdict=reviewed.verdict if reviewed else None,
         hint=reviewed.hint if reviewed else None,
         link_read=result.value.link_read,
-        ai_unavailable=None if result.ai_available else AiUnavailable(reason=result.reason),
+        ai_unavailable=ai_unavailable(result),
+        model_switch=model_switch(),
         path=path_out(roadmaps, pending.roadmap, today),
     )
