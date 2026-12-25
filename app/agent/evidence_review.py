@@ -43,7 +43,7 @@ from app.domain.evidence import (
 from app.domain.profile import Level
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, time_left, within_deadline
 from app.llm.factory import ChatModels
-from app.llm.failures import AIFailure, AIResult
+from app.llm.failures import AIFailure, AIResult, CallRefused
 from app.llm.tavily import ReadLink
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,7 @@ class Checkpoint:
 class ReviewUpdate(TypedDict, total=False):
     page: str | None  # the linked page's text, when read
     link_read: bool | None  # None without a link
+    link_failure: AIFailure | None  # why the app itself refused to read the link
     review: Review | None
     failure: AIFailure | None  # why there is no review (None when the AI gave one)
 
@@ -108,6 +109,7 @@ REVIEW_PROMPT = ChatPromptTemplate.from_messages(
         ),
     ]
 )
+LINK_NOT_READ = "the review did not read your link"
 NO_PAGE = "(none)"
 NOT_SAID = "(not said)"
 
@@ -135,7 +137,11 @@ async def read_link(state: ReviewState, runtime: Runtime[ReviewerContext]) -> Re
     except Exception as error:  # every failure has the same fallback: the text alone
         # The class name only: Tavily's message may quote the request.
         logger.warning("Evidence link not read (%s)", type(error).__name__)
-        return {"page": None, "link_read": False}
+        update: ReviewUpdate = {"page": None, "link_read": False}
+        if isinstance(error, CallRefused):
+            reason = f"{LINK_NOT_READ}: {error.reason}"
+            update["link_failure"] = AIFailure(reason, final=False, refused=True)
+        return update
     page = page_text(response)
     if page is None:
         logger.warning("Evidence link not read: Tavily Extract returned no page")
@@ -190,7 +196,8 @@ async def review_evidence(
     *,
     ai_use: str | None = None,
 ) -> AIResult[EvidenceReview]:
-    """The review of evidence for `checkpoint`, with the linked page if it could be read."""
+    """The review of evidence for `checkpoint`, with the linked page if it could be read. A
+    review without the page because the app refused to read it carries that as its failure."""
     async with (
         overall_deadline(context.deadline_seconds),
         context.chat_models.tracing_scope(),
@@ -199,4 +206,5 @@ async def review_evidence(
             {"checkpoint": checkpoint, "text": text, "link": link, "ai_use": ai_use},
             context=context,
         )
-    return AIResult(EvidenceReview(state["review"], state["link_read"]), state["failure"])
+    failure = state["failure"] or state.get("link_failure")
+    return AIResult(EvidenceReview(state["review"], state["link_read"]), failure)

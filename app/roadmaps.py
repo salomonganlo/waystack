@@ -247,16 +247,20 @@ class Roadmaps:
         self.session.commit()
         return attempt if claimed.rowcount == 1 else None
 
-    def end_enrichment_claim(self, version_id: int, attempt: int) -> bool:
+    def end_enrichment_claim(self, version_id: int, attempt: int, *, counted: bool = True) -> bool:
         """End the claim of `attempt`, in the transaction that stores its answer (the caller
-        commits). False when a later attempt has taken the version: that one's answer counts."""
+        commits). False when a later attempt has taken the version: that one's answer counts.
+        `counted` false gives the attempt back: nothing was paid for."""
         ended = self.session.exec(
             update(PathVersion)
             .where(
                 col(PathVersion.id) == version_id,
                 col(PathVersion.enrichment_attempts) == attempt,
             )
-            .values(enrichment_claimed_until=None)
+            .values(
+                enrichment_claimed_until=None,
+                enrichment_attempts=attempt if counted else attempt - 1,
+            )
             .execution_options(synchronize_session=False)  # the row is expired already
         )
         return ended.rowcount == 1

@@ -241,7 +241,8 @@ def spending_report(ledger: Ledger, period: Period) -> str:
         (x.most for x in ledger.budget.limits if x.period is period and not x.per_developer), None
     )
     of_budget = "no site budget is set" if most is None else f"of {most:.2f} USD"
-    lines = [f"This {period} (since {period.start(ledger.clock()):%Y-%m-%d}, UTC)"]
+    title = "Today" if period is Period.DAY else f"This {period}"
+    lines = [f"{title} (since {period.start(ledger.clock()):%Y-%m-%d}, UTC)"]
     for row in rows:
         unpriced = f", {row.unpriced} of unknown price" if row.unpriced else ""
         lines.append(f"  {row.kind:<20} {row.spent:>10.4f} USD  {row.calls:>6} calls{unpriced}")

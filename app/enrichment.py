@@ -12,6 +12,7 @@ from app.agent.path_enrichment import Enrichment, PathBrief, StepBrief
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.profile import RatedSkill
+from app.llm.asking import current_request
 from app.llm.failures import SEARCH_UNAVAILABLE, UNUSABLE_ANSWER
 from app.models import PathVersion, Roadmap, Step
 from app.roadmap_page import change_rows
@@ -80,9 +81,12 @@ def store_enrichment(
 
     A step takes the AI's text or resources, keeps its fallback for good after an unusable
     answer, or stays to do after any other failure. Without a Tavily key (`search_on`
-    false) the doc links kept for good are a setting, not a failure (#193).
+    false) the doc links kept for good are a setting, not a failure (#193). An attempt whose
+    paid calls the budget all refused does not count: the version keeps it for later (D58).
     """
-    if roadmaps.end_enrichment_claim(started.version_id, started.attempt):
+    request = current_request()
+    counted = request is None or not request.paid_nothing
+    if roadmaps.end_enrichment_claim(started.version_id, started.attempt, counted=counted):
         _store(roadmaps.session.get_one(PathVersion, started.version_id), enrichment, search_on)
     roadmaps.session.commit()
 
