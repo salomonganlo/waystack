@@ -48,8 +48,9 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Secure cookies on, and a fixed session secret. Hosted mode refuses to start without
       `SESSION_HTTPS_ONLY=true` and a `SESSION_SECRET` of at least 32 characters.
 - [ ] `APP_MODE=hosted`, and `ALLOWED_HOSTS` lists the site's names; any other `Host` gets a 400. The
-      proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1` would get past local
-      mode's host check. A health check inside the container sends one of the allowed names as `Host`.
+      proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1`, as nginx does by
+      default for `proxy_pass http://127.0.0.1:...`, would get past local mode's
+      host check. A health check inside the container sends one of the allowed names as `Host`.
 - [ ] The API accepts browser requests only from the Waystack website address; no other origin is allowed.
 
 ## Sign-in

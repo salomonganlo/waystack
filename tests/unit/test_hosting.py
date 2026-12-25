@@ -81,6 +81,8 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
     [
         ({"database_url": "sqlite:////data/waystack.db"}, "DATABASE_URL"),
         ({"database_url": "test-password, not a url"}, "DATABASE_URL"),
+        # The host is forgotten, so SQLAlchemy reads the password as a port and quotes it.
+        ({"database_url": "postgresql://waystack:test-password/waystack"}, "DATABASE_URL"),
         ({"session_secret": None}, "SESSION_SECRET"),
         ({"session_secret": SecretStr("test-key")}, "SESSION_SECRET"),
         ({"session_secret": SecretStr("test-key" + " " * 40)}, "SESSION_SECRET"),

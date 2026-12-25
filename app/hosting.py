@@ -75,5 +75,5 @@ def _hosted_problems(settings: Settings) -> list[str]:
 def _is_postgres(database_url: str) -> bool:
     try:
         return make_url(database_url).get_backend_name() == "postgresql"
-    except ArgumentError:
+    except (ArgumentError, ValueError):  # ValueError: a port that is not a number
         return False

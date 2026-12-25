@@ -55,10 +55,12 @@ def _parse_fallbacks(raw: object) -> object:
     if not isinstance(raw, str):
         return raw
     choices: list[dict[str, str]] = []
-    for pair in filter(None, (part.strip() for part in raw.split(","))):
+    pairs = filter(None, (part.strip() for part in raw.split(",")))
+    for number, pair in enumerate(pairs, start=1):
         provider, separator, model = pair.partition(":")
         if not separator:
-            raise ValueError(f"LLM_FALLBACKS entry {pair!r} is not provider:model")
+            # Its place only: a key may have been pasted here by mistake.
+            raise ValueError(f"LLM_FALLBACKS entry {number} is not provider:model")
         choices.append({"provider": provider.strip(), "model": model.strip()})
     return choices
 
