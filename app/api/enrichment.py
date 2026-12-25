@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse
 from app.agent.path_enrichment import Enrichment, enrich_path
 from app.api.profile import rated_profile
 from app.api.roadmaps import owned_roadmap, render_gap_view
+from app.domain.enrichment import EnrichmentState
 from app.enrichment import StartedEnrichment, start_enrichment, store_enrichment
 from app.models import Roadmap
 from app.roadmaps import Roadmaps
@@ -53,12 +54,15 @@ async def enrich_path_version(
     clock = asyncio.get_running_loop()
     give_up = clock.time() + enricher.deadline_seconds
     while True:
-        roadmap, started, must_wait = await run_in_threadpool(
+        roadmap, started, ask_again = await run_in_threadpool(
             _start, roadmaps, roadmap_id, number, enricher.may_cost
         )
-        if not must_wait or clock.time() >= give_up:
+        if not ask_again or clock.time() >= give_up:
             break
         await asyncio.sleep(CHECK_AGAIN_SECONDS)
+        # Nobody waits for the text any more. Starlette's `BaseHTTPMiddleware` would hide this.
+        if await request.is_disconnected():
+            break
     enrichment = (await enrich_path(started.path, enricher)).value if started else None
     search_on = enricher.search is not None
     return await run_in_threadpool(
@@ -78,21 +82,26 @@ async def enrich_path_version(
 def _start(
     roadmaps: Roadmaps, roadmap_id: int, number: int, may_cost: bool
 ) -> tuple[Roadmap, StartedEnrichment | None, bool]:
-    """The claimed attempt, if any, and whether it is worth asking for one again soon."""
+    """The claimed attempt, if any, and whether to ask for one again soon: an earlier version
+    is still being written (looking at that only reads), or what refused the claim has just
+    ended."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     version = roadmaps.version(roadmap, number)
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such path version.")
-    started = start_enrichment(
-        roadmaps, roadmap, version, rated_profile(roadmaps), may_cost=may_cost
-    )
-    must_wait = (
-        started is None
-        and number == roadmaps.version_numbers(roadmap)[0]
-        and roadmaps.waits_for_earlier_version(version)
-    )
+    is_latest = number == roadmaps.version_numbers(roadmap)[0]
+    started, ask_again = None, is_latest and roadmaps.waits_for_earlier_version(version)
+    if not ask_again:
+        started = start_enrichment(
+            roadmaps, roadmap, version, rated_profile(roadmaps), may_cost=may_cost
+        )
+        if started is None and is_latest:
+            ask_again = (
+                roadmaps.waits_for_earlier_version(version)
+                or roadmaps.enrichment_state(version) is EnrichmentState.OPEN
+            )
     release_connection(roadmaps.session)
-    return roadmap, started, must_wait
+    return roadmap, started, ask_again
 
 
 def _answer(

@@ -3,23 +3,31 @@ while the AI writes, such as the job market check of a first visit, does not ask
 for the new path version."""
 
 import asyncio
+import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import cast
 
 import httpx2
 import pytest
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 
 from app.domain.enrichment import ChangeSummary
 from app.domain.market import PostSearch
 from app.domain.product_needs import ProductNeedsAnswer
+from app.models import PathVersion
+from app.roadmaps import Roadmaps
 from tests.acceptance.test_ai_call_limits import set_attempts
 from tests.acceptance.test_api_roadmaps import make_roadmap, problem_type
 from tests.acceptance.test_cap_agent import (
     ENRICHMENT_URL,
     GOOD_RESULTS,
+    RETRY,
     STEPS,
     enrich,
     resource_sources,
@@ -28,7 +36,7 @@ from tests.acceptance.test_cap_agent import (
     summary_prompts,
     text_sources,
 )
-from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_gap import rows, undo_url
 from tests.acceptance.test_cap_path import (
     DEMAND,
     open_clinic_project,
@@ -324,6 +332,103 @@ def test_a_version_whose_earlier_request_died_offers_to_check_again_and_starts_a
     set_attempts(role.client, 0, claimed_for=timedelta(seconds=-1))
     role.client.app.state.llm_deadline_seconds = 30  # type: ignore[attr-defined]
     assert_all_written(enrich(role.client, waited).text, "2")
+
+
+def test_a_refusal_whose_reason_has_just_ended_is_no_failure(
+    role: Visit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version 2 is refused; version 1 stores its answer before version 2 looks why."""
+    page = role.page()
+    refused, stored = threading.Event(), threading.Event()
+    claim, waits = Roadmaps.claim_enrichment, Roadmaps.waits_for_earlier_version
+
+    def refused_while_the_first_ends(
+        roadmaps: Roadmaps, version: PathVersion, *, counted: bool = True
+    ) -> int | None:
+        attempt = claim(roadmaps, version, counted=counted)
+        if attempt is None:
+            refused.set()
+            assert stored.wait(10)
+        return attempt
+
+    def claimed_since(roadmaps: Roadmaps, version: PathVersion) -> bool:
+        return refused.is_set() and waits(roadmaps, version)  # the first look is too early
+
+    monkeypatch.setattr(Roadmaps, "claim_enrichment", refused_while_the_first_ends)
+    monkeypatch.setattr(Roadmaps, "waits_for_earlier_version", claimed_since)
+
+    def market_until_refused() -> None:
+        role.post("market")
+        assert refused.wait(10)
+
+    role.while_writing(market_until_refused)
+    enrich(role.client, page)
+    stored.set()
+
+    (answer,) = role.answers()
+    assert_all_written(answer, "2")
+    assert RETRY not in answer
+    assert role.paid() == (STEPS, STEPS, 1)
+
+
+def test_waiting_only_reads(role: Visit) -> None:
+    page = role.page()
+    engine = cast(FastAPI, role.client.app).state.engine
+    written: list[str] = []
+
+    def watch(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith(("UPDATE", "INSERT", "DELETE")) or "FOR NO KEY" in statement:
+            written.append(statement)
+
+    def market_then_watch_the_wait() -> None:
+        role.post("market")  # it returns while version 2 waits
+        event.listen(engine, "before_cursor_execute", watch)
+        time.sleep(0.2)
+        event.remove(engine, "before_cursor_execute", watch)
+
+    role.while_writing(market_then_watch_the_wait)
+
+    enrich(role.client, page)
+
+    role.answers()
+    assert written == []
+
+
+def test_a_page_that_has_gone_away_stops_waiting_and_pays_nothing(
+    role: Visit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def gone(_: Request) -> bool:
+        return True
+
+    monkeypatch.setattr(Request, "is_disconnected", gone)
+    page = role.page()
+    role.while_writing(lambda: role.post("market"))
+
+    enrich(role.client, page)
+
+    role.answers()
+    assert role.paid() == (STEPS, STEPS, 0)  # version 2's summary is left for the next visit
+
+
+# --- What is carried over ----------------------------------------------------------------------
+
+
+def test_links_not_searched_without_a_key_are_searched_when_the_skill_comes_back(
+    role: Visit,
+) -> None:
+    use_resource_search(role.client, None)
+    page = role.post("additions", name="Elixir", level="Beginner")
+    role.answers()
+    undo = undo_url(page, "add", "Elixir")
+    role.ask_as_the_page_does(role.client.post(undo, headers=HTMX).text)
+    role.answers()
+    use_resource_search(role.client, role.search)  # pyright: ignore[reportArgumentType]
+
+    role.post("additions", name="Elixir", level="Beginner")
+
+    role.answers()
+    (query,) = role.search.queries
+    assert query.startswith("Elixir")
 
 
 # --- The JSON API ----------------------------------------------------------------------------

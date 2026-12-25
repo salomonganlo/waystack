@@ -275,23 +275,32 @@ class Roadmaps:
         return attempt if claimed.rowcount == 1 else None
 
     def carry_enrichment(self, version: PathVersion) -> None:
-        """Give each step of the version what an earlier version has for the same step (same
-        skill and levels) by now, the newest first: its enrichment may have ended after this
-        version was planned (the caller commits)."""
-        pending = TextSource.PENDING
+        """Give each step of the version what earlier versions have for the same step (same
+        skill and levels) by now: an enrichment may have ended after this version was planned.
+        What the AI made wins, the newest first; a fallback kept for good comes from the
+        version just before only, as in a re-plan: an older one may be asked for again. The
+        caller commits."""
+        from_ai = TextSource.AI
         earlier = self.session.exec(
-            select(Step)
+            select(Step, PathVersion.number)
             .join(PathVersion)
             .where(
                 PathVersion.roadmap_id == version.roadmap_id,
                 col(PathVersion.number) < version.number,
-                sa.or_(col(Step.text_source) != pending, col(Step.resources_source) != pending),
+                sa.or_(
+                    col(Step.text_source) == from_ai,
+                    col(Step.resources_source) == from_ai,
+                    col(PathVersion.number) == version.number - 1,
+                ),
             )
             .order_by(col(PathVersion.number).desc())
         ).all()
         for step in version.steps:
-            for before in earlier:
-                if before.work == step.work:
+            same = [(before, number) for before, number in earlier if before.work == step.work]
+            for before, _ in same:
+                step.carry_enrichment(before, only_from_ai=True)
+            for before, number in same:
+                if number == version.number - 1:
                     step.carry_enrichment(before)
 
     def end_enrichment_claim(self, version_id: int, attempt: int) -> bool:
