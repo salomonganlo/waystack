@@ -11,6 +11,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Form, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
+from sqlalchemy.exc import IntegrityError
 
 from app.agent.graph import GoalPlan, plan_goal
 from app.api.roadmaps import (
@@ -18,6 +19,7 @@ from app.api.roadmaps import (
     open_roadmap,
     posted_follow_ups,
     render_goal_panel,
+    render_roadmaps_changed,
     validated_answers,
 )
 from app.domain.follow_ups import answered
@@ -122,5 +124,10 @@ def _open_planned_roadmap(
             notice=PICK_A_TEMPLATE,
             ai_unavailable_reason=result.reason,
         )
+    try:
+        opened = open_roadmap(request, roadmaps, roadmap)
+    except IntegrityError:  # a concurrent request made another roadmap the active one
+        roadmaps.session.rollback()
+        return render_roadmaps_changed(request, roadmaps, today, form)
     flash_model_switch(request)
-    return open_roadmap(request, roadmaps, roadmap)
+    return opened

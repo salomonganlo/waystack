@@ -186,6 +186,21 @@ def render_goal_panel(
     )
 
 
+def render_roadmaps_changed(
+    request: Request, roadmaps: Roadmaps, today: date, form: dict[str, str]
+) -> HTMLResponse:
+    """The goal panel, still filled in, after opening a roadmap clashed with a concurrent
+    request and was rolled back."""
+    return render_goal_panel(
+        request,
+        roadmaps,
+        today,
+        answers=form,
+        error=ROADMAPS_CHANGED,
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
 def open_roadmap(request: Request, roadmaps: Roadmaps, roadmap: Roadmap) -> Response:
     """Make `roadmap` (new or stored) the developer's one active roadmap and go to it: a
     redirect, as HTMX or a browser wants. The others stay as they are, only inactive."""
@@ -242,14 +257,7 @@ def choose_goal_template(
         session.rollback()
         earlier = template_roadmap(session, developer, template_id)
         if earlier is None:  # some other clash: nothing was stored
-            return render_goal_panel(
-                request,
-                roadmaps,
-                today,
-                answers=form,
-                error=ROADMAPS_CHANGED,
-                status_code=status.HTTP_409_CONFLICT,
-            )
+            return render_roadmaps_changed(request, roadmaps, today, form)
         return open_roadmap(request, roadmaps, earlier)
 
 

@@ -11,6 +11,7 @@ from typing import Self
 from fastapi import APIRouter, Response, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.exc import IntegrityError
 
 from app.agent.follow_ups import ask_follow_ups
 from app.agent.graph import GoalPlan, plan_goal
@@ -21,6 +22,7 @@ from app.api.v1.problems import (
     API_PREFIX,
     GOAL_TEMPLATE_NEEDED,
     INVALID_REQUEST,
+    ROADMAPS_CHANGED,
     WRITE_PROBLEMS,
     ProblemError,
     invalid,
@@ -212,7 +214,11 @@ def _open(
     if roadmap is None:
         reason = f" AI is unavailable: {result.reason}." if result.reason else ""
         raise ProblemError(GOAL_TEMPLATE_NEEDED, PICK_A_TEMPLATE + reason)
-    roadmaps.activate(roadmap)
+    try:
+        roadmaps.activate(roadmap)
+    except IntegrityError as exc:  # a concurrent request made another roadmap the active one
+        roadmaps.session.rollback()
+        raise ProblemError(ROADMAPS_CHANGED, "Try again.") from exc
     return FreeTextRoadmapOut(
         **dict(RoadmapOut.of(roadmap_row(roadmaps, roadmap))),
         ai_unavailable=ai_unavailable(result),
@@ -224,7 +230,9 @@ def _open(
     "/roadmaps/free-text",
     operation_id="create_free_text_roadmap",
     status_code=status.HTTP_201_CREATED,
-    responses=problem_responses(*WRITE_PROBLEMS, INVALID_REQUEST, GOAL_TEMPLATE_NEEDED),
+    responses=problem_responses(
+        *WRITE_PROBLEMS, INVALID_REQUEST, GOAL_TEMPLATE_NEEDED, ROADMAPS_CHANGED
+    ),
 )
 async def create_free_text_roadmap(
     roadmaps: ApiRoadmaps,

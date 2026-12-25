@@ -8,10 +8,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import Field
+from sqlalchemy.exc import IntegrityError
 
 from app.config import ModelChoice
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
+from app.roadmaps import Roadmaps
 from tests.acceptance.test_api_roadmaps import (
     PYTHON_BACKEND,
     ROADMAPS,
@@ -228,6 +230,23 @@ def test_a_goal_no_template_matches_asks_for_one_and_makes_nothing(client: TestC
 
     assert (refused.status_code, problem_type(refused)) == (422, "goal-template-needed")
     assert "no AI provider is configured" in refused.json()["detail"]
+    assert client.get(ROADMAPS).json() == []
+
+
+def test_a_goal_that_clashes_with_a_concurrent_change_is_a_conflict_and_makes_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_developer(client)
+    use_chat_models(client, FakeChatModel(answer=INTERPRETATION))
+
+    def clash(*args: object) -> None:
+        raise IntegrityError("insert", {}, Exception("clash"))
+
+    monkeypatch.setattr(Roadmaps, "activate", clash)
+
+    refused = client.post(FREE_TEXT, json=CLINIC)
+
+    assert (refused.status_code, problem_type(refused)) == (409, "roadmaps-changed")
     assert client.get(ROADMAPS).json() == []
 
 
