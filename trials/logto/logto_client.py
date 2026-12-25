@@ -47,6 +47,12 @@ def checked(response: httpx2.Response, *statuses: int) -> httpx2.Response:
     return response
 
 
+def json_of(response: httpx2.Response) -> Any:
+    """The JSON of an answer; None for an empty one or a plain "Created"."""
+    is_json = "json" in response.headers.get("content-type", "")
+    return response.json() if is_json else None
+
+
 class ManagementApi:
     """Logto's Management API, signed in as the machine-to-machine app the owner created."""
 
@@ -72,7 +78,7 @@ class ManagementApi:
 
     def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
         response = checked(self._http.request(method, f"/api/{path}", json=body))
-        return response.json() if response.content else None
+        return json_of(response)
 
     def find_or_create(
         self, path: str, body: dict[str, Any], *, same: str, fixed: bool = False
@@ -177,7 +183,7 @@ class UserSession:
 
     def _experience(self, path: str, body: dict[str, Any]) -> Any:
         response = checked(self._http.post(f"/api/experience/{path}", json=body))
-        return response.json() if response.content else None
+        return json_of(response)
 
     def _finish(self) -> Tokens:
         """Follow the redirects through the automatic consent back to the client."""

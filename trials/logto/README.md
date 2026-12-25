@@ -163,19 +163,19 @@ Write the outcome in ADR 0002. Leave out emails, user IDs and server details.
 
 | Criterion | How | Result | Date |
 | --- | --- | --- | --- |
-| Token rules, wrong issuer included | `check` | | |
-| Metadata has what Claude and ChatGPT need | `check`, `check --public` | | |
-| Call without a token is sent to sign-in | `check`, `check --public` | | |
-| Email and password sign-up and sign-in | `check` | | |
-| Right token accepted | `check` | | |
-| Other API's, unsigned, tampered and expired tokens refused | `check` | | |
-| Refresh works | `check` | | |
-| Password hashes can be exported | `check` | | |
-| Valid tokens work while Logto is stopped | `check` | | |
-| Backup, restore, same sign-in, on the same machine | `check` | | |
+| Token rules, wrong issuer included | `check` | Pass | 2026-12-25 |
+| Metadata has what Claude and ChatGPT need | `check`, `check --public` | Pass on this machine; public address still to check | 2026-12-25 |
+| Call without a token is sent to sign-in | `check`, `check --public` | Pass on this machine; public address still to check | 2026-12-25 |
+| Email and password sign-up and sign-in | `check` | Pass | 2026-12-25 |
+| Right token accepted | `check` | Pass | 2026-12-25 |
+| Other API's, unsigned, tampered and expired tokens refused | `check` | Pass | 2026-12-25 |
+| Refresh works | `check` | Pass | 2026-12-25 |
+| Password hashes can be exported | `check` | Pass | 2026-12-25 |
+| Valid tokens work while Logto is stopped | `check` | Pass | 2026-12-25 |
+| Backup, restore, same sign-in, on the same machine | `check` | Pass | 2026-12-25 |
 | The same restore on a second, clean machine | By hand | | |
-| Memory: Logto idle / loaded | `check` | | |
-| Memory: Postgres idle / loaded | `check` | | |
+| Memory: Logto idle / loaded | `check` | 243 / 427 MiB | 2026-12-25 |
+| Memory: Postgres idle / loaded | `check` | 49 / 66 MiB | 2026-12-25 |
 | Real email arrives, not in spam | By hand | | |
 | GitHub sign-in | By hand | | |
 | Google sign-in | By hand | | |
