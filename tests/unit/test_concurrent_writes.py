@@ -3,12 +3,12 @@ Postgres both transactions are open together, so these run there (`make test-pos
 
 import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, delete, text, update
+from sqlalchemy import Engine, delete, event, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, col, create_engine, select
 
@@ -562,6 +562,61 @@ def test_a_step_reviewed_done_twice_at_once_is_completed_once_and_keeps_both_att
     assert version_numbers(engine, roadmap_id) == [1, 2]
     with Session(engine) as session:
         assert len(session.exec(select(EvidenceSubmission)).all()) == 2
+
+
+def claiming(roadmap_id: int, number: int) -> Callable[[Roadmaps], int | None]:
+    """Claim the enrichment of path version `number`."""
+
+    def request(roadmaps: Roadmaps) -> int | None:
+        version = roadmaps.version(roadmaps.session.get_one(Roadmap, roadmap_id), number)
+        assert version is not None
+        return roadmaps.claim_enrichment(version)
+
+    return request
+
+
+def add_version_2(engine: Engine, roadmap_id: int) -> None:
+    with Session(engine) as session:
+        session.add(PathVersion(roadmap_id=roadmap_id, number=2))
+        session.commit()
+
+
+def test_of_two_versions_claimed_at_once_only_the_later_one_is_enriched(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    add_version_2(engine, roadmap_id)
+
+    claims = at_once(engine, graph, claiming(roadmap_id, 2), claiming(roadmap_id, 1), in_order=True)
+
+    assert claims == [1, None]
+
+
+def test_a_version_made_while_an_earlier_one_is_being_claimed_waits_and_is_refused(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    committing, go_on = threading.Event(), threading.Event()
+
+    def hold(_: object) -> None:
+        committing.set()
+        assert go_on.wait(5)
+
+    def claim(number: int) -> int | None:
+        with Session(engine) as session:
+            roadmaps = Roadmaps(session, graph, session.get_one(Developer, 1))
+            if number == 1:
+                event.listen(session, "before_commit", hold)
+            return claiming(roadmap_id, number)(roadmaps)
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(claim, 1)
+        assert committing.wait(5)  # its claim is written, not committed
+        add_version_2(engine, roadmap_id)  # a re-plan does not wait for it
+        second = pool.submit(claim, 2)
+        wait([second], timeout=0.3)
+        waited = not second.done()
+        go_on.set()
+
+        assert (waited, first.result(5), second.result(5)) == (True, 1, None)
 
 
 def test_a_write_gives_up_on_a_lock_when_its_wait_is_over(engine: Engine, roadmap_id: int) -> None:

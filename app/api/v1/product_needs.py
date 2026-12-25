@@ -142,7 +142,9 @@ async def refresh_product_needs(
 ) -> ProductNeedsCheckOut:
     """Ask the AI to rank the product needs again, and re-plan the path against them. When
     the description changes meanwhile, the ranking is dropped: `needs_refresh` stays set. Sent
-    again while the same ranking runs, it waits and answers with that ranking's result."""
+    again while the same ranking runs, it waits and answers with that ranking's result. The
+    new path version keeps the text the AI wrote; `POST .../path/enrichment` writes the rest,
+    best asked after this."""
     claimed = await claimed_or_answered(
         partial(_claim, roadmaps, roadmap), planner.deadline_seconds, request.is_disconnected
     )

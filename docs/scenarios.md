@@ -178,6 +178,8 @@ sequenceDiagram
 
 The page never waits for the AI. The plain path version is stored first, then the page asks for the AI part in its own request: step text written for this goal (one call per step, side by side), resources found by Tavily Search, and a summary of what changed (D6, D16, D17, D21).
 
+A re-plan can make a new version while the AI still writes the old one, as the job market check of a first visit does. The new version's request then waits for that, takes over what was written, and asks only for the rest (D57).
+
 ```mermaid
 sequenceDiagram
     autonumber

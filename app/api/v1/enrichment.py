@@ -49,7 +49,14 @@ async def enrich_current_path(
     its steps, and the summary of its last re-plan. The order, the levels and the step IDs
     never change. What the AI could not write keeps its standard text, and `ai_unavailable`
     says why; ask again while `enrichment` is `open`. A path with nothing to do is answered
-    as it is."""
+    as it is.
+
+    A role's market check (`POST .../market`) and a project's product needs (`POST
+    .../product-needs`) usually re-plan the path. While `needs_refresh` is true there, call
+    them first and this once after, whatever they answer. To show the text sooner, call this
+    at the same time, and again when they answer: a step that is written, or being written,
+    is not asked for again. While it is being written the answer is the problem
+    `enrichment-running`: read the path until its `enrichment` is `open`, then ask."""
     started = await run_in_threadpool(_start, roadmaps, roadmap, enricher.may_cost)
     enrichment = (await enrich_path(started.path, enricher)).value if started else None
     search_on = enricher.search is not None

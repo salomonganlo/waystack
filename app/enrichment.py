@@ -37,16 +37,21 @@ def start_enrichment(
     may_cost: bool,
 ) -> StartedEnrichment | None:
     """Claim the version's next attempt; None when no paid call may run: nothing is left to
-    do, or the claim was refused. The brief is read after the claim, so it never holds what
-    an attempt that just ended has stored. Of a path longer than the limit, one attempt
-    takes the first steps still to do. An attempt that cannot reach a paid service
-    (`may_cost` false) is not counted."""
+    do, or the claim was refused. What an earlier version has by now is carried over and the
+    brief read after the claim, so it never holds what an attempt that just ended has stored.
+    Of a path longer than the limit, one attempt takes the first steps still to do. An
+    attempt that cannot reach a paid service (`may_cost` false) is not counted."""
     if not version.needs_enrichment:
         return None
     attempt = roadmaps.claim_enrichment(version, counted=may_cost)
     if attempt is None:
         return None
     assert version.id is not None  # a stored version
+    roadmaps.carry_enrichment(version)
+    if not version.needs_enrichment:
+        roadmaps.end_enrichment_claim(version.id, attempt)
+        roadmaps.session.commit()
+        return None
     steps, changes = version.steps, version.changes
     label = roadmaps.labeller([*(s.skill for s in steps), *(c.skill for c in changes)])
     to_write = [step for step in steps if step.text_source is TextSource.PENDING]

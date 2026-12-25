@@ -576,18 +576,28 @@ class Step(SQLModel, table=True):
             status=status,
         )
 
-    def carry_enrichment(self, previous: "Step") -> None:
+    @property
+    def work(self) -> tuple[gap.SkillKey, Level | None, Level]:
+        """What the step closes. Steps of two path versions with the same work are the same."""
+        return self.skill, self.current_level, self.target_level
+
+    def carry_enrichment(self, previous: "Step", *, only_from_ai: bool = False) -> None:
         """Keep what the enrichment made of the same step (same skill and levels) in the
-        version before: its AI text and found resources, or a fallback kept for good, so a
-        re-plan asks nothing twice. A part still pending stays pending, and template text
-        and links stay as planned now."""
-        self.text_source, self.resources_source = previous.text_source, previous.resources_source
-        if previous.text_source is TextSource.AI:
-            self.objective, self.checkpoint = previous.objective, previous.checkpoint
-            self.why_now = previous.why_now
-            self.ai_tip = previous.ai_tip
-        if previous.resources_source is TextSource.AI:
-            self.resources = list(previous.resources)
+        version before: its AI text and found resources, or (unless `only_from_ai`) a fallback
+        kept for good, so a re-plan asks nothing twice. A part this step has already is kept,
+        one still pending there stays pending, and template text and links stay as planned
+        now."""
+        kept = {TextSource.AI} if only_from_ai else {TextSource.AI, TextSource.FALLBACK}
+        if self.text_source is TextSource.PENDING and previous.text_source in kept:
+            self.text_source = previous.text_source
+            if previous.text_source is TextSource.AI:
+                self.objective, self.checkpoint = previous.objective, previous.checkpoint
+                self.why_now = previous.why_now
+                self.ai_tip = previous.ai_tip
+        if self.resources_source is TextSource.PENDING and previous.resources_source in kept:
+            self.resources_source = previous.resources_source
+            if previous.resources_source is TextSource.AI:
+                self.resources = list(previous.resources)
 
     def store_text(self, text: WrittenText | None) -> None:
         """The AI's text for this step, or (None) its template text, kept for good."""

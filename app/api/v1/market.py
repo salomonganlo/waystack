@@ -405,7 +405,8 @@ async def refresh_market(
     against them. Without a search key nothing is searched and nothing changes. When the
     target domain changes during the search, its result is dropped: the market still
     `needs_refresh`, for the new domain. Sent again while the same check runs, it waits and
-    answers with that check's result."""
+    answers with that check's result. The new path version keeps the text the AI wrote;
+    `POST .../path/enrichment` writes the rest, best asked after this."""
     claimed = await claimed_or_answered(
         partial(_claim, roadmaps, roadmap, goal_templates),
         marketer.deadline_seconds,
