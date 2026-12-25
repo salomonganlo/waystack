@@ -1,38 +1,50 @@
 """Who calls the JSON API, and what is bound to them.
 
-`api_developer` is the one place that says who the developer is. Accounts (#260) replace
-its body and its security scheme with a token check; no route changes.
+`api_developer` answers 401 without one; who it is, is said in one place for the pages and the
+API (`get_session_developer` in `app/web.py`).
 """
 
 from typing import Annotated
 
-from fastapi import Depends, Security
+from fastapi import Depends, Request, Security
 from fastapi.security import APIKeyCookie
 
 from app.api.v1.problems import NOT_FOUND, NOT_SIGNED_IN, ProblemError
 from app.models import Developer, Roadmap
 from app.roadmaps import Roadmaps
-from app.web import ConfiguredLimits, DbSession, Graph, RowId, SessionDeveloper
+from app.web import ConfiguredLimits, DbSession, Graph, RowId, SessionDeveloper, is_hosted
 
 session_cookie = APIKeyCookie(
     name="session",
     scheme_name="Session cookie",
     description=(
-        "The signed cookie of the Waystack pages, set by choosing a developer there; the"
-        " browser sends it by itself."
+        "The signed cookie of the Waystack pages, set by choosing a developer there, or on the"
+        " hosted site by signing in (its name is then `__Host-session`); the browser sends it by"
+        " itself. A request with an `Authorization` header is judged by that header alone, and"
+        " no token is accepted yet."
     ),
     auto_error=False,
 )
 
 
+def _how_to_sign_in(request: Request) -> str:
+    if "authorization" in request.headers:
+        return "Access tokens are not accepted yet: send the session cookie alone."
+    if is_hosted(request):
+        return "Sign in on the Waystack website first."
+    return "Choose a developer on the Waystack home page first."
+
+
 def api_developer(
-    developer: SessionDeveloper, _cookie: Annotated[str | None, Security(session_cookie)]
+    request: Request,
+    developer: SessionDeveloper,
+    _cookie: Annotated[str | None, Security(session_cookie)],
 ) -> Developer:
     """The developer this request acts for; without one, 401."""
     if developer is None:
         raise ProblemError(
             NOT_SIGNED_IN,
-            "Choose a developer on the Waystack home page first.",
+            _how_to_sign_in(request),
             headers={"WWW-Authenticate": "APIKey"},
         )
     return developer

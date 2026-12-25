@@ -1,5 +1,5 @@
 {# Every signed-in page's header (#186, #225), one row: the nav (the active roadmap once, named
-   by its goal), then the deadline chip, the developer and Switch developer, which wrap below
+   by its goal), then the deadline chip, the developer and Switch developer (Sign out on the hosted site), which wrap below
    as one group on narrow screens. Swapped out of band when a partial changes it.
    Plain links and a plain form: it works without JavaScript. #}
 {% set h = site_header %}{% set active = h.active %}{# the active roadmap, or none #}
@@ -22,9 +22,9 @@
       </a>
       {% endif %}
       <span title="{{ h.developer.display_name }}" class="max-w-32 truncate font-medium text-slate-900" data-developer-name>{{ h.developer.display_name }}</span>
-      <form method="post" action="/developers/switch">
+      <form method="post" action="{{ '/auth/logout' if hosted else '/developers/switch' }}">
         <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
-        <button type="submit" class="whitespace-nowrap rounded-md border border-slate-300 bg-white px-1.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">Switch developer</button>
+        <button type="submit" class="whitespace-nowrap rounded-md border border-slate-300 bg-white px-1.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">{{ "Sign out" if hosted else "Switch developer" }}</button>
       </form>
     </div>
   </nav>

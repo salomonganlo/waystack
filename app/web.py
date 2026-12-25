@@ -1,19 +1,21 @@
 """Shared web plumbing: templates and the request-scoped dependencies."""
 
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Path, Request, status
+from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session
 
+from app import accounts
 from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.agent.market import MarketContext
 from app.agent.path_enrichment import EnricherContext
-from app.config import PROJECT_ROOT
+from app.config import PROJECT_ROOT, AppMode
 from app.csrf import SESSION_TOKEN_KEY, csrf_context
 from app.domain.domains import DOMAINS
 from app.domain.evidence import MAX_AI_USE
@@ -60,9 +62,18 @@ def domain_context(request: Request) -> dict[str, object]:
     return {"domain_choices": DOMAINS, "max_ai_use": MAX_AI_USE}
 
 
+def is_hosted(request: Request) -> bool:
+    return request.app.state.app_mode is AppMode.HOSTED
+
+
+def mode_context(request: Request) -> dict[str, bool]:
+    """Whether this is the hosted site, where people sign out instead of switching developer."""
+    return {"hosted": is_hosted(request)}
+
+
 templates = Jinja2Templates(
     directory=PROJECT_ROOT / "app" / "templates",
-    context_processors=[csrf_context, model_switch_context, domain_context],
+    context_processors=[csrf_context, model_switch_context, domain_context, mode_context],
 )
 
 
@@ -123,6 +134,11 @@ def get_today() -> date:
     return date.today()
 
 
+def get_now() -> datetime:
+    """The current time: a dependency, so tests can move it."""
+    return datetime.now(UTC)
+
+
 # A row id in a URL: one a Postgres INTEGER can hold, so a huge one is refused (422), not a 500.
 MAX_ROW_ID = 2**31 - 1
 RowId = Annotated[int, Path(ge=1, le=MAX_ROW_ID)]
@@ -131,9 +147,14 @@ Graph = Annotated[SkillGraph, Depends(get_skill_graph)]
 GoalTemplates = Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)]
 GitHub = Annotated[GitHubClient, Depends(get_github_client)]
 Today = Annotated[date, Depends(get_today)]
+CurrentTime = Annotated[datetime, Depends(get_now)]
 
 
+# What the signed cookie says about who is signed in: in local mode the developer chosen in the
+# picker; on the hosted site the random value of a web session, never an ID.
 SESSION_KEY = "developer_id"
+WEB_SESSION_KEY = "web_session"
+PENDING_SIGN_IN_KEY = "sign_in"  # a sign-in this browser started (`app/auth/sign_in.py`)
 
 
 def get_current_developer_id(request: Request) -> int | None:
@@ -143,13 +164,25 @@ def get_current_developer_id(request: Request) -> int | None:
 
 def forget_developer(request: Request) -> None:
     """Take everything about the signed-in developer out of the session, pending notices
-    included: only its CSRF token stays, so a page still open can post (#207)."""
-    for key in request.session.keys() - {SESSION_TOKEN_KEY}:
+    included: only its CSRF token stays, so a page still open can post (#207), and a sign-in
+    under way in another tab."""
+    for key in request.session.keys() - {SESSION_TOKEN_KEY, PENDING_SIGN_IN_KEY}:
         del request.session[key]
 
 
-def get_session_developer(request: Request, session: DbSession) -> Developer | None:
-    """The developer chosen in the picker, as the signed session cookie names them."""
+def get_session_developer(
+    request: Request, session: DbSession, now: CurrentTime
+) -> Developer | None:
+    """The one place that says who is signed in: on the hosted site the developer of the web
+    session, in local mode the one chosen in the picker. A request with an `Authorization`
+    header is judged by it alone, never by its cookie (ADR 0006), and no token is accepted yet."""
+    if "authorization" in request.headers:
+        return None
+    if is_hosted(request):
+        raw = request.session.get(WEB_SESSION_KEY)
+        if not isinstance(raw, str):
+            return None
+        return accounts.signed_in_developer(session, raw, now=now)
     developer_id = get_current_developer_id(request)
     return session.get(Developer, developer_id) if developer_id is not None else None
 
@@ -158,9 +191,13 @@ SessionDeveloper = Annotated[Developer | None, Depends(get_session_developer)]
 
 
 def require_developer(request: Request, developer: SessionDeveloper) -> Developer:
-    """The developer chosen in the picker; without one, back to the picker."""
+    """The signed-in developer; without one, back to the start page or the picker."""
     if developer is None:
-        request.session.clear()
+        if "authorization" not in request.headers:  # else it says nothing about the cookie
+            forget_developer(request)
+        if is_hosted(request) and is_htmx(request):
+            # Leave the page: htmx would follow a redirect and put the start page inside it.
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, headers={"HX-Redirect": "/"})
         raise HTTPException(status.HTTP_303_SEE_OTHER, headers={"Location": "/"})
     return developer
 
@@ -187,6 +224,13 @@ def get_roadmaps(
 
 
 CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]
+
+
+def open_home(session: Session, graph: SkillGraph, developer: Developer) -> RedirectResponse:
+    """To the developer's active roadmap, else their skill profile."""
+    active = Roadmaps(session, graph, developer).active()
+    home = "/profile" if active is None else f"/roadmaps/{active.id}"
+    return RedirectResponse(home, status_code=status.HTTP_303_SEE_OTHER)
 
 
 def get_request_chat_models(

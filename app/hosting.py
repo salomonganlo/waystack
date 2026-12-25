@@ -1,7 +1,7 @@
 """Local or hosted: what each mode refuses to start with, and the host names it answers to."""
 
 import re
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -11,17 +11,18 @@ from app.config import AppMode, Settings
 # Local mode answers only to these, on any port: `make dev`, and Docker's published port.
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
 
+HOSTED_ONLY = (
+    "allowed_hosts",
+    "public_url",
+    "oidc_issuer",
+    "oidc_client_id",
+    "oidc_client_secret",
+)
+
 MIN_SESSION_SECRET_LENGTH = 32
 
 # A full public name such as waystack.example.com: no wildcard, scheme, port or IP address.
 _PUBLIC_NAME = re.compile(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", re.I)
-
-# REMOVE WITH THE SIGN-IN PULL REQUEST (#260), once the profile picker is local only. Until
-# then a hosted site would let anyone open any profile, so hosted mode never starts.
-NO_ACCOUNTS_YET: tuple[str, ...] = (
-    "APP_MODE cannot be hosted yet: accounts are not built, so anyone could open any profile",
-)
-
 
 # The roles, passwords and databases of compose.postgres.yaml (the default DATABASE_URL among
 # them), which anyone can read in this repository.
@@ -43,9 +44,12 @@ def startup_problems(settings: Settings) -> list[str]:
     """Every reason not to start, one line each; empty when the configuration is safe."""
     if settings.app_mode is AppMode.HOSTED:
         return _hosted_problems(settings)
-    if settings.allowed_hosts:  # a server whose APP_MODE was forgotten or misspelt
-        return ["ALLOWED_HOSTS is only for the hosted site: set APP_MODE=hosted, or leave it empty"]
-    return []
+    # Set on a server whose APP_MODE was forgotten or misspelt.
+    return [
+        f"{name.upper()} is only for the hosted site: set APP_MODE=hosted, or leave it empty"
+        for name in HOSTED_ONLY
+        if getattr(settings, name)
+    ]
 
 
 def check_startup(settings: Settings) -> None:
@@ -60,7 +64,7 @@ def served_hosts(settings: Settings) -> tuple[str, ...]:
 
 
 def _hosted_problems(settings: Settings) -> list[str]:
-    problems = [*NO_ACCOUNTS_YET]
+    problems: list[str] = []
     if not _is_own_postgres(settings.database_url):
         problems.append(
             "DATABASE_URL must be the site's own postgresql:// address: not SQLite, nor a role,"
@@ -78,9 +82,42 @@ def _hosted_problems(settings: Settings) -> list[str]:
             "ALLOWED_HOSTS must list the site's full names, e.g. waystack.example.com"
             " (no scheme, port, wildcard or IP address)"
         )
+    if settings.public_url not in {f"https://{host}" for host in settings.allowed_hosts}:
+        problems.append(
+            "PUBLIC_URL must be https:// and one of ALLOWED_HOSTS, with nothing after it,"
+            " e.g. https://waystack.example.com"
+        )
+    problems.extend(_sign_in_problems(settings))
     if settings.langsmith_tracing:
         problems.append("LANGSMITH_TRACING must be off: traces hold what developers type")
     return problems
+
+
+def _sign_in_problems(settings: Settings) -> list[str]:
+    problems: list[str] = []
+    if not _is_public_https(settings.oidc_issuer or ""):
+        problems.append(
+            "OIDC_ISSUER must be the sign-in service's issuer, on a public https:// name,"
+            " e.g. https://auth.example.com/oidc"
+        )
+    if not (settings.oidc_client_id or "").strip():
+        problems.append("OIDC_CLIENT_ID must be set, to Waystack's ID at the sign-in service")
+    secret = settings.oidc_client_secret
+    if secret is None or not secret.get_secret_value().strip():
+        problems.append("OIDC_CLIENT_SECRET must be set, to the secret of OIDC_CLIENT_ID")
+    return problems
+
+
+def _is_public_https(address: str) -> bool:
+    """Whether this is a plain https address on a public name: no user, port, query or fragment."""
+    try:
+        parts = urlsplit(address)
+    except ValueError:
+        return False
+    return (
+        address == f"https://{parts.netloc}{parts.path}"
+        and _PUBLIC_NAME.fullmatch(parts.netloc) is not None
+    )
 
 
 def is_public_local(value: str) -> bool:

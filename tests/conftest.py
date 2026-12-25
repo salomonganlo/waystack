@@ -42,7 +42,7 @@ from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
 from app.llm.tavily import SearchPosts
-from app.main import create_app
+from app.main import HOSTED_COOKIE, create_app
 from app.web import (
     get_chat_models,
     get_github_client,
@@ -85,20 +85,25 @@ class CsrfTestClient(TestClient):
     state-changing request: the check stays on, as in a browser. A request that sets the
     token header itself is sent as it is; `send_token=False` sends none."""
 
-    def __init__(self, app: FastAPI, *, send_token: bool = True) -> None:
-        super().__init__(app, base_url=LOCAL_URL)
+    def __init__(self, app: FastAPI, *, send_token: bool = True, base_url: str = LOCAL_URL) -> None:
+        super().__init__(app, base_url=base_url)
         self.send_token = send_token
         self._token: tuple[str | None, str] | None = None  # (session cookie, its token)
+
+    @property
+    def session_cookie(self) -> str | None:
+        """The session cookie, under its name in local mode or on the hosted site."""
+        return self.cookies.get("session") or self.cookies.get(HOSTED_COOKIE)
 
     def page_token(self) -> str:
         """The token of the current session, as the layout shows it; refetched only when
         the session cookie has changed since."""
-        cookie = self.cookies.get("session")
+        cookie = self.session_cookie
         if self._token is None or cookie is None or self._token[0] != cookie:
             match = TOKEN_META.search(self.get("/").text)
             if match is None:
                 raise LookupError("the page carries no CSRF token")
-            self._token = (self.cookies.get("session"), match.group(1))
+            self._token = (self.session_cookie, match.group(1))
         return self._token[1]
 
     def request(  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -401,7 +406,7 @@ def empty_database_url(tmp_path: Path, postgres_run: TestRun | None) -> Iterator
 
 
 @contextmanager
-def _database_at_head(folder: Path, run: TestRun | None, template: str | None) -> Iterator[str]:
+def database_at_head(folder: Path, run: TestRun | None, template: str | None) -> Iterator[str]:
     """A new database to migrate to head: on Postgres it is there already."""
     if run is None or template is None:
         yield f"sqlite:///{folder / 'test.db'}"
@@ -415,21 +420,7 @@ def database_url(
     tmp_path: Path, postgres_run: TestRun | None, migrated_template: str | None
 ) -> Iterator[str]:
     """A database of the test's own, to migrate to head."""
-    with _database_at_head(tmp_path, postgres_run, migrated_template) as url:
-        yield url
-
-
-@pytest.fixture(scope="module")
-def module_database_url(
-    tmp_path_factory: pytest.TempPathFactory,
-    postgres_run: TestRun | None,
-    migrated_template: str | None,
-) -> Iterator[str]:
-    """One database for all the tests of a module, to migrate to head: a test that changes it
-    puts it back."""
-    with _database_at_head(
-        tmp_path_factory.mktemp("module"), postgres_run, migrated_template
-    ) as url:
+    with database_at_head(tmp_path, postgres_run, migrated_template) as url:
         yield url
 
 

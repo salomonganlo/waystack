@@ -16,6 +16,7 @@ SESSION_TOKEN_KEY = "csrf_token"
 HEADER_NAME = "X-CSRF-Token"
 FIELD_NAME = "csrf_token"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+TOKEN_PREFIX = "/api/"  # where a request may bring a token of its own
 FORM_CONTENT_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
@@ -61,6 +62,8 @@ async def verify_csrf(
     fresh token (the session cookie may be gone, e.g. after a restart without a secret)."""
     if request.method in SAFE_METHODS:
         return
+    if request.url.path.startswith(TOKEN_PREFIX) and "authorization" in request.headers:
+        return  # judged by that header alone (ADR 0006); no browser adds one by itself
     expected = request.session.get(SESSION_TOKEN_KEY)
     sent = header_token or await _form_token(request)
     if (
