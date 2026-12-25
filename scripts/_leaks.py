@@ -33,8 +33,21 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "google-key": re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
     "langsmith-key": re.compile(r"lsv2_(?:pt|sk)_[A-Za-z0-9_]{20,}"),
     "github-token": re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),
+    "github-fine-grained-token": re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
+    "google-oauth-secret": re.compile(r"GOCSPX-[A-Za-z0-9_\-]{20,}"),
+    "tavily-key": re.compile(r"tvly-[A-Za-z0-9_\-]{20,}"),
     "aws-access-key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private-key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
+    # A quoted value after a secret's name and `:` or `=`: `"client_secret": "…"`, also with the
+    # quotes escaped, and `NAME_KEY='…'`. The value needs a digit or both cases, as a random one
+    # has: `your-client-secret-here` passes. `keep` stays when the redactor replaces the value.
+    "quoted-secret": re.compile(
+        r"(?P<keep>(?:[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Pp]assword|PASSWORD"
+        r"|(?:[Aa]pi|API|[_-])(?:[Kk]ey|KEY))"
+        r"\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`])"
+        r"(?=[^\s\"'`\\]*(?:[0-9]|[a-z][A-Za-z0-9_\-]*[A-Z]|[A-Z][A-Za-z0-9_\-]*[a-z]))"
+        r"[A-Za-z0-9_\-+/=]{16}[^\s\"'`\\]*"
+    ),
     "assigned-secret": re.compile(
         r"(?i)\b[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[ \t]*=[ \t]*['\"]?[A-Za-z0-9_\-]{16,}"
     ),
@@ -242,6 +255,20 @@ def _near_assigned_secret(text: str) -> Iterator[int]:
             yield m.start()
 
 
+QUOTED_SECRET_RE = SECRET_PATTERNS["quoted-secret"]
+SECRET_WORDS = (
+    *("ecret", "ECRET", "oken", "OKEN", "assword", "ASSWORD", "piKey", "pikey", "piKEY"),
+    *("PIKey", "PIkey", "PIKEY", "_key", "_Key", "_KEY", "-key", "-Key", "-KEY"),
+)
+
+
+def _near_quoted_secret(text: str) -> Iterator[int]:
+    """A secret's name with a quoted value behind it, found from its first or second letter."""
+    for at in _offsets(text, *SECRET_WORDS):
+        if QUOTED_SECRET_RE.match(text, at) or (at and QUOTED_SECRET_RE.match(text, at - 1)):
+            yield at
+
+
 ACCOUNT_WORDS = ("ccount", "CCOUNT", "rgani", "RGANI", "org", "Org", "ORG")
 
 
@@ -363,10 +390,9 @@ class _Check(NamedTuple):
         return self.pattern.sub(replacement, text)
 
 
+SECRETS_NEAR = {"assigned-secret": _near_assigned_secret, "quoted-secret": _near_quoted_secret}
 SECRET_CHECKS = {
-    name: _Check(
-        f"secret ({name})", pat, _near_assigned_secret if name == "assigned-secret" else None
-    )
+    name: _Check(f"secret ({name})", pat, SECRETS_NEAR.get(name))
     for name, pat in SECRET_PATTERNS.items()
 }
 EMAIL_CHECK = _Check("email address", EMAIL_RE, _near_email)
@@ -380,17 +406,23 @@ HOME_CHECK = _Check("home path", HOME_PATH_RE, _near("/Users", "/home"))
 HOST_CHECK = _Check("machine hostname", LOCAL_HOST_RE, _near(".local"))
 
 
+def _secret_replacement(name: str) -> str:
+    keep = r"\g<keep>" if "keep" in SECRET_PATTERNS[name].groupindex else ""
+    return f"{keep}<secret:{name}>"
+
+
 def redact_labelled(text: str) -> str:
     """Replace the values that only their label gives away, and nothing else. In a line of
     JSON the label can be a key and the value a string of its own, so the redactor runs this
     on the whole line too; what it leaves stays valid JSON."""
+    text = SECRET_CHECKS["quoted-secret"].sub(_secret_replacement("quoted-secret"), text)
     return ACCOUNT_CHECK.sub(r"\g<keep><id>", text)
 
 
 def redact_text(text: str) -> str:
     """Replace secrets, emails, temp and home paths, hostnames and personal tokens."""
     for name, check in SECRET_CHECKS.items():
-        text = check.sub(f"<secret:{name}>", text)
+        text = check.sub(_secret_replacement(name), text)
     text = redact_labelled(text)
     text = SYNCED_CHECK.sub(r"\g<keep><id>", text)
     text = NOREPLY_CHECK.sub("<id>", text)
