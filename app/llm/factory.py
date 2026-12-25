@@ -38,6 +38,7 @@ from app.llm.failures import (
     AIFailure,
     AIOutage,
     AIResult,
+    CallRefused,
     CutOffAnswer,
     ModelSwitch,
     NoChatModel,
@@ -177,7 +178,8 @@ class ChatModels:
             answer, answered_by = await self._walk(node, prompt, schema, inputs, skipped)
             value = validate(answer)
         except Exception as error:  # every failure has the same fallback
-            failure = AIFailure(failure_reason(error), is_final(error))
+            refused = isinstance(error, CallRefused)
+            failure = AIFailure(failure_reason(error), is_final(error), refused)
             # The class name only: a provider's message may quote the request or the key.
             logger.warning("%s fell back (%s): %s", node, type(error).__name__, failure.reason)
             await self._record_outcome(node, failure.reason)
@@ -347,10 +349,9 @@ def build_chat_models(
 ) -> ChatModels:
     """The chat models of `settings`; `init` builds one model (a seam for tests), and `meter`
     hears of every attempt at a call."""
-    primary = ModelChoice(provider=settings.llm_provider, model=settings.llm_model)
     models: list[BaseChatModel] = []
     built: list[ModelChoice] = []
-    for choice in (primary, *settings.llm_fallbacks):
+    for choice in settings.model_choices:
         connection = _connection(settings, choice.provider)
         if connection is None:
             logger.info("LLM provider %s has no key set: left out", choice.provider)

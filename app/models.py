@@ -5,13 +5,26 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
+from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
 from typing import Any, Self
+from uuid import UUID
 
-from sqlalchemy import JSON, CheckConstraint, Enum, Index, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    Dialect,
+    Enum,
+    Index,
+    TypeDecorator,
+    UniqueConstraint,
+    text,
+)
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
+from app.domain.budget import CallStatus
 from app.domain.enrichment import (
     MAX_STEP_TEXT,
     MAX_SUMMARY,
@@ -57,6 +70,22 @@ def stored_as_text(members: type[StrEnum]) -> Enum:
     """The column type of every enum here: its member name as text on both databases. A
     Postgres enum type would need its own `ALTER TYPE` migration for each new member (D48)."""
     return Enum(members, native_enum=False)
+
+
+class NanoDollars(TypeDecorator[Decimal]):
+    """An amount in US dollars, stored as a whole number of billionths: exact, sums included,
+    on both databases (SQLite has no decimal type). A finer amount is rounded up."""
+
+    impl = BigInteger
+    cache_ok = True
+
+    def process_bind_param(self, value: Decimal | None, dialect: Dialect) -> int | None:
+        if value is None:
+            return None
+        return int(value.scaleb(9).to_integral_value(ROUND_CEILING))
+
+    def process_result_value(self, value: Any | None, dialect: Dialect) -> Decimal | None:
+        return None if value is None else Decimal(value).scaleb(-9)  # Postgres sums to a Decimal
 
 
 class Developer(SQLModel, table=True):
@@ -745,3 +774,38 @@ class EvidenceSubmission(SQLModel, table=True):
             return self.skill_id
         assert self.custom_skill_id is not None  # a graph skill or a custom skill
         return gap.CustomSkillRef(self.custom_skill_id)
+
+
+class LedgerEntry(SQLModel, table=True):
+    """One attempt at a paid AI or search call (ADR 0005), written before it is made. Numbers
+    and names only: never a prompt, an answer, a search query or a link."""
+
+    __tablename__ = "paid_call"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        Index("ix_paid_call_developer_id_reserved_at", "developer_id", "reserved_at"),
+        Index(
+            "ix_paid_call_open",
+            "reserved_at",
+            sqlite_where=text("status = 'RESERVED'"),
+            postgresql_where=text("status = 'RESERVED'"),
+        ),
+    )
+
+    id: UUID = Field(primary_key=True)
+    # None for a call that no developer asked for, and once their data is deleted.
+    developer_id: int | None = Field(default=None, foreign_key="developer.id", ondelete="SET NULL")
+    request_id: UUID | None = None  # the developer's request that made it, with other calls
+    kind: str  # the graph node, or which Tavily call
+    provider: str
+    model: str
+    status: CallStatus = Field(default=CallStatus.RESERVED, sa_type=stored_as_text(CallStatus))
+    # US dollars: the most the call can cost, and what it did cost. None when the price is not
+    # known, and `cost` until the call is settled.
+    reserved: Decimal | None = Field(
+        sa_type=NanoDollars, sa_column_kwargs={"name": "reserved_nano_usd"}
+    )
+    cost: Decimal | None = Field(
+        default=None, sa_type=NanoDollars, sa_column_kwargs={"name": "cost_nano_usd"}
+    )
+    reserved_at: datetime = Field(index=True)  # its day, month and year pay for the call
+    settled_at: datetime | None = None
