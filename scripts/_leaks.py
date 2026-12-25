@@ -68,6 +68,25 @@ LOCAL_HOST_RE = re.compile(
 NOREPLY_EMAIL_RE = re.compile(
     r"(\d+)\+([A-Za-z0-9._-]+)@users\.noreply\.github\.com", re.IGNORECASE
 )
+
+# An account or organization ID next to its label: `"accountUuid": "…"`, `organization_id=…`.
+# Any number of backslashes may stand before a quote, as a log holds JSON inside JSON. The
+# value is a UUID, with or without dashes, or its first 8 characters or more. Eight digits
+# alone count only as a quoted `uuid`: as an `id` they are more likely another number.
+# `keep` is what the redactor leaves in place, so that the JSON around the ID stays valid.
+_LABEL_END = r"[\\\"'`*]*[ \t]*[:=][ \t]*[\\\"'`*]*[ \t]*[\\\"'`]*"
+ACCOUNT_ID_RE = re.compile(
+    r"(?P<keep>(?:[Aa]ccount|ACCOUNT|[Oo]rgani[sz]ation|ORGANI[SZ]ATION|(?<![A-Za-z])(?:[Oo]rg|ORG))"
+    rf"[ _-]?(?:(?P<uuid>[Uu]uid|UUID)|[Ii]d|ID){_LABEL_END})"
+    r"(?:(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-)[0-9A-Fa-f]{8}[0-9A-Fa-f-]{0,28}"
+    r"|(?(uuid)(?<=[\"'`])[0-9]{8}|(?!)))(?![0-9A-Za-z-])"
+)
+# Claude Code names the folder of synced skills `<account>_<organization>`. A pair of UUIDs
+# is that name on its own (`ls`), or in the encoded name of a project folder.
+_UUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+SYNCED_FOLDER_RE = re.compile(
+    rf"{_UUID}[_-]{_UUID}|(?P<keep>synced[\\/]+)[0-9A-Fa-f]{{8}}(?![0-9A-Za-z])[0-9A-Fa-f_-]*"
+)
 PERSONAL = "personal identifier (home path, username or name)"
 
 
@@ -223,6 +242,25 @@ def _near_assigned_secret(text: str) -> Iterator[int]:
             yield m.start()
 
 
+ACCOUNT_WORDS = ("ccount", "CCOUNT", "rgani", "RGANI", "org", "Org", "ORG")
+
+
+def _near_account_id(text: str) -> Iterator[int]:
+    """Labels with an ID behind them. A word is found from its first or its second letter."""
+    for at in _offsets(text, *ACCOUNT_WORDS):
+        if ACCOUNT_ID_RE.match(text, at) or (at and ACCOUNT_ID_RE.match(text, at - 1)):
+            yield at
+
+
+UUID_PAIR_RE = re.compile(r"-[0-9A-Fa-f]{12}[_-][0-9A-Fa-f]{8}-")
+
+
+def _near_synced_folder(text: str) -> Iterator[int]:
+    yield from _offsets(text, "synced/", "synced\\")
+    for m in UUID_PAIR_RE.finditer(text):
+        yield m.start()
+
+
 EMAIL_DOMAIN_RE = re.compile(r"@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 EMAIL_LOCAL_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-"
@@ -333,15 +371,28 @@ SECRET_CHECKS = {
 }
 EMAIL_CHECK = _Check("email address", EMAIL_RE, _near_email)
 NOREPLY_CHECK = _Check("GitHub account ID", NOREPLY_ID_RE, _near("@users.noreply.github.com"))
+ACCOUNT_CHECK = _Check("account or organization ID", ACCOUNT_ID_RE, _near_account_id)
+SYNCED_CHECK = _Check(
+    "synced skills folder (account IDs)", SYNCED_FOLDER_RE, _near_synced_folder
+)
 TMP_CHECK = _Check("machine temp path", TMP_PATH_RE, _near("/tmp/", "/var/folders/"))
 HOME_CHECK = _Check("home path", HOME_PATH_RE, _near("/Users", "/home"))
 HOST_CHECK = _Check("machine hostname", LOCAL_HOST_RE, _near(".local"))
+
+
+def redact_labelled(text: str) -> str:
+    """Replace the values that only their label gives away, and nothing else. In a line of
+    JSON the label can be a key and the value a string of its own, so the redactor runs this
+    on the whole line too; what it leaves stays valid JSON."""
+    return ACCOUNT_CHECK.sub(r"\g<keep><id>", text)
 
 
 def redact_text(text: str) -> str:
     """Replace secrets, emails, temp and home paths, hostnames and personal tokens."""
     for name, check in SECRET_CHECKS.items():
         text = check.sub(f"<secret:{name}>", text)
+    text = redact_labelled(text)
+    text = SYNCED_CHECK.sub(r"\g<keep><id>", text)
     text = NOREPLY_CHECK.sub("<id>", text)
     text = EMAIL_CHECK.sub("<email>", text)
     text = TMP_CHECK.sub("<tmp>", text)
@@ -373,7 +424,7 @@ def scan(text: str, *, personal: bool = True) -> list[Finding]:
             if (at := check.first(text)) is not None:
                 found[check.kind] = at
 
-    run([*SECRET_CHECKS.values(), EMAIL_CHECK, NOREPLY_CHECK])
+    run([*SECRET_CHECKS.values(), EMAIL_CHECK, NOREPLY_CHECK, ACCOUNT_CHECK, SYNCED_CHECK])
     for at, token in _personal_hits(text):
         found.setdefault(token.label, at)
     if personal:

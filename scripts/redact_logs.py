@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _leaks import redact_text  # noqa: E402
+from _leaks import redact_labelled, redact_text  # noqa: E402
 from check_leaks import scan_content  # noqa: E402
 
 # Identifiers that tie a log to an account, a session or a machine.
@@ -65,7 +65,7 @@ def redact_file(src: Path, dst: Path) -> int:
                 continue
             if isinstance(entry, dict) and entry.get("type") in DROP_TYPES:
                 continue
-            fout.write(json.dumps(_clean(entry), ensure_ascii=False) + "\n")
+            fout.write(redact_labelled(json.dumps(_clean(entry), ensure_ascii=False)) + "\n")
             kept += 1
     return kept
 
