@@ -49,6 +49,10 @@ class SpendingLimit:
     most: Decimal  # US dollars
     per_developer: bool = False
 
+    def percent(self, spent: Decimal) -> int:
+        """How much of the limit is spent, rounded down: 100 only once all of it is."""
+        return int(spent * 100 / self.most)
+
     def used_up(self, now: datetime) -> str:
         """Why a call that would pass the limit is not made, as the notice's reason. It can be
         read on a later day, since a path keeps it: it names the date."""
@@ -56,6 +60,34 @@ class SpendingLimit:
         this = "today" if self.period is Period.DAY else f"this {self.period}"
         resets = self.period.next_start(now)
         return f"{whose} for {this} is used up; it resets on {resets.day} {resets:%B} (UTC)"
+
+
+@dataclass(frozen=True, slots=True)
+class AllowanceUse:
+    """How much of their AI allowance a developer has used in the current period."""
+
+    period: Period
+    percent: int  # 0 to 100
+    resets_on: date  # UTC
+
+
+WARN_AT = (50, 80, 100)  # percent of a site limit at which the owner is warned
+
+
+@dataclass(frozen=True, slots=True)
+class SiteWarning:
+    """The site has spent this much of its budget for one period, for the first time in it."""
+
+    period: Period
+    since: date  # the first day of the period, UTC
+    percent: int  # one of `WARN_AT`
+
+    @property
+    def text(self) -> str:
+        """The same words each time: numbers of ours only, so error reporting may send it."""
+        if self.percent == 100:
+            return f"The site's AI budget for the {self.period} is used up"
+        return f"The site has used {self.percent}% of its AI budget for the {self.period}"
 
 
 @dataclass(frozen=True, slots=True)

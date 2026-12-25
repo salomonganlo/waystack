@@ -3,6 +3,7 @@
 import asyncio
 import json
 import socket
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,8 @@ from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, SecretStr
 
 from app.config import PROJECT_ROOT, Settings
-from app.error_reporting import scrub_event
+from app.domain.budget import Period, SiteWarning
+from app.error_reporting import FILTERED, scrub_event
 from app.llm.factory import ChatModels
 from app.main import create_app
 from tests.acceptance.test_cap_agent import NOTICE, notice, open_free_text_goal
@@ -140,6 +142,16 @@ def test_scrub_event_keeps_the_error_and_drops_everything_typed_by_a_developer()
     assert scrubbed["breadcrumbs"]["values"] == [{"category": "app.llm", "message": "fell back"}]
     assert "dev@example.com" not in json.dumps(scrubbed)
     assert not {"user", "extra", "logentry"} & scrubbed.keys()
+
+
+@pytest.mark.parametrize("typed", ["goal: Rust", "The site has used 50% of its AI budget, says I"])
+def test_only_the_apps_own_fixed_messages_are_kept_whole(typed: str) -> None:
+    own = SiteWarning(Period.DAY, date(2026, 12, 25), 50).text
+
+    assert scrub_event({"message": own}, {}) == {"message": own}
+    assert scrub_event({"message": typed}, {}) == {"message": FILTERED}
+    assert scrub_event({"message": f"{own} {typed}"}, {}) == {"message": FILTERED}
+    assert scrub_event({}, {}) == {}
 
 
 class Greeting(BaseModel):

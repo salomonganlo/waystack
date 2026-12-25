@@ -36,6 +36,7 @@ APP_TABLES = {
     "path_change",
     "account",
     "web_session",
+    "budget_warning",
 }
 
 

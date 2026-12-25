@@ -1,0 +1,19 @@
+{# How much of their AI allowance the developer has used, in percent; nothing where none applies. #}
+{% import "_ui.html" as ui %}
+{% if ai_allowance %}
+{% set fullest = ai_allowance | max(attribute="percent") %}
+{% call ui.settings_card("ai-allowance", "AI allowance", fullest.percent ~ "% used " ~ ("today" if fullest.period == "day" else "this " ~ fullest.period)) %}
+  <p class="{{ ui.muted }}">How much AI and search you can use. When it is used up, or too little is left for the next AI answer, you get standard results until it starts again.</p>
+  <dl class="flex flex-col gap-3 text-sm">
+    {% for use in ai_allowance %}
+    <div>
+      <dt class="font-medium text-slate-900">{{ "Today" if use.period == "day" else "This " ~ use.period }}</dt>
+      <dd>
+        <div class="flex items-baseline justify-between gap-2"><span>{{ use.percent }}% used</span><span class="{{ ui.muted }}">Starts again on {{ use.resets_on.day }} {{ use.resets_on.strftime("%B") }} (UTC)</span></div>
+        <div class="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-100" aria-hidden="true"><div class="h-full rounded-full bg-indigo-600" style="width: {{ use.percent }}%"></div></div>
+      </dd>
+    </div>
+    {% endfor %}
+  </dl>
+{% endcall %}
+{% endif %}

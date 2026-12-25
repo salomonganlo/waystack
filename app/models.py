@@ -28,7 +28,7 @@ from sqlalchemy.orm import Mapper
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
-from app.domain.budget import CallStatus
+from app.domain.budget import CallStatus, Period
 from app.domain.enrichment import (
     MAX_STEP_TEXT,
     MAX_SUMMARY,
@@ -900,3 +900,15 @@ class LedgerEntry(SQLModel, table=True):
     )
     reserved_at: datetime = Field(index=True)  # its day, month and year pay for the call
     settled_at: datetime | None = None
+
+
+class BudgetWarning(SQLModel, table=True):
+    """A warning the owner got about the site budget: the key lets only one process give it, and
+    once in each period (`app.budget_warnings`). It says nothing about any developer."""
+
+    __tablename__ = "budget_warning"  # pyright: ignore[reportAssignmentType]
+
+    period: Period = Field(primary_key=True, sa_type=stored_as_text(Period))
+    since: date = Field(primary_key=True)  # the first day of the period, UTC
+    percent: int = Field(primary_key=True, sa_column_kwargs={"autoincrement": False})
+    warned_at: datetime

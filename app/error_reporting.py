@@ -1,5 +1,7 @@
 """Optional Sentry error reporting (D24): on only when `SENTRY_DSN` is set."""
 
+from contextvars import Context
+from datetime import date
 from typing import Any
 
 import sentry_sdk
@@ -8,6 +10,7 @@ from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.types import DataCollectionUserOptions
 
 from app.config import Settings
+from app.domain.budget import WARN_AT, Period, SiteWarning
 
 # sentry-sdk 3 replaced `send_default_pii` by `data_collection`: collect no user identity,
 # cookies, headers, bodies, query strings, local variables or database query data.
@@ -36,18 +39,25 @@ FILTERED = "[Filtered]"
 SERVER_NAME = "waystack"  # the machine's hostname can name a person
 
 
+# The only messages that leave the machine: compared whole, so nothing typed can be in one.
+_OWN_MESSAGES = frozenset(
+    SiteWarning(period, date.min, percent).text for period in Period for percent in WARN_AT
+)
+
+
 def scrub_event(event: Any, hint: Any) -> Any:
     """The one `before_send`: what leaves the machine is the error's type, its stack frames
     (relative file name, function, line) and the request's method and path. Everything that
     could hold what a developer typed (goal, evidence, emails, keys) is dropped or replaced,
     whatever put it there: the request, the exception message, a log message, local variables,
-    breadcrumb data. Absolute paths and the hostname go too."""
+    breadcrumb data. The only messages kept are the app's own fixed warnings.
+    Absolute paths and the hostname go too."""
     request = event.get("request")
     if request is not None:
         event["request"] = {key: request[key] for key in ("method", "url") if key in request}
     for field in ("user", "extra", "contexts", "logentry"):
         event.pop(field, None)
-    if "message" in event:
+    if "message" in event and event["message"] not in _OWN_MESSAGES:
         event["message"] = FILTERED
     for exception in event.get("exception", {}).get("values", []):
         exception["value"] = FILTERED
@@ -84,4 +94,15 @@ def init_error_reporting(settings: Settings) -> None:
         auto_enabling_integrations=False,
         integrations=_INTEGRATIONS,
         max_request_body_size="never",
+    )
+
+
+def report_site_warning(warning: SiteWarning) -> None:
+    """Send the warning as an event of its own, if error reporting is on. In an empty context:
+    the event knows nothing of the request that happened to pass the threshold. The period is in
+    the fingerprint, so each one opens a new issue."""
+    fingerprint = ["site-budget", warning.period, warning.since.isoformat(), str(warning.percent)]
+    Context().run(
+        sentry_sdk.capture_event,
+        {"message": warning.text, "level": "warning", "fingerprint": fingerprint},
     )

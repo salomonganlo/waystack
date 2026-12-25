@@ -213,6 +213,7 @@ ROUTES: dict[str, Public | OwnData] = {
     "DELETE /api/v1/profile/runway": OwnData(),
     "GET /api/v1/profile/preferred-model": OwnData(),
     "PUT /api/v1/profile/preferred-model": OwnData(json={"preferred_model": MODELS[0].name}),
+    "GET /api/v1/profile/ai-allowance": OwnData(),
     # JSON API: goals and roadmaps
     "GET /api/v1/goal-templates": OwnData(),
     "GET /api/v1/roadmaps": OwnData(),

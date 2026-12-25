@@ -23,12 +23,14 @@ from app.domain.budget import (
     TOO_MANY_REQUESTS,
     UNCHECKED,
     UNKNOWN_PRICE,
+    AllowanceUse,
     Budget,
     CallStatus,
     Period,
+    SpendingLimit,
 )
 from app.llm.asking import AIRequest, current_request
-from app.llm.failures import CallRefused
+from app.llm.failures import BudgetUsedUp, CallRefused
 from app.llm.paid_calls import LogMeter, Outcome, PaidCall
 from app.llm.prices import FREE
 from app.models import LedgerEntry
@@ -87,26 +89,25 @@ class Ledger:
             session.flush()
             if refusal := self._refusal(session, call, request, now):
                 session.rollback()
-                raise CallRefused(refusal)
+                raise refusal
             _settle_lost_calls(session, now)
             session.commit()
 
     def _refusal(
         self, session: Session, call: PaidCall, request: AIRequest | None, now: datetime
-    ) -> str | None:
+    ) -> CallRefused | None:
         """Why the call, already written in this transaction, may not be made."""
         if request is not None and self._asks_too_often(session, call, request, now):
-            return TOO_MANY_REQUESTS
+            return CallRefused(TOO_MANY_REQUESTS)
         for limit in self.budget.limits:
             if not limit.per_developer:
-                spent = _spent(session, limit.period.start(now))
+                spent = spent_since(session, limit.period.start(now))
             elif request is not None:
-                own = col(LedgerEntry.developer_id) == request.developer_id
-                spent = _spent(session, limit.period.start(now), own)
+                spent = _spent_by(session, request.developer_id, limit.period.start(now))
             else:
                 continue
             if spent > limit.most:
-                return limit.used_up(now)
+                return BudgetUsedUp(limit, now)
         return None
 
     def _asks_too_often(
@@ -145,6 +146,34 @@ class Ledger:
             session.commit()
             return settled.rowcount == 1
 
+    def allowance_use(self, session: Session, developer_id: int) -> list[AllowanceUse]:
+        """How much of each part of their allowance the developer has used, counted as `reserve`
+        does; empty without an allowance. It only reads, over an index and without the lock."""
+        now = self.clock()
+        return [
+            AllowanceUse(
+                limit.period,
+                min(100, limit.percent(_spent_by(session, developer_id, limit.period.start(now)))),
+                limit.period.next_start(now),
+            )
+            for limit in self.budget.limits
+            if limit.per_developer
+        ]
+
+    def most_by_one_developer(self, period: Period) -> Decimal:
+        """What the developer who spent the most did spend in the current `period`."""
+        spent = func.sum(_COUNTED)
+        query = (
+            select(spent)
+            .where(
+                col(LedgerEntry.reserved_at) >= period.start(self.clock()),
+                col(LedgerEntry.developer_id).is_not(None),
+            )
+            .group_by(col(LedgerEntry.developer_id))
+        )
+        with Session(self.engine) as session:
+            return max((most or FREE for most in session.exec(query)), default=FREE)
+
     def spending(self, period: Period) -> list[Spending]:
         """What was spent in the current `period`, by kind of call."""
         kind = col(LedgerEntry.kind)
@@ -164,10 +193,14 @@ class Ledger:
 _IS_OPEN = col(LedgerEntry.status) == CallStatus.RESERVED
 
 
-def _spent(session: Session, since: datetime, *of: ColumnElement[bool]) -> Decimal:
+def spent_since(session: Session, since: datetime, *of: ColumnElement[bool]) -> Decimal:
     """The sum of the calls reserved from `since` on, open ones at their highest cost."""
     counted = select(func.sum(_COUNTED)).where(col(LedgerEntry.reserved_at) >= since, *of)
     return session.exec(counted).one() or FREE
+
+
+def _spent_by(session: Session, developer_id: int, since: datetime) -> Decimal:
+    return spent_since(session, since, col(LedgerEntry.developer_id) == developer_id)
 
 
 def _settle_lost_calls(session: Session, now: datetime) -> None:
@@ -245,17 +278,24 @@ class LedgerMeter:
 
 
 def spending_report(ledger: Ledger, period: Period) -> str:
-    """What was spent in the current `period`, for the owner: a line per kind of call, and the
-    total next to the site budget."""
+    """What was spent in the current `period`, for the owner: a line per kind of call, the total
+    next to the site budget, and the most one developer spent next to the AI allowance."""
     rows = ledger.spending(period)
     total = sum((row.spent for row in rows), FREE)
-    most = next(
-        (x.most for x in ledger.budget.limits if x.period is period and not x.per_developer), None
-    )
-    of_budget = "no site budget is set" if most is None else f"of {most:.2f} USD"
+    limits = {x.per_developer: x for x in ledger.budget.limits if x.period is period}
+    site, allowance = limits.get(False), limits.get(True)
+    of_budget = _of(site, total) if site else "no site budget is set"
     title = "Today" if period is Period.DAY else f"This {period}"
     lines = [f"{title} (since {period.start(ledger.clock()):%Y-%m-%d}, UTC)"]
     for row in rows:
         unpriced = f", {row.unpriced} of unknown price" if row.unpriced else ""
         lines.append(f"  {row.kind:<20} {row.spent:>10.4f} USD  {row.calls:>6} calls{unpriced}")
-    return "\n".join([*lines, f"  {'total':<20} {total:>10.4f} USD  {of_budget}"])
+    lines.append(f"  {'total':<20} {total:>10.4f} USD  {of_budget}")
+    if allowance:
+        most = ledger.most_by_one_developer(period)
+        lines.append(f"  {'most by 1 developer':<20} {most:>10.4f} USD  {_of(allowance, most)}")
+    return "\n".join(lines)
+
+
+def _of(limit: SpendingLimit, spent: Decimal) -> str:
+    return f"of {limit.most:.2f} USD ({limit.percent(spent)}%)"
