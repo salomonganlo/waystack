@@ -1,6 +1,7 @@
 """Two requests write to the same roadmap at once (#258). SQLite runs one writer at a time; on
 Postgres both transactions are open together, so these run there (`make test-postgres`)."""
 
+import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -13,6 +14,7 @@ from sqlmodel import Session, col, create_engine, select
 
 from app.agent.evidence_review import EvidenceReview
 from app.agent.graph import GoalPlan
+from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain.evidence import Review, Verdict
@@ -22,7 +24,7 @@ from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph, load_skill_graph
-from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES
+from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES, NamedCompany
 from app.evidence import PendingReview, start_review, store_review
 from app.github_import import Confirmation, Outcome, ProfileChanged, confirm_skills
 from app.goals import (
@@ -40,12 +42,14 @@ from app.models import (
     EvidenceSubmission,
     MarketSnapshot,
     PathVersion,
+    ProductNeeds,
     ProfileSkill,
     Roadmap,
     RoadmapTarget,
     TargetCompany,
 )
 from app.profile_settings import domain_rows, find_domain, remove_domain_experience, store_domain
+from app.roadmap_settings import set_project_description, set_target_domain
 from app.roadmaps import Refusal, Roadmaps
 from app.skill_profile import SkillRating, custom_skill_named
 from tests.acceptance.test_cap_profile import create_developer
@@ -99,16 +103,27 @@ def roadmap_id(engine: Engine, graph: SkillGraph) -> int:
         return roadmap.id
 
 
-def at_once[T](engine: Engine, graph: SkillGraph, *requests: Callable[[Roadmaps], T]) -> list[T]:
+def at_once[T](
+    engine: Engine,
+    graph: SkillGraph,
+    *requests: Callable[[Roadmaps], T],
+    in_order: bool = False,
+) -> list[T]:
     """Each request in a thread and session of its own, as the app runs them; all have read
-    before any writes. An error in one fails the test."""
+    before any writes. With `in_order` the first one also writes first, and the others start to
+    write while its transaction is open. An error in one fails the test."""
+    this_thread = threading.local()
+
+    def leads() -> bool:
+        return this_thread.request is requests[0]
 
     def run(request: Callable[[Roadmaps], T]) -> T:
+        this_thread.request = request
         with Session(engine) as session:
             return request(Roadmaps(session, graph, session.get_one(Developer, 1)))
 
     with (
-        first_writes_together(engine, len(requests)),
+        first_writes_together(engine, len(requests), leads=leads if in_order else None),
         ThreadPoolExecutor(max_workers=len(requests)) as pool,
     ):
         return list(pool.map(run, requests))
@@ -242,6 +257,14 @@ def check_naming(company: str) -> MarketCheck:
     return MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,), (group,))
 
 
+def brief(domain: str | None = None, *companies: NamedCompany) -> MarketBrief:
+    """What the market check was asked about, when it was asked."""
+    return MarketBrief("Python backend", domain, None, 1, {}, companies)
+
+
+CARELINK = NamedCompany("CareLink", "carelink")
+
+
 @pytest.mark.parametrize("checked_before", [True, False])
 def test_a_company_removed_while_a_market_check_is_stored_leaves_no_posts(
     engine: Engine, graph: SkillGraph, roadmap_id: int, checked_before: bool
@@ -253,14 +276,15 @@ def test_a_company_removed_while_a_market_check_is_stored_leaves_no_posts(
         roadmap = session.get_one(Roadmap, roadmap_id)
         roadmaps.add_target_company(roadmap, "CareLink", None)
         if checked_before:
-            roadmaps.store_market(roadmap, check_naming("CareLink"), TODAY)
+            roadmaps.store_market(roadmap, brief(None, CARELINK), check_naming("CareLink"), TODAY)
         (company,) = roadmaps.target_companies(roadmap)
         assert company.id is not None
         company_id = company.id
 
     def refresh(roadmaps: Roadmaps) -> object:
         roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
-        return roadmaps.store_market(roadmap, check_naming("CareLink"), TODAY).number
+        check = check_naming("CareLink")
+        return roadmaps.store_market(roadmap, brief(None, CARELINK), check, TODAY).number
 
     def remove(roadmaps: Roadmaps) -> object:
         roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
@@ -271,6 +295,89 @@ def test_a_company_removed_while_a_market_check_is_stored_leaves_no_posts(
     with Session(engine) as session:
         (snapshot,) = session.exec(select(MarketSnapshot))
         assert snapshot.company_posts == []
+
+
+@pytest.mark.parametrize("change_leads", [True, False])
+def test_a_target_domain_saved_while_a_market_answer_is_stored(
+    engine: Engine, graph: SkillGraph, roadmap_id: int, change_leads: bool
+) -> None:
+    """Saved first, the answer waits for it and is dropped (#289). Saved second, it waits for
+    the answer, which keeps the label of the domain that was searched."""
+    with Session(engine) as session:
+        roadmaps = Roadmaps(session, graph, session.get_one(Developer, 1))
+        set_target_domain(roadmaps, session.get_one(Roadmap, roadmap_id), "fintech")
+
+    def save(roadmaps: Roadmaps) -> None:
+        set_target_domain(roadmaps, roadmaps.session.get_one(Roadmap, roadmap_id), "healthtech")
+
+    def store(roadmaps: Roadmaps) -> None:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        roadmaps.store_market(roadmap, brief("fintech"), check_naming("CareLink"), TODAY)
+
+    at_once(engine, graph, *((save, store) if change_leads else (store, save)), in_order=True)
+
+    with Session(engine) as session:
+        assert session.get_one(Roadmap, roadmap_id).target_domain == "healthtech"
+        stored = [row.target_domain for row in session.exec(select(MarketSnapshot))]
+        assert stored == ([] if change_leads else ["fintech"])
+
+
+@pytest.mark.parametrize("change_leads", [True, False])
+def test_a_company_named_again_with_another_board_while_its_posts_are_stored_has_none(
+    engine: Engine, graph: SkillGraph, roadmap_id: int, change_leads: bool
+) -> None:
+    with Session(engine) as session:
+        roadmaps = Roadmaps(session, graph, session.get_one(Developer, 1))
+        roadmaps.add_target_company(session.get_one(Roadmap, roadmap_id), "CareLink", None)
+
+    def name_again(roadmaps: Roadmaps) -> None:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        (company,) = roadmaps.target_companies(roadmap)
+        assert roadmaps.remove_target_company(roadmap, company.id or 0)
+        assert roadmaps.add_target_company(roadmap, "CareLink", None, "carelinkhq") is None
+
+    def store(roadmaps: Roadmaps) -> None:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        roadmaps.store_market(roadmap, brief(None, CARELINK), check_naming("CareLink"), TODAY)
+
+    order = (name_again, store) if change_leads else (store, name_again)
+    at_once(engine, graph, *order, in_order=True)
+
+    with Session(engine) as session:
+        (company,) = session.exec(select(TargetCompany))
+        (snapshot,) = session.exec(select(MarketSnapshot))
+        assert (company.board, snapshot.company_posts) == ("carelinkhq", [])
+
+
+@pytest.mark.parametrize("change_leads", [True, False])
+def test_a_description_changed_while_a_ranking_is_stored(
+    engine: Engine, graph: SkillGraph, roadmap_id: int, change_leads: bool
+) -> None:
+    """Changed first, the ranking waits for it and is dropped (#289). Changed second, the
+    ranking names the description it was made for."""
+    git = graph.find_by_name("Git")
+    assert git is not None
+    with Session(engine) as session:
+        roadmap = session.get_one(Roadmap, roadmap_id)
+        roadmap.goal_type = GoalType.PROJECT
+        session.add(roadmap)
+        session.commit()
+
+    def describe(roadmaps: Roadmaps) -> None:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        set_project_description(roadmaps, roadmap, "A shop")
+
+    def store(roadmaps: Roadmaps) -> None:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        roadmaps.store_product_needs(roadmap, "Goal", [git.id], TODAY)
+
+    order = (describe, store) if change_leads else (store, describe)
+    at_once(engine, graph, *order, in_order=True)
+
+    with Session(engine) as session:
+        assert session.get_one(Roadmap, roadmap_id).description == "A shop"
+        stored = [row.description for row in session.exec(select(ProductNeeds))]
+        assert stored == ([] if change_leads else ["Goal"])
 
 
 def test_the_same_new_custom_skill_stored_twice_at_once_is_one_row(

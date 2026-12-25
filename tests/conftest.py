@@ -4,6 +4,7 @@ import re
 import socket
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -399,16 +400,37 @@ def empty_database_url(tmp_path: Path, postgres_run: TestRun | None) -> Iterator
         yield as_text(url)
 
 
+@contextmanager
+def _database_at_head(folder: Path, run: TestRun | None, template: str | None) -> Iterator[str]:
+    """A new database to migrate to head: on Postgres it is there already."""
+    if run is None or template is None:
+        yield f"sqlite:///{folder / 'test.db'}"
+        return
+    with run.database(template) as url:
+        yield as_text(url)
+
+
 @pytest.fixture
 def database_url(
     tmp_path: Path, postgres_run: TestRun | None, migrated_template: str | None
 ) -> Iterator[str]:
-    """A database of the test's own to migrate to head: on Postgres it is there already."""
-    if postgres_run is None or migrated_template is None:
-        yield f"sqlite:///{tmp_path / 'test.db'}"
-        return
-    with postgres_run.database(migrated_template) as url:
-        yield as_text(url)
+    """A database of the test's own, to migrate to head."""
+    with _database_at_head(tmp_path, postgres_run, migrated_template) as url:
+        yield url
+
+
+@pytest.fixture(scope="module")
+def module_database_url(
+    tmp_path_factory: pytest.TempPathFactory,
+    postgres_run: TestRun | None,
+    migrated_template: str | None,
+) -> Iterator[str]:
+    """One database for all the tests of a module, to migrate to head: a test that changes it
+    puts it back."""
+    with _database_at_head(
+        tmp_path_factory.mktemp("module"), postgres_run, migrated_template
+    ) as url:
+        yield url
 
 
 @pytest.fixture

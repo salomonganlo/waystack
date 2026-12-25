@@ -13,7 +13,7 @@ from sqlmodel import Session, create_engine, select
 
 from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
-from app.db import migrate_to_head
+from app.db import connect_args, migrate_to_head
 from app.domain import gap
 from app.domain.gap import CustomSkillRef
 from app.domain.limits import Limits
@@ -43,7 +43,7 @@ def graph() -> SkillGraph:
 
 @pytest.fixture
 def engine(database_url: str) -> Iterator[Engine]:
-    engine = create_engine(database_url)
+    engine = create_engine(database_url, connect_args=connect_args(database_url, 5))
     migrate_to_head(engine)
     yield engine
     engine.dispose()
@@ -394,7 +394,9 @@ def test_an_answer_is_dropped_when_the_question_changes_right_before_it_is_store
 
     def change_first(_conn: object, _cursor: object, statement: str, *_: object) -> None:
         nonlocal changed
-        if statement.startswith("INSERT INTO") and not changed:
+        # On Postgres the lock comes first: after it, the change would wait for this thread.
+        begins = statement.startswith("INSERT INTO") or statement.endswith("FOR NO KEY UPDATE")
+        if begins and not changed:
             changed = True
             with Session(engine) as other:
                 stored = other.get_one(Roadmap, roadmap_id)

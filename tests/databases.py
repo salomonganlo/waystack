@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from itertools import count
 from typing import Self
@@ -171,14 +171,22 @@ def stored_rows(
 
 @contextmanager
 def first_writes_together(
-    engine: Engine, threads: int = 2, *, pause_between_writes: float = 0.0
+    engine: Engine,
+    threads: int = 2,
+    *,
+    pause_between_writes: float = 0.0,
+    leads: Callable[[], bool] | None = None,
 ) -> Iterator[None]:
     """Hold each thread at its first write (or row lock, on Postgres) until all `threads` are
     at theirs: every one has then read what it needs before any has written. Each then waits a
-    moment before it commits, so that the others write meanwhile unless a lock stops them. A
-    `pause_between_writes` lets the threads take several locks in turn: a deadlock shows."""
+    moment before it commits, so that the others write meanwhile unless a lock stops them.
+
+    `pause_between_writes` lets the threads take several locks in turn: a deadlock shows.
+    `leads` says whether the calling thread writes first: the others then start their first
+    write while its transaction is open."""
     together = threading.Barrier(threads, timeout=5)
     met = threading.local()
+    leader_wrote = threading.Event()
 
     def at_a_write(_conn: object, _cursor: object, statement: str, *_: object) -> None:
         writes = statement.startswith(("INSERT", "UPDATE", "DELETE")) or statement.endswith(
@@ -187,17 +195,25 @@ def first_writes_together(
         if writes and not getattr(met, "yes", False):
             met.yes = True
             together.wait()
+            if leads is not None and not leads():
+                assert leader_wrote.wait(timeout=5), "the leading thread wrote nothing"
         elif writes:
             time.sleep(pause_between_writes)
+
+    def after_a_write(*_: object) -> None:
+        if getattr(met, "yes", False) and leads is not None and leads():
+            leader_wrote.set()
 
     def at_a_commit(_conn: object) -> None:
         if getattr(met, "yes", False):
             time.sleep(0.2)
 
     event.listen(engine, "before_cursor_execute", at_a_write)
+    event.listen(engine, "after_cursor_execute", after_a_write)
     event.listen(engine, "commit", at_a_commit)
     try:
         yield
     finally:
         event.remove(engine, "commit", at_a_commit)
+        event.remove(engine, "after_cursor_execute", after_a_write)
         event.remove(engine, "before_cursor_execute", at_a_write)
