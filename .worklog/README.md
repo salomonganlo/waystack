@@ -248,7 +248,7 @@
 
 ### D59. Every new developer gets the baseline skill from an insert event on the model
 - **When:** 25 December · **Area:** data · **Looking back:** — · **Context:** custom skills now belong to one developer (#260), and "AI-assisted coding", which every goal includes, was one row that a migration had stored for everyone. **Options considered:** a row without an owner; make it when a page first needs it; make it where a developer is created; an `after_insert` event on `Developer`.
-- **Choice:** the event in `app/models.py` stores the developer's own row in the same transaction, and the gap fails loudly when it is missing. · **Why:** a row without an owner would be the one exception every look-up must remember; making it on a page view would turn reads into writes, and two at once into a race; sign-in will soon create developers in a second place, which could forget it. Trade-offs: an event is less visible than a call, and a developer inserted with plain SQL gets no row.
+- **Choice:** the event in `app/models.py` stores the developer's own row in the same transaction. The gap adds a missing one, for a developer inserted with plain SQL. · **Why:** a row without an owner would be the one exception every look-up must remember; making it only on a page view would turn every first view into a write; sign-in will soon create developers in a second place, which could forget it. Trade-off: an event is less visible than a call.
 - **Agent's role:** the orchestrator set the owner and the unique key; the agent chose how each developer gets the baseline skill.
 
 ### D60. The hosted site signs people in with a small OpenID Connect client of its own, not Authlib's

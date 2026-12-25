@@ -8,7 +8,7 @@ from datetime import date
 from threading import Barrier
 
 import pytest
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, delete, event
 from sqlmodel import Session, create_engine, select
 
 from app.agent.market import MarketBrief
@@ -355,6 +355,22 @@ def test_every_look_up_by_name_or_id_reads_only_the_developers_own_custom_skills
     mine = custom_skill_named(session, bo, graph, "Rust")
     assert (mine.name, mine.id != theirs.id) == ("Rust", True)
     assert custom_skill_named(session, ada, graph, "rust").name == "RUST"
+
+
+def test_a_developer_without_the_baseline_skill_gets_it_with_their_next_path(
+    session: Session, graph: SkillGraph
+) -> None:
+    """The insert event misses a developer who was stored with plain SQL."""
+    developer = developer_named(session)
+    session.exec(delete(CustomSkill))
+    session.commit()
+    roadmap = roadmap_for(session, graph, developer, "Git")
+
+    Roadmaps(session, graph, developer).current_path(roadmap)
+    session.rollback()  # it was committed with the path
+
+    (baseline,) = session.exec(select(CustomSkill))
+    assert (baseline.developer_id, baseline.name) == (developer.id, BASELINE_SKILL_NAME)
 
 
 def a_brief(target_domain: str | None = None) -> MarketBrief:

@@ -46,6 +46,7 @@ from app.models import (
     ProfileSkill,
     Roadmap,
     RoadmapTarget,
+    Step,
     TargetCompany,
 )
 from app.profile_settings import domain_rows, find_domain, remove_domain_experience, store_domain
@@ -393,6 +394,23 @@ def test_the_same_new_custom_skill_stored_twice_at_once_is_one_row(
     assert first == second
     with Session(engine) as session:
         assert len(session.exec(select(CustomSkill).where(CustomSkill.name == "Rust")).all()) == 1
+
+
+def test_a_missing_baseline_skill_made_by_two_views_at_once_is_one_row(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    with Session(engine) as session:
+        session.exec(delete(Step))
+        session.exec(delete(PathVersion))
+        session.exec(delete(CustomSkill))
+        session.commit()
+
+    def view(roadmaps: Roadmaps) -> int:
+        return roadmaps.current_path(roadmaps.session.get_one(Roadmap, roadmap_id)).number
+
+    assert at_once(engine, graph, view, view) == [1, 1]
+    with Session(engine) as session:
+        assert len(session.exec(select(CustomSkill)).all()) == 1
 
 
 def test_a_custom_skill_whose_id_is_taken_is_an_error_not_a_silent_skip(
