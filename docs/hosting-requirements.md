@@ -1,7 +1,8 @@
 # Hosting requirements
 
 What must be true before Waystack opens to the public. Status: **draft**, from the public hosting
-grilling. Nothing here is built yet.
+grilling. Built so far: hosted mode (`APP_MODE=hosted`) and its startup refusals, which also keep it
+from starting until accounts exist.
 
 Items marked *(estimate)* are starting values; the load test confirms or changes them.
 
@@ -44,7 +45,11 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Separate addresses for the website, the MCP server, and sign-in. The website reaches the JSON API at
       `/api` on its own address (ADR 0006).
 - [ ] Valid certificates that renew automatically; HTTP redirects to HTTPS.
-- [ ] Secure cookies on, and a fixed session secret.
+- [ ] Secure cookies on, and a fixed session secret. Hosted mode refuses to start without
+      `SESSION_HTTPS_ONLY=true` and a `SESSION_SECRET` of at least 32 characters.
+- [ ] `APP_MODE=hosted`, and `ALLOWED_HOSTS` lists the site's names; any other `Host` gets a 400. The
+      proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1` would get past local
+      mode's host check. A health check inside the container sends one of the allowed names as `Host`.
 - [ ] The API accepts browser requests only from the Waystack website address; no other origin is allowed.
 
 ## Sign-in
@@ -68,6 +73,7 @@ Logto, Postgres and the MCP server have not been measured.
 
 ## Database
 
+- [ ] Hosted mode refuses to start on SQLite.
 - [ ] A supported Postgres version. Logto documents version 14 and says higher ones usually work but
       are not guaranteed, so test the chosen version in the trial.
 - [ ] Waystack's SQLite-only inserts, partial indexes and migrations ported and tested on Postgres.
@@ -94,6 +100,7 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] A restore from backup applies again any deletions made since that backup.
 - [ ] The privacy notice says what is stored, where, and for how long, and that goals and evidence go to the
       AI provider and search terms go to Tavily.
+- [ ] LangSmith tracing is off, because traces hold goals and evidence. Hosted mode refuses to start with it.
 
 ## Backups and recovery
 

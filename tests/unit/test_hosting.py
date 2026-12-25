@@ -1,0 +1,196 @@
+"""Hosted mode refuses to start with an unsafe configuration, and names every problem at once."""
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from app import hosting
+from app.config import PROJECT_ROOT, AppMode, Settings
+from app.envcheck import main as check_env
+from app.hosting import UnsafeConfiguration
+from app.main import create_app
+from tests.conftest import CsrfTestClient, isolated_settings
+
+LONG_SECRET = "test-key-" * 4
+SAFE: dict[str, Any] = {
+    "app_mode": "hosted",
+    "database_url": "postgresql://example.com/waystack?password=test-password",
+    "session_secret": SecretStr(LONG_SECRET),
+    "session_https_only": True,
+    "allowed_hosts": "waystack.example.com, www.waystack.example.com",
+}
+
+
+def refusal(**changes: Any) -> str:
+    with pytest.raises(UnsafeConfiguration) as refused:
+        create_app(isolated_settings(**{**SAFE, **changes}))
+    return str(refused.value)
+
+
+@pytest.fixture
+def with_accounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As if sign-in existed. Goes away with `hosting.NO_ACCOUNTS_YET`."""
+    monkeypatch.setattr(hosting, "NO_ACCOUNTS_YET", ())
+
+
+def test_local_mode_is_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APP_MODE", raising=False)
+    assert isolated_settings().app_mode is AppMode.LOCAL
+
+    monkeypatch.setenv("APP_MODE", "")
+    assert isolated_settings().app_mode is AppMode.LOCAL
+
+
+def test_an_unknown_mode_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_MODE", "production")
+
+    with pytest.raises(ValidationError, match="'local' or 'hosted'"):
+        isolated_settings()
+
+
+def test_hosted_mode_refuses_to_start_while_there_are_no_accounts() -> None:
+    message = refusal()
+
+    assert "accounts" in message
+    assert message.count("\n- ") == 1  # nothing else is wrong with this configuration
+
+
+def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
+    with pytest.raises(UnsafeConfiguration) as refused:
+        create_app(isolated_settings(app_mode="hosted", langsmith_tracing=True))
+
+    message = str(refused.value)
+    assert "accounts" in message
+    for name in (
+        "DATABASE_URL",
+        "SESSION_SECRET",
+        "SESSION_HTTPS_ONLY",
+        "ALLOWED_HOSTS",
+        "LANGSMITH_TRACING",
+    ):
+        assert message.count(f"\n- {name} ") == 1
+
+
+@pytest.mark.usefixtures("with_accounts")
+@pytest.mark.parametrize(
+    ("changes", "name"),
+    [
+        ({"database_url": "sqlite:////data/waystack.db"}, "DATABASE_URL"),
+        ({"database_url": "test-password, not a url"}, "DATABASE_URL"),
+        ({"session_secret": None}, "SESSION_SECRET"),
+        ({"session_secret": SecretStr("test-key")}, "SESSION_SECRET"),
+        ({"session_secret": SecretStr("test-key" + " " * 40)}, "SESSION_SECRET"),
+        ({"session_https_only": False}, "SESSION_HTTPS_ONLY"),
+        ({"allowed_hosts": " , "}, "ALLOWED_HOSTS"),
+        ({"langsmith_tracing": True}, "LANGSMITH_TRACING"),
+    ],
+)
+def test_each_unsafe_setting_alone_is_refused(changes: dict[str, Any], name: str) -> None:
+    message = refusal(**changes)
+
+    assert f"\n- {name} " in message
+    assert message.count("\n- ") == 1
+    assert "test-" not in message
+
+
+@pytest.mark.usefixtures("with_accounts")
+@pytest.mark.parametrize(
+    "host",
+    [
+        "*",
+        "*.example.com",
+        "https://waystack.example.com",
+        "waystack.example.com:443",
+        "waystack.example.com/api",
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+    ],
+)
+def test_only_full_public_names_are_allowed_hosts(host: str) -> None:
+    assert "\n- ALLOWED_HOSTS " in refusal(allowed_hosts=f"waystack.example.com,{host}")
+
+
+def test_local_mode_refuses_allowed_hosts_so_a_forgotten_mode_is_noticed() -> None:
+    with pytest.raises(UnsafeConfiguration, match="APP_MODE"):
+        create_app(isolated_settings(allowed_hosts="waystack.example.com"))
+
+
+@pytest.mark.usefixtures("with_accounts")
+def test_hosted_mode_answers_only_to_the_configured_names(tmp_path: Path) -> None:
+    client = CsrfTestClient(create_app(isolated_settings(**SAFE)))  # no lifespan: no database
+
+    def status(host: str) -> int:
+        return client.get("/static/css/app.css", headers={"host": host}).status_code
+
+    assert status("waystack.example.com") == 200
+    assert status("WWW.waystack.example.com:443") == 200
+    for other in ("localhost", "127.0.0.1:8000", "api.waystack.example.com", "example.com"):
+        assert status(other) == 400
+
+
+@pytest.mark.usefixtures("with_accounts")
+def test_hosted_mode_does_not_publish_the_api_docs() -> None:
+    client = CsrfTestClient(create_app(isolated_settings(**SAFE)))
+
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path, headers={"host": "waystack.example.com"}).status_code == 404
+
+
+def test_local_mode_keeps_the_api_docs(client: CsrfTestClient) -> None:
+    assert client.get("/docs").status_code == 200
+
+
+def start(tmp_path: Path, **environment: str) -> subprocess.CompletedProcess[str]:
+    """Import the app as a server does, in a folder without an env file."""
+    return subprocess.run(
+        [sys.executable, "-c", "import app.main"],
+        cwd=tmp_path,
+        env={"PYTHONPATH": str(PROJECT_ROOT), **environment},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_a_refused_start_prints_the_message_alone(tmp_path: Path) -> None:
+    refused = start(
+        tmp_path,
+        APP_MODE="hosted",
+        SESSION_SECRET="test-key",
+        DATABASE_URL="mysql://example.com/waystack?password=test-password",
+    )
+
+    assert refused.returncode != 0
+    assert "DATABASE_URL" in refused.stderr
+    assert "SESSION_SECRET" in refused.stderr
+    assert "Traceback" not in refused.stderr
+    assert "test-" not in refused.stdout + refused.stderr
+
+
+def test_an_invalid_setting_never_shows_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pydantic quotes the whole input, secrets included, when a cross-field check fails."""
+    monkeypatch.setenv("SESSION_SECRET", "test-key")
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "1")
+
+    with pytest.raises(ValidationError) as refused:
+        isolated_settings()
+
+    assert "test-key" not in str(refused.value)
+
+
+def test_check_env_reports_what_the_app_would_refuse(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.setenv("APP_MODE", "hosted")
+
+    assert check_env() != 0
+    assert "SESSION_SECRET" in capsys.readouterr().err

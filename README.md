@@ -166,7 +166,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 **See the AI fail on purpose.** Start with `AI_OUTAGE=true uv run fastapi dev app/main.py`: every AI call fails at once and each AI-backed screen shows the "AI is unavailable" notice with its standard result.
 
-**Local only.** By design there are no accounts: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do.
+**Local only.** There are no accounts yet: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do. The app answers only to the names `localhost`, `127.0.0.1` and `[::1]`, on any port; any other name gets "Invalid host header". `APP_MODE=hosted` is for the future public site: it lists every unsafe setting and, until accounts are built, always refuses to start.
 
 ## Tests and checks
 
