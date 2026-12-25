@@ -20,13 +20,20 @@ import pytest
 from sqlalchemy import Engine, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
-from sqlmodel import Session, col, select
+from sqlmodel import Session, SQLModel, col, select
 
-from app.account_deletion import KEPT_FOR, SignInRemovals, delete_developer, wait_after
+from app.account_deletion import (
+    _NAME_A_SKILL,  # pyright: ignore[reportPrivateUsage]
+    KEPT_FOR,
+    SignInRemovals,
+    delete_developer,
+    wait_after,
+)
 from app.accounts import AccountDeleted, Person, sign_in, signed_in
-from app.auth.logto import LogtoUsers, SignInServiceUnavailable
+from app.auth.logto import LogtoUsers, ManagementAccessRefused, SignInServiceUnavailable
 from app.config import PROJECT_ROOT
 from app.db import create_db_engine
+from app.domain.gap import AdjustmentKind
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph, load_skill_graph
@@ -39,6 +46,7 @@ from app.models import (
     AccountDeletion,
     CustomSkill,
     Developer,
+    GapAdjustment,
     LedgerEntry,
     PathVersion,
     ProfileSkill,
@@ -49,7 +57,7 @@ from app.models import (
 )
 from app.roadmaps import Roadmaps
 from app.skill_profile import custom_skill_named
-from tests.databases import first_writes_together, needs_postgres, stored_rows
+from tests.databases import SERVER, first_writes_together, needs_postgres, stored_rows
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
 TODAY = date(2026, 12, 25)
@@ -79,6 +87,13 @@ class FakeUsers:
     failures: int = 0
     asked: list[str] = field(default_factory=list[str])
     issuer: str = ISSUER
+    access: list[Exception | None] = field(default_factory=list[Exception | None])  # each answer
+    checks: int = 0
+
+    async def check_access(self) -> None:
+        self.checks += 1
+        if self.access and (error := self.access.pop(0)):
+            raise error
 
     async def delete(self, subject: str) -> None:
         self.asked.append(subject)
@@ -201,6 +216,82 @@ def test_an_error_half_way_deletes_nothing(
         delete(engine, ada)
 
     assert stored_rows(engine) == before
+
+
+def test_every_table_that_names_a_custom_skill_is_known() -> None:
+    naming = {
+        table.name
+        for table in SQLModel.metadata.tables.values()
+        if any(key.column.table.name == "custom_skills" for key in table.foreign_keys)
+    }
+    assert naming == {str(table.__tablename__) for table in _NAME_A_SKILL}
+
+
+def test_rows_of_others_that_name_a_deleted_skill_do_not_stop_the_deletion(
+    engine: Engine, graph: SkillGraph
+) -> None:
+    """Only a damaged database has such rows. The other developer keeps theirs."""
+    ada, bo = with_roadmap(engine, graph), with_roadmap(engine, graph, BO)
+    with Session(engine) as session:
+        skill = CustomSkill(developer_id=ada, name="Ada Lang", name_key="ada lang")
+        session.add(skill)
+        session.commit()
+        assert skill.id is not None
+        skill_id = skill.id
+        roadmap = session.exec(select(Roadmap).where(Roadmap.developer_id == bo)).one()
+        step = session.exec(
+            select(Step).join(PathVersion).where(PathVersion.roadmap_id == roadmap.id)
+        ).first()
+        rating = session.exec(select(ProfileSkill).where(ProfileSkill.developer_id == bo)).one()
+        assert roadmap.id is not None and step is not None
+        step.skill_id, step.custom_skill_id = None, skill_id
+        rating.custom_skill_id = skill_id
+        session.add_all(
+            [
+                step,
+                rating,
+                GapAdjustment(
+                    roadmap_id=roadmap.id,
+                    custom_skill_id=skill_id,
+                    kind=AdjustmentKind.EXCLUDE,
+                    created_at=NOW,
+                ),
+            ]
+        )
+        session.commit()
+    before = stored_rows(engine)
+
+    delete(engine, ada)
+
+    after = stored_rows(engine)
+    for table in ("profileskill", "gapadjustment", "step"):
+        kept = [row for row in after[table] if row in before[table]]
+        assert kept == after[table] and any(skill_id in row for row in kept)
+    with Session(engine) as session:
+        assert session.get(Developer, ada) is None
+        left = session.get_one(CustomSkill, skill_id)
+        assert (left.developer_id, left.name) == (bo, f"Unknown skill {skill_id}")
+    assert "Ada Lang" not in str(after)
+
+
+@pytest.mark.skipif(SERVER is not None, reason="Postgres holds no orphans")
+def test_an_orphaned_step_that_names_a_deleted_skill_goes(
+    engine: Engine, graph: SkillGraph
+) -> None:
+    ada = with_roadmap(engine, graph)
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        connection.exec_driver_sql(
+            "UPDATE step SET path_version_id = 999, skill_id = NULL, custom_skill_id ="
+            " (SELECT min(id) FROM custom_skills) WHERE id = (SELECT min(id) FROM step)"
+        )
+        connection.commit()
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+
+    delete(engine, ada)
+
+    left = stored_rows(engine)
+    assert left["developer"] == left["step"] == left["custom_skills"] == []
 
 
 def test_the_record_holds_no_name_and_no_email(engine: Engine) -> None:
@@ -342,6 +433,63 @@ def test_no_error_ends_the_trying(
     asyncio.run(run())
     assert "RuntimeError" in caplog.text
     assert "ada" not in caplog.text
+
+
+def run_for_a_moment(trying: SignInRemovals, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app's background task, with many looks."""
+    monkeypatch.setattr("app.account_deletion.LOOK_EVERY_SECONDS", 0.01)
+
+    async def run() -> None:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(trying.run(), 0.5)
+
+    asyncio.run(run())
+
+
+def errors(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [entry.getMessage() for entry in caplog.records if entry.levelno == logging.ERROR]
+
+
+def test_a_refused_access_is_an_error_at_once(
+    engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    delete(engine, enter(engine))
+
+    class Refusing(FakeUsers):
+        async def delete(self, subject: str) -> None:
+            raise ManagementAccessRefused
+
+    assert not asyncio.run(removals(engine, Refusing(), Clock()).attempt(ISSUER, "ada"))
+    assert "ManagementAccessRefused" in errors(caplog)[0]
+
+
+def test_a_refused_access_is_said_once_after_the_start_also_when_the_service_was_down(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    users = FakeUsers(access=[SignInServiceUnavailable(), ManagementAccessRefused()])
+
+    run_for_a_moment(removals(engine, users, Clock()), monkeypatch)
+
+    assert users.checks == 2
+    (said,) = errors(caplog)
+    assert "LOGTO_MANAGEMENT_APP_ID" in said
+
+
+def test_a_record_of_another_issuer_is_reported_and_never_asked_about(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The same ID may be somebody else's at the configured issuer."""
+    delete(engine, enter(engine))
+    users = FakeUsers(issuer="https://new.example.com/oidc")
+    trying = removals(engine, users, Clock(NOW + timedelta(days=1)))
+
+    run_for_a_moment(trying, monkeypatch)
+    assert len(errors(caplog)) == 1
+    assert not asyncio.run(trying.attempt(ISSUER, "ada"))
+
+    assert users.asked == []
+    assert record(engine).attempts == 0
+    assert all("another OIDC_ISSUER" in said for said in errors(caplog))
 
 
 def test_a_finished_record_goes_once_no_backup_can_bring_the_person_back(engine: Engine) -> None:
@@ -500,9 +648,28 @@ def command(
         capture_output=True,
         text=True,
         cwd=folder,  # no .env there
-        env={"DATABASE_URL": database_url, "APP_MODE": "hosted", "SESSION_SECRET": SECRET} | env,
+        env={
+            "DATABASE_URL": database_url,
+            "APP_MODE": "hosted",
+            "SESSION_SECRET": SECRET,
+            "OIDC_ISSUER": ISSUER,
+        }
+        | env,
         check=False,
     )
+
+
+def saved_as(folder: Path, *subjects: str, count: int | None = None, at: datetime = NOW) -> Path:
+    """A file as the script saves it."""
+    header = {
+        "waystack_deletions": 1,
+        "saved_at": at.isoformat(),
+        "count": len(subjects) if count is None else count,
+    }
+    lines = [{"issuer": ISSUER, "subject": s, "requested_at": at.isoformat()} for s in subjects]
+    file = folder / "deletions.jsonl"
+    file.write_text("".join(f"{json.dumps(line)}\n" for line in [header, *lines]))
+    return file
 
 
 def test_deletions_are_carried_over_a_restored_backup(
@@ -511,18 +678,30 @@ def test_deletions_are_carried_over_a_restored_backup(
     ada, bo = enter(engine), enter(engine, BO)
     delete(engine, ada)
     asyncio.run(removals(engine, FakeUsers(), Clock()).attempt(ISSUER, "ada"))
-    saved = tmp_path / "deletions.jsonl"
-    saved.write_text(command(database_url, tmp_path).stdout)
-    assert json.loads(saved.read_text()).keys() == {"issuer", "subject", "requested_at"}
+    file = tmp_path / "deletions.jsonl"
+    file.write_text("the earlier copy")
+    assert command(database_url, tmp_path, "--save", str(file)).returncode == 0
+    header, line = map(json.loads, file.read_text().splitlines())
+    assert header["count"] == 1
+    assert line.keys() == {"issuer", "subject", "requested_at"}
+    assert file.stat().st_mode & 0o077 == 0  # personal data
 
     with Session(engine) as session:  # the backup, from before the deletion
         session.delete(session.exec(select(AccountDeletion)).one())
         session.commit()
-    assert enter(engine) != bo
+    back = enter(engine)
 
-    for _ in range(2):
-        applied = command(database_url, tmp_path, "--apply", str(saved))
+    shown = command(database_url, tmp_path, "--apply", str(file))
+    assert shown.returncode == 0, shown.stderr
+    assert f"developer {back}" in shown.stdout
+    assert "Would delete 1 of 1" in shown.stdout
+    with Session(engine) as session:
+        assert len(session.exec(select(Developer)).all()) == 2  # only shown
+
+    for outcome in ("Deleted: 1. Not found in this database: 0", "Deleted: 0. Not found in this"):
+        applied = command(database_url, tmp_path, "--apply", str(file), "--yes")
         assert applied.returncode == 0, applied.stderr
+        assert outcome in applied.stdout
     with Session(engine) as session:
         assert session.exec(select(Developer.id)).all() == [bo]
     assert record(engine).sign_in_removed_at is None  # the app asks the service again
@@ -533,13 +712,10 @@ def test_applying_again_keeps_the_same_of_the_ai_use(
     engine: Engine, graph: SkillGraph, database_url: str, tmp_path: Path
 ) -> None:
     """The backup is from before the deletion: the calls are the developer's again."""
-    now = datetime.now(UTC)
     with_roadmap(engine, graph)
-    line = {"issuer": ISSUER, "subject": "ada", "requested_at": now.isoformat()}
-    (tmp_path / "deletions.jsonl").write_text(json.dumps(line))
-    apply = ("--apply", str(tmp_path / "deletions.jsonl"))
+    apply = ("--apply", str(saved_as(tmp_path, "ada", at=datetime.now(UTC))), "--yes")
 
-    for wrong in ({"APP_MODE": "local"}, {"SESSION_SECRET": ""}):
+    for wrong in ({"APP_MODE": "local"}, {"SESSION_SECRET": ""}, {"OIDC_ISSUER": ""}):
         refused = command(database_url, tmp_path, *apply, **wrong)
         assert refused.returncode == 1
         assert "SESSION_SECRET" in refused.stderr
@@ -555,14 +731,64 @@ def test_applying_again_keeps_the_same_of_the_ai_use(
         )
 
 
-def test_a_damaged_file_deletes_nobody(engine: Engine, database_url: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda text: "",
+        lambda text: text.split("\n", 1)[1],  # no header
+        lambda text: text.rsplit("\n", 2)[0],  # the last line is missing
+        lambda text: text[:-20],  # or cut
+        lambda text: text.replace('"bo"', '""'),
+        lambda text: text.replace('"bo"', '" "'),
+    ],
+)
+def test_a_damaged_file_deletes_nobody(
+    engine: Engine, database_url: str, tmp_path: Path, damage: Callable[[str], str]
+) -> None:
     enter(engine)
-    good = json.dumps({"issuer": ISSUER, "subject": "ada", "requested_at": NOW.isoformat()})
-    (tmp_path / "bad.jsonl").write_text(f"{good}\nada\n")
+    file = saved_as(tmp_path, "ada", "bo")
+    file.write_text(damage(file.read_text()))
 
-    refused = command(database_url, tmp_path, "--apply", str(tmp_path / "bad.jsonl"))
+    refused = command(database_url, tmp_path, "--apply", str(file), "--yes")
 
     assert refused.returncode == 1
-    assert "line 2" in refused.stderr
+    assert "Nothing was deleted" in refused.stderr
     assert enter(engine)
     assert not records(engine)
+
+
+def test_a_genuine_zero_is_complete(engine: Engine, database_url: str, tmp_path: Path) -> None:
+    file = tmp_path / "none.jsonl"
+    assert command(database_url, tmp_path, "--save", str(file)).returncode == 0
+
+    applied = command(database_url, tmp_path, "--apply", str(file), "--yes")
+
+    assert applied.returncode == 0
+    assert "Deleted: 0" in applied.stdout
+
+
+def test_a_failed_save_leaves_the_earlier_copy(tmp_path: Path) -> None:
+    file = tmp_path / "deletions.jsonl"
+    file.write_text("the earlier copy")
+
+    failed = command(f"sqlite:///{tmp_path}/empty.db", tmp_path, "--save", str(file))
+
+    assert failed.returncode == 1
+    assert file.read_text() == "the earlier copy"
+    assert {found.name for found in tmp_path.iterdir()} <= {"deletions.jsonl", "empty.db"}
+
+
+def test_the_script_says_who_the_app_will_never_remove(
+    engine: Engine, database_url: str, tmp_path: Path
+) -> None:
+    applied = command(
+        database_url,
+        tmp_path,
+        "--apply",
+        str(saved_as(tmp_path, "ada")),
+        "--yes",
+        OIDC_ISSUER="https://new.example.com/oidc",
+    )
+
+    assert applied.returncode == 0
+    assert "1 of them belong to another sign-in service" in applied.stderr

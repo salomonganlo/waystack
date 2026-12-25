@@ -8,14 +8,16 @@ from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session, select
 
-from app.account_deletion import SignInRemovals
+from app.account_deletion import SignInRemovals, delete_developer
 from app.config import Settings
 from app.csrf import HEADER_NAME
 from app.main import create_app
 from app.models import Account, AccountDeletion, Developer, WebSession
-from app.web import get_now
+from app.web import DbSession, SessionDeveloper, get_now
 from tests.acceptance.test_cap_profile import create_developer
 from tests.conftest import CsrfTestClient
 from tests.databases import stored_rows
@@ -290,9 +292,61 @@ def test_the_page_says_before_the_deletion_what_is_kept(
 
     page = site.get("/account").text
 
+    for outside in ("AI providers", "Tavily", "outside our server"):
+        assert outside in page
     kept = page.index("keyed fingerprint of your email address")
     assert "until the end of January 2030 (UTC)" in page[kept:]
     assert kept < page.index("Sign in again to delete")
+
+
+@pytest.mark.parametrize("path", ["/account/deletion", f"{API}/deletion"])
+def test_an_unusable_token_is_tried_again_and_no_server_error(
+    site: CsrfTestClient, service: FakeSignInService, path: str
+) -> None:
+    sign_in(site, service, prove=True)
+    service.token_body = '{"access_token": "t\u00f6ken"}'.encode()
+
+    body: dict[str, Any] = {"json" if path.startswith("/api") else "data": CONFIRMED}
+    gone = site.post(path, **body)
+
+    assert gone.status_code == 200
+    assert "being removed" in gone.text or "being deleted" in gone.text
+    assert rows(site, Developer) == []
+    assert len(rows(site, AccountDeletion)) == 1
+
+
+# --- A database error is "deleted meanwhile" only when somebody was --------------------------
+
+
+@pytest.mark.parametrize("error", [IntegrityError("x", {}, Exception()), StaleDataError("x")])
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_real_error_stays_one(settings: Settings, error: Exception, signed_in: bool) -> None:
+    app = create_app(settings)
+
+    def fail(_: SessionDeveloper) -> None:
+        raise error
+
+    app.add_api_route("/test-error", fail)
+    with CsrfTestClient(app) as client:
+        client._transport.raise_server_exceptions = False  # pyright: ignore
+        if signed_in:
+            create_developer(client)
+        assert client.get("/test-error", follow_redirects=False).status_code == 500
+
+
+def test_a_request_that_began_with_a_deleted_developer_is_signed_out(settings: Settings) -> None:
+    app = create_app(settings)
+
+    def fail(developer: SessionDeveloper, session: DbSession) -> None:
+        assert developer and developer.id
+        delete_developer(session, developer.id, None, now=datetime.now(UTC))
+        raise StaleDataError("x")
+
+    app.add_api_route("/test-error", fail)
+    with CsrfTestClient(app) as client:
+        create_developer(client)
+        answer = client.get("/test-error", follow_redirects=False)
+    assert (answer.status_code, answer.headers["Location"]) == (303, "/")
 
 
 # --- Someone whose email is refused today ----------------------------------------------------

@@ -135,8 +135,10 @@ def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
 
 def _enforce_foreign_keys(connection: DBAPIConnection, _record: object) -> None:
     """SQLite checks them only when asked, on each connection. Without them, a request that
-    waited for the AI while its developer was deleted would store rows of nobody (#262), and
-    the next new developer could get the same ID."""
+    waited for the AI while its developer was deleted would store rows of nobody (#262).
+
+    Known gap, on SQLite only: it gives the highest deleted ID out again, so such a request
+    could still write to a new profile made in the meantime (D61)."""
     connection.cursor().execute("PRAGMA foreign_keys=ON")
 
 

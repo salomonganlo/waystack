@@ -1,7 +1,19 @@
 """The download holds everything of the developer (#262): a table or a text that nobody thought
 of fails here. That it holds nothing of anyone else is in tests/acceptance/test_isolation.py."""
 
-from sqlmodel import SQLModel
+from collections.abc import Iterator
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import Engine
+from sqlmodel import Session, SQLModel
+
+from app.config import PROJECT_ROOT
+from app.data_export import export_data
+from app.db import create_db_engine
+from app.domain.profile import Level
+from app.domain.skill_graph import load_skill_graph
+from app.models import Developer, ProfileSkill
 
 EXPORTED = {
     "developer",
@@ -32,3 +44,28 @@ LEFT_OUT = {
 def test_every_table_is_exported_or_left_out_for_a_reason() -> None:
     assert SQLModel.metadata.tables.keys() == EXPORTED | LEFT_OUT.keys()
     assert not EXPORTED & LEFT_OUT.keys()
+
+
+@pytest.fixture
+def engine(database_url: str) -> Iterator[Engine]:
+    engine = create_db_engine(database_url, busy_timeout_seconds=10)
+    yield engine
+    engine.dispose()
+
+
+def test_a_skill_that_the_graph_lacks_is_exported_by_its_id(engine: Engine) -> None:
+    with Session(engine) as session:
+        developer = Developer(display_name="Ada Example")
+        session.add(developer)
+        session.flush()
+        assert developer.id is not None
+        session.add(
+            ProfileSkill(developer_id=developer.id, skill_id=99999, level=Level.EXPERT, years=3)
+        )
+        session.commit()
+        graph = load_skill_graph(PROJECT_ROOT / "skills.json")
+
+        export = export_data(session, graph, developer, now=datetime.now(UTC))
+
+    (skill,) = export.skill_profile
+    assert (skill.skill.skill_id, skill.skill.name, skill.years) == (99999, "", 3)

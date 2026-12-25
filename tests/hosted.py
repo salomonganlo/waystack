@@ -115,6 +115,11 @@ class FakeSignInService:
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request.url.path)
+        return self.answer_the_app(request)
+
+    def answer_the_app(self, request: httpx.Request) -> httpx.Response:
+        """The same for what the app asks by itself, in the background too: `requests` holds
+        only what someone's sign-in asks."""
         if not self.up:
             raise httpx.ConnectError("the sign-in service is down")
         if request.url.path.startswith("/api/"):
@@ -151,7 +156,14 @@ class FakeSignInService:
         if for_app:
             assert form["resource"] == "https://default.logto.app/api"
             assert "delete:users" in form["scope"].split()
-            return _json({"access_token": API_TOKEN, "token_type": "Bearer", "expires_in": 3600})
+            return _json(
+                {
+                    "access_token": API_TOKEN,
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "scope": "all",
+                }
+            )
         grant = self.grants.pop(form["code"], None)  # a code works once
         digest = hashlib.sha256(form["code_verifier"].encode()).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -242,7 +254,8 @@ def hosted_app(database_url: str, service: FakeSignInService) -> FastAPI:
     # A test database is SQLite, or public: hosted mode refuses both (tests/unit/test_hosting.py).
     with patch("app.main.check_startup"):
         app = create_app(
-            hosted_settings(database_url), sign_in_transport=httpx.MockTransport(service.answer)
+            hosted_settings(database_url),
+            sign_in_transport=httpx.MockTransport(service.answer_the_app),
         )
     sign_in = service.service()
     app.dependency_overrides[get_sign_in] = lambda: sign_in

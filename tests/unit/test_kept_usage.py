@@ -25,7 +25,7 @@ from app.ledger import Ledger
 from app.llm.asking import AIRequest
 from app.llm.failures import CallRefused
 from app.llm.paid_calls import Outcome, PaidCall
-from app.models import LedgerEntry
+from app.models import Account, LedgerEntry
 from tests.databases import first_writes_together, needs_postgres
 from tests.unit.test_account_deletion import FakeUsers
 
@@ -151,7 +151,7 @@ def test_deleting_again_and_again_changes_nothing(engine: Engine) -> None:
         delete(engine, developer_id)
 
     assert owners(engine) == [None] * 3
-    again = enter(engine, replace(AGAIN, email="ada@EXAMPLE.com"))  # normalised as accounts do
+    again = enter(engine, replace(AGAIN, email="ADA@Example.com"))  # capital letters
     assert owners(engine) == [again] * 3
 
 
@@ -189,6 +189,16 @@ def test_an_account_that_has_the_email_already_gets_the_calls(engine: Engine) ->
     delete(engine, ada)
 
     assert (owners(engine), fingerprints(engine)) == ([again], {None})
+
+
+def test_an_account_with_the_email_in_other_letters_gets_them_too(engine: Engine) -> None:
+    ada = enter(engine)
+    call(engine, ada)
+    again = enter(engine, replace(AGAIN, email="Ada@example.com"))
+    delete(engine, ada)
+    assert owners(engine) == [again]
+    with Session(engine) as session:  # accounts store it as they did
+        assert session.exec(select(Account.email)).all() == ["Ada@example.com"]
 
 
 def test_the_fingerprint_needs_the_key_and_is_not_shown(engine: Engine) -> None:

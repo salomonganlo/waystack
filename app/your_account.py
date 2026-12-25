@@ -1,14 +1,16 @@
 """What the "Your account" page and the JSON API share: deleting the person who asks (#262)."""
 
+import logging
 from datetime import datetime
 
 from fastapi import Request
-from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
 from app.account_deletion import SignInRemovals, delete_developer
 from app.kept_usage import Fingerprints
 from app.web import AccountHolder
+
+logger = logging.getLogger(__name__)
 
 CONFIRMATION = "delete everything"
 """What someone types to delete their data."""
@@ -47,7 +49,8 @@ async def delete_at_sign_in(removals: SignInRemovals, person: Person) -> bool:
     goes on trying."""
     try:
         return await removals.attempt(*person)
-    except SQLAlchemyError:  # their data is gone, and the record has the rest tried again
+    except Exception as error:  # their data is gone, and the record has the rest tried again
+        logger.error("A first removal at the sign-in service failed (%s)", type(error).__name__)
         return False
 
 

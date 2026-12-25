@@ -9,11 +9,14 @@ the token is not kept. No error message or log line here repeats a token, a secr
 
 import asyncio
 from base64 import b64encode
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from http import HTTPStatus
+from typing import Literal
 from urllib.parse import quote, quote_plus
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.auth.tokens import (
     IssuerKeys,
@@ -46,13 +49,15 @@ class ManagementAccessRefused(RemovalFailed):
 
 
 class _TokenAnswer(BaseModel):
-    access_token: str
+    access_token: str = Field(pattern=r"^[!-~]+$")  # what a header can carry
+    scope: str | None = None  # the permissions granted: none, when Logto leaves it out
 
 
-class _LogtoError(BaseModel):
-    """Logto's own error, such as `entity.not_found`: a proxy's 404 page is not one."""
+class _NoSuchUser(BaseModel):
+    """Logto's answer for someone who is not there. A proxy's 404 page, or Logto's for an
+    unknown address, says nothing about the person."""
 
-    code: str
+    code: Literal["entity.not_found"]
 
 
 class LogtoUsers:
@@ -72,9 +77,23 @@ class LogtoUsers:
     async def delete(self, subject: str) -> None:
         """Delete the person, with their sessions and grants there. Someone who is not there
         (any more) is fine; anything else raises `RemovalFailed`."""
+        async with self._answering():
+            await self._delete(subject, (await self._token()).access_token)
+
+    async def check_access(self) -> None:
+        """Raise `ManagementAccessRefused` when the application cannot delete anyone: its ID
+        or secret is wrong, or its role has neither permission. It deletes nothing."""
+        async with self._answering():
+            granted = (await self._token()).scope or ""
+        if set(granted.split()).isdisjoint(SCOPE.split()):
+            raise ManagementAccessRefused
+
+    @asynccontextmanager
+    async def _answering(self) -> AsyncGenerator[None]:
+        """Turn whatever goes wrong with the service into a `RemovalFailed`."""
         try:
             async with asyncio.timeout(TIMEOUT_SECONDS):
-                await self._delete(subject, await self._token())
+                yield
         except httpx.HTTPStatusError as error:
             if error.response.status_code in (400, 401, 403):
                 raise ManagementAccessRefused from None
@@ -88,7 +107,7 @@ class LogtoUsers:
         ):
             raise SignInServiceUnavailable from None
 
-    async def _token(self) -> str:
+    async def _token(self) -> _TokenAnswer:
         address = (await self._keys.discovery()).token_endpoint
         if address is None:
             raise UntrustedAnswer("no token endpoint is known")
@@ -103,7 +122,7 @@ class LogtoUsers:
             headers={"Authorization": self._authorization},
         )
         answer = await read_document(self._http, request)
-        return _TokenAnswer.model_validate_json(answer).access_token
+        return _TokenAnswer.model_validate_json(answer)
 
     async def _delete(self, subject: str, token: str) -> None:
         request = self._http.build_request(
@@ -118,7 +137,7 @@ class LogtoUsers:
         response = await self._http.send(request, stream=True, follow_redirects=False)
         try:
             if response.status_code == HTTPStatus.NOT_FOUND:
-                _LogtoError.model_validate_json(await read_body(response))
+                _NoSuchUser.model_validate_json(await read_body(response))
                 return
             response.raise_for_status()
             if response.status_code != HTTPStatus.NO_CONTENT:

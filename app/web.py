@@ -189,7 +189,10 @@ def get_signed_in(request: Request, session: DbSession, now: CurrentTime) -> Sig
     raw = request.session.get(WEB_SESSION_KEY)
     if "authorization" in request.headers or not is_hosted(request) or not isinstance(raw, str):
         return None
-    return accounts.signed_in(session, raw, now=now)
+    signed_in = accounts.signed_in(session, raw, now=now)
+    if signed_in is not None:
+        request.state.developer_id = signed_in.developer.id
+    return signed_in
 
 
 WebSignedIn = Annotated[SignedIn | None, Depends(get_signed_in)]
@@ -206,7 +209,10 @@ def get_session_developer(
     if is_hosted(request):
         return signed_in.developer if signed_in and signed_in.opens_everything else None
     developer_id = get_current_developer_id(request)
-    return session.get(Developer, developer_id) if developer_id is not None else None
+    developer = session.get(Developer, developer_id) if developer_id is not None else None
+    if developer is not None:
+        request.state.developer_id = developer.id
+    return developer
 
 
 SessionDeveloper = Annotated[Developer | None, Depends(get_session_developer)]

@@ -299,7 +299,9 @@ class _Skills:
 
     def __call__(self, key: SkillKey) -> ExportedSkill:
         if not isinstance(key, CustomSkillRef):
-            return ExportedSkill(name=self._graph.path_label(key), skill_id=key)
+            # A damaged database may hold an ID that the graph lacks: the rest still counts.
+            name = self._graph.path_label(key) if key in self._graph else ""
+            return ExportedSkill(name=name, skill_id=key)
         # Unknown: made by another request after the names were read, or a damaged database.
         unknown = ExportedSkill(name="(unknown)", custom_skill_id=key.id)
         return self._by_id.get(key.id, unknown)

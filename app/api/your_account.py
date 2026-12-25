@@ -19,6 +19,7 @@ from app.accounts import PROOF_LASTS
 from app.api.v1.problems import NOT_SIGNED_IN, is_api, problem_answer
 from app.auth.sign_in import PROVE
 from app.data_export import export_data, export_filename
+from app.models import Developer
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.web import (
@@ -30,9 +31,6 @@ from app.web import (
     EmailFingerprints,
     Graph,
     Today,
-    get_now,
-    get_session_developer,
-    get_signed_in,
     signed_out,
     templates,
 )
@@ -140,14 +138,17 @@ def answer_deleted_developers(app: FastAPI) -> None:
 
 
 async def _answer_if_deleted(request: Request, exc: Exception) -> Response:
-    if await run_in_threadpool(_is_someone, request):
-        raise exc
+    if not await run_in_threadpool(_was_deleted, request):
+        raise exc  # a real error: logged and answered as any other
     if is_api(request):
         return problem_answer(NOT_SIGNED_IN, "Your data was deleted meanwhile.")
     return await http_exception_handler(request, signed_out(request))
 
 
-def _is_someone(request: Request) -> bool:
+def _was_deleted(request: Request) -> bool:
+    """Whether the request began with a signed-in developer who does not exist any more."""
+    developer_id: int | None = getattr(request.state, "developer_id", None)
+    if developer_id is None:
+        return False
     with Session(request.app.state.engine) as session:
-        signed_in = get_signed_in(request, session, get_now())
-        return signed_in is not None or get_session_developer(request, session, None) is not None
+        return session.get(Developer, developer_id) is None

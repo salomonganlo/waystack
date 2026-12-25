@@ -149,12 +149,15 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 - [x] Signing up again after a deletion gives no new AI allowance. If the developer used AI this month,
       those calls in the ledger keep a keyed fingerprint (HMAC-SHA256) of their verified email, which is
       **still personal data**, until the calendar month ends (UTC). The app then removes it, at its next look
-      (every 30 seconds) or its next start. A sign-in with the same email takes the calls back. "Your account" says so before the
-      deletion, and the privacy notice says the same. A backup can hold it for 30 days more.
-- [ ] An alert on the log line "A deleted account is still at the sign-in service", at level `ERROR` from an
-      hour after the deletion. `ManagementAccessRefused` in it means a wrong ID, secret or role.
+      (every 30 seconds) or its next start. A sign-in with the same email, in capital or small letters, takes
+      the calls back. "Your account" says so before the deletion, and the privacy notice says the same. A backup can hold it for 30 days more.
+- [ ] An alert on `ERROR` log lines of `app.account_deletion`: a deletion that Logto has not done after an
+      hour; a wrong ID, secret or role of the machine-to-machine application, also soon after each start;
+      deleted accounts of another `OIDC_ISSUER`.
 - [ ] Logto's audit log keeps the deleted user's ID, address and browser: rows older than 30 days are
-      deleted from it regularly. Backup copies expire within 30 days. "Your account" promises both.
+      deleted from it by a scheduled job. Backup copies expire within 30 days.
+- [ ] The AI providers and Tavily keep what they were sent (goals, evidence, descriptions, search terms) by
+      their own rules, outside a deletion. "Your account" says so; the privacy notice links those rules.
 - [ ] The operator knows that disabling or deleting a user **in Logto** does not end their Waystack
       session, which lasts up to 30 days. Their `web_session` rows are deleted by hand:
       `DELETE FROM web_session WHERE developer_id = (SELECT developer_id FROM account WHERE subject = '<Logto user ID>')`.
@@ -172,21 +175,30 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 - [ ] Logto's configuration and signing keys are included.
 - [ ] Targets: lose at most 24 hours of data, and be back within 4 hours *(estimate)*.
 - [ ] A full restore onto a clean machine done once before launch, then every three months.
-- [ ] The deletion records are copied off the server at least every hour, **apart from** the database's
-      backup: `uv run python scripts/deletion_records.py > deletions.jsonl`. They hold Logto user IDs, so the
-      copy is encrypted too. Each copy holds every deletion of the last 35 days, so only the newest is kept.
+- [ ] The deletion records are saved at least every hour and moved off the server at once, **apart from** the
+      database's backup: `uv run python scripts/deletion_records.py --save deletions-<date and hour>.jsonl`.
+      - Each run writes a file of its own, and the copies of the last 7 days are kept, never only the newest.
+      - Each file holds Logto user IDs, so it is encrypted, and deleted after 7 days: "Your account" says that
+        a deletion is noted for about six weeks (35 days in the database, then 7 in the copies).
+      - A run that fails (exit code other than 0) raises an alert. It leaves no file, or the earlier one.
 
-**After a restore, before the site opens again**, because the backup brings back people who have deleted
-their account since:
+**Before a restore, stop the hourly saving**, or it saves the old database's records as if they were the
+newest. **After the restore, before the site opens again**, because the backup brings back people who have
+deleted their account since:
 
-1. Restore both databases, and keep the proxy closed.
+1. Restore both databases. Visitors stay out, but Waystack's server can reach Logto.
 2. Start the app once, so that it brings the database up to date.
-3. `uv run python scripts/deletion_records.py --apply deletions.jsonl`, with the newest copy and the
-   site's own `APP_MODE` and `SESSION_SECRET`: it keeps the AI use of this month as the deletion did. It deletes
-   these people from Waystack again; applying twice is fine. The running app then deletes them from Logto.
-4. Wait until no row of `account_deletion` has an empty `sign_in_removed_at`, then open the site.
-5. Deletions made after the newest copy are lost with it. If there may be any, say so publicly.
-6. The ledger misses the AI calls made since the backup: until the month ends, compare it with
+3. `uv run python scripts/deletion_records.py --apply <newest copy>`, with the site's own `APP_MODE`,
+   `SESSION_SECRET` and `OIDC_ISSUER`. It only shows whom it would delete. An empty or incomplete file is
+   refused: take the copy before it.
+4. The same with `--yes`. It deletes these people from Waystack again and keeps their AI use of this month
+   as the deletion did; applying twice is fine. The running app then deletes them from Logto.
+5. Wait until no row of `account_deletion` **with the configured `OIDC_ISSUER`** has an empty
+   `sign_in_removed_at`. The app never works off the rows of another issuer: the script and the app's log
+   say how many there are, and these people are deleted there by hand.
+6. Start the hourly saving again, and open the site.
+7. Deletions made after the newest copy are lost with it. If there may be any, say so publicly.
+8. The ledger misses the AI calls made since the backup: until the month ends, compare it with
    the providers' own bills.
 
 ## Monitoring
@@ -235,6 +247,9 @@ manual recovery are not.
 
 ## Go-live gate
 
+- [ ] What "Your account" promises about deletions is true, and only the operator can make it so: backups
+      expire within 30 days, Logto's audit log is cleaned every day, the deletion records are saved outside
+      the server and those copies expire after 7 days. Each has run and was checked, not only set up.
 - [ ] Every box above is ticked, or its exception is written in the decision log.
 - [ ] Security review done, with no serious finding open.
 - [ ] The two GitHub address checks under "Sign-in" passed, or GitHub sign-in is left out.

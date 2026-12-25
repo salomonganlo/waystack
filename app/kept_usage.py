@@ -40,8 +40,9 @@ class Fingerprints:
         return cls(hmac.digest(session_secret.encode(), _LABEL, hashlib.sha256))
 
     def of(self, email: str) -> str:
-        """The fingerprint of an email as accounts store it."""
-        return hmac.new(self._key, email.encode(), hashlib.sha256).hexdigest()
+        """The fingerprint of an email in lower case: accounts keep the capital letters before
+        the @, but other ones must not be enough for a new allowance."""
+        return hmac.new(self._key, email.lower().encode(), hashlib.sha256).hexdigest()
 
 
 def release(
@@ -59,7 +60,7 @@ def release(
     if email is not None and fingerprints is not None:
         heir = session.exec(
             select(Account.developer_id)
-            .where(Account.email == email, Account.developer_id != developer_id)
+            .where(func.lower(Account.email) == email.lower(), Account.developer_id != developer_id)
             .order_by(col(Account.developer_id))
         ).first()
         kept = None if heir is not None else fingerprints.of(email)
