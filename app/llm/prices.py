@@ -105,10 +105,14 @@ def most_chat_cost(price: ModelPrice, input_tokens: int, output_tokens: int) -> 
     return (input_tokens * prices.input + output_tokens * prices.output) / _MILLION
 
 
-def chat_cost(price: ModelPrice, usage: UsageMetadata) -> Decimal:
+def chat_cost(price: ModelPrice, usage: UsageMetadata) -> Decimal | None:
     """What a call cost, from its reported usage. LangChain's `input_tokens` counts the
-    cached tokens too, and `output_tokens` the thinking."""
+    cached tokens too, and `output_tokens` the thinking. None when the usage makes no sense (a
+    negative count, or no prompt), so that the call counts at its highest cost."""
     details = usage.get("input_token_details", {})
+    counts = (usage["output_tokens"], *(n for n in details.values() if isinstance(n, int)))
+    if usage["input_tokens"] <= 0 or min(counts) < 0:
+        return None
     prices = price.for_prompt(usage["input_tokens"])
     cached = (
         (details.get("cache_read"), prices.cache_read),

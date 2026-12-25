@@ -28,14 +28,16 @@ from app.web import (
     get_market_context,
     get_market_search,
     get_planner_context,
+    get_request_chat_models,
     get_resource_search,
     get_reviewer_context,
 )
 
 
-def api_chat_models(developer: ApiDeveloper, chat_models: ConfiguredModels) -> ChatModels:
-    """The configured models, the preferred one of the API's developer first."""
-    return chat_models.preferring(developer.preferred_model)
+async def api_chat_models(developer: ApiDeveloper, chat_models: ConfiguredModels) -> ChatModels:
+    """The configured models, the preferred one of the API's developer first; the request's
+    paid calls are that developer's."""
+    return await get_request_chat_models(developer, chat_models)
 
 
 ApiChatModels = Annotated[ChatModels, Depends(api_chat_models)]

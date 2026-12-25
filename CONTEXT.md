@@ -195,7 +195,7 @@ What a re-plan changed: steps kept, added and dropped, each with its reason.
 _Avoid_: Changelog, delta
 
 **AI unavailable notice**:
-The visible message shown whenever an answer came from the fixed fallback because an AI or search call was tried and failed (timeout, refused key, outage), or no AI provider is configured at all. It is never shown for an optional service that is not configured, such as search without a Tavily key: that is a quiet line where the service matters.
+The visible message shown whenever an answer came from the fixed fallback because an AI or search call was tried and failed (timeout, refused key, outage), was not made because the **AI allowance** or the **Site budget** is used up or too many requests came at once, or no AI provider is configured at all. For a limit it says which one, and when it resets. It is never shown for an optional service that is not configured, such as search without a Tavily key: that is a quiet line where the service matters.
 _Avoid_: Error banner, degraded mode
 
 **Market data notice**:
@@ -225,12 +225,16 @@ An AI assistant a developer already has (e.g. Claude, ChatGPT) that they allow t
 _Avoid_: Plugin, bot, integration
 
 **AI allowance**:
-How much AI one developer may use on the hosted site in a period.
+How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over.
 _Avoid_: Credits, tokens, quota
 
 **Site budget**:
-The most the hosted site may spend on AI and search for everyone together. Once it is used up, the fixed fallbacks answer until the next period.
+The most the hosted site may spend on AI and search for everyone together in a calendar day, month and year (UTC). Once it is used up, the fixed fallbacks answer until the next period.
 _Avoid_: Credits, global quota
+
+**Ledger**:
+The list of every paid AI and search call, with its highest cost before it is made and its real cost after. It holds no text: no prompt, answer, search or link.
+_Avoid_: Log, usage table
 
 ## Relationships
 

@@ -20,7 +20,6 @@ from app.config import Settings
 from app.domain.market import PostSearch
 from app.llm.paid_calls import (
     CallMeter,
-    LogMeter,
     Outcome,
     PaidCall,
     failed_outcome,
@@ -40,7 +39,7 @@ def _plain_key(settings: Settings) -> str | None:
 
 
 async def _paid(
-    meter: CallMeter | None,
+    meter: CallMeter,
     kind: str,
     operation: str,
     credits: int | None,
@@ -50,7 +49,7 @@ async def _paid(
     when that is not known."""
     most = None if credits is None else credits_cost(credits)
     paid = PaidCall(kind, "tavily", operation, most)
-    async with metered(meter or LogMeter(), paid) as attempt:
+    async with metered(meter, paid) as attempt:
         try:
             response: object = await call()
         except Exception as error:
@@ -90,7 +89,7 @@ type ReadLink = Callable[[str], Awaitable[object]]
 """Reads one public link through Tavily Extract: the raw Extract response."""
 
 
-def build_link_reader(settings: Settings, meter: CallMeter | None = None) -> ReadLink | None:
+def build_link_reader(settings: Settings, meter: CallMeter) -> ReadLink | None:
     """A reader of one link through Tavily Extract; None when no Tavily key is set."""
     if (key := _plain_key(settings)) is None:
         return None
@@ -112,9 +111,7 @@ type SearchResources = Callable[[str], Awaitable[object]]
 SEARCH_RESULTS = 5  # asked for, so that a few are left once unusable links are dropped
 
 
-def build_resource_search(
-    settings: Settings, meter: CallMeter | None = None
-) -> SearchResources | None:
+def build_resource_search(settings: Settings, meter: CallMeter) -> SearchResources | None:
     """A Tavily Search for learning resources; None when no Tavily key is set."""
     if (key := _plain_key(settings)) is None:
         return None
@@ -144,7 +141,7 @@ type SearchPosts = Callable[[PostSearch], Awaitable[object]]
 """Runs one Tavily Search of job posts: the raw Search response."""
 
 
-def build_market_search(settings: Settings, meter: CallMeter | None = None) -> SearchPosts | None:
+def build_market_search(settings: Settings, meter: CallMeter) -> SearchPosts | None:
     """A Tavily Search of job posts on the allowlist; None when no Tavily key is set.
 
     It calls the API wrapper itself: the tool's input schema has no

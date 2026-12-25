@@ -65,6 +65,20 @@ def test_the_real_cost_is_exact(reported: UsageMetadata, cost: str) -> None:
     assert chat_cost(HAIKU, reported) == Decimal(cost)
 
 
+@pytest.mark.parametrize(
+    "reported",
+    [
+        usage(-1_000, 200),
+        usage(1_000, -200),
+        usage(0, 200),  # there is always a prompt
+        usage(1_000, 200, cache_read=-400),
+        usage(1_000, 200, cache_creation=0, ephemeral_1h_input_tokens=-1),
+    ],
+)
+def test_usage_that_makes_no_sense_gives_no_cost(reported: UsageMetadata) -> None:
+    assert chat_cost(HAIKU, reported) is None
+
+
 def test_the_most_a_call_can_cost_counts_a_token_per_byte_and_the_whole_output() -> None:
     tokens = most_input_tokens("héllo", "日本")
 

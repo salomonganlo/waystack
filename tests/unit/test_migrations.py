@@ -2,7 +2,10 @@
 
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic import command
@@ -12,10 +15,13 @@ from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, Engine, NullPool, inspect, text
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import create_engine
+from sqlmodel import Session, create_engine
 
 from app.config import PROJECT_ROOT, Settings
+from app.domain.budget import CallStatus
 from app.main import create_app
+from app.models import LedgerEntry
+from tests.databases import stored_rows
 
 APP_TABLES = {
     "developer",
@@ -387,3 +393,50 @@ def test_an_existing_runway_counts_its_age_from_the_upgrade_that_stores_it(
         upgrade_day = connection.execute(text("SELECT CURRENT_DATE")).scalar_one()
 
     assert set_on == {1: upgrade_day, 2: None}
+
+
+def test_the_ledger_and_the_running_checks_are_added_to_a_database_in_use(engine: Engine) -> None:
+    """Upgrading from the revision before them, and going back, changes no stored row."""
+    before = "7275257c78e0"
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), before)
+        connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'a@example.com')"))
+        _insert_roadmap(connection, 1, developer_id=1, active=True)
+        connection.execute(
+            text(
+                "INSERT INTO path_version (id, roadmap_id, number, created_at,"
+                " enrichment_attempts) VALUES (1, 1, 1, '2026-12-01 10:00:00', 2)"
+            )
+        )
+    old = _rows_without_revision(engine)
+
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "head")
+        command.check(_config(connection))
+    new = _rows_without_revision(engine)
+    assert new == old | {"paid_call": [], "running_check": []}
+
+    with Session(engine) as session:
+        call = LedgerEntry(
+            id=uuid4(),
+            developer_id=1,
+            kind="review",
+            provider="anthropic",
+            model="test-model",
+            reserved=Decimal("0.012345678"),
+            reserved_at=datetime(2026, 12, 25, 10, tzinfo=UTC),
+        )
+        session.add(call)
+        session.commit()
+        session.refresh(call)
+        assert (call.reserved, call.status) == (Decimal("0.012345678"), CallStatus.RESERVED)
+
+    with engine.begin() as connection:
+        command.downgrade(_config(connection), before)
+    assert _rows_without_revision(engine) == old
+
+
+def _rows_without_revision(engine: Engine) -> dict[str, list[tuple[object, ...]]]:
+    rows = stored_rows(engine)
+    del rows["alembic_version"]
+    return rows

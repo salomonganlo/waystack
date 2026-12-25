@@ -282,6 +282,7 @@ def render_gap_view(
     error: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
+    review_incomplete: bool = False,
     enriched_version: int | None = None,
     out_of_band: bool = False,
     gap_change: bool = False,
@@ -299,7 +300,8 @@ def render_gap_view(
 
     With an `error`, the view shows it and answers `error_status`; a step's evidence
     `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
-    unavailable notice is swapped out of band into the page's notice slot; with
+    unavailable notice is swapped out of band into the page's notice slot (with
+    `review_incomplete` it says that the AI did review, without a part of the evidence); with
     `enriched_version` (this answers the enrichment request of that version number), the
     notice of the goal and the path version is, even if empty.
     With `out_of_band`, the gap view replaces the page's by id, wherever it now is (the
@@ -362,6 +364,7 @@ def render_gap_view(
         refused_suggestion=refused_suggestion,
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
+        review_incomplete=review_incomplete,
         enriched_version=enriched_version,
         enrichment_state=roadmaps.enrichment_state(version),
         market_snapshot=snapshot,

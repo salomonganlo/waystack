@@ -113,8 +113,10 @@ class Outside:
         )
 
     def answer(self, client: CsrfTestClient) -> None:
-        """Answer every request to the client's app from now on."""
-        use_chat_models(client, *(self.model for _ in MODELS), choices=MODELS)
+        """Answer every request to the client's app from now on; the app's own ledger notes
+        the AI calls."""
+        ledger = cast(FastAPI, client.app).state.chat_models.meter
+        use_chat_models(client, *(self.model for _ in MODELS), choices=MODELS, meter=ledger)
         use_resource_search(client, self.resources)
         use_market_search(client, self.market)
 

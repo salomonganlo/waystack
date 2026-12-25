@@ -6,6 +6,9 @@ runs the planner graph over the versioned dataset `goal_interpretation.v1.json` 
 a score. Offline it uses whatever chat models the settings configure (none: the template
 fallback). With LangSmith switched on and a key set, it also uploads the dataset and runs
 an experiment. The data is invented.
+
+Its paid calls go through the ledger and the budget of `DATABASE_URL`, as the app's do, for no
+developer: `scripts/ai_spending.py` shows them. Agents set their own address (D34).
 """
 
 import asyncio
@@ -21,10 +24,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.graph import PlannerContext, plan_goal
 from app.config import Settings
+from app.db import create_db_engine
 from app.domain.goal_templates import GoalTemplate, load_goal_templates
 from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
+from app.ledger import Ledger, LedgerMeter
 from app.llm.factory import build_chat_models
+from app.llm.paid_calls import CallMeter
 
 DATASET_PATH = Path(__file__).with_name("goal_interpretation.v1.json")
 EXPERIMENT_PREFIX = "goal-interpretation"
@@ -184,18 +190,18 @@ async def run_experiment(client: Client, dataset: Dataset, context: PlannerConte
     return fmean(scores) if scores else 0.0
 
 
-def planner_context(settings: Settings) -> PlannerContext:
+def planner_context(settings: Settings, meter: CallMeter) -> PlannerContext:
     graph = load_skill_graph(settings.skill_graph_path)
     return PlannerContext(
-        chat_models=build_chat_models(settings),
+        chat_models=build_chat_models(settings, meter=meter),
         skill_graph=graph,
         goal_templates=load_goal_templates(settings.goal_templates_path, graph),
         deadline_seconds=settings.llm_deadline_seconds,
     )
 
 
-async def _score(settings: Settings) -> None:
-    context, dataset = planner_context(settings), load_dataset()
+async def _score(settings: Settings, meter: CallMeter) -> None:
+    context, dataset = planner_context(settings, meter), load_dataset()
     if (tracing := context.chat_models.tracing) is not None:
         print(f"{dataset.name}: LangSmith experiment")
         print(f"score: {await run_experiment(tracing.client, dataset, context):.2f}")
@@ -210,7 +216,12 @@ async def _score(settings: Settings) -> None:
 def main(settings: Settings | None = None) -> None:
     """Scores the planner over the dataset; a LangSmith experiment when tracing is on."""
     logging.basicConfig(level=logging.WARNING)
-    asyncio.run(_score(settings or Settings()))
+    settings = settings or Settings()
+    engine = create_db_engine(settings.database_url, settings.database_busy_timeout_seconds)
+    try:
+        asyncio.run(_score(settings, LedgerMeter(Ledger(engine, settings.budget))))
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":

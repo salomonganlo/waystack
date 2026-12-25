@@ -9,8 +9,9 @@ from typing import Any
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app import hosting
+from app import config, hosting
 from app.config import PROJECT_ROOT, AppMode, Settings
+from app.domain.budget import Budget
 from app.envcheck import main as check_env
 from app.hosting import UnsafeConfiguration
 from app.main import create_app
@@ -91,6 +92,14 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
         ({"session_https_only": False}, "SESSION_HTTPS_ONLY"),
         ({"allowed_hosts": " , "}, "ALLOWED_HOSTS"),
         ({"langsmith_tracing": True}, "LANGSMITH_TRACING"),
+        ({"site_budget_year_usd": "800"}, "SITE_BUDGET_YEAR_USD"),
+        ({"site_budget_month_usd": "8.01"}, "SITE_BUDGET_MONTH_USD"),
+        ({"site_budget_day_usd": "0.81"}, "SITE_BUDGET_DAY_USD"),
+        ({"site_budget_year_usd": "5"}, "SITE_BUDGET_DAY_USD,"),  # less than a month's 8
+        ({"ai_allowance_day_usd": "0.36"}, "AI_ALLOWANCE_DAY_USD"),
+        ({"ai_allowance_day_usd": "0.1", "site_budget_day_usd": "0.05"}, "AI_ALLOWANCE_*"),
+        ({"llm_model": "claude-unpriced"}, "LLM_MODEL"),
+        ({"llm_fallbacks": "openai:gpt-x"}, "LLM_MODEL"),
     ],
 )
 def test_each_unsafe_setting_alone_is_refused(changes: dict[str, Any], name: str) -> None:
@@ -99,6 +108,25 @@ def test_each_unsafe_setting_alone_is_refused(changes: dict[str, Any], name: str
     assert f"\n- {name} " in message
     assert message.count("\n- ") == 1
     assert "test-" not in message
+
+
+@pytest.mark.usefixtures("with_accounts")
+def test_hosted_mode_never_starts_without_a_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "DECIDED", Budget())  # what an unset amount falls back to
+
+    message = refusal()
+
+    assert message.count("\n- ") == 1
+    assert "\n- SITE_BUDGET_* and AI_ALLOWANCE_* must all have an amount" in message
+
+
+@pytest.mark.usefixtures("with_accounts")
+def test_a_lower_budget_and_a_free_local_model_are_fine() -> None:
+    settings = isolated_settings(
+        **SAFE, site_budget_day_usd="0.5", llm_fallbacks="ollama:llama-test"
+    )
+
+    assert hosting.startup_problems(settings) == []
 
 
 @pytest.mark.usefixtures("with_accounts")

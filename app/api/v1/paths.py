@@ -212,9 +212,9 @@ class PathOut(PathVersionOut):
     )
     enrichment: EnrichmentState = Field(
         description="Whether the AI can still write a part of this path version: `open` (ask"
-        " with `POST .../path/enrichment`), `running` (a request is at it: read the path again"
-        " in a moment), `used up` (no attempt is left, so the standard text stays until the"
-        " path changes) or `done`."
+        " with `POST .../path/enrichment`), `running` (a request is at it, or at an earlier"
+        " version whose text this one takes over: read the path again in a moment), `used up`"
+        " (no attempt is left, so the standard text stays until the path changes) or `done`."
     )
 
 

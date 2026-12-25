@@ -18,6 +18,8 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -32,7 +34,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import update
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, create_engine, select
 
 from app.agent.graph import PlannerContext
 from app.agent.market import MarketBrief, MarketContext, check_market
@@ -49,8 +51,9 @@ from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.domain.target_companies import NamedCompany
 from app.llm.factory import ChatModels, build_chat_models
+from app.llm.paid_calls import LogMeter
 from app.main import create_app
-from app.models import Developer, EvidenceSubmission, PathVersion, Roadmap
+from app.models import Developer, EvidenceSubmission, LedgerEntry, PathVersion, Roadmap
 from app.web import get_chat_models, get_github_client
 from evals.goal_interpretation import (
     Dataset,
@@ -2260,7 +2263,7 @@ def test_no_trace_input_output_tag_or_metadata_holds_an_api_key(client: TestClie
         langsmith_tracing=True,
     )
     built = build_chat_models(
-        settings, init=lambda *args, **kwargs: FakeChatModel(error=auth_error())
+        settings, meter=LogMeter(), init=lambda *args, **kwargs: FakeChatModel(error=auth_error())
     )
     recorder = RecordingCallback()
     use_chat_models(client, *built.models, callbacks=(recorder,), choices=built.choices)
@@ -2285,7 +2288,9 @@ def test_a_switched_on_tracer_sends_the_runs_of_the_ai_call(
         langsmith_project="demo-project",
     )
     built = build_chat_models(
-        settings, init=lambda *args, **kwargs: FakeChatModel(answer=INTERPRETATION)
+        settings,
+        meter=LogMeter(),
+        init=lambda *args, **kwargs: FakeChatModel(answer=INTERPRETATION),
     )
     use_chat_models(client, *built.models, tracing=built.tracing, choices=built.choices)
     create_developer(client)
@@ -2425,20 +2430,26 @@ def langsmith_stub(monkeypatch: pytest.MonkeyPatch) -> list[StubLangSmith]:
 
 
 def test_the_eval_command_scores_offline_and_never_calls_langsmith_when_tracing_is_off(
-    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str]
+    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str], database_url: str
 ) -> None:
-    main(isolated_settings(langsmith_tracing=False))
+    main(isolated_settings(langsmith_tracing=False, database_url=database_url))
 
     assert langsmith_stub == []
     assert "score:" in capsys.readouterr().out
 
 
 def test_with_langsmith_configured_the_eval_uploads_the_dataset_and_runs_an_experiment(
-    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str]
+    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str], database_url: str
 ) -> None:
     dataset = load_dataset()
 
-    main(isolated_settings(langsmith_tracing=True, langsmith_api_key=SecretStr("test-key")))
+    main(
+        isolated_settings(
+            langsmith_tracing=True,
+            langsmith_api_key=SecretStr("test-key"),
+            database_url=database_url,
+        )
+    )
 
     [client] = langsmith_stub
     assert client.api_key == "test-key"
@@ -2453,6 +2464,27 @@ def test_with_langsmith_configured_the_eval_uploads_the_dataset_and_runs_an_expe
         "skill_recall",
     ]
     assert "score:" in capsys.readouterr().out
+
+
+def test_the_eval_writes_its_calls_in_the_ledger_and_stays_within_the_budget(
+    monkeypatch: pytest.MonkeyPatch, database_url: str
+) -> None:
+    model = FakeChatModel(answer=INTERPRETATION)
+    fakes = partial(build_chat_models, init=lambda *args, **kwargs: model)
+    monkeypatch.setattr("evals.goal_interpretation.build_chat_models", fakes)
+    settings = isolated_settings(anthropic_api_key=SecretStr("test-key"), database_url=database_url)
+
+    main(settings)
+    made = len(model.received)
+    main(settings.model_copy(update={"site_budget_day_usd": Decimal("0.000001")}))
+
+    assert len(model.received) == made > 0
+    engine = create_engine(database_url)
+    with Session(engine) as session:
+        entries = session.exec(select(LedgerEntry)).all()
+    engine.dispose()
+    assert len(entries) == len(load_dataset().examples)
+    assert {(entry.kind, entry.developer_id) for entry in entries} == {("interpret_goal", None)}
 
 
 # --- The preferred model and the model switch notice (#89) -------------------------------

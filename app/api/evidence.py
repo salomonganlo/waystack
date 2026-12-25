@@ -114,4 +114,5 @@ def _store_review(
         page=not is_htmx(request),
         feedback=EvidenceFeedback(step.id),
         ai_unavailable_reason=result.reason,
+        review_incomplete=result.value.review is not None,
     )
