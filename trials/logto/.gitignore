@@ -1,0 +1,3 @@
+# Generated secrets, credentials and database backups (password hashes, signing keys).
+.local/
+.venv/

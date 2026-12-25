@@ -27,7 +27,7 @@ The skill graph shown by where one developer stands on each skill: known, to lea
 _Avoid_: Skill tree view, graph view
 
 **Custom skill**:
-A skill a developer has or wants that is not in the skill graph (e.g. Rust). It has no parent.
+A skill a developer has or wants that is not in the skill graph (e.g. Rust). It has no parent. On the hosted site only that developer sees it.
 _Avoid_: Unlisted skill, extra skill, free-text skill
 
 **Level**:
