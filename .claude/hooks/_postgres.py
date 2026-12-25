@@ -22,6 +22,7 @@ REDIRECTS = ("PGHOSTADDR", "PGSERVICE")
 VARIABLES = ("PGHOST", "PGPORT", "PGDATABASE", *REDIRECTS)
 
 NAME = re.compile(r"waystack_(?:agent|(?:scratch|test)(?:_[a-z0-9_]+)?)")
+TEST_NAME = re.compile(r"waystack_test(?:_[a-z0-9_]+)?")  # what the tests may empty
 # No query, no percent-encoding, no `$`: each could change the host or the name.
 URL = re.compile(
     r"(?:postgres|postgresql|postgresql\+psycopg)://"
@@ -30,13 +31,13 @@ URL = re.compile(
 )
 
 
-def allowed_url(url: str, ports: set[str]) -> bool:
+def allowed_url(url: str, ports: set[str], names: re.Pattern[str] = NAME) -> bool:
     match = URL.fullmatch(url)
     return (
         match is not None
         and match["host"].strip("[]") in LOOPBACK
         and (match["port"] or "") in ports
-        and NAME.fullmatch(match["name"]) is not None
+        and names.fullmatch(match["name"]) is not None
     )
 
 
@@ -45,10 +46,12 @@ def redirect_problem(env: dict[str, str]) -> str | None:
     return f"has {found[0]} set, which can lead to another server" if found else None
 
 
-def url_problem(url: str, env: dict[str, str]) -> str | None:
-    """Why the app may not use this DATABASE_URL (any address that is not SQLite)."""
-    if not allowed_url(url, {PORT}):
-        return "is aimed at an address that is not a local agent, scratch or test database"
+def url_problem(url: str, env: dict[str, str], *, tests: bool = False) -> str | None:
+    """Why the app, or the `tests` with their own variable, may not use this address (any that
+    is not SQLite)."""
+    if not allowed_url(url, {PORT}, TEST_NAME if tests else NAME):
+        allowed = "test database" if tests else "agent, scratch or test database"
+        return f"is aimed at an address that is not a local {allowed}"
     return redirect_problem(env)
 
 
@@ -76,15 +79,35 @@ CLIENTS = {
         "data-only blobs no-blobs large-objects no-large-objects clean create dbname= extension= "
         "encoding= file= format= jobs= schema= exclude-schema= no-owner schema-only superuser= "
         "table= exclude-table= exclude-table-data= verbose no-privileges no-acl compress= "
-        "column-inserts inserts if-exists no-comments section= lock-wait-timeout=",
+        "column-inserts inserts if-exists no-comments section= lock-wait-timeout= "
+        "no-tablespaces rows-per-insert= on-conflict-do-nothing quote-all-identifiers no-sync "
+        "strict-names disable-triggers",
     ),
     "pg_restore": Client(
         "acCd:ef:F:I:j:lL:n:N:OP:RsS:t:T:vxX:1",
         "data-only clean create dbname= exit-on-error file= format= index= jobs= list use-list= "
         "schema= exclude-schema= no-owner function= schema-only superuser= table= trigger= "
         "verbose no-privileges no-acl single-transaction if-exists no-comments section= "
-        "disable-triggers",
+        "disable-triggers no-tablespaces strict-names",
     ),
+    # No -d: it means --debug or --dbname, depending on the version.
+    "pgbench": Client(
+        "b:c:CD:f:F:iI:j:lL:M:nNP:qrR:s:St:T:v",
+        "initialize init-steps= fillfactor= no-vacuum quiet scale= foreign-keys builtin= file= "
+        "skip-some-updates select-only client= connect define= jobs= log latency-limit= "
+        "protocol= progress= report-per-command rate= time= transactions= vacuum-all",
+    ),
+    # No -a: it works on every database of the server.
+    "vacuumdb": Client(
+        "d:efFj:qt:vzZ",
+        "dbname= echo full freeze jobs= quiet table= verbose analyze analyze-only "
+        "analyze-in-stages",
+    ),
+    "reindexdb": Client(
+        "d:ei:j:qsS:t:v",
+        "dbname= echo index= jobs= quiet system schema= table= verbose concurrently",
+    ),
+    "clusterdb": Client("d:eqt:v", "dbname= echo quiet table= verbose"),
     "createdb": Client(
         "eO:D:T:E:l:",
         "echo owner= tablespace= template= strategy= encoding= locale= lc-collate= lc-ctype= "
@@ -97,8 +120,11 @@ WHOLE_SERVER = {"createuser", "dropuser", "pg_dumpall"}
 SYSTEM_DATABASES = {"postgres", "template0", "template1"}
 INFORMATION = {"--version", "-V", "--help", "-?"}
 CONNECT = re.compile(r"\\c(?:onnect)?(?![a-z])")
-DATABASE_STATEMENT = re.compile(
-    r"\b(?:create|drop|alter)\s+database\s+(?:if\s+exists\s+)?\"?([^\s\";]+)", re.IGNORECASE
+COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.DOTALL)
+DATABASE_STATEMENT = re.compile(r"\b(?:create|drop|alter)\s+database\b([^;]*)", re.IGNORECASE)
+DATABASE_NAME = re.compile(
+    r"(?:^\s*(?:if\s+exists\s+)?|\brename\s+to\s+|\btemplate\s*=?\s*)\"?([^\s\"=]+)",
+    re.IGNORECASE,
 )
 
 
@@ -107,16 +133,20 @@ def is_client(name: str) -> bool:
 
 
 def mentions_client(text: str) -> bool:
-    return any(is_client(word) for word in re.findall(r"\w+", text))
+    """Whether a client's name is a word of `text`, with or without a path (`psql-test` is not)."""
+    return any(is_client(word) for word in re.findall(r"(?<![\w.-])\w+(?![\w.-])", text))
 
 
 def sql_problem(sql: str) -> str | None:
     """Why SQL given on the command line leaves the database the client was given."""
     if CONNECT.search(sql):
         return "changes database with \\connect"
-    for name in DATABASE_STATEMENT.findall(sql):
-        if not NAME.fullmatch(name):
-            return "creates, drops or alters another database"
+    # With and without the comments: a `--` inside a string is none.
+    for text in (sql, COMMENT.sub(" ", sql)):
+        for statement in DATABASE_STATEMENT.findall(text):
+            for name in DATABASE_NAME.findall(statement):
+                if name not in {"template0", "template1"} and not NAME.fullmatch(name):
+                    return "creates, drops, copies or renames another database"
     return None
 
 
@@ -156,7 +186,8 @@ def client_problem(
         name for name in databases if not (client.takes_url and allowed_url(name, allowed_ports))
     ]
     if not databases:
-        names = [env.get("PGDATABASE", "")]
+        lists = tool == "psql" and any(name in {"-l", "--list"} for name, _ in options)
+        names = ["waystack_agent" if lists else env.get("PGDATABASE", "")]
     if not all(NAME.fullmatch(name) for name in names):
         return "does not name an agent, scratch or test database"
     hosts, ports = given("-h", "--host"), given("-p", "--port")

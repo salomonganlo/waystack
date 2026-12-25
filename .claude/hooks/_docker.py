@@ -1,7 +1,8 @@
 """What a `docker` command does to Postgres, for guard_database (#258).
 
 Tells which command runs in which container (`docker exec`, `docker compose exec`), and which
-commands delete a named volume. Only reads text: it never asks Docker anything.
+commands delete a named volume. It never asks Docker anything; it reads the disk only to tell
+whether a folder belongs to this repository (its worktrees do).
 """
 
 from __future__ import annotations
@@ -9,13 +10,15 @@ from __future__ import annotations
 import getopt
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from _shell import positional, standard_input
 
-# Variables that make `docker compose` act on another project.
+# Variables that make docker act on another machine, or `docker compose` on another project.
+DOCKER_VARIABLES = ("DOCKER_HOST", "DOCKER_CONTEXT")
 COMPOSE_VARIABLES = ("COMPOSE_PROJECT_NAME", "COMPOSE_FILE")
 OURS = re.compile(r"waystack(?:[-_][A-Za-z0-9_.-]+)?")  # a container or project name
-OWN_COMPOSE_FILE = re.compile(r"(?:\./)?compose[A-Za-z0-9_.-]*\.ya?ml")
+UNRESOLVED = re.compile(r"[$`*?\[{]")  # the shell would change this path
 
 DOCKER_OPTIONS = (
     "H:c:l:Dv",
@@ -50,6 +53,33 @@ class ContainerCommand:
     ours: bool
 
 
+def follow(directory: Path | None, target: str) -> Path | None:
+    """The folder or file `target` names from `directory`, or None when the guard cannot tell."""
+    if directory is None or target in {"", "-"} or UNRESOLVED.search(target):
+        return None
+    try:
+        return (directory / Path(target).expanduser()).resolve()
+    except RuntimeError:  # `~someone`
+        return None
+
+
+def git_folder(path: Path) -> Path | None:
+    """The `.git` folder of the repository `path` is in; a worktree gives its repository's."""
+    for folder in (path, *path.parents):
+        marker = folder / ".git"
+        if marker.is_dir():
+            return marker.resolve()
+        if marker.is_file():
+            pointed = Path(marker.read_text().removeprefix("gitdir:").strip())
+            return (folder / pointed).resolve().parent.parent
+    return None
+
+
+def in_repository(path: Path | None) -> bool:
+    own = git_folder(Path(__file__).resolve().parent)
+    return path is not None and own is not None and git_folder(path) == own
+
+
 def options(
     args: list[str], spec: tuple[str, str], *, anywhere: bool = False
 ) -> tuple[Options, list[str]]:
@@ -59,22 +89,22 @@ def options(
     return found, rest
 
 
-def docker_call(words: list[str], env: dict[str, str]) -> DockerCall:
-    """The docker or docker-compose command `words`. Raises GetoptError when unreadable."""
-    ours, args = True, ["compose", *words[1:]]
+def docker_call(words: list[str], env: dict[str, str], directory: Path | None) -> DockerCall:
+    """The docker or docker-compose command `words`, run in `directory` (None: unknown).
+    Raises GetoptError when unreadable."""
+    ours, args = not any(env.get(name) for name in DOCKER_VARIABLES), ["compose", *words[1:]]
     if words[0] == "docker":
         found, args = options(words[1:], DOCKER_OPTIONS)
-        ours = not {"-H", "--host", "-c", "--context"} & {name for name, _ in found}
+        ours = ours and not {"-H", "--host", "-c", "--context"} & {name for name, _ in found}
     if args[:1] == ["compose"]:
         found, args = options(args[1:], COMPOSE_OPTIONS)
+        ours = ours and in_repository(directory)
         ours = ours and not any(env.get(name) for name in COMPOSE_VARIABLES)
         for name, value in found:
             if name in {"-p", "--project-name"}:
                 ours = ours and OURS.fullmatch(value) is not None
-            elif name in {"-f", "--file"}:
-                ours = ours and OWN_COMPOSE_FILE.fullmatch(value) is not None
-            elif name == "--project-directory":
-                ours = False
+            elif name in {"-f", "--file", "--project-directory"}:
+                ours = ours and in_repository(follow(directory, value))
         args = [f"compose {args[0]}", *args[1:]] if args else []
     elif args[:1] in (["volume"], ["system"]) and len(args) > 1:
         args = [f"{args[0]} {args[1]}", *args[2:]]

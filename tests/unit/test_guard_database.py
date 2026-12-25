@@ -587,6 +587,7 @@ def load_guard() -> ModuleType:
     spec = importlib.util.spec_from_file_location("guard_database", HOOK)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules["guard_database"] = module  # its dataclasses look their module up
     spec.loader.exec_module(module)
     return module
 
@@ -911,8 +912,8 @@ def test_docker_on_an_agent_database_or_without_a_client_passes(command: str) ->
         "docker -H ssh://example.com exec waystack-postgres-1 psql -d waystack_scratch",
         "docker --context prod exec waystack-postgres-1 psql -d waystack_scratch",
         "docker compose -p other exec db psql -d waystack_scratch",
-        "docker compose -f ../other/compose.yaml exec db psql -d waystack_scratch",
-        "docker compose --project-directory ../other exec db psql -d waystack_scratch",
+        "docker compose -f /srv/other/compose.yaml exec db psql -d waystack_scratch",
+        "docker compose --project-directory /srv/other exec db psql -d waystack_scratch",
         "COMPOSE_PROJECT_NAME=other docker compose exec db psql -d waystack_scratch",
         "export COMPOSE_FILE=../other/compose.yaml; docker compose exec db psql waystack_test",
         # A new container is a client on some other server.
@@ -1007,3 +1008,144 @@ def test_a_continued_line_is_one_command(command: str) -> None:
 )
 def test_a_harmless_continued_line_passes(command: str) -> None:
     assert not blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker exec other-postgres-1 su postgres -c 'psql -c \"select 1\"'",
+        "docker exec other-postgres-1 su - postgres -c 'dropdb x'",
+        "docker exec other-postgres-1 gosu postgres psql -d app",
+        "docker compose exec db su postgres -c 'dropdb waystack_dev'",
+        "docker exec waystack-postgres-1 gosu postgres dropdb waystack_dev",
+        "docker compose exec db sh -c 'su postgres -c /usr/bin/dropdb'",
+        "docker exec -i other-postgres-1 su postgres <<'EOF'\npsql\nEOF",
+        "echo 'dropdb x' | docker exec -i other-postgres-1 su postgres",
+        "su postgres -c 'dropdb waystack_dev'",
+    ],
+)
+def test_a_client_behind_an_unknown_command_in_a_container_is_blocked(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker exec waystack-app-1 env",
+        "docker compose exec app env | sort",
+        "docker compose exec db command -v psql",
+        "docker run --name psql-test alpine ls",
+        f"psql {LOCAL} -l",
+        "docker compose exec db psql -l",
+        f"pg_dump {LOCAL} --no-tablespaces --rows-per-insert=50 waystack_agent",
+        f"pgbench {LOCAL} -i -s 5 waystack_scratch",
+        f"vacuumdb {LOCAL} --analyze -d waystack_agent",
+        f"reindexdb {LOCAL} waystack_agent",
+        f"clusterdb {LOCAL} -d waystack_agent",
+        f"watch -n 5 psql {LOCAL} -d waystack_agent -l",
+        "watch ls",
+    ],
+)
+def test_harmless_container_and_client_commands_pass(command: str) -> None:
+    assert not blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "psql -l",  # the default server is another product's, if any
+        f"pgbench {LOCAL} -i waystack_dev",
+        f"vacuumdb {LOCAL} --all",
+        f"vacuumdb {LOCAL} -d waystack_dev",
+        f"reindexdb {LOCAL} waystack_dev",
+        f"clusterdb {LOCAL} -a",
+        "watch -n 5 psql -d waystack_dev",
+        "watch 'make dev'",
+        "stdbuf -oL make dev",
+    ],
+)
+def test_more_clients_and_wrappers_are_checked(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    ("sql", "refused"),
+    [
+        ("create database waystack_scratch_1 template waystack_dev", True),
+        ("create database waystack_scratch_1 with template = waystack_dev", True),
+        ("create database waystack_scratch_1 with owner x template=waystack_dev", True),
+        ("alter database waystack_scratch_1 rename to waystack_dev", True),
+        ("select 1; DROP /* x */ DATABASE waystack_dev", True),
+        ("select '--'; drop database waystack_dev", True),
+        ("create database waystack_scratch_1 template template0", False),
+        ("create database waystack_scratch_1 template waystack_agent", False),
+        ("alter database waystack_scratch_1 rename to waystack_scratch_2", False),
+    ],
+)
+def test_every_database_name_in_a_statement_counts(sql: str, refused: bool) -> None:
+    assert blocked(f'psql {LOCAL} -d waystack_scratch -c "{sql}"') is refused
+
+
+def test_docker_host_and_context_variables_count_like_their_options() -> None:
+    command = "docker compose exec db psql -d waystack_scratch"
+
+    assert blocked(f"DOCKER_HOST=ssh://example.com {command}")
+    assert blocked(f"export DOCKER_CONTEXT=prod; {command}")
+    assert blocked(command, DOCKER_HOST="ssh://example.com")
+
+
+def test_compose_reaches_only_the_project_of_this_repository(tmp_path: Path) -> None:
+    client = "exec db psql -d waystack_scratch"
+
+    assert blocked(f"cd {tmp_path} && docker compose {client}")
+    assert blocked(f"cd {tmp_path}; cd app; docker compose {client}")
+    assert blocked(f"pushd {tmp_path}; docker compose {client}")
+    assert blocked(f"cd $OTHER && docker compose {client}")
+    assert blocked(f"cd && docker compose {client}")
+    assert blocked(f"bash -c 'cd {tmp_path}; docker compose {client}'")
+    assert blocked(f"docker compose -f {tmp_path}/compose.yaml {client}")
+    assert blocked(f"docker compose -f - {client}")
+    assert blocked(f"docker compose --project-directory {tmp_path} {client}")
+    assert not blocked(f"cd {PROJECT_ROOT} && docker compose {client}")
+    assert not blocked(f"cd app && docker compose -f ../compose.yaml {client}")
+    assert not blocked(f"docker compose --project-directory . {client}")
+    assert not blocked(f"cd {tmp_path} && docker compose up")
+
+
+def test_a_worktree_of_this_repository_counts_as_the_repository(tmp_path: Path) -> None:
+    marker = PROJECT_ROOT / ".git"
+    common = marker if marker.is_dir() else Path(marker.read_text().split()[1]).parent.parent
+    (tmp_path / ".git").write_text(f"gitdir: {common}/worktrees/example\n")
+
+    assert not blocked(f"cd {tmp_path} && docker compose exec db psql -d waystack_scratch")
+
+
+def test_the_directory_of_the_session_counts(tmp_path: Path) -> None:
+    command = "docker compose exec db psql -d waystack_scratch"
+
+    assert verdict(command, cwd=tmp_path)[0] == 2
+    assert verdict(command, cwd=PROJECT_ROOT / "app")[0] == 0
+
+
+TEST_PG = f"TEST_DATABASE_URL=postgresql+psycopg://waystack:local@{SERVER}"
+
+
+@pytest.mark.parametrize("tests", ["uv run pytest -q", "python -m pytest", "make test"])
+def test_the_tests_run_only_on_a_test_database(tests: str) -> None:
+    assert not blocked(tests)
+    assert not blocked(f"{AGENT} {tests}")
+    assert not blocked(f"{AGENT_PG} {tests}")
+    assert not blocked(f"{TEST_PG}/waystack_test {tests}")
+    assert not blocked(f"export {TEST_PG}/waystack_test_gw0; {tests}")
+    assert blocked(f"{DEV_PG} {tests}")
+    assert blocked(f"DATABASE_URL=postgresql://db.example.com/waystack_test {tests}")
+    assert blocked(f"{TEST_PG}/waystack_dev {tests}")
+    assert blocked(f"{TEST_PG}/waystack_agent {tests}")
+    assert blocked(f"{TEST_PG}/waystack_scratch {tests}")
+    assert blocked(f"TEST_DATABASE_URL=$URL {tests}")
+    assert blocked(tests, TEST_DATABASE_URL=f"postgresql://{SERVER}/waystack_dev")
+
+
+def test_a_make_variable_for_the_tests_is_checked() -> None:
+    assert blocked(f"make test {TEST_PG}/waystack_dev")
+    assert not blocked(f"make test {TEST_PG}/waystack_test")

@@ -13,32 +13,40 @@ are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`�
 `echo`/`printf` piped into a shell, a heredoc or here-string fed to a shell (also
 `bash -s args`, `sudo -s`, `sudo -i`) or to a `cat` piped into one, the string of
 `env -S`, and the command behind a wrapper (`timeout`, `nohup`, `nice`, `time`,
-`caffeinate`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word (`if`, `do`,
-`{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh | bash`,
+`caffeinate`, `stdbuf`, `watch`, `xargs`, `env`, `exec`, `command`, `sudo`) or a reserved word
+(`if`, `do`, `{`, `!`…). Out of scope: a file or a download piped into a shell (`cat x.sh | bash`,
 `curl … | sh`), since the hook cannot see what they send. Read-only commands, pytest (its
-tests use temporary files), `command -v` and `make -n` (also bundled, `-nB`) pass. Input
+tests use temporary SQLite files), `command -v` and `make -n` (also bundled, `-nB`) pass. Input
 the guard cannot read or a command it cannot parse (it crashes) is blocked.
 
 Postgres is an allowlist, where SQLite is a blocklist: an address that does not start with
 `sqlite` passes only when it is a loopback host, port 54329 and an agent, scratch or test
 database (`_postgres.py` has the names), with no query, no `%` and no variable, and when
-neither PGHOSTADDR nor PGSERVICE is set. `make target DATABASE_URL=x` is read too.
+neither PGHOSTADDR nor PGSERVICE is set. `make target DATABASE_URL=x` is read too. SQLite
+users: an address the hook cannot resolve, such as `DATABASE_URL=$URL`, is blocked as well,
+since it may be Postgres (`sqlite:///$PWD/x.db` passes). pytest and `make test` may run with no
+address or a SQLite one; a Postgres DATABASE_URL follows the same rule, and TEST_DATABASE_URL
+may only name `waystack_test` or `waystack_test_<suffix>`.
 
-The same rule covers the Postgres clients `psql`, `createdb`, `dropdb`, `pg_restore` and
-`pg_dump` (it only reads, but not the developer's data or another product's): they name the
-host, the port and the database, in options, an address or PGHOST, PGPORT and PGDATABASE.
+The same rule covers the Postgres clients `psql`, `createdb`, `dropdb`, `pg_restore`,
+`pgbench`, `vacuumdb`, `reindexdb`, `clusterdb` and `pg_dump` (it only reads, but not the
+developer's data or another product's): they name the host, the port and the database, in
+options, an address or PGHOST, PGPORT and PGDATABASE (`psql -l` needs no database).
 `createuser`, `dropuser` and `pg_dumpall` act on the whole server, so they are always blocked,
-and so are `\\connect` and a CREATE, DROP or ALTER DATABASE on another name in SQL the hook can
-see. They also pass through `docker exec waystack-…` and `docker compose exec`, where the host
-and the port may be left out; in any other container, and in `docker run`, they are blocked.
+and so are `\\connect` and a CREATE, DROP or ALTER DATABASE that names another database in SQL
+the hook can see. Clients also pass through `docker exec waystack-…` and `docker compose exec`,
+where the host and the port may be left out. They are blocked in any other container, in
+`docker run`, on another Docker host, behind a command the hook does not know
+(`su postgres -c "psql …"`), and in `docker compose` once a `cd`, `-f` or
+`--project-directory` leaves this repository.
 
 `docker compose down -v`, `docker volume rm` of a Waystack volume (or of a name the hook cannot
 read), `docker volume prune --all` and `docker system prune --volumes` are blocked: they would
 destroy the developer's Postgres data.
 
 Out of scope: SQL in a file (`psql -f x.sql`), role changes in SQL, clients not listed, a client
-run over `ssh`, the app run inside a container (`docker compose exec app alembic …`), and a `cd`
-into another Compose project before `docker compose exec`.
+run over `ssh`, options `xargs` adds to a client, and the app run inside a container
+(`docker compose exec app alembic …`).
 """
 
 from __future__ import annotations
@@ -47,11 +55,19 @@ import getopt
 import json
 import os
 import sys
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _docker import COMPOSE_VARIABLES, container_command, docker_call, volume_problem
+from _docker import (
+    COMPOSE_VARIABLES,
+    DOCKER_VARIABLES,
+    container_command,
+    docker_call,
+    follow,
+    volume_problem,
+)
 from _postgres import (
     PORT,
     REDIRECTS,
@@ -66,8 +82,10 @@ from _shell import (
     PLACEHOLDER,
     basename,
     fold_heredocs,
+    heredoc_body,
     nested_script,
     positional,
+    printed,
     restore,
     segments,
     strip_uv_run,
@@ -76,12 +94,14 @@ from _shell import (
 )
 
 VAR = "DATABASE_URL"
-WATCHED = (VAR, *VARIABLES, *COMPOSE_VARIABLES)
+TEST_VAR = "TEST_DATABASE_URL"  # the database the tests use, when it is not a temporary file
+WATCHED = (VAR, TEST_VAR, *VARIABLES, *DOCKER_VARIABLES, *COMPOSE_VARIABLES)
 FORBIDDEN = ("waystack-dev.db", "waystack.db")
 ALEMBIC_WRITES = {"upgrade", "downgrade", "stamp", "revision", "merge"}
 ALEMBIC_VALUE_OPTIONS = {"-c", "--config", "-n", "--name", "-x"}
 MAKE_TARGETS = {"dev", "run", "seed", "setup", "migrate"}
 DRY_RUN = {"--dry-run", "--just-print", "--recon"}
+SWITCH_USER = {"su", "gosu", "runuser"}  # they run a command as another user
 MAKE_VALUE_FLAGS = set("CEfIjlOoW")  # in a bundle, the rest of the word is their value
 
 
@@ -95,6 +115,10 @@ DATABASE_TIP = (
 CONTAINER_TIP = (
     "Use `docker compose exec <service> psql -d waystack_agent` in this checkout, or a client on "
     f"this machine with -h 127.0.0.1 -p {PORT} -d waystack_agent."
+)
+TESTS_TIP = (
+    f"Run the tests without it, or with {TEST_VAR}=postgresql+psycopg://<user>:<password>@"
+    f"127.0.0.1:{PORT}/waystack_test."
 )
 VOLUME_TIP = (
     "The developer's Postgres data lives in a volume. Stop the containers without deleting "
@@ -113,6 +137,16 @@ class Place(Enum):
     HOST = "this machine"
     OURS = "a Waystack container"
     FOREIGN = "another container, or one the guard cannot tell"
+
+
+@dataclass(frozen=True)
+class Session:
+    """What a command starts from: the watched variables, where it runs, and its folder (None
+    once a `cd` went where the guard cannot follow)."""
+
+    env: dict[str, str]
+    place: Place
+    directory: Path | None
 
 
 def python_target(args: list[str]) -> tuple[str, list[str], bool] | None:
@@ -170,12 +204,23 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
     return None
 
 
-def make_override(command: list[str]) -> str:
+def runs_tests(command: list[str]) -> bool:
+    words, _ = strip_uv_run(command)
+    head, rest = basename(words[0]), words[1:]
+    if head.startswith("python"):
+        target = python_target(rest)
+        return target is not None and basename(target[0]) == "pytest"
+    if head == "make":
+        return "test" in positional(rest, set()) and not dry_run(rest)
+    return head == "pytest"
+
+
+def make_override(command: list[str], variable: str = VAR) -> str:
     """The address `make target DATABASE_URL=x` gives its recipes, over the environment's."""
     words, _ = strip_uv_run(command)
     if basename(words[0]) != "make":
         return ""
-    found = [match[2] for match in map(ASSIGNMENT.match, words) if match and match[1] == VAR]
+    found = [match[2] for match in map(ASSIGNMENT.match, words) if match and match[1] == variable]
     return found[-1] if found else ""
 
 
@@ -194,25 +239,42 @@ def assign(env: dict[str, str], assigned: dict[str, str], *, exported: bool) -> 
     }
 
 
-def check_docker(words: list[str], piped: list[str], env: dict[str, str]) -> None:
+def spelled(words: list[str], piped: list[str]) -> str:
+    """Every text a command is given: its words, its heredocs and what `echo` pipes into it."""
+    return "\n".join([*(heredoc_body(word) or word for word in words), printed(piped) or ""])
+
+
+def check_tests(command: list[str], env: dict[str, str]) -> None:
+    """Check the addresses the tests see; without one they use temporary SQLite files."""
+    for variable in (VAR, TEST_VAR):
+        for url in (env[variable], make_override(command, variable)):
+            if is_sqlite(url) or not url:
+                continue
+            problem = url_problem(url, env, tests=variable == TEST_VAR)
+            if problem:
+                block(f"the {variable} of the tests {problem}", TESTS_TIP)
+
+
+def check_docker(words: list[str], piped: list[str], session: Session) -> None:
     """Check a docker command: the volumes it deletes and the Postgres client it runs."""
     try:
-        call = docker_call(words, env)
+        call = docker_call(words, session.env, session.directory)
         problem = volume_problem(call)
         if problem:
             block(f"`docker {call.verb}` {problem}", VOLUME_TIP)
-        run = container_command(call, env)
+        run = container_command(call, session.env)
     except getopt.GetoptError as error:
         reason = f"`docker` has an option the guard cannot read ({error.msg})"
         if {"down", "volume", "prune"} & set(words):
             block(f"{reason} and may delete a volume", VOLUME_TIP)
-        if mentions_client(" ".join(words)):
+        if mentions_client(spelled(words, piped)):
             block(reason, CONTAINER_TIP)
         return
     if run is not None:
         if run.command:
-            check_command(run.command, piped, run.env, Place.OURS if run.ours else Place.FOREIGN)
-    elif call.verb in {"run", "compose run"} and mentions_client(" ".join(call.args)):
+            place = Place.OURS if run.ours else Place.FOREIGN
+            check_command(run.command, piped, replace(session, env=run.env, place=place))
+    elif call.verb in {"run", "compose run"} and mentions_client(spelled(call.args, piped)):
         block(
             f"`docker {call.verb}` starts a Postgres client in a new container, where the guard "
             "cannot tell which server it reaches",
@@ -220,29 +282,36 @@ def check_docker(words: list[str], piped: list[str], env: dict[str, str]) -> Non
         )
 
 
-def check(cmd: str, env: dict[str, str], place: Place = Place.HOST) -> None:
+def check(cmd: str, session: Session) -> None:
     text, inner = substitutions(fold_heredocs(cmd))
     producer: list[str] = []
     for operator, toks in segments(text):
         for token in toks:
             for index in PLACEHOLDER.findall(token):
-                check(inner[int(index)], env, place)
+                check(inner[int(index)], session)
         toks = [restore(token, inner) for token in toks]
         prefix, rest = unwrap(toks, VAR)
         piped, producer = (producer if operator in {"|", "|&"} else []), rest
-        if rest:
-            check_command(toks, piped, env, place)
+        if not rest:
+            env = assign(session.env, prefix.assigned, exported=prefix.exported)
+            session = replace(session, env=env)
+        elif rest[0] in {"cd", "pushd", "popd"}:
+            target = (positional(rest[1:], set()) or [""])[0]
+            session = replace(session, directory=follow(session.directory, target))
         else:
-            env = assign(env, prefix.assigned, exported=prefix.exported)
+            check_command(toks, piped, session)
 
 
-def check_command(toks: list[str], piped: list[str], env: dict[str, str], place: Place) -> None:
-    """Check one simple command, given what is piped into it and the session's variables."""
+def check_command(toks: list[str], piped: list[str], session: Session) -> None:
+    """Check one simple command, given what is piped into it."""
+    env, place = session.env, session.place
     prefix, rest = unwrap(toks, VAR)
+    if not rest:
+        return  # `env` or `command -v x` in a container
     seen = {name: unwrap(toks, name)[0].value(name, env.get(name, "")) for name in WATCHED}
     script = nested_script(rest, piped)
     if script is not None:
-        check(script, seen, place)
+        check(script, replace(session, env=seen))
         return
     words, _ = strip_uv_run(rest)
     tool = basename(words[0]) if words else ""
@@ -253,11 +322,18 @@ def check_command(toks: list[str], piped: list[str], env: dict[str, str], place:
         if problem:
             block(f"`{tool}` {problem}")
         return
-    if place is not Place.HOST:
-        return  # the app in a container is out of scope
-    if tool in {"docker", "docker-compose"}:
-        check_docker([tool, *words[1:]], piped, seen)
+    if place is not Place.HOST or tool in SWITCH_USER:
+        # `su postgres -c "psql …"` and the like; the app in a container is out of scope.
+        if mentions_client(spelled(rest, piped)):
+            block(
+                f"`{tool}` may run a Postgres client in a way the guard cannot read", CONTAINER_TIP
+            )
         return
+    if tool in {"docker", "docker-compose"}:
+        check_docker([tool, *words[1:]], piped, replace(session, env=seen))
+        return
+    if words and runs_tests(rest):
+        check_tests(rest, seen)
     found = touches_database(rest)
     if found is None:
         return
@@ -281,8 +357,10 @@ def main() -> None:
     try:
         if data.get("tool_name") != "Bash":
             sys.exit(0)
-        session = {name: os.environ.get(name, "") for name in WATCHED}
-        check((data.get("tool_input") or {}).get("command", ""), session)
+        env = {name: os.environ.get(name, "") for name in WATCHED}
+        directory = Path(data.get("cwd") or Path(__file__).resolve().parent)
+        command = (data.get("tool_input") or {}).get("command", "")
+        check(command, Session(env, Place.HOST, directory))
     except Exception as error:  # a guard that crashes must not let the command through
         print(
             f"Blocked by guard_database: it could not parse the command ({error!r}). Rerun it "
