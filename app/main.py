@@ -2,6 +2,7 @@
 
 import logging
 import secrets
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -9,6 +10,7 @@ import httpx
 from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api import (
     developers,
@@ -28,13 +30,14 @@ from app.api import (
     target_companies,
 )
 from app.api.v1 import install_api
-from app.config import PROJECT_ROOT, Settings
+from app.config import PROJECT_ROOT, AppMode, Settings
 from app.csrf import verify_csrf
 from app.db import create_db_engine
 from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
+from app.hosting import UnsafeConfiguration, check_startup, served_hosts
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
@@ -61,6 +64,7 @@ def _github_client(settings: Settings, http: httpx.AsyncClient) -> PublicGitHubC
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    check_startup(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -87,13 +91,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             app.state.engine.dispose()
 
-    app = FastAPI(title="Waystack", lifespan=lifespan, dependencies=[Depends(verify_csrf)])
+    app = FastAPI(
+        title="Waystack",
+        lifespan=lifespan,
+        dependencies=[Depends(verify_csrf)],
+        # Without a schema there is no /docs or /redoc either: they are not public.
+        openapi_url=None if settings.app_mode is AppMode.HOSTED else "/openapi.json",
+    )
     app.add_middleware(SwitchScopeMiddleware)
     app.add_middleware(
         SessionMiddleware,
         secret_key=_session_key(settings),
         same_site="lax",
         https_only=settings.session_https_only,
+    )
+    # Added last, so it runs first: a request under another name reaches nothing else.
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=served_hosts(settings), www_redirect=False
     )
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(developers.router)
@@ -115,4 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+try:
+    app = create_app()
+except UnsafeConfiguration as refused:
+    sys.exit(str(refused))  # the message alone: a traceback would bury it
