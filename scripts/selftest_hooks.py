@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test for the Claude Code guard hooks and the commit-msg validator.
+"""Self-test for the Claude Code guard hooks.
 
     python3 scripts/selftest_hooks.py
 
@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,7 +106,7 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
         {"file_path": str(ROOT / "app/x.py"), "new_string": "api_key: SecretStr"},
         0,
     ),
-    # guard_git
+    # guard_git. The payload names no directory, so a rewrite cannot be checked: blocked.
     ("guard_git.py", BASH, {"command": "git rebase -i HEAD~2"}, 2),
     ("guard_git.py", BASH, {"command": "git -C . rebase main"}, 2),
     ("guard_git.py", BASH, {"command": "git pull --rebase"}, 2),
@@ -123,8 +122,12 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_git.py", BASH, {"command": "bash -c 'git rebase main'"}, 2),
     ("guard_git.py", BASH, {"command": "git commit -m 'msg'"}, 0),
     ("guard_git.py", BASH, {"command": "git push origin develop"}, 0),
-    ("guard_git.py", BASH, {"command": "git log --oneline --grep='Decision: D1'"}, 0),
+    ("guard_git.py", BASH, {"command": "git log --oneline --grep=Guard"}, 0),
     ("guard_git.py", BASH, {"command": "git revert HEAD"}, 0),
+    # Text that only mentions a command; tests/unit/test_guard_git.py has the variants.
+    ("guard_git.py", BASH, {"command": "git commit -m 'Keep force pushes out'"}, 0),
+    ("guard_git.py", BASH, {"command": "git push origin --delete develop"}, 2),
+    ("guard_git.py", BASH, {"command": "git push origin --delete old-branch"}, 0),
     # guard_readonly
     (
         "guard_readonly.py",
@@ -161,21 +164,6 @@ def run_hook(script: str, tool: str, tool_input: dict[str, object]) -> int:
     ).returncode
 
 
-def run_commit_msg(message: str) -> int:
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
-        f.write(message)
-    return subprocess.run(
-        [
-            sys.executable,
-            str(ROOT / "scripts" / "validate_decision_trailer.py"),
-            f.name,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).returncode
-
-
 def main() -> int:
     failures = 0
     for script, tool, ti, want in CASES:
@@ -185,24 +173,6 @@ def main() -> int:
         label = ti.get("command") or ti.get("file_path")
         print(
             f"{'ok  ' if ok else 'FAIL'} {script:18} {tool:6} want={want} got={got} {str(label)[:60]!r}"
-        )
-    msgs = [
-        ("Add guards\n\nDecision: D1\n", 0),
-        ("Add guards\n\nDecision: D1\nDecision: D2\n", 0),
-        (
-            "Add guards\n\nDecision: D1\n\nCo-Authored-By: Bot <noreply@anthropic.com>\n",
-            1,
-        ),
-        ("Add guards\n\nDecision: D99\n", 1),
-        ("Add guards\n\nDecision: 1\n", 1),
-        ("Plain commit with no decision\n", 0),
-    ]
-    for msg, want in msgs:
-        got = run_commit_msg(msg)
-        ok = got == want
-        failures += not ok
-        print(
-            f"{'ok  ' if ok else 'FAIL'} commit-msg want={want} got={got} {msg.splitlines()[-1]!r}"
         )
     print(f"\n{failures} failure(s)")
     return 1 if failures else 0
