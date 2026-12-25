@@ -111,8 +111,7 @@ def replan(
     marked = [
         replace(step, status=done.get(step.planned.position, step.status)) for step in previous
     ]
-    in_goal = {item.skill for item in (*gap.items, *gap.covered)}
-    kept_done = [step for step in marked if step.is_done and step.planned.skill in in_goal]
+    kept_done = _kept_done(marked, gap)
     to_do = [step for step in planned if not any(_covers(d, step) for d in kept_done)]
     steps = tuple(
         replace(step, planned=replace(step.planned, position=position))
@@ -134,6 +133,20 @@ def replan(
         if not _carried(step, kept_positions, to_do_skills)
     ]
     return Replan(steps, tuple(changes))
+
+
+def path_length(previous: Sequence[VersionStep], gap: Gap) -> int:
+    """How many steps a re-plan of `previous` against `gap` gives."""
+    kept_done = _kept_done(previous, gap)
+    return len(kept_done) + sum(
+        not any(_covers(done, item) for done in kept_done) for item in gap.items
+    )
+
+
+def _kept_done(steps: Sequence[VersionStep], gap: Gap) -> list[VersionStep]:
+    """The done steps whose skill is still in the goal."""
+    in_goal = {item.skill for item in (*gap.items, *gap.covered)}
+    return [step for step in steps if step.is_done and step.planned.skill in in_goal]
 
 
 def _kept_or_added(
@@ -163,8 +176,8 @@ def _carried(step: VersionStep, kept_positions: Set[int], to_do_skills: Set[Skil
     return step.planned.skill in to_do_skills
 
 
-def _covers(done: VersionStep, step: PlannedStep) -> bool:
-    """The done step already reached the planned step's skill and target level."""
+def _covers(done: VersionStep, step: PlannedStep | GapItem) -> bool:
+    """The done step already reached the planned step's (or gap item's) skill and target level."""
     return (
         done.planned.skill == step.skill
         and done.planned.target_level.rank >= step.target_level.rank

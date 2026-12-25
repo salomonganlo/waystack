@@ -31,7 +31,9 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if version.needs_enrichment %}{% set enrichment_url = "/roadmaps/" ~ roadmap.id ~ "/versions/" ~ version.number ~ "/enrichment" %}
+  {% if enrichment_used_up %}
+  <p data-enrichment-used-up class="mb-4 text-sm text-slate-500">{{ enrichment_used_up }}</p>
+  {% elif version.needs_enrichment %}{% set enrichment_url = "/roadmaps/" ~ roadmap.id ~ "/versions/" ~ version.number ~ "/enrichment" %}
   {# The AI's step text, resources and summary: asked for by itself on a full page or before
      the first attempt, then only on request, so a failure never loops. Its id names the
      version and htmx keeps it in place when another answer redraws the path, so a version
@@ -41,7 +43,12 @@
   {% set placement = {"gap_change": "true"} | tojson if changed_under_gap else none %}
   {% if auto_enrich %}
   <p id="enrichment-{{ roadmap.id }}-{{ version.number }}" hx-preserve="true" data-enrichment hx-post="{{ enrichment_url }}"{% if placement %} hx-vals='{{ placement }}'{% endif %} hx-trigger="load" hx-swap="none"
-     class="mb-4 flex items-center gap-2 text-sm text-slate-500">{{ ui.working("AI is writing your steps… you can keep working.") }}</p>
+     class="mb-4 flex items-center gap-2 text-sm text-slate-500"><span data-waiting-enrichment class="flex items-center gap-2">{{ ui.working("AI is writing your steps… you can keep working.") }}</span>
+    <span data-lost-enrichment hidden>The AI request got no answer. <a href="/roadmaps/{{ roadmap.id }}" class="font-medium underline">Reload the page</a> to ask again.</span></p>
+  {% elif enrichment_state == "running" %}
+  <p data-enrichment-running class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">AI is already writing these steps for another request, such as another tab.
+    <button type="button" hx-post="{{ enrichment_url }}"{% if placement %} hx-vals='{{ placement }}'{% endif %} hx-swap="none" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Check again</button>
+    {{ ui.busy("Checking the steps…") }}</p>
   {% else %}
   <p class="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">Some AI additions could not be made.
     <button type="button" data-retry-enrichment hx-post="{{ enrichment_url }}"{% if placement %} hx-vals='{{ placement }}'{% endif %} hx-swap="none" {{ ui.busy_attrs() }} class="{{ ui.button_secondary }}">Retry AI</button>

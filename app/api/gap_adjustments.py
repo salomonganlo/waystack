@@ -111,19 +111,17 @@ def add_skill(
     name: Annotated[str, Form()] = "",
     level: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a graph skill (its parents follow) or a custom skill to the gap, at a level."""
+    """Add a graph skill (its parents follow) or a custom skill to the gap, at a level;
+    refused when the path would grow past its limit."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    session = roadmaps.session
-    assert roadmap.id is not None  # a stored roadmap
     try:
         adjustment = gap.GapAdjustment.add(
-            _skill_named(session, roadmaps.graph, name), _target_level(level)
+            _skill_named(roadmaps.session, roadmaps.graph, name), _target_level(level)
         )
     except ProfileError as exc:
         return _answer(request, roadmaps, roadmap, today, str(exc))
-    session.add(GapAdjustment.storing(roadmap.id, adjustment))
-    session.commit()
-    return _answer(request, roadmaps, roadmap, today)
+    refused = roadmaps.add_adjustment(roadmap, adjustment)
+    return _answer(request, roadmaps, roadmap, today, refused)
 
 
 @router.post("/adjustments/{adjustment_id}/delete", response_model=None)
@@ -136,10 +134,8 @@ def undo_adjustment(
 ) -> Response:
     """Undo one adjustment of the roadmap (a POST, so a plain form can send it)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    session = roadmaps.session
-    adjustment = session.get(GapAdjustment, adjustment_id)
+    adjustment = roadmaps.session.get(GapAdjustment, adjustment_id)
     if adjustment is None or adjustment.roadmap_id != roadmap.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such gap adjustment.")
-    session.delete(adjustment)
-    session.commit()
-    return _answer(request, roadmaps, roadmap, today)
+    refused = roadmaps.undo_adjustment(roadmap, adjustment)
+    return _answer(request, roadmaps, roadmap, today, refused)

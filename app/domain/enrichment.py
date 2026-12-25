@@ -34,6 +34,15 @@ class TextSource(StrEnum):
     FALLBACK = "fallback"
 
 
+class EnrichmentState(StrEnum):
+    """Where the enrichment of a path version stands."""
+
+    DONE = "done"  # every part is written, found or kept as the fallback for good
+    OPEN = "open"  # a part is still to do, and an attempt may ask for it
+    RUNNING = "running"  # a request holds the claim
+    USED_UP = "used up"  # a part is still to do, but the attempts are spent
+
+
 class StepText(BaseModel):
     """The text the chat model writes for the one step it was asked about."""
 

@@ -1505,6 +1505,7 @@ def other_session(client: TestClient) -> Session:
 def test_an_enrichment_that_loses_its_claim_to_another_writes_nothing(
     client: TestClient,
 ) -> None:
+    """Its claim expired, and another request claimed the version and ended without an answer."""
     roadmap = open_python_backend(client)
     page = client.get(roadmap).text
 
@@ -1515,7 +1516,10 @@ def test_an_enrichment_that_loses_its_claim_to_another_writes_nothing(
             return
         with other_session(client) as other:
             other.exec(
-                update(PathVersion).values(enrichment_attempts=PathVersion.enrichment_attempts + 1)
+                update(PathVersion).values(
+                    enrichment_attempts=PathVersion.enrichment_attempts + 1,
+                    enrichment_claimed_until=None,
+                )
             )
             other.commit()
 
@@ -1529,7 +1533,7 @@ def test_an_enrichment_that_loses_its_claim_to_another_writes_nothing(
     assert AUTO_ENRICHMENT.search(response) is None
     with other_session(client) as other:
         (version,) = other.exec(select(PathVersion)).all()
-        assert version.enrichment_attempts == 1  # the other request's claim only
+        assert version.enrichment_attempts == 2  # both are counted
         assert version.ai_unavailable_reason is None
 
 
