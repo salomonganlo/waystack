@@ -13,14 +13,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
-from app.api.free_text_goals import GOAL_TEXT_ERROR
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.market import PostSearch
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType, Level
+from app.goals import GOAL_TEXT_ERROR
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step, TargetCompany
+from app.roadmaps import Roadmaps
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_profile import (
@@ -302,6 +303,27 @@ def test_a_clashing_template_goal_shows_the_roadmaps_changed_message_with_the_fo
     assert response.status_code == 409
     assert "Your roadmaps changed meanwhile" in response.text
     assert 'name="template_id" value="python-backend"' in response.text
+    assert ("<html" in response.text) is (not headers)
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_a_clashing_free_text_goal_shows_the_roadmaps_changed_message_with_the_form(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    def clash(*args: object) -> None:
+        raise IntegrityError("insert", {}, Exception("clash"))
+
+    monkeypatch.setattr(Roadmaps, "activate", clash)
+
+    response = client.post(
+        "/roadmaps/free-text", data={"goal_text": "Build a python api"}, headers=headers
+    )
+
+    assert response.status_code == 409
+    assert "Your roadmaps changed meanwhile" in response.text
+    assert "Build a python api" in response.text
     assert ("<html" in response.text) is (not headers)
 
 

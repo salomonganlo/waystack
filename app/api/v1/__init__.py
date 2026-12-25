@@ -2,7 +2,21 @@
 
 from fastapi import APIRouter, FastAPI
 
-from app.api.v1 import goals, paths, profile
+from app.api.v1 import (
+    activation,
+    enrichment,
+    evidence,
+    free_text_goals,
+    gap_changes,
+    github_import,
+    goals,
+    market,
+    paths,
+    product_needs,
+    profile,
+    profile_settings,
+    roadmap_settings,
+)
 from app.api.v1.openapi import document_api
 from app.api.v1.problems import (
     API_PREFIX,
@@ -19,8 +33,18 @@ def install_api(app: FastAPI) -> None:
         prefix=API_PREFIX, responses=problem_responses(NOT_SIGNED_IN, INVALID_REQUEST)
     )
     router.include_router(profile.router)
+    router.include_router(profile_settings.router)
+    router.include_router(github_import.router)
     router.include_router(goals.router)
+    router.include_router(free_text_goals.router)
+    router.include_router(roadmap_settings.router)
+    router.include_router(market.router)
+    router.include_router(product_needs.router)
     router.include_router(paths.router)
+    router.include_router(gap_changes.router)
+    router.include_router(enrichment.router)
+    router.include_router(evidence.router)
+    router.include_router(activation.router)
     app.include_router(router)
     install_problems(app)
     document_api(app)

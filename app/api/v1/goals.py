@@ -22,9 +22,16 @@ from app.api.v1.problems import (
 )
 from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef, UtcDatetime
 from app.domain.domains import MAX_DOMAIN_NAME
+from app.domain.follow_ups import (
+    MAX_QUESTION_LENGTH,
+    MAX_QUESTIONS,
+    FollowUpAnswer,
+    answered,
+)
 from app.domain.gap import SkillKey
 from app.domain.goal_templates import GoalTemplate
 from app.domain.path import MAX_HOURS_PER_WEEK
+from app.domain.product_needs import PrioritySource, Purpose
 from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
 from app.goals import (
     ANSWER_ERRORS,
@@ -70,7 +77,49 @@ class GoalTemplateOut(BaseModel):
         )
 
 
-class NewRoadmap(RequestModel):
+class FollowUpIn(RequestModel):
+    """The answer to one follow-up question of `POST /api/v1/goal-questions`."""
+
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
+    answer: str = Field(
+        max_length=MAX_QUESTION_LENGTH, description="Blank when the question was skipped."
+    )
+
+
+class LearningAnswers(RequestModel):
+    """How the developer wants to learn: the questions every new roadmap answers."""
+
+    hours_per_week: int = Field(
+        default=DEFAULT_HOURS_PER_WEEK, strict=True, ge=1, le=MAX_HOURS_PER_WEEK
+    )
+    target_date: date | None = Field(default=None, description="A date in the future, if any.")
+    preferred_format: LearningFormat = LearningFormat.HANDS_ON
+    target_domain: str | None = Field(
+        default=None, description=f"The industry aimed at, in 1 to {MAX_DOMAIN_NAME} characters."
+    )
+    follow_ups: list[FollowUpIn] = Field(default_factory=list[FollowUpIn], max_length=MAX_QUESTIONS)
+
+    def as_answers(self, today: date) -> RoadmapAnswers:
+        """The answers, by the rules the pages apply too."""
+        try:
+            return RoadmapAnswers.model_validate(
+                self.model_dump(include=set(RoadmapAnswers.model_fields)), context={"today": today}
+            )
+        except ValidationError as exc:
+            fields = [str(error["loc"][0]) for error in exc.errors()]
+            errors = [FieldError(location=f"body.{f}", message=ANSWER_ERRORS[f]) for f in fields]
+            detail = " ".join(error.message for error in errors)
+            raise ProblemError(INVALID_REQUEST, detail, errors=errors) from exc
+
+    def as_follow_ups(self) -> tuple[FollowUpAnswer, ...]:
+        """The answered questions, tidied as the pages do."""
+        return answered(
+            [given.question for given in self.follow_ups],
+            [given.answer for given in self.follow_ups],
+        )
+
+
+class NewRoadmap(LearningAnswers):
     """A goal template to work towards, and how the developer wants to learn."""
 
     model_config = ConfigDict(
@@ -82,32 +131,20 @@ class NewRoadmap(RequestModel):
                     "target_date": "2030-06-01",
                     "preferred_format": "hands-on",
                     "target_domain": "fintech",
+                    "follow_ups": [{"question": "Which kind of service?", "answer": "Payments"}],
                 }
             ]
         }
     )
 
     template_id: str = Field(description="From `GET /api/v1/goal-templates`.")
-    hours_per_week: int = Field(
-        default=DEFAULT_HOURS_PER_WEEK, strict=True, ge=1, le=MAX_HOURS_PER_WEEK
-    )
-    target_date: date | None = Field(default=None, description="A date in the future, if any.")
-    preferred_format: LearningFormat = LearningFormat.HANDS_ON
-    target_domain: str | None = Field(
-        default=None, description=f"The industry aimed at, in 1 to {MAX_DOMAIN_NAME} characters."
-    )
 
-    def as_answers(self, today: date) -> RoadmapAnswers:
-        """The answers, by the rules the pages apply too."""
-        try:
-            return RoadmapAnswers.model_validate(
-                self.model_dump(exclude={"template_id"}), context={"today": today}
-            )
-        except ValidationError as exc:
-            fields = [str(error["loc"][0]) for error in exc.errors()]
-            errors = [FieldError(location=f"body.{f}", message=ANSWER_ERRORS[f]) for f in fields]
-            detail = " ".join(error.message for error in errors)
-            raise ProblemError(INVALID_REQUEST, detail, errors=errors) from exc
+
+class FollowUpAnswerOut(BaseModel):
+    """An answered follow-up question; the AI reads them with the goal."""
+
+    question: str
+    answer: str
 
 
 class RoadmapOut(BaseModel):
@@ -126,6 +163,13 @@ class RoadmapOut(BaseModel):
     target_date: date | None
     preferred_format: LearningFormat
     target_domain: str | None
+    purpose: Purpose | None = Field(
+        description="Of a new stack: to get a job, or to build something."
+    )
+    priority_source: PrioritySource = Field(
+        description="What orders the path: see its `market` or its `product-needs`."
+    )
+    follow_ups: list[FollowUpAnswerOut]
     progress: ProgressOut
     updated_at: UtcDatetime | None = Field(
         description="When its latest path version was made; none before the path is first read."
@@ -146,6 +190,12 @@ class RoadmapOut(BaseModel):
             target_date=roadmap.target_date,
             preferred_format=roadmap.preferred_format,
             target_domain=roadmap.target_domain,
+            purpose=roadmap.purpose,
+            priority_source=roadmap.priority_source,
+            follow_ups=[
+                FollowUpAnswerOut(question=given.question, answer=given.answer)
+                for given in roadmap.follow_ups
+            ],
             progress=ProgressOut.of(row.progress),
             updated_at=row.updated,
         )
@@ -199,7 +249,7 @@ def create_roadmap(
         roadmaps.activate(roadmap)
         response.status_code = status.HTTP_200_OK
     else:
-        roadmap = new_template_roadmap(roadmaps.developer, template, answers)
+        roadmap = new_template_roadmap(roadmaps.developer, template, answers, new.as_follow_ups())
         try:
             roadmaps.activate(roadmap)
         except IntegrityError as exc:  # a concurrent request made this template's roadmap first

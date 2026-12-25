@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.profile import custom_skill_named
 from app.api.v1.dependencies import ApiDeveloper, ApiRoadmaps
 from app.api.v1.problems import (
     API_PREFIX,
@@ -26,6 +25,7 @@ from app.skill_profile import (
     ProfileError,
     ProfileRow,
     SkillRating,
+    custom_skill_named,
     find_profile_skill,
     graph_skill_id,
     profile_row,

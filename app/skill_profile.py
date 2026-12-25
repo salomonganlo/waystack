@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm.exc import StaleDataError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.domain.profile import (
     MAX_CUSTOM_NAME,
@@ -20,8 +21,8 @@ from app.domain.profile import (
     SkillSource,
     years_input,
 )
-from app.domain.skill_graph import SkillGraph
-from app.models import Developer, ProfileSkill
+from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.models import CustomSkill, Developer, ProfileSkill
 from app.roadmaps import Roadmaps
 
 
@@ -138,6 +139,22 @@ def checked_custom_name(graph: SkillGraph, name: str) -> str:
             " add it from the skill graph instead."
         )
     return name
+
+
+def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> CustomSkill:
+    """The custom skill with this name's `skill_name_key`, created if new.
+
+    Graph skill names are refused.
+    """
+    name = checked_custom_name(graph, name)
+    key = skill_name_key(name)
+    # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused.
+    session.exec(
+        sqlite_insert(CustomSkill)
+        .values(name=name, name_key=key)
+        .on_conflict_do_nothing(index_elements=[col(CustomSkill.name_key)])
+    )
+    return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
 
 
 def profile_skill_of(

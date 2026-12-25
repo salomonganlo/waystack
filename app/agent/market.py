@@ -57,10 +57,10 @@ from app.llm.deadline import (
 from app.llm.factory import ChatModels
 from app.llm.failures import (
     COMPANY_SEARCH_UNAVAILABLE,
-    SEARCH_UNAVAILABLE,
     SWITCHED_OFF,
     AIFailure,
     AIResult,
+    why_search_failed,
 )
 from app.llm.tavily import SearchPosts
 
@@ -119,16 +119,23 @@ async def check_market(
                 await asyncio.gather(*companies, return_exceptions=True)
     except Exception as error:  # failed this time: the template priority, for now
         # The class name only: Tavily's message may quote the request.
-        logger.warning("Market search fell back (%s)", _cause_name(error))
-        return AIResult(None, AIFailure(SEARCH_UNAVAILABLE, final=False))
+        failed = _first_error(error)
+        logger.warning("Market search fell back (%s)", type(failed).__name__)
+        return AIResult(None, AIFailure(why_search_failed(failed), final=False))
 
 
-def _cause_name(error: BaseException) -> str:
-    """The class name of what really failed: the first error inside an exception group."""
+def search_failed(result: AIResult[MarketCheck | None] | None) -> bool:
+    """Whether a check (None: none was made) found nothing because its search failed: no
+    target company could be searched either."""
+    return result is not None and result.value is None and result.failure is not None
+
+
+def _first_error(error: BaseException) -> BaseException:
+    """What really failed: the first error inside an exception group."""
     cause = error
     while isinstance(cause, BaseExceptionGroup):
         cause = cast(BaseExceptionGroup[BaseException], cause).exceptions[0]
-    return type(cause).__name__
+    return cause
 
 
 async def _finished(

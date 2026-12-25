@@ -86,6 +86,9 @@ def test_a_roadmap_made_from_a_goal_template_becomes_the_active_one(
         "target_date": "2027-06-01",
         "preferred_format": "video",
         "target_domain": "fintech",
+        "purpose": None,
+        "priority_source": "market demand",
+        "follow_ups": [],
         "progress": {"done": 0, "total": 0, "percent": 0, "complete": False},
         "updated_at": None,
     }

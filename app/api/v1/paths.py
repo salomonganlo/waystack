@@ -21,7 +21,7 @@ from app.api.v1.problems import (
     problem_responses,
 )
 from app.api.v1.schemas import ProgressOut, SkillRef, UtcDatetime
-from app.domain.enrichment import TextSource
+from app.domain.enrichment import EnrichmentState, TextSource
 from app.domain.gap import AdjustmentKind, GapItem, GapKind, SkillKey
 from app.domain.path import StepStatus
 from app.domain.profile import Level
@@ -33,6 +33,7 @@ from app.roadmap_page import (
     ChangeRow,
     adjustment_rows,
     ai_notice,
+    attempts_used_up,
     change_rows,
     path_forecast,
     roadmap_deadline,
@@ -181,6 +182,9 @@ class PathVersionOut(BaseModel):
     changes: list[ChangeOut] = Field(
         description="What changed since the version before; empty for version 1."
     )
+    summary: str | None = Field(
+        description="The AI's words for `changes`; none until, and unless, it writes them."
+    )
 
 
 class ForecastOut(BaseModel):
@@ -206,11 +210,22 @@ class PathOut(PathVersionOut):
     ai_unavailable: AiUnavailable | None = Field(
         description="Set when the goal or a part of the path is a fixed fallback: show it."
     )
+    enrichment: EnrichmentState = Field(
+        description="Whether the AI can still write a part of this path version: `open` (ask"
+        " with `POST .../path/enrichment`), `running` (a request is at it: read the path again"
+        " in a moment), `used up` (no attempt is left, so the standard text stays until the"
+        " path changes) or `done`."
+    )
 
 
 @router.get("/gap", operation_id="get_gap", tags=["Gap analysis"])
 def get_gap(roadmaps: ApiRoadmaps, roadmap: OwnRoadmap) -> GapOut:
     """The gap as it is now: the goal against the profile, after the developer's changes."""
+    return gap_out(roadmaps, roadmap)
+
+
+def gap_out(roadmaps: Roadmaps, roadmap: Roadmap) -> GapOut:
+    """The roadmap's gap now, as the API answers it."""
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
     label = roadmaps.labeller(
@@ -240,16 +255,19 @@ def _version_out(roadmaps: Roadmaps, version: PathVersion) -> PathVersionOut:
         progress=ProgressOut.of(Progress.of(version.steps)),
         steps=[StepOut.of(step, label) for step in version.steps],
         changes=[ChangeOut.of(row, label) for row in change_rows(version, roadmaps.graph, label)],
+        summary=version.summary,
     )
 
 
-def _path_out(roadmaps: Roadmaps, roadmap: Roadmap, today: date) -> PathOut:
+def path_out(roadmaps: Roadmaps, roadmap: Roadmap, today: date) -> PathOut:
     """The current path, re-planned first if the profile or the gap changed."""
     version = roadmaps.current_path(roadmap)
     upcoming = next_step(version.steps)
     deadline = roadmap_deadline(roadmaps.developer, roadmap, version.steps, today).date
     forecast = path_forecast(roadmap, version.steps, today, deadline)
-    notice = ai_notice(roadmap, version, None)
+    enrichment = roadmaps.enrichment_state(version)
+    stays = attempts_used_up(version) if enrichment is EnrichmentState.USED_UP else None
+    notice = ai_notice(roadmap, version, None, stays)
     return PathOut(
         **dict(_version_out(roadmaps, version)),
         next_step_id=upcoming.id if upcoming else None,
@@ -258,6 +276,7 @@ def _path_out(roadmaps: Roadmaps, roadmap: Roadmap, today: date) -> PathOut:
             weeks=forecast.weeks, finish_date=forecast.finish_date, on_track=forecast.on_track
         ),
         ai_unavailable=AiUnavailable(reason=notice.reason) if notice else None,
+        enrichment=enrichment,
     )
 
 
@@ -265,7 +284,7 @@ def _path_out(roadmaps: Roadmaps, roadmap: Roadmap, today: date) -> PathOut:
 def get_path(roadmaps: ApiRoadmaps, roadmap: OwnRoadmap, today: Today) -> PathOut:
     """The current learning path: its steps, what comes next, and what the last re-plan
     changed. It is re-planned first when the profile or the gap changed."""
-    return _path_out(roadmaps, roadmap, today)
+    return path_out(roadmaps, roadmap, today)
 
 
 @router.get("/path/versions/{number}", operation_id="get_path_version", tags=["Learning path"])
@@ -275,6 +294,14 @@ def get_path_version(roadmaps: ApiRoadmaps, roadmap: OwnRoadmap, number: RowId) 
     if version is None:
         raise ProblemError(NOT_FOUND, "No such path version.")
     return _version_out(roadmaps, version)
+
+
+def own_step(roadmaps: Roadmaps, roadmap: Roadmap, step_id: int) -> Step:
+    """A step of one of the roadmap's path versions; any other ID is not found."""
+    step = roadmaps.find_step(roadmap, step_id)
+    if step is None:
+        raise ProblemError(NOT_FOUND, "No such step.")
+    return step
 
 
 @router.post(
@@ -288,13 +315,16 @@ def complete_step(
 ) -> PathOut:
     """Self-report a step of the current path as done. It raises the skill's level in the
     profile and re-plans; the answer is the new path, with new step IDs."""
-    step = roadmaps.find_step(roadmap, step_id)
-    if step is None:
-        raise ProblemError(NOT_FOUND, "No such step.")
-    match roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED):
+    step = own_step(roadmaps, roadmap, step_id)
+    if refusal := roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED):
+        raise refused_step(refusal, "Nothing changed: read the path again.")
+    return path_out(roadmaps, roadmap, today)
+
+
+def refused_step(refusal: Refusal, detail: str) -> ProblemError:
+    """The problem of a step that cannot be completed now."""
+    match refusal:
         case Refusal.ALREADY_DONE:
-            raise ProblemError(STEP_ALREADY_DONE, "Nothing changed.")
+            return ProblemError(STEP_ALREADY_DONE, detail)
         case Refusal.STALE_STEP:
-            raise ProblemError(STALE_STEP, "Nothing changed: read the path again.")
-        case None:
-            return _path_out(roadmaps, roadmap, today)
+            return ProblemError(STALE_STEP, detail)
