@@ -6,7 +6,7 @@ the framework's own error answers.
 """
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, cast
@@ -60,6 +60,18 @@ PROFILE_CHANGED = ProblemKind(
 
 ROADMAPS_CHANGED = ProblemKind(
     "roadmaps-changed", HTTPStatus.CONFLICT, "The roadmaps changed meanwhile"
+)
+GOAL_TEMPLATE_NEEDED = ProblemKind(
+    "goal-template-needed", HTTPStatus.UNPROCESSABLE_ENTITY, "The goal needs a goal template"
+)
+NO_MARKET = ProblemKind(
+    "no-market", HTTPStatus.NOT_FOUND, "The job market is not searched for this goal"
+)
+NO_PRODUCT_NEEDS = ProblemKind(
+    "no-product-needs", HTTPStatus.NOT_FOUND, "This goal is not ordered by product needs"
+)
+TOO_MANY_TARGET_COMPANIES = ProblemKind(
+    "too-many-target-companies", HTTPStatus.CONFLICT, "The roadmap has all its target companies"
 )
 STEP_ALREADY_DONE = ProblemKind(
     "step-already-done", HTTPStatus.CONFLICT, "The step is already done"
@@ -121,6 +133,15 @@ def invalid(location: str, message: str) -> ProblemError:
     """The problem of one refused field."""
     error = FieldError(location=location, message=message)
     return ProblemError(INVALID_REQUEST, message, errors=[error])
+
+
+def checked[T](location: str, check: Callable[[str], T], text: str) -> T:
+    """`check(text)`, by a rule the pages share; the message of its `ValueError` is the
+    problem of the field."""
+    try:
+        return check(text)
+    except ValueError as exc:
+        raise invalid(location, str(exc)) from exc
 
 
 def problem_responses(*kinds: ProblemKind) -> dict[int | str, dict[str, Any]]:

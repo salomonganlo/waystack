@@ -133,7 +133,7 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Today:** Python with FastAPI, SQLModel on SQLite with Alembic migrations, LangChain + LangGraph (LangSmith tracing optional), and Jinja2 + HTMX templates styled with Tailwind CSS (compiled by the standalone Tailwind CLI, no Node).
 
-**Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile, the gap and your changes to it, goal templates, switching roadmaps, learning paths with their AI text, and progress with AI-reviewed evidence so far; see [JSON API](#json-api).
+**Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile and its settings, the GitHub import, goal templates and free-text goals with their follow-up questions, switching roadmaps, the gap and your changes to it, market demand and target companies, product needs, learning paths with their AI text, and progress with AI-reviewed evidence so far; see [JSON API](#json-api).
 
 **Planned, not built yet:** self-hosted accounts, a React + TypeScript website in `frontend/`, an MCP server and Postgres ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
 
@@ -174,7 +174,9 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 ## JSON API
 
-Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. The one exception: a request under a host name the app does not answer to gets a plain-text 400. When an AI call fails, the answer is still a 200 with the standard result, and `ai_unavailable` says why. No other website may call the API from a browser.
+Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. The one exception: a request under a host name the app does not answer to gets a plain-text 400. No other website may call the API from a browser.
+
+When an AI or search call fails, the answer is still a success with the standard result, and `ai_unavailable` says why. The one exception: a free-text goal that no goal template is close to cannot be replaced by a standard result, so it gets a 422, `goal-template-needed`, that asks to choose a template. `model_switch` says when another model than your preferred one answered.
 
 ## Tests and checks
 
