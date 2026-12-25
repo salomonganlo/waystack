@@ -37,7 +37,8 @@ Priority: the 5 capabilities → security and people's data → LLM failure hand
 ## Commands
 - `uv sync` · `uv run fastapi dev app/main.py` · `uv run pytest` · `uv run ruff check` · `uv run ruff format --check` · `uv run pyright`
 - Schema: the app upgrades its DB to `head` at startup. After changing a model: `uv run alembic revision --autogenerate -m "<change>"`, review it, then `uv run alembic upgrade head` (or restart the app); `uv run alembic check` must report no changes.
-- `make db` / `make db-down` — the local Postgres (127.0.0.1:54329; agents use its role `waystack_agent`, never `waystack_developer`) · `make test-postgres` — the suite on it, in 4 processes (a copy of a migrated database per test). The app uses `waystack_dev` on it unless `DATABASE_URL` says otherwise; `uv run pytest` uses SQLite files.
+- `make db` / `make db-down` — the local Postgres (127.0.0.1:54329) · `make test-postgres` — the suite on it, in 4 processes (a copy of a migrated database per test). `uv run pytest` uses SQLite files.
+- **Without `DATABASE_URL`, the app, alembic, seed and migrate commands open the developer's `waystack_dev`.** Agents put their own in front of each one, `alembic current` and `check` included: `DATABASE_URL=sqlite:///<checkout>/waystack-agent.db`, or the role and database `waystack_agent` on the local Postgres (address in `.env.example`). `guard_database.py` blocks the rest.
 - `uv run python scripts/build_css.py [--watch]` — rebuild the committed Tailwind CSS after template class changes
 - `python3 scripts/check_leaks.py` — secrets and personal details · `uv run python scripts/selftest_hooks.py` — the guard hooks
 - `python3 scripts/check_submission.py [--brief|--final]` — the hackathon's rules, still checked at push and in CI (`/submission-check` for the full audit)

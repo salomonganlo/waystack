@@ -192,7 +192,7 @@ uv run pytest tests/acceptance    # acceptance tests, one file per capability an
 
 ## For developers
 
-- **Schema:** change `app/models.py`, then `uv run alembic revision --autogenerate -m "<change>"`, review the file, and `uv run alembic check`. Agents use their own database file (`waystack-agent.db`, via `DATABASE_URL`), so they never touch yours.
+- **Schema:** change `app/models.py`, then `uv run alembic revision --autogenerate -m "<change>"`, review the file, and `uv run alembic check`. Without a `DATABASE_URL`, these commands use your `waystack_dev`. Agents must always name their own database: the file `waystack-agent.db`, or `waystack_agent` on the local Postgres; a hook blocks the commands that would open yours.
 - **Two databases for now** ([ADR 0004](docs/adr/0004-postgres-on-a-shared-server.md)): every change must work on Postgres and SQLite. `make test` uses SQLite files; `make test-postgres` runs the same suite on the Postgres of `make db`, in four processes.
 - **Styles:** the compiled `app/static/css/app.css` is committed; after changing classes in `app/templates/`, run `make css` (or `uv run python scripts/build_css.py --watch`).
 - **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite on SQLite and on Postgres (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the leak, skill ID and Node file checks, the guard hooks' self-test, and a CSS rebuild that must leave `app/static/css/app.css` unchanged.

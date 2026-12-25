@@ -1,6 +1,10 @@
 .DEFAULT_GOAL := help
 .PHONY: help prepare setup start-database migrate dev run check-env seed test test-postgres lint css db db-down up down seed-docker seed-docker-test
 
+# Without DATABASE_URL, `dev`, `setup`, `migrate` and `seed` use the developer's waystack_dev on the
+# local Postgres. `dev` and `seed` reset only the developer's own database, so agents run the
+# commands themselves, with their own DATABASE_URL (CLAUDE.md, Commands).
+
 # The agents' and tests' role of compose.postgres.yaml, with its password for this machine only.
 TEST_POSTGRES := postgresql+psycopg://waystack_agent:local-agent@127.0.0.1:54329/waystack_test
 
