@@ -120,6 +120,8 @@ def test_the_attempts_are_listed_latest_first_and_follow_the_skill(client: TestC
         ({"text": "", "link": "not a link"}, ["body.text", "body.link"]),
         ({"text": None}, ["body.text"]),
         ({"links": []}, ["body.links"]),
+        ({"text": f"{EVIDENCE}\x00"}, ["body.text"]),  # Postgres stores no NUL
+        ({"link": "https://example.com/\x00", "ai_use": "a\x00b"}, ["body.link", "body.ai_use"]),
     ],
 )
 def test_refused_evidence_names_its_fields_and_is_not_reviewed(

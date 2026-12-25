@@ -18,29 +18,32 @@ def _in_utc(moment: datetime) -> datetime:
 UtcDatetime = Annotated[datetime, AfterValidator(_in_utc)]
 
 
-def _check_encodable(value: object) -> None:
-    """Refuse a value that is or lists text with half of a surrogate pair: JSON can spell one
-    (`"\\ud800"`), but UTF-8, and so the database, cannot hold it."""
+def _check_storable(value: object) -> None:
+    """Refuse a value that is or lists text the database cannot hold, though JSON can spell it:
+    half of a surrogate pair (`"\\ud800"`), which is not UTF-8, or a NUL character, which
+    Postgres does not store."""
     if isinstance(value, str):
+        if "\x00" in value:
+            raise ValueError("this text holds a NUL character")
         try:
             value.encode()
         except UnicodeEncodeError as exc:
             raise ValueError("this text holds a character that is not valid Unicode") from exc
     elif isinstance(value, list):
         for item in cast(list[object], value):
-            _check_encodable(item)
+            _check_storable(item)
 
 
 class RequestModel(BaseModel):
     """A request body: an unknown field is refused, so a typo never passes silently, and so
-    is text that cannot be stored or answered (see `_check_encodable`)."""
+    is text that cannot be stored or answered (see `_check_storable`)."""
 
     model_config = ConfigDict(extra="forbid")
 
     @field_validator("*", mode="before")
     @classmethod
-    def text_is_encodable(cls, value: object) -> object:
-        _check_encodable(value)
+    def text_is_storable(cls, value: object) -> object:
+        _check_storable(value)
         return value
 
 

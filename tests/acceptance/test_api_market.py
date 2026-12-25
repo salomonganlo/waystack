@@ -265,6 +265,7 @@ def test_a_sixth_target_company_is_a_conflict_and_a_shared_domain_is_suggested(
     [
         ({"name": " "}, "body.name"),
         ({"name": "x" * 61}, "body.name"),
+        ({"name": "Care\x00Link"}, "body.name"),
         ({"name": "CareLink", "domain": "x" * 41}, "body.domain"),
         ({"name": "CareLink", "board": "https://example.com/carelink"}, "body.board"),
     ],

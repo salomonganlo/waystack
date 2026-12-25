@@ -44,10 +44,10 @@ def company_key(name: str) -> str:
 
 
 def checked_company_name(raw: str) -> str:
-    """The name as stored: whitespace collapsed. One that is blank, too long, or has no
-    letter or digit raises `ValueError`."""
+    """The name as stored: whitespace collapsed. One that is blank, too long, has no
+    letter or digit, or holds a NUL (Postgres stores none) raises `ValueError`."""
     name = " ".join(raw.split())
-    if not company_key(name) or len(name) > MAX_COMPANY_NAME:
+    if not company_key(name) or len(name) > MAX_COMPANY_NAME or "\x00" in name:
         raise ValueError(COMPANY_NAME_ERROR)
     return name
 
