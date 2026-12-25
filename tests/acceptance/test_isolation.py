@@ -12,13 +12,15 @@ values that would change the first one's too. Also say:
 
 - an ID in the query or the body: write the table in place of a value, as in
   `json={"custom_skill_id": CustomSkill}`. One that names nothing of a developer's goes in
-  `SHARED_IDS`;
+  `SHARED_IDS`. The tests can ask for this only when the field's name ends in `_id` or `_ids`:
+  watch for an ID under any other name yourself;
 - an ID in the path: it is known by its name (`PATH_IDS`). Give a new name, or one used for two
   tables, with `ids={"row_id": Table}`;
 - `asks=True`: a valid request asks the AI or a search;
 - `project=True`: send it about the roadmap ordered by product needs.
 
-Nothing else is to do: every test below runs over the table. A new database table needs rows
+Every test below runs over the table. If a JSON answer has the `id` of something a developer
+owns, also add the name it is under to `JSON_THINGS`. A new database table needs rows
 of both developers: fill it in `tests/two_developers.py`.
 """
 
@@ -27,7 +29,6 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from itertools import product
 from typing import Any, NamedTuple, cast
 
 import httpx2
@@ -45,6 +46,7 @@ from app.main import create_app
 from app.models import (
     CustomSkill,
     DomainExperience,
+    EvidenceSubmission,
     GapAdjustment,
     PathVersion,
     ProfileSkill,
@@ -111,6 +113,7 @@ PATH_IDS: dict[str, type[SQLModel]] = {
     "adjustment_id": GapAdjustment,
     "company_id": TargetCompany,
     "profile_skill_id": ProfileSkill,
+    "domain_id": DomainExperience,
 }
 KNOWN_IDS = PATH_IDS | {"custom_skill_id": CustomSkill}  # also by their names in JSON
 SHARED_IDS = {"skill_id", "template_id"}  # of the skill graph and the goal templates
@@ -118,6 +121,7 @@ SHARED_IDS = {"skill_id", "template_id"}  # of the skill graph and the goal temp
 GOAL = {"goal_text": "Become a data engineer"}
 RATING = {"level": "Beginner", "years": 1}
 EVIDENCE = {"text": "I built the checkpoint and tested that every part of it works."}
+CHOSEN = [{"skill_id": PYTHON, "replace": True, **RATING}, {"name": "Zig", **RATING}]
 DETECTED = {"key": "custom:Zig", "level": "Beginner", "years": "1", "selected": "custom:Zig"}
 PICKER = "the profile picker: it lists every developer until accounts replace it (#260, part E)"
 DOCS = "the API's documentation: it holds no developer's data"
@@ -184,16 +188,58 @@ ROUTES: dict[str, Public | OwnData] = {
     "POST /api/v1/profile/custom-skills": OwnData(json={"name": "Zig", **RATING}),
     "PUT /api/v1/profile/skills/{profile_skill_id}": OwnedId(json=RATING),
     "DELETE /api/v1/profile/skills/{profile_skill_id}": OwnedId(),
+    "POST /api/v1/profile/github-import": OwnData(json={"username": "octocat"}),
+    "POST /api/v1/profile/github-import/confirmations": OwnData(json={"skills": CHOSEN}),
+    "GET /api/v1/profile/domains": OwnData(),
+    "POST /api/v1/profile/domains": OwnData(json={"domain": "Health", "years": 2}),
+    "PUT /api/v1/profile/domains/{domain_id}": OwnedId(json={"years": 9}),
+    "DELETE /api/v1/profile/domains/{domain_id}": OwnedId(),
+    "GET /api/v1/profile/runway": OwnData(),
+    "PUT /api/v1/profile/runway": OwnData(json={"duration": "6 months"}),
+    "POST /api/v1/profile/runway/confirmation": OwnData(),
+    "DELETE /api/v1/profile/runway": OwnData(),
+    "GET /api/v1/profile/preferred-model": OwnData(),
+    "PUT /api/v1/profile/preferred-model": OwnData(json={"preferred_model": MODELS[0].name}),
     # JSON API: goals and roadmaps
     "GET /api/v1/goal-templates": OwnData(),
     "GET /api/v1/roadmaps": OwnData(),
     "POST /api/v1/roadmaps": OwnData(json={"template_id": "data-engineer"}),
     "GET /api/v1/roadmaps/{roadmap_id}": OwnedId(),
+    "POST /api/v1/goal-questions": OwnData(json={"template_id": "data-engineer"}, asks=True),
+    "POST /api/v1/roadmaps/free-text": OwnData(json={"goal": "Learn data work"}, asks=True),
+    "POST /api/v1/roadmaps/{roadmap_id}/activation": OwnedId(project=True),
+    "GET /api/v1/roadmaps/{roadmap_id}/buffer": OwnedId(),
+    "PUT /api/v1/roadmaps/{roadmap_id}/buffer": OwnedId(json={"weeks": 3}),
+    "PUT /api/v1/roadmaps/{roadmap_id}/target-domain": OwnedId(json={"target_domain": "Health"}),
+    # JSON API: market demand and product needs
+    "GET /api/v1/roadmaps/{roadmap_id}/market": OwnedId(),
+    "POST /api/v1/roadmaps/{roadmap_id}/market": OwnedId(asks=True),
+    "PUT /api/v1/roadmaps/{roadmap_id}/market/minimum": OwnedId(json={"posts": 11}),
+    "GET /api/v1/roadmaps/{roadmap_id}/target-companies": OwnedId(),
+    "POST /api/v1/roadmaps/{roadmap_id}/target-companies": OwnedId(json={"name": "Acme"}),
+    "DELETE /api/v1/roadmaps/{roadmap_id}/target-companies/{company_id}": OwnedId(),
+    "GET /api/v1/roadmaps/{roadmap_id}/product-needs": OwnedId(project=True),
+    "POST /api/v1/roadmaps/{roadmap_id}/product-needs": OwnedId(project=True, asks=True),
+    "PUT /api/v1/roadmaps/{roadmap_id}/product-needs/description": OwnedId(
+        json={"description": "Pay"}, project=True
+    ),
     # JSON API: the gap, the path and progress
     "GET /api/v1/roadmaps/{roadmap_id}/gap": OwnedId(),
+    "POST /api/v1/roadmaps/{roadmap_id}/gap/additions": OwnedId(
+        json={"name": "Zig", "level": "Expert"}
+    ),
+    "POST /api/v1/roadmaps/{roadmap_id}/gap/exclusions": OwnedId(
+        json={"custom_skill_id": CustomSkill}
+    ),
+    "DELETE /api/v1/roadmaps/{roadmap_id}/gap/adjustments/{adjustment_id}": OwnedId(),
     "GET /api/v1/roadmaps/{roadmap_id}/path": OwnedId(),
+    "POST /api/v1/roadmaps/{roadmap_id}/path/enrichment": OwnedId(asks=True),
     "GET /api/v1/roadmaps/{roadmap_id}/path/versions/{number}": OwnedId(),
     "POST /api/v1/roadmaps/{roadmap_id}/steps/{step_id}/completion": OwnedId(),
+    "GET /api/v1/roadmaps/{roadmap_id}/steps/{step_id}/evidence": OwnedId(),
+    "POST /api/v1/roadmaps/{roadmap_id}/steps/{step_id}/evidence": OwnedId(
+        json=EVIDENCE, asks=True
+    ),
 }
 
 
@@ -282,7 +328,7 @@ def shared_world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         repo = Repo(
             name="a",
             pushed_at=datetime(2026, 1, 1, tzinfo=UTC),
-            languages={"Zig": 9},
+            languages={"Zig": 9, "Python": 9},
             topics=(),
             files={},
         )
@@ -290,14 +336,17 @@ def shared_world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         app.dependency_overrides[get_link_reader] = lambda: None
         app.dependency_overrides[get_today] = lambda: TODAY - timedelta(days=30)
         with CsrfTestClient(app) as nobody:
+            browsers = CsrfTestClient(app), CsrfTestClient(app)
+            for browser in browsers:
+                browser.portal = nobody.portal  # one event loop, not a new one for each request
             second = sign_up(
-                CsrfTestClient(app),
+                browsers[0],
                 "BoOnly",
                 Answers(level=Level.INTERMEDIATE, years=4, runway="7 months", model=MODELS[0]),
             )
             second_alone = dump(engine_of(nobody))
             first = sign_up(
-                CsrfTestClient(app),
+                browsers[1],
                 "AdaOnly",
                 Answers(
                     level=Level.ADVANCED,
@@ -305,7 +354,9 @@ def shared_world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
                     runway="9 months",
                     model=MODELS[1],
                     known=(FASTAPI,),
-                    path_changes=4,
+                    path_changes=3,
+                    domains=("Health",),
+                    templates=("data-engineer",),
                 ),
             )
             app.dependency_overrides[get_today] = lambda: TODAY
@@ -365,23 +416,39 @@ LINKS = [
     if path_parameters(route)
 ]
 """The address of each thing a developer owns, with the table of each ID in it."""
-JSON_LISTS = {"steps": Step, "adjustments": GapAdjustment, "skills": ProfileSkill}
-"""The lists of the JSON API whose items have an `id`, and the table it is of."""
+JSON_THINGS: dict[str, type[SQLModel]] = {
+    "roadmaps": Roadmap,
+    "steps": Step,
+    "evidence": EvidenceSubmission,
+    "adjustments": GapAdjustment,
+    "target-companies": TargetCompany,
+    "target_companies": TargetCompany,
+    "skills": ProfileSkill,
+    "profile_skill": ProfileSkill,
+    "domains": DomainExperience,
+}
+"""What the JSON API has the `id` of: the table, by the field that holds the thing or the list
+of them. For a whole answer, that is the last word of its address."""
 
 
-def ids_in_json(value: Any) -> Iterator[tuple[type[SQLModel], Any]]:
-    """The IDs of owned things in a JSON answer, as far as their names tell."""
+def ids_in_json(value: Any, name: str = "") -> Iterator[tuple[type[SQLModel], Any]]:
+    """The IDs of owned things in the part of a JSON answer called `name`, as far as the names
+    tell."""
     if isinstance(value, list):
         for item in cast(list[Any], value):
-            yield from ids_in_json(item)
+            assert name not in JSON_THINGS or isinstance(item, dict), (
+                f'the JSON list "{name}" holds {item!r}, not things with an id as JSON_THINGS'
+                " says: give the new field another name, or make JSON_THINGS tell them apart"
+            )
+            yield from ids_in_json(item, name)
     elif isinstance(value, dict):
+        if name in JSON_THINGS and "id" in value:
+            yield JSON_THINGS[name], value["id"]
         for key, inner in cast(dict[str, Any], value).items():
-            for name, table in KNOWN_IDS.items():
-                if name.endswith("_id") and key.endswith(name):
+            for known, table in KNOWN_IDS.items():
+                if known.endswith("_id") and key.endswith(known):
                     yield table, inner
-            if key in JSON_LISTS and isinstance(inner, list):
-                yield from ((JSON_LISTS[key], item.get("id")) for item in cast(list[Any], inner))
-            yield from ids_in_json(inner)
+            yield from ids_in_json(inner, key)
 
 
 def ids_shown(answer: httpx2.Response) -> set[tuple[type[SQLModel], int]]:
@@ -394,7 +461,10 @@ def ids_shown(answer: httpx2.Response) -> set[tuple[type[SQLModel], int]]:
         for name, shown_id in match.groupdict().items()
     }
     if answer.content and "json" in answer.headers.get("Content-Type", ""):
-        shown |= {(table, found) for table, found in ids_in_json(answer.json()) if found}
+        address = re.findall(r"[a-z][a-z-]*", answer.url.path)
+        shown |= {
+            (table, found) for table, found in ids_in_json(answer.json(), address[-1]) if found
+        }
     return shown
 
 
@@ -544,8 +614,9 @@ HTMX = {"HX-Request": "true"}
 
 @pytest.mark.parametrize("route", TAKES_AN_ID)
 def test_anothers_id_answers_as_an_id_that_does_not_exist(world: World, route: str) -> None:
-    """Each ID of the first developer, alone and mixed with the second's own; then the last of
-    each from HTMX, and with nothing else valid: whose it is, is checked first."""
+    """Each ID of the first developer, mixed with the second's own and with the first one's
+    others; then the last of each from HTMX, and with nothing else valid: whose it is, is
+    checked first."""
     taken = ids_taken(route)
     own = usable_ids(world.second, route)
     theirs = {
@@ -563,11 +634,16 @@ def test_anothers_id_answers_as_an_id_that_does_not_exist(world: World, route: s
     ]
     for tried, options in variants:
         unknown_answers: dict[tuple[str, ...], httpx2.Response] = {}
-        for values in product(*([own[name], *tried[name]] for name in taken)):
-            ids = dict(zip(taken, values, strict=True))
+        attempts: list[dict[str, int]] = []
+        last_of_theirs = {name: ids[-1] for name, ids in tried.items()}
+        for field_name, tried_id in ((name, i) for name, ids in tried.items() for i in ids):
+            alone, among_theirs = (
+                own | {field_name: tried_id},
+                last_of_theirs | {field_name: tried_id},
+            )
+            attempts.extend(ids for ids in (alone, among_theirs) if ids not in attempts)
+        for ids in attempts:
             foreign = tuple(name for name in taken if ids[name] != own[name])
-            if not foreign:
-                continue
             if foreign not in unknown_answers:
                 unknown = send(
                     world.second.client, route, own | dict.fromkeys(foreign, UNKNOWN_ID), **options
@@ -674,11 +750,21 @@ class CustomSkillSeen(AssertionError):
             "POST /profile/github-import/confirm-selected",
             DETECTED | {"key": "custom:adaonly lang", "selected": "custom:adaonly lang"},
         ),
+        (
+            "POST /api/v1/profile/github-import/confirmations",
+            {"skills": [{"name": "adaonly lang", **RATING}]},
+        ),
         ("POST /roadmaps/{roadmap_id}/additions", {"name": "adaonly lang", "level": "Expert"}),
+        (
+            "POST /api/v1/roadmaps/{roadmap_id}/gap/additions",
+            {"name": "adaonly lang", "level": "Expert"},
+        ),
         # The AI or a job post names it
         ("POST /roadmaps/free-text", GOAL),
         ("POST /roadmaps/{roadmap_id}/market", None),
+        ("POST /api/v1/roadmaps/{roadmap_id}/market", None),
         ("POST /roadmaps/{roadmap_id}/product-needs", None),
+        ("POST /api/v1/roadmaps/{roadmap_id}/product-needs", None),
     ],
 )
 def test_a_custom_skill_never_shows_anothers_spelling(

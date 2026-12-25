@@ -26,6 +26,7 @@ from app.models import (
     CustomSkill,
     Developer,
     DomainExperience,
+    EvidenceSubmission,
     GapAdjustment,
     PathVersion,
     ProfileSkill,
@@ -155,6 +156,9 @@ class SignedIn:
             TargetCompany: select(TargetCompany.id).where(
                 col(TargetCompany.roadmap_id).in_(roadmaps)
             ),
+            EvidenceSubmission: select(EvidenceSubmission.id).where(
+                col(EvidenceSubmission.roadmap_id).in_(roadmaps)
+            ),
             ProfileSkill: select(ProfileSkill.id).where(ProfileSkill.developer_id == self.id),
             DomainExperience: select(DomainExperience.id).where(
                 DomainExperience.developer_id == self.id
@@ -213,6 +217,8 @@ class Answers:
     model: ModelChoice
     known: tuple[int, ...] = ()  # skills they are a beginner in
     path_changes: int = 1  # each makes a path version
+    domains: tuple[str, ...] = ()  # worked in, besides the one with the marker
+    templates: tuple[str, ...] = ()  # goals with a roadmap, besides the two all have
 
 
 def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
@@ -233,9 +239,13 @@ def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
         post("/profile/skills", skill_id=str(known), level="Beginner", years="1")
     post("/profile/custom-skills", name=skill, level="Beginner", years="1")
     post("/profile/domains", domain=f"{marker} experience", years=str(answers.years))
+    for domain in answers.domains:
+        post("/profile/domains", domain=domain, years=str(answers.years))
     post("/profile/runway", duration=answers.runway)
     post("/profile/preferred-model", preferred_model=answers.model.name)
 
+    for template in answers.templates:
+        post("/roadmaps", template_id=template, target_domain=f"{marker} domain")
     project = _roadmap_id(
         post(
             "/roadmaps/free-text",
@@ -269,11 +279,13 @@ def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
     assert developer_id is not None
     developer = SignedIn(marker, developer_id, client, role, project)
 
-    step = f"{page}/steps/{developer.usable_id(Step, role)}"
     evidence = f"{marker} evidence: what I built, and how I tested that it works."
     link, ai_use = f"https://example.com/{marker}", f"{marker} used AI"
-    post(f"{step}/evidence", text=evidence, link=link, ai_use=ai_use)
-    post(f"{step}/completion")
+    first = f"{page}/steps/{developer.usable_id(Step, role)}"
+    post(f"{first}/evidence", text=evidence, link=link, ai_use=ai_use)
+    post(f"{first}/completion")
+    second = f"{page}/steps/{developer.usable_id(Step, role)}"
+    post(f"{second}/evidence", text=evidence)
     post(f"{page}/versions/{developer.usable_id(PathVersion, role)}/enrichment")
     for level in list(Level)[: answers.path_changes]:
         post(f"{page}/additions", name="Java", level=level.value)
