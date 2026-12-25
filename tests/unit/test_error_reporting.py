@@ -4,6 +4,7 @@ import asyncio
 import json
 import socket
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,12 @@ from pydantic import BaseModel, SecretStr
 
 from app.config import PROJECT_ROOT, Settings
 from app.domain.budget import Period, SiteWarning
-from app.error_reporting import FILTERED, scrub_event
+from app.error_reporting import (
+    FILTERED,
+    init_error_reporting,
+    report_site_warning,
+    scrub_event,
+)
 from app.llm.factory import ChatModels
 from app.main import create_app
 from tests.acceptance.test_cap_agent import NOTICE, notice, open_free_text_goal
@@ -144,9 +150,36 @@ def test_scrub_event_keeps_the_error_and_drops_everything_typed_by_a_developer()
     assert not {"user", "extra", "logentry"} & scrubbed.keys()
 
 
+def test_no_event_holds_a_local_path_or_a_line_of_source(
+    settings: Settings, sentry_transport: FakeSentryTransport
+) -> None:
+    """The SDK adds the stack of the thread to an event without an exception."""
+    settings.sentry_dsn = SecretStr(FAKE_DSN)
+    init_error_reporting(settings)
+
+    report_site_warning(SiteWarning(Period.DAY, date(2026, 12, 25), Decimal("0.80"), 50))
+    sentry_sdk.capture_message("a line of SOURCE")  # a comment only the source has: MARKED
+    try:
+        raise ValueError("no")  # MARKED
+    except ValueError:
+        sentry_sdk.capture_exception()  # MARKED
+    stack: dict[str, Any] = {
+        "frames": [{"abs_path": f"{PROJECT_ROOT}/a.py", "context_line": "MARKED"}]
+    }
+    sentry_sdk.capture_event({"stacktrace": stack, "threads": {"values": [{"stacktrace": stack}]}})
+    sentry_sdk.flush()
+
+    assert len(sentry_transport.events) == 4
+    for event in sentry_transport.events:
+        whole = json.dumps(event)
+        local = (str(PROJECT_ROOT), str(Path.home()), socket.gethostname(), "MARKED")
+        assert [text for text in local if text in whole] == []
+        assert "SiteWarning(Period" not in whole
+
+
 @pytest.mark.parametrize("typed", ["goal: Rust", "The site has used 50% of its AI budget, says I"])
 def test_only_the_apps_own_fixed_messages_are_kept_whole(typed: str) -> None:
-    own = SiteWarning(Period.DAY, date(2026, 12, 25), 50).text
+    own = SiteWarning(Period.DAY, date(2026, 12, 25), Decimal(1), 50).text
 
     assert scrub_event({"message": own}, {}) == {"message": own}
     assert scrub_event({"message": typed}, {}) == {"message": FILTERED}

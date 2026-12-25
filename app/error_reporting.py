@@ -2,7 +2,9 @@
 
 from contextvars import Context
 from datetime import date
-from typing import Any
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, cast
 
 import sentry_sdk
 from sentry_sdk.integrations.fastapi import FastApiIntegration
@@ -10,7 +12,7 @@ from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.types import DataCollectionUserOptions
 
 from app.config import Settings
-from app.domain.budget import WARN_AT, Period, SiteWarning
+from app.domain.budget import WARN_AT, Period, SiteWarning, in_dollars
 
 # sentry-sdk 3 replaced `send_default_pii` by `data_collection`: collect no user identity,
 # cookies, headers, bodies, query strings, local variables or database query data.
@@ -41,7 +43,9 @@ SERVER_NAME = "waystack"  # the machine's hostname can name a person
 
 # The only messages that leave the machine: compared whole, so nothing typed can be in one.
 _OWN_MESSAGES = frozenset(
-    SiteWarning(period, date.min, percent).text for period in Period for percent in WARN_AT
+    SiteWarning(period, date.min, Decimal(0), percent).text
+    for period in Period
+    for percent in WARN_AT
 )
 
 
@@ -61,12 +65,27 @@ def scrub_event(event: Any, hint: Any) -> Any:
         event["message"] = FILTERED
     for exception in event.get("exception", {}).get("values", []):
         exception["value"] = FILTERED
-        for frame in exception.get("stacktrace", {}).get("frames", []):
-            for field in ("abs_path", "vars", "pre_context", "context_line", "post_context"):
-                frame.pop(field, None)
     for crumb in event.get("breadcrumbs", {}).get("values", []):
         crumb.pop("data", None)
+    _scrub_frames(event)
     return event
+
+
+def _scrub_frames(part: Any) -> None:
+    """Every stack in the event, wherever the SDK puts one: an event without an exception has the
+    thread's. A frame keeps its function, line and relative file name."""
+    if isinstance(part, list):
+        for item in cast(list[Any], part):
+            _scrub_frames(item)
+    elif isinstance(part, dict):
+        fields = cast(dict[str, Any], part)
+        for frame in fields.get("frames") or ():
+            for field in ("abs_path", "vars", "pre_context", "context_line", "post_context"):
+                frame.pop(field, None)
+            if name := frame.get("filename"):  # the SDK falls back to the absolute one
+                frame["filename"] = Path(name).name if Path(name).is_absolute() else name
+        for value in fields.values():
+            _scrub_frames(value)
 
 
 def scrub_span(span: Any, hint: Any) -> Any:
@@ -99,9 +118,15 @@ def init_error_reporting(settings: Settings) -> None:
 
 def report_site_warning(warning: SiteWarning) -> None:
     """Send the warning as an event of its own, if error reporting is on. In an empty context:
-    the event knows nothing of the request that happened to pass the threshold. The period is in
-    the fingerprint, so each one opens a new issue."""
-    fingerprint = ["site-budget", warning.period, warning.since.isoformat(), str(warning.percent)]
+    the event knows nothing of the request that happened to pass the threshold. The period and
+    the amount are in the fingerprint, so each warning opens a new issue."""
+    fingerprint = [
+        "site-budget",
+        warning.period,
+        warning.since.isoformat(),
+        in_dollars(warning.most),
+        str(warning.percent),
+    ]
     Context().run(
         sentry_sdk.capture_event,
         {"message": warning.text, "level": "warning", "fingerprint": fingerprint},

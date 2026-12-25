@@ -904,11 +904,15 @@ class LedgerEntry(SQLModel, table=True):
 
 class BudgetWarning(SQLModel, table=True):
     """A warning the owner got about the site budget: the key lets only one process give it, and
-    once in each period (`app.budget_warnings`). It says nothing about any developer."""
+    once in each period for each amount of the limit (`app.budget_warnings`). It says
+    nothing about any developer."""
 
     __tablename__ = "budget_warning"  # pyright: ignore[reportAssignmentType]
 
     period: Period = Field(primary_key=True, sa_type=stored_as_text(Period))
     since: date = Field(primary_key=True)  # the first day of the period, UTC
+    most: Decimal = Field(  # the limit, in US dollars: a changed one warns afresh
+        primary_key=True, sa_type=NanoDollars, sa_column_kwargs={"name": "most_nano_usd"}
+    )
     percent: int = Field(primary_key=True, sa_column_kwargs={"autoincrement": False})
     warned_at: datetime

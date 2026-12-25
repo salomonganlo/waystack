@@ -15,13 +15,13 @@ from sqlalchemy import Engine, text
 from sqlmodel import create_engine
 
 import app.budget_warnings
-from app.budget_warnings import WarningMeter, claim_warnings
+from app.budget_warnings import LimitPeriod, WarningMeter, claim_warnings
 from app.db import connect_args
 from app.domain.budget import WARN_AT, Budget, Period, SiteWarning
 from app.ledger import Ledger, LedgerMeter
 from app.llm.asking import ask_for
-from app.llm.failures import BudgetUsedUp, CallRefused
-from app.llm.paid_calls import PaidCall, metered
+from app.llm.failures import CallRefused
+from app.llm.paid_calls import Outcome, PaidCall, metered
 from tests.databases import needs_postgres
 from tests.unit.test_ledger import CENT, NOON, Clock, entries, paid
 from tests.unit.test_ledger import clock as clock  # fixtures
@@ -35,56 +35,94 @@ def percents(warnings: list[SiteWarning]) -> list[tuple[Period, int]]:
     return [(warning.period, warning.percent) for warning in warnings]
 
 
+def spend(ledger: Ledger, cents: int) -> list[tuple[Period, int]]:
+    """One settled call; the warnings that are due after it."""
+    call = paid(cents * CENT)
+    ledger.reserve(call, None)
+    ledger.settle(call, Outcome.ANSWERED, call.most)
+    return percents(claim_warnings(ledger, settled=[call.id]))
+
+
 def test_each_threshold_is_claimed_once_in_each_period(engine: Engine, clock: Clock) -> None:
     ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
 
-    def after(cents: int) -> list[tuple[Period, int]]:
-        ledger.reserve(paid(cents * CENT), None)
-        return percents(claim_warnings(ledger))
-
-    assert after(4) == []
-    assert after(1) == [(Period.DAY, 50)]
-    assert after(2) == []
-    assert after(1) == [(Period.DAY, 80)]
-    assert after(2) == [(Period.DAY, 100)]
+    assert spend(ledger, 4) == []
+    assert spend(ledger, 1) == [(Period.DAY, 50)]
+    assert spend(ledger, 2) == []
+    assert spend(ledger, 1) == [(Period.DAY, 80)]
+    assert spend(ledger, 2) == [(Period.DAY, 100)]
     assert claim_warnings(ledger) == []
 
     clock.now += timedelta(days=1)
     assert claim_warnings(ledger) == []
-    assert after(5) == [(Period.DAY, 50)]
+    assert spend(ledger, 5) == [(Period.DAY, 50)]
 
 
 def test_a_jump_over_several_thresholds_is_one_warning(engine: Engine, clock: Clock) -> None:
     ledger = Ledger(engine, Budget(site_day=10 * CENT, site_month=16 * CENT), clock)
-    ledger.reserve(paid(9 * CENT), None)
 
-    assert sorted(percents(claim_warnings(ledger))) == [(Period.DAY, 80), (Period.MONTH, 50)]
+    assert sorted(spend(ledger, 9)) == [(Period.DAY, 80), (Period.MONTH, 50)]
     assert claim_warnings(ledger) == []
 
 
-def test_an_allowance_used_up_is_no_warning_for_the_owner(engine: Engine, clock: Clock) -> None:
-    ledger = Ledger(engine, Budget(site_day=100 * CENT, developer_day=CENT), clock)
-    ledger.reserve(paid(), None)
-    allowance = ledger.budget.limits[0]
+def test_a_refusal_for_calls_under_way_leaves_the_lower_thresholds_open(
+    engine: Engine, clock: Clock
+) -> None:
+    """Calls count at their highest cost until they end: here they cost almost nothing."""
+    ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
+    ledger.reserve(under_way := paid(10 * CENT), None)
+    [limit] = ledger.budget.limits
 
-    assert claim_warnings(ledger, [BudgetUsedUp(allowance, NOON)]) == []
+    [warning] = claim_warnings(ledger, [LimitPeriod.of(limit, NOON)])
+    assert warning.percent == 100
+    assert "AI calls are refused" in warning.text
+    assert "under way at their highest cost" in warning.text
+
+    ledger.settle(under_way, Outcome.ANSWERED, Decimal("0.001"))
+    assert spend(ledger, 5) == [(Period.DAY, 50)]
+    assert spend(ledger, 3) == [(Period.DAY, 80)]
+
+
+def test_a_call_that_ran_over_midnight_warns_for_the_day_it_was_reserved_in(
+    engine: Engine, clock: Clock
+) -> None:
+    ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
+    clock.now = NOON.replace(hour=23, minute=59)
+    ledger.reserve(call := paid(9 * CENT), None)
+    clock.now += timedelta(minutes=2)
+    ledger.settle(call, Outcome.ANSWERED, 8 * CENT)
+
+    [warning] = claim_warnings(ledger, settled=[call.id])
+    assert (warning.since, warning.percent) == (TODAY, 80)
 
 
 def test_a_refusal_just_before_midnight_belongs_to_the_day_it_was_refused_in(
     engine: Engine, clock: Clock
 ) -> None:
     ledger = Ledger(engine, Budget(site_day=CENT), clock)
-    refused = BudgetUsedUp(ledger.budget.limits[0], NOON)
+    refused = LimitPeriod.of(ledger.budget.limits[0], NOON)
     clock.now += timedelta(days=1)
 
-    assert claim_warnings(ledger, [refused]) == [SiteWarning(Period.DAY, TODAY, 100)]
+    assert claim_warnings(ledger, [refused]) == [SiteWarning(Period.DAY, TODAY, CENT, 100)]
+
+
+def test_a_changed_limit_warns_afresh_once_for_each_amount(engine: Engine, clock: Clock) -> None:
+    def with_limit(cents: int) -> Ledger:
+        return Ledger(engine, Budget(site_year=cents * CENT), clock)
+
+    assert spend(with_limit(10), 8) == [(Period.YEAR, 80)]
+    assert percents(claim_warnings(with_limit(16))) == [(Period.YEAR, 50)]
+    assert claim_warnings(with_limit(16)) == []
+    assert claim_warnings(with_limit(10)) == []
 
 
 @needs_postgres
 def test_simultaneous_processes_give_each_warning_once(engine: Engine, clock: Clock) -> None:
     """Each has a connection of its own, and all of them see the limits passed at once."""
     budget = Budget(site_day=10 * CENT, site_month=10 * CENT, site_year=16 * CENT)
-    Ledger(engine, budget, clock).reserve(paid(9 * CENT), None)
+    ledger = Ledger(engine, budget, clock)
+    ledger.reserve(call := paid(9 * CENT), None)
+    ledger.settle(call, Outcome.ANSWERED, call.most)
     many = create_engine(
         engine.url,
         pool_size=30,
@@ -142,12 +180,80 @@ def test_calls_at_once_and_refused_ones_warn_once_each(
 
     assert sum(isinstance(result, CallRefused) for result in results) == 3
     shares = [warning.percent for warning in warned]
-    assert shares == sorted(set(shares))
+    assert len(shares) == len(set(shares))
     assert set(shares) <= set(WARN_AT)
-    assert shares[-1] == 100
+    assert 100 in shares
     lines = [record.getMessage() for record in caplog.records if record.name == LOGGER]
     assert len(lines) == len(shares)
-    assert lines[-1] == "The site's AI budget for the day is used up (since 2026-12-25, UTC)"
+    assert (
+        "AI calls are refused: the site's AI budget for the day is reached, with the calls under"
+        " way at their highest cost (limit 0.095 USD, since 2026-12-25, UTC)"
+    ) in lines
+
+
+def test_a_developers_used_up_allowance_is_no_warning_for_the_owner(
+    engine: Engine, clock: Clock, warned: list[SiteWarning]
+) -> None:
+    meter = meter_of(Ledger(engine, Budget(site_day=100 * CENT, developer_day=CENT), clock))
+
+    async def run() -> None:
+        ask_for(1)
+        await make(meter, paid())
+        with pytest.raises(CallRefused, match="your AI allowance"):
+            await make(meter, paid())
+        await meter.finish()
+
+    asyncio.run(run())
+    assert warned == []
+
+
+def test_a_failed_look_leaves_its_refusal_to_the_next(
+    engine: Engine, clock: Clock, warned: list[SiteWarning], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = Ledger(engine, Budget(site_day=10 * CENT), clock)
+    meter = meter_of(ledger)
+
+    def fail(*_: object) -> list[SiteWarning]:
+        raise RuntimeError
+
+    async def run() -> None:
+        with monkeypatch.context() as broken:
+            broken.setattr(app.budget_warnings, "claim_warnings", fail)
+            with pytest.raises(CallRefused):
+                await make(meter, paid(11 * CENT))
+            await meter.finish()
+        assert warned == []
+        await make(meter, paid())
+        await meter.finish()
+
+    asyncio.run(run())
+    assert percents(warned) == [(Period.DAY, 100)]
+
+
+def test_a_report_that_fails_stops_no_other_warning(
+    engine: Engine,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reported: list[SiteWarning] = []
+
+    def report(warning: SiteWarning) -> None:
+        reported.append(warning)
+        assert caplog.text.count("(limit ") == 3  # all of them are in the log already
+        raise RuntimeError("dev@example.com")
+
+    monkeypatch.setattr(app.budget_warnings, "report_site_warning", report)
+    budget = Budget(site_day=CENT, site_month=CENT, site_year=CENT)
+    meter = meter_of(Ledger(engine, budget, clock))
+
+    async def run() -> None:
+        await make(meter, paid())
+        await meter.finish()
+
+    asyncio.run(run())
+    assert len(reported) == 3
+    assert "dev@example.com" not in caplog.text
 
 
 @pytest.mark.parametrize("broken", ["no table", "reporting"])
@@ -178,7 +284,7 @@ def test_a_warning_that_fails_never_breaks_a_paid_call(
     asyncio.run(run())
 
     assert [entry.cost for entry in entries(engine)] == [CENT, CENT]
-    assert "warnings failed" in caplog.text
+    assert ("warnings failed" if broken == "no table" else "was not reported") in caplog.text
     assert "dev@example.com" not in caplog.text
 
 
@@ -187,7 +293,7 @@ def test_a_slow_warning_delays_no_paid_call(
 ) -> None:
     looking, go_on, looks = threading.Event(), threading.Event(), list[date]()
 
-    def slow(ledger: Ledger, refused: object) -> list[SiteWarning]:
+    def slow(*_: object) -> list[SiteWarning]:
         looks.append(TODAY)
         looking.set()
         assert go_on.wait(10)

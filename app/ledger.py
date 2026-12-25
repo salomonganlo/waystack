@@ -28,6 +28,7 @@ from app.domain.budget import (
     CallStatus,
     Period,
     SpendingLimit,
+    in_dollars,
 )
 from app.llm.asking import AIRequest, current_request
 from app.llm.failures import BudgetUsedUp, CallRefused
@@ -101,7 +102,7 @@ class Ledger:
             return CallRefused(TOO_MANY_REQUESTS)
         for limit in self.budget.limits:
             if not limit.per_developer:
-                spent = spent_since(session, limit.period.start(now))
+                spent = _spent(session, limit.period.start(now))
             elif request is not None:
                 spent = _spent_by(session, request.developer_id, limit.period.start(now))
             else:
@@ -193,14 +194,14 @@ class Ledger:
 _IS_OPEN = col(LedgerEntry.status) == CallStatus.RESERVED
 
 
-def spent_since(session: Session, since: datetime, *of: ColumnElement[bool]) -> Decimal:
+def _spent(session: Session, since: datetime, *of: ColumnElement[bool]) -> Decimal:
     """The sum of the calls reserved from `since` on, open ones at their highest cost."""
     counted = select(func.sum(_COUNTED)).where(col(LedgerEntry.reserved_at) >= since, *of)
     return session.exec(counted).one() or FREE
 
 
 def _spent_by(session: Session, developer_id: int, since: datetime) -> Decimal:
-    return spent_since(session, since, col(LedgerEntry.developer_id) == developer_id)
+    return _spent(session, since, col(LedgerEntry.developer_id) == developer_id)
 
 
 def _settle_lost_calls(session: Session, now: datetime) -> None:
@@ -298,4 +299,4 @@ def spending_report(ledger: Ledger, period: Period) -> str:
 
 
 def _of(limit: SpendingLimit, spent: Decimal) -> str:
-    return f"of {limit.most:.2f} USD ({limit.percent(spent)}%)"
+    return f"of {in_dollars(limit.most)} USD ({limit.percent(spent)}%)"

@@ -3,13 +3,14 @@ what error reporting is told when the site's budget runs out (#261)."""
 
 import json
 import re
+from datetime import date
 from decimal import Decimal
 
 import sentry_sdk
 from pydantic import SecretStr
 
 from app.config import Settings
-from app.domain.budget import Period
+from app.domain.budget import Period, SiteWarning
 from app.llm.asking import AIRequest
 from app.llm.paid_calls import PaidCall
 from tests.acceptance.test_ai_budget import Start
@@ -47,6 +48,7 @@ def test_each_developer_sees_only_their_own_use_in_percent(site: Site) -> None:
     assert page is not None
     assert "35% used today" in page
     assert "20% used" in page
+    assert "AI can also pause for everyone when the site's budget is used up." in page
     assert "Starts again on" in page
     assert not re.search(r"USD|\$|0\.\d", page)  # a percentage, not money
     assert "0% used" in (card(bo) or "")
@@ -81,9 +83,9 @@ def test_the_owner_gets_one_event_that_says_nothing_about_the_request(
     sentry_sdk.flush()
 
     (event,) = sentry_transport.events
-    assert event["message"] == "The site's AI budget for the day is used up"
+    assert event["message"] == SiteWarning(Period.DAY, date.min, Decimal(0), 100).text
     assert event["level"] == "warning"
-    assert event["fingerprint"][0::3] == ["site-budget", "100"]
+    assert event["fingerprint"][0::3] == ["site-budget", "0.000001"]
     assert not {"request", "user", "transaction", "extra", "contexts"} & event.keys()
     assert not event.get("breadcrumbs", {}).get("values")
     assert "example.com" not in json.dumps(event)

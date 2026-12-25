@@ -41,6 +41,12 @@ class Period(StrEnum):
         return self.start(self.start(now) + timedelta(days=longest)).date()
 
 
+def in_dollars(amount: Decimal) -> str:
+    """With two decimals, or as many as the amount needs."""
+    cents = f"{amount:.2f}"
+    return cents if Decimal(cents) == amount else f"{amount.normalize():f}"
+
+
 @dataclass(frozen=True, slots=True)
 class SpendingLimit:
     """The most that may be spent in one period, by the whole site or by one developer."""
@@ -76,17 +82,22 @@ WARN_AT = (50, 80, 100)  # percent of a site limit at which the owner is warned
 
 @dataclass(frozen=True, slots=True)
 class SiteWarning:
-    """The site has spent this much of its budget for one period, for the first time in it."""
+    """The site has spent this much of its budget for one period, for the first time in it and
+    with this amount as the limit."""
 
     period: Period
     since: date  # the first day of the period, UTC
+    most: Decimal  # the limit, in US dollars
     percent: int  # one of `WARN_AT`
 
     @property
     def text(self) -> str:
         """The same words each time: numbers of ours only, so error reporting may send it."""
         if self.percent == 100:
-            return f"The site's AI budget for the {self.period} is used up"
+            return (
+                f"AI calls are refused: the site's AI budget for the {self.period} is reached,"
+                " with the calls under way at their highest cost"
+            )
         return f"The site has used {self.percent}% of its AI budget for the {self.period}"
 
 

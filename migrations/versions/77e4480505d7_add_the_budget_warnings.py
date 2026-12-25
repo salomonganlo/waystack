@@ -30,9 +30,10 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("since", sa.Date(), nullable=False),
+        sa.Column("most_nano_usd", sa.BigInteger(), autoincrement=False, nullable=False),
         sa.Column("percent", sa.Integer(), autoincrement=False, nullable=False),
         sa.Column("warned_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),
-        sa.PrimaryKeyConstraint("period", "since", "percent"),
+        sa.PrimaryKeyConstraint("period", "since", "most_nano_usd", "percent"),
     )
     # ### end Alembic commands ###
 
