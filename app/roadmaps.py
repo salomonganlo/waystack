@@ -288,6 +288,7 @@ class Roadmaps:
         """Make the `change` unless the path would grow past the limit: a change that adds no
         step is fine even above it. Counted after the change, with the roadmap's row locked
         (SQLite has one writer at a time anyway), so two changes at once cannot both pass."""
+        self._baseline_skill()  # made if missing: before the lock, as a view does, or they deadlock
         self.session.refresh(roadmap, with_for_update=True)
         latest = self.latest_version(roadmap)
         previous = [step.as_version_step() for step in latest.steps] if latest else []

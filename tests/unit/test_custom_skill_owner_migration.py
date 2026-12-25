@@ -298,3 +298,22 @@ def test_stored_data_of_a_roadmap_that_is_gone_is_left_alone(connection: Connect
 
     assert _json(connection, "market_snapshot", "posts")[99] == posts
     assert _json(connection, "product_needs", "needs")[99] == [{"skill": "c1"}]
+
+
+@pytest.mark.skipif(SERVER is not None, reason="Postgres refuses such a row")
+def test_a_new_copy_never_takes_an_id_that_a_damaged_row_refers_to(connection: Connection) -> None:
+    _fill(connection)
+    last = max(_names(connection))
+    damaged = {
+        _insert(connection, "profileskill", developer_id=CY, custom_skill_id=last + n): last + n
+        for n in range(1, 9)
+    }
+    far = last + 20
+    _insert(connection, "roadmaptarget", roadmap_id=99, custom_skill_id=far)
+
+    _migrate(connection, OWNED)
+
+    assert not _names(connection).keys() & {*damaged.values(), far}
+    assert max(_names(connection)) > far  # and so will be every later one
+    rows = connection.execute(sa.text("SELECT id, custom_skill_id FROM profileskill"))
+    assert damaged.items() <= {row_id: skill_id for row_id, skill_id in rows}.items()

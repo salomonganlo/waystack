@@ -25,7 +25,8 @@ Create Date: 2026-12-25 15:20:00.000000
 """
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from itertools import count, repeat
 from typing import Any
 
 import sqlalchemy as sa
@@ -178,6 +179,7 @@ def _users(connection: sa.Connection) -> dict[int, set[int]]:
 def _give_owners(connection: sa.Connection) -> None:
     users = _users(connection)
     everyone = connection.execute(sa.select(developers.c.id)).scalars().all()
+    new_ids = _new_ids(connection)
     copies: dict[tuple[int, int], int] = {}  # (developer, shared row) -> their own copy
     unused: list[int] = []
     has_baseline = False
@@ -201,10 +203,10 @@ def _give_owners(connection: sa.Connection) -> None:
             .values(developer_id=first, name=name)
         )
         for developer in others:
-            copies[developer, skill_id] = _insert(connection, developer, name, key)
+            copies[developer, skill_id] = _insert(connection, new_ids, developer, name, key)
     if not has_baseline:
         for developer in everyone:
-            _insert(connection, developer, BASELINE_NAME, BASELINE_KEY)
+            _insert(connection, new_ids, developer, BASELINE_NAME, BASELINE_KEY)
 
     for (developer, shared_id), own_id in copies.items():
         for table, parent, owner in REFERENCES:
@@ -224,11 +226,24 @@ def _give_owners(connection: sa.Connection) -> None:
         connection.execute(custom_skills.delete().where(custom_skills.c.id == skill_id))
 
 
-def _insert(connection: sa.Connection, developer: int, name: str, key: str) -> int:
+def _new_ids(connection: sa.Connection) -> Iterator[int | None]:
+    """The IDs of the copies; None leaves it to the database. SQLite would take the next one
+    after the last row, though a damaged file can have a row that refers to it already."""
+    if connection.dialect.name != "sqlite":
+        return repeat(None)
+    columns = [custom_skills.c.id, *(table.c.custom_skill_id for table, _, _ in REFERENCES)]
+    highest = (connection.execute(sa.select(sa.func.max(column))).scalar() for column in columns)
+    return count(max(found or 0 for found in highest) + 1)
+
+
+def _insert(
+    connection: sa.Connection, new_ids: Iterator[int | None], developer: int, name: str, key: str
+) -> int:
+    values: dict[str, Any] = {"developer_id": developer, "name": name, "name_key": key}
+    if (new_id := next(new_ids)) is not None:
+        values["id"] = new_id
     return connection.execute(
-        custom_skills.insert()
-        .values(developer_id=developer, name=name, name_key=key)
-        .returning(custom_skills.c.id)
+        custom_skills.insert().values(values).returning(custom_skills.c.id)
     ).scalar_one()
 
 

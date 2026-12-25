@@ -373,6 +373,20 @@ def test_a_developer_without_the_baseline_skill_gets_it_with_their_next_path(
     assert (baseline.developer_id, baseline.name) == (developer.id, BASELINE_SKILL_NAME)
 
 
+def test_a_profile_row_never_reads_another_developers_custom_skill(
+    session: Session, graph: SkillGraph
+) -> None:
+    """Only a damaged database has such a row: the skill it names must not show."""
+    ada, bo = developer_named(session), developer_named(session, "bo@example.com")
+    theirs = custom_skill_named(session, ada, graph, "RUST")
+    assert bo.id is not None
+    row = ProfileSkill(developer_id=bo.id, custom_skill_id=theirs.id, level=Level.BEGINNER, years=1)
+    session.add(row)
+    session.commit()
+
+    assert row.custom_skill is None
+
+
 def a_brief(target_domain: str | None = None) -> MarketBrief:
     return MarketBrief("Python backend", target_domain, None, 20, {})
 
