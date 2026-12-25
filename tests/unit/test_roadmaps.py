@@ -15,7 +15,7 @@ from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain import gap
-from app.domain.gap import CustomSkillRef
+from app.domain.gap import BASELINE_SKILL_NAME, CustomSkillRef
 from app.domain.limits import Limits
 from app.domain.market import MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
@@ -33,6 +33,7 @@ from app.models import (
     Step,
 )
 from app.roadmaps import Refusal, Roadmaps
+from app.skill_profile import custom_skill_named
 from tests.databases import first_writes_together
 
 
@@ -323,7 +324,8 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
     session: Session, graph: SkillGraph
 ) -> None:
     developer = developer_named(session)
-    rust = CustomSkill(name="Rust", name_key="rust")
+    assert developer.id is not None
+    rust = CustomSkill(developer_id=developer.id, name="Rust", name_key="rust")
     session.add(rust)
     session.commit()
     assert rust.id is not None
@@ -334,6 +336,25 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
 
     assert label(git) == graph.path_label(git)
     assert label(CustomSkillRef(rust.id)) == "Rust"
+
+
+def test_every_look_up_by_name_or_id_reads_only_the_developers_own_custom_skills(
+    session: Session, graph: SkillGraph
+) -> None:
+    ada, bo = developer_named(session), developer_named(session, "bo@example.com")
+    theirs = custom_skill_named(session, ada, graph, "RUST")
+    session.commit()
+
+    roadmaps = Roadmaps(session, graph, bo)
+
+    names = {k: v for k, v in roadmaps.skill_names().items() if isinstance(k, CustomSkillRef)}
+    assert list(names.values()) == [BASELINE_SKILL_NAME]
+    assert theirs.id is not None
+    with pytest.raises(KeyError):
+        roadmaps.labeller([CustomSkillRef(theirs.id)])(CustomSkillRef(theirs.id))
+    mine = custom_skill_named(session, bo, graph, "Rust")
+    assert (mine.name, mine.id != theirs.id) == ("Rust", True)
+    assert custom_skill_named(session, ada, graph, "rust").name == "RUST"
 
 
 def a_brief(target_domain: str | None = None) -> MarketBrief:

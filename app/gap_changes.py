@@ -20,7 +20,7 @@ def skill_named(roadmaps: Roadmaps, name: str) -> gap.SkillKey:
         return graph_skill.id
     if not name.strip():
         raise ProfileError("Enter the name of the skill to add.")
-    custom_skill = custom_skill_named(roadmaps.session, roadmaps.graph, name)
+    custom_skill = custom_skill_named(roadmaps.session, roadmaps.developer, roadmaps.graph, name)
     assert custom_skill.id is not None  # stored by custom_skill_named
     return gap.CustomSkillRef(custom_skill.id)
 

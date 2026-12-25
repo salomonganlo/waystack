@@ -49,6 +49,9 @@ def _tables(engine: Engine) -> set[str]:
 
 
 INSERT_DEVELOPER = "INSERT INTO developer (id, display_name, email) VALUES "
+INSERT_RUST = (
+    "INSERT INTO custom_skills (id, developer_id, name, name_key) VALUES (100, 1, 'Rust', 'rust')"
+)
 
 
 def test_the_migrations_have_a_single_head() -> None:
@@ -174,7 +177,7 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
                 " (3, 2, NULL, 3, 'ADVANCED', 4.0, 'MANUAL')"
             )
         )
-        command.upgrade(_config(connection), "head")
+        command.upgrade(_config(connection), "90e0d4f0de19")
 
         skills = connection.execute(
             text("SELECT id, name, name_key FROM custom_skills ORDER BY id")
@@ -183,10 +186,7 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
             text("SELECT id, developer_id, custom_skill_id FROM profileskill ORDER BY id")
         ).all()
 
-    *kept, baseline = skills
-    assert kept == [(1, "Ärlang", "ärlang"), (2, "Rust", "rust")]
-    # The seeded baseline skill: its id is 3 on SQLite, which reuses the merged row's, else 4.
-    assert tuple(baseline)[1:] == ("AI-assisted coding", "ai-assisted coding")
+    assert skills == [(1, "Ärlang", "ärlang"), (2, "Rust", "rust")]
     assert profile == [(1, 1, 1), (3, 2, 1)]
 
 
@@ -206,7 +206,7 @@ def test_a_gap_adjustment_needs_one_skill_and_a_level_exactly_when_it_adds(
     with engine.begin() as connection:
         command.upgrade(_config(connection), "head")
         connection.execute(text(INSERT_DEVELOPER + "(1, 'Ada Example', 'a@example.com')"))
-        connection.execute(text("INSERT INTO custom_skills VALUES (100, 'Rust', 'rust')"))
+        connection.execute(text(INSERT_RUST))
         connection.execute(
             text(
                 "INSERT INTO roadmap (id, developer_id, goal_type, goal_text, is_active)"
@@ -236,7 +236,7 @@ def test_roadmaps_made_before_free_text_goals_keep_their_targets_as_template_goa
         command.upgrade(_config(connection), "head")
 
         source = connection.execute(text("SELECT goal_source FROM roadmap")).scalar_one()
-        connection.execute(text("INSERT INTO custom_skills VALUES (100, 'Rust', 'rust')"))
+        connection.execute(text(INSERT_RUST))
         connection.execute(
             text(
                 "INSERT INTO roadmaptarget (id, roadmap_id, custom_skill_id, level, priority)"

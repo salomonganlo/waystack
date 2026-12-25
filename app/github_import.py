@@ -11,7 +11,7 @@ from enum import StrEnum
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.domain.github_import import (
     DetectedSkill,
@@ -24,13 +24,14 @@ from app.domain.github_import import (
 from app.domain.profile import SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.github import GitHubClient, GitHubError
-from app.models import CustomSkill, Developer, ProfileSkill
+from app.models import Developer, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.skill_profile import (
     ProfileError,
     ProfileRow,
     SkillRating,
     custom_skill_named,
+    find_custom_skill,
     profile_rows,
     profile_skill_of,
 )
@@ -161,8 +162,8 @@ def confirm_skills(
 
 def _write_order(confirmed: Confirmation) -> tuple[bool, int, str]:
     """The one order skills are written in, whatever order they are listed in: on Postgres two
-    confirmations in opposite orders would each wait for the other. Custom skills go by name,
-    as for a free-text goal, since developers share them."""
+    confirmations of one developer in opposite orders would each wait for the other. Custom
+    skills go by name, as for a free-text goal."""
     is_custom = confirmed.skill_id is None
     return is_custom, confirmed.skill_id or 0, skill_name_key(confirmed.custom_name)
 
@@ -171,9 +172,7 @@ def _owned(session: Session, developer: Developer, confirmed: Confirmation) -> P
     """The profile row of the confirmed skill, when the developer already has it."""
     if confirmed.skill_id is not None:
         return profile_skill_of(session, developer, skill_id=confirmed.skill_id)
-    custom = session.exec(
-        select(CustomSkill).where(CustomSkill.name_key == skill_name_key(confirmed.custom_name))
-    ).first()
+    custom = find_custom_skill(session, developer, confirmed.custom_name)
     if custom is None:
         return None
     return profile_skill_of(session, developer, custom_skill_id=custom.id)
@@ -184,7 +183,7 @@ def _new_skill(
 ) -> ProfileSkill:
     assert developer.id is not None  # a stored developer
     custom_id = (
-        custom_skill_named(session, graph, confirmed.custom_name).id
+        custom_skill_named(session, developer, graph, confirmed.custom_name).id
         if confirmed.skill_id is None
         else None
     )

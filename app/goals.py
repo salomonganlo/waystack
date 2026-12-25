@@ -20,7 +20,7 @@ from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.product_needs import Purpose
 from app.domain.profile import MAX_GOAL_TEXT, GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress
-from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.domain.skill_graph import skill_name_key
 from app.llm.failures import AIResult
 from app.models import Developer, PathVersion, Roadmap, RoadmapFollowUp, RoadmapTarget
 from app.roadmaps import Roadmaps
@@ -147,18 +147,18 @@ def new_free_text_roadmap(
         goal_source=GoalSource.AI if result.ai_available else GoalSource.FALLBACK,
         ai_unavailable_reason=result.reason,
         **answers.model_dump(),
-        targets=_roadmap_targets(roadmaps.session, roadmaps.graph, plan),
+        targets=_roadmap_targets(roadmaps, plan),
         follow_ups=RoadmapFollowUp.storing(goal.follow_ups),
     )
 
 
-def _roadmap_targets(session: Session, graph: SkillGraph, plan: GoalPlan) -> list[RoadmapTarget]:
+def _roadmap_targets(roadmaps: Roadmaps, plan: GoalPlan) -> list[RoadmapTarget]:
     """A graph skill target as is; a custom skill by its stored row, created if new. New rows
-    are made in one order, by name: on Postgres, two goals naming the same new skills in
-    opposite orders would each wait for the other."""
+    are made in one order, by name: on Postgres, two goals of one developer naming the same
+    new skills in opposite orders would each wait for the other."""
     names = {target.skill for target in plan.targets if isinstance(target.skill, str)}
     custom_ids = {
-        name: custom_skill_named(session, graph, name).id
+        name: custom_skill_named(roadmaps.session, roadmaps.developer, roadmaps.graph, name).id
         for name in sorted(names, key=skill_name_key)
     }
     return [

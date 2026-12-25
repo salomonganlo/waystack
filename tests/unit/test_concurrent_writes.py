@@ -384,7 +384,7 @@ def test_the_same_new_custom_skill_stored_twice_at_once_is_one_row(
     engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
     def store(roadmaps: Roadmaps) -> int | None:
-        skill_id = custom_skill_named(roadmaps.session, graph, "Rust").id
+        skill_id = custom_skill_named(roadmaps.session, roadmaps.developer, graph, "Rust").id
         roadmaps.session.commit()
         return skill_id
 
@@ -396,14 +396,16 @@ def test_the_same_new_custom_skill_stored_twice_at_once_is_one_row(
 
 
 def test_a_custom_skill_whose_id_is_taken_is_an_error_not_a_silent_skip(
-    engine: Engine, graph: SkillGraph
+    engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
     """A sequence left behind the rows (a careless copy of data) must not go unseen."""
     with Session(engine) as session:
-        session.connection().execute(text("ALTER SEQUENCE custom_skills_id_seq RESTART WITH 1"))
+        taken = session.exec(select(CustomSkill.id)).one()  # the baseline skill's
+        restart = text(f"ALTER SEQUENCE custom_skills_id_seq RESTART WITH {taken}")
+        session.connection().execute(restart)
 
         with pytest.raises(RuntimeError, match="sequence"):
-            custom_skill_named(session, graph, "Rust")
+            custom_skill_named(session, session.get_one(Developer, 1), graph, "Rust")
 
 
 def test_the_same_domain_added_twice_at_once_is_one_row(
@@ -456,7 +458,8 @@ def planned_goal(roadmaps: Roadmaps, *custom_skills: str) -> Roadmap:
 def test_two_free_text_goals_at_once_are_both_made_and_one_is_active(
     engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
-    """They name the same new custom skills in opposite orders, which must not deadlock."""
+    """One developer's two goals name the same new custom skills in opposite orders, which must
+    not deadlock."""
 
     def opening(*names: str) -> Callable[[Roadmaps], int | None]:
         def request(roadmaps: Roadmaps) -> int | None:
@@ -518,7 +521,7 @@ def confirming(graph: SkillGraph, *names: str) -> Callable[[Roadmaps], list[Outc
 def test_two_imports_at_once_in_opposite_orders_do_not_wait_for_each_other(
     engine: Engine, graph: SkillGraph, roadmap_id: int, names: tuple[str, str]
 ) -> None:
-    with Session(engine) as session:  # another developer: only the custom skills are shared
+    with Session(engine) as session:  # another developer: the two share no row
         session.add(Developer(display_name="Eve", email="eve@example.com"))
         session.commit()
 

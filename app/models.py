@@ -8,7 +8,18 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any, Self
 
-from sqlalchemy import JSON, CheckConstraint, Enum, Index, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    Connection,
+    Enum,
+    Index,
+    UniqueConstraint,
+    event,
+    insert,
+    text,
+)
+from sqlalchemy.orm import Mapper
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
@@ -48,6 +59,7 @@ from app.domain.profile import (
 )
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
+from app.domain.skill_graph import skill_name_key
 from app.domain.target_companies import MAX_COMPANY_NAME, NamedCompany, company_key
 
 DEFAULT_HOURS_PER_WEEK = 5
@@ -72,13 +84,31 @@ class Developer(SQLModel, table=True):
 
 
 class CustomSkill(SQLModel, table=True):
-    """A skill that is not in the skill graph (e.g. Rust). It has no parent."""
+    """A skill that is not in the skill graph (e.g. Rust), of the one developer who added it:
+    nobody else sees it (#260). It has no parent."""
 
     __tablename__ = "custom_skills"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        UniqueConstraint("developer_id", "name_key", name="uq_custom_skills_developer_id_name_key"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
-    name: str = Field(unique=True, index=True)
-    name_key: str = Field(unique=True, index=True)  # skill_name_key(name): one row per key
+    developer_id: int = Field(foreign_key="developer.id", ondelete="CASCADE")
+    name: str
+    name_key: str  # skill_name_key(name): one row per key and developer
+
+
+@event.listens_for(Developer, "after_insert")
+def _add_baseline_skill(
+    _mapper: Mapper[Developer], connection: Connection, developer: Developer
+) -> None:
+    """Every developer has the baseline skill from the start, however they are made (D59)."""
+    name = gap.BASELINE_SKILL_NAME
+    connection.execute(
+        insert(CustomSkill).values(
+            developer_id=developer.id, name=name, name_key=skill_name_key(name)
+        )
+    )
 
 
 class ProfileSkill(SQLModel, table=True):

@@ -337,13 +337,14 @@ def test_adding_the_same_custom_skill_twice_updates_it(
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-level="Intermediate"' in row
     with Session(create_engine(settings.database_url)) as session:
-        assert len(session.exec(select(CustomSkill)).all()) == 2  # and the seeded baseline
+        assert len(session.exec(select(CustomSkill)).all()) == 2  # and the baseline
 
 
 def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
     client: TestClient, settings: Settings
 ) -> None:
-    """Another request stores "RUST" between our lookup and our insert: no 500, one row."""
+    """Another request of theirs stores "RUST" between our lookup and our insert: no 500, one
+    row."""
     create_developer(client)
     engine: Engine = cast(FastAPI, client.app).state.engine
     raced: list[str] = []
@@ -353,7 +354,10 @@ def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
     ) -> None:
         if statement.startswith("INSERT INTO custom_skills") and not raced:
             raced.append(statement)
-            cursor.execute("INSERT INTO custom_skills (name, name_key) VALUES ('RUST', 'rust')")
+            cursor.execute(
+                "INSERT INTO custom_skills (developer_id, name, name_key)"
+                " VALUES (1, 'RUST', 'rust')"
+            )
 
     event.listen(engine, "before_cursor_execute", concurrent_insert)
     try:

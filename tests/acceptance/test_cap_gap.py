@@ -845,9 +845,9 @@ def test_the_click_adds_a_new_skill_as_a_custom_skill_at_beginner_and_undo_offer
 
 
 def store_custom_skill(client: TestClient, name: str) -> None:
-    """A custom skill someone else stored: in the table, not in this developer's profile."""
+    """A custom skill the developer added elsewhere: stored, but not in their profile."""
     with Session(cast(FastAPI, client.app).state.engine) as session:
-        session.add(CustomSkill(name=name, name_key=skill_name_key(name)))
+        session.add(CustomSkill(developer_id=1, name=name, name_key=skill_name_key(name)))
         session.commit()
 
 
