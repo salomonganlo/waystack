@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse guard on Bash: agent work never touches the developer's database (D34).
+"""PreToolUse guard on Bash: agent work never touches the developer's database (D34, #258).
 
 Blocks an alembic (upgrade, downgrade, stamp, revision, merge), seed, migrate or app-run
 command whose effective DATABASE_URL is unset or names `waystack-dev.db` (or the old
@@ -18,6 +18,11 @@ are data, while these are read as commands: `bash -c "..."` (also `-lc`, `-ec`â€
 `curl â€¦ | sh`), since the hook cannot see what they send. Read-only commands, pytest (its
 tests use temporary files), `command -v` and `make -n` (also bundled, `-nB`) pass. Input
 the guard cannot read or a command it cannot parse (it crashes) is blocked.
+
+Postgres is an allowlist, where SQLite is a blocklist: an address that does not start with
+`sqlite` passes only when it is a loopback host, port 54329 and an agent, scratch or test
+database (`_postgres.py` has the names), with no query, no `%` and no variable, and when
+neither PGHOSTADDR nor PGSERVICE is set. `make target DATABASE_URL=x` is read too.
 """
 
 from __future__ import annotations
@@ -28,7 +33,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _postgres import PORT, REDIRECTS, VARIABLES, url_problem
 from _shell import (
+    ASSIGNMENT,
     PLACEHOLDER,
     basename,
     fold_heredocs,
@@ -42,6 +49,7 @@ from _shell import (
 )
 
 VAR = "DATABASE_URL"
+WATCHED = (VAR, *VARIABLES)
 FORBIDDEN = ("waystack-dev.db", "waystack.db")
 ALEMBIC_WRITES = {"upgrade", "downgrade", "stamp", "revision", "merge"}
 ALEMBIC_VALUE_OPTIONS = {"-c", "--config", "-n", "--name", "-x"}
@@ -53,8 +61,9 @@ MAKE_VALUE_FLAGS = set("CEfIjlOoW")  # in a bundle, the rest of the word is thei
 def block(reason: str) -> None:
     print(
         f"Blocked by guard_database: {reason}. Agent work uses the agent database: prefix the "
-        f"command with {VAR}=sqlite:///<checkout>/waystack-agent.db (waystack-dev.db is the "
-        "developer's).",
+        f"command with {VAR}=sqlite:///<checkout>/waystack-agent.db or "
+        f"{VAR}=postgresql+psycopg://<user>:<password>@127.0.0.1:{PORT}/waystack_agent "
+        "(waystack-dev.db and waystack_dev are the developer's).",
         file=sys.stderr,
     )
     sys.exit(2)
@@ -115,34 +124,67 @@ def touches_database(toks: list[str]) -> tuple[str, bool] | None:
     return None
 
 
-def check(cmd: str, url: str) -> None:
+def make_override(command: list[str]) -> str:
+    """The address `make target DATABASE_URL=x` gives its recipes, over the environment's."""
+    words, _ = strip_uv_run(command)
+    if basename(words[0]) != "make":
+        return ""
+    found = [match[2] for match in map(ASSIGNMENT.match, words) if match and match[1] == VAR]
+    return found[-1] if found else ""
+
+
+def is_sqlite(url: str) -> bool:
+    return url.startswith("sqlite")
+
+
+def assign(env: dict[str, str], assigned: dict[str, str], *, exported: bool) -> dict[str, str]:
+    """The environment after `export A=x`, or after a bare `A=x`, which only changes a variable
+    that is already exported. A redirect counts at once: a later `export NAME` is not read."""
+    return env | {
+        name: value
+        for name, value in assigned.items()
+        if name in WATCHED
+        and (exported or name in REDIRECTS or (env.get(name) and not is_sqlite(value)))
+    }
+
+
+def check(cmd: str, env: dict[str, str]) -> None:
     text, inner = substitutions(fold_heredocs(cmd))
     producer: list[str] = []
     for operator, toks in segments(text):
         for token in toks:
             for index in PLACEHOLDER.findall(token):
-                check(inner[int(index)], url)
+                check(inner[int(index)], env)
         toks = [restore(token, inner) for token in toks]
         prefix, rest = unwrap(toks, VAR)
         piped, producer = (producer if operator in {"|", "|&"} else []), rest
-        if prefix.exported and not rest:
-            url = prefix.assigned.get(VAR, url)
-            continue
-        if not rest:
-            continue
-        script = nested_script(rest, piped)
-        if script is not None:
-            check(script, prefix.value(VAR, url))
-            continue
-        found = touches_database(rest)
-        if found is None:
-            continue
-        what, env_file = found
-        effective = prefix.value(VAR, "" if env_file else url)
-        if not effective:
-            block(f"`{what}` with {VAR} unset would use the developer's database")
-        if any(name in effective for name in FORBIDDEN):
-            block(f"`{what}` is aimed at the developer's database")
+        if rest:
+            check_command(toks, piped, env)
+        else:
+            env = assign(env, prefix.assigned, exported=prefix.exported)
+
+
+def check_command(toks: list[str], piped: list[str], env: dict[str, str]) -> None:
+    """Check one simple command, given what is piped into it and the session's variables."""
+    prefix, rest = unwrap(toks, VAR)
+    seen = {name: unwrap(toks, name)[0].value(name, env.get(name, "")) for name in WATCHED}
+    script = nested_script(rest, piped)
+    if script is not None:
+        check(script, seen)
+        return
+    found = touches_database(rest)
+    if found is None:
+        return
+    what, env_file = found
+    effective = prefix.value(VAR, "") if env_file else seen[VAR]
+    if not effective:
+        block(f"`{what}` with {VAR} unset would use the developer's database")
+    if any(name in effective for name in FORBIDDEN):
+        block(f"`{what}` is aimed at the developer's database")
+    for url in (effective, make_override(rest)):
+        problem = url_problem(url, seen) if url and not is_sqlite(url) else None
+        if problem:
+            block(f"`{what}` {problem}")
 
 
 def main() -> None:
@@ -153,7 +195,8 @@ def main() -> None:
     try:
         if data.get("tool_name") != "Bash":
             sys.exit(0)
-        check((data.get("tool_input") or {}).get("command", ""), os.environ.get(VAR, ""))
+        session = {name: os.environ.get(name, "") for name in WATCHED}
+        check((data.get("tool_input") or {}).get("command", ""), session)
     except Exception as error:  # a guard that crashes must not let the command through
         print(
             f"Blocked by guard_database: it could not parse the command ({error!r}). Rerun it "

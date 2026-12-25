@@ -1,11 +1,13 @@
 """The PreToolUse hook that keeps an agent's alembic, seed and app commands off the
 developer's `waystack-dev.db` (D34)."""
 
+import contextlib
 import importlib.util
 import io
 import json
 import subprocess
 import sys
+from types import ModuleType
 
 import pytest
 
@@ -572,3 +574,157 @@ def test_sudo_preserve_env_with_a_list_keeps_only_the_listed_variables() -> None
         run_hook("sudo --preserve-env=HOME,DATABASE_URL make dev", env_url=agent_url).returncode
         == 0
     )
+
+
+# Postgres (#258): an allowlist. These run the hook in this process, which is much faster.
+SERVER = "127.0.0.1:54329"
+AGENT_PG = f"DATABASE_URL=postgresql+psycopg://waystack:local@{SERVER}/waystack_agent"
+DEV_PG = f"DATABASE_URL=postgresql+psycopg://waystack:local@{SERVER}/waystack_dev"
+
+
+def load_guard() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("guard_database", HOOK)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+guard = load_guard()
+
+
+def verdict(command: str, **session: str) -> tuple[int, str]:
+    """The hook's exit code and message for `command`, in a session with these variables."""
+    stderr = io.StringIO()
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        contextlib.redirect_stderr(stderr),
+        pytest.raises(SystemExit) as exited,
+    ):
+        patch.setattr("os.environ", session)
+        patch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        guard.main()
+    assert isinstance(exited.value.code, int)
+    assert "could not parse" not in stderr.getvalue(), stderr.getvalue()
+    return exited.value.code, stderr.getvalue()
+
+
+def blocked(command: str, **session: str) -> bool:
+    return verdict(command, **session)[0] == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://{SERVER}/waystack_agent",
+        f"postgres://waystack@{SERVER}/waystack_scratch",
+        f"postgresql+psycopg://waystack:local@{SERVER}/waystack_scratch_258",
+        "postgresql://localhost:54329/waystack_test",
+        "postgresql://[::1]:54329/waystack_test_gw0",
+    ],
+)
+def test_an_agent_postgres_database_passes(url: str) -> None:
+    assert not blocked(f"DATABASE_URL={url} uv run alembic upgrade head")
+    assert not blocked(f"export DATABASE_URL='{url}'; make dev")
+    assert not blocked("uv run python scripts/seed_demo.py --yes", DATABASE_URL=url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"postgresql://{SERVER}/waystack_dev",
+        f"postgresql://{SERVER}/waystack",
+        f"postgresql://{SERVER}/postgres",
+        f"postgresql://{SERVER}/waystack_agent_2",
+        f"postgresql://{SERVER}/waystack_scratch_",
+        f"postgresql://{SERVER}/waystack_scratchy",
+        f"postgresql://{SERVER}/Waystack_Agent",
+        f"postgresql://{SERVER}/waystack_agent/x",
+        f"postgresql://{SERVER}/",
+        f"postgresql://{SERVER}",
+        "postgresql://",
+        # Another host, no host, or more than one.
+        "postgresql://db.example.com:54329/waystack_agent",
+        "postgresql://127.0.0.1.example.com:54329/waystack_agent",
+        "postgresql://10.0.0.5:54329/waystack_agent",
+        "postgresql:///waystack_agent",
+        "postgresql://:54329/waystack_agent",
+        f"postgresql://{SERVER},db.example.com:5432/waystack_agent",
+        f"postgresql://{SERVER}@db.example.com/waystack_agent",
+        # Another product's server on this machine.
+        "postgresql://127.0.0.1:5432/waystack_agent",
+        "postgresql://127.0.0.1/waystack_agent",
+        # Query parameters can replace the host or the name.
+        f"postgresql://{SERVER}/waystack_agent?host=db.example.com",
+        f"postgresql://{SERVER}/waystack_agent?dbname=waystack_dev",
+        f"postgresql://{SERVER}/waystack_agent?sslmode=disable",
+        f"postgresql://{SERVER}/waystack_agent#x",
+        # Encoded, or not resolved by the hook.
+        f"postgresql://{SERVER}/waystack%5Fdev",
+        f"postgresql://{SERVER}/waystack_agent%00",
+        f"postgresql://a%40b@{SERVER}/waystack_agent",
+        f"postgresql://{SERVER}/$NAME",
+        f"postgresql://waystack:$PASS@{SERVER}/waystack_agent",
+        "$URL",
+        "${URL:-x}",
+        "$(cat url.txt)",
+        # Any other scheme.
+        f"POSTGRESQL://{SERVER}/waystack_dev",
+        f"postgresql+asyncpg://{SERVER}/waystack_dev",
+        "mysql://127.0.0.1/waystack_agent",
+    ],
+)
+def test_any_other_address_is_blocked(url: str) -> None:
+    assert blocked(f'DATABASE_URL="{url}" uv run alembic upgrade head')
+    assert blocked("uv run fastapi dev app/main.py", DATABASE_URL=url)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uv run alembic downgrade -1",
+        "uv run python scripts/seed_demo.py --yes --configured-database",
+        "uv run python -m scripts.migrate",
+        "uv run fastapi run app/main.py",
+        "uv run uvicorn app.main:app",
+        "make migrate",
+    ],
+)
+def test_every_guarded_command_reads_the_postgres_address(command: str) -> None:
+    assert blocked(f"{DEV_PG} {command}")
+    assert blocked(f"bash -c '{DEV_PG} {command}'")
+    assert not blocked(f"{AGENT_PG} {command}")
+
+
+def test_the_message_names_a_postgres_and_a_sqlite_address() -> None:
+    _, message = verdict(f"{DEV_PG} make dev")
+
+    assert "127.0.0.1:54329/waystack_agent" in message
+    assert "waystack-agent.db" in message
+    assert len(message.strip().splitlines()) == 1
+
+
+@pytest.mark.parametrize("variable", ["PGHOSTADDR=10.0.0.5", "PGSERVICE=production"])
+def test_a_variable_that_redirects_libpq_is_blocked(variable: str) -> None:
+    name, value = variable.split("=")
+
+    assert blocked(f"{variable} {AGENT_PG} make dev")
+    assert blocked(f"export {variable}; {AGENT_PG} make dev")
+    assert blocked(f"{variable}; export {name}; {AGENT_PG} make dev")
+    assert blocked(f"{AGENT_PG} make dev", **{name: value})
+    assert not blocked(f"{variable} {AGENT} make dev")  # SQLite does not read it
+
+
+def test_a_make_variable_does_not_replace_the_checked_address() -> None:
+    assert blocked(f"{AGENT_PG} make migrate {DEV_PG}")
+    assert blocked(f"{AGENT} make migrate {DEV_PG}")
+    assert not blocked(f"{AGENT} make migrate {AGENT_PG}")
+
+
+def test_reassigning_an_exported_address_counts() -> None:
+    assert blocked(f"export {AGENT_PG}; {DEV_PG}; make migrate")
+
+
+def test_unquoted_variables_in_a_sqlite_address_still_pass() -> None:
+    assert not blocked("DATABASE_URL=sqlite:///$PWD/waystack-agent.db make dev")
