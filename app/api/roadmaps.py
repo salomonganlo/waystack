@@ -394,7 +394,8 @@ def render_gap_view(
     it could not be searched.
 
     A version with enrichment still to do asks for it by itself on a full page, or
-    before its first attempt; otherwise it offers a retry, so a failure never loops.
+    before its first attempt; otherwise it offers a retry, so a failure never loops. Once
+    its attempts are used up it does neither, and says that the standard text stays.
     """
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
@@ -437,6 +438,7 @@ def render_gap_view(
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
         enrichment_notice=enrichment_notice,
+        enrichment_state=roadmaps.enrichment_state(version),
         market_snapshot=snapshot,
         market_posts=roadmaps.market_posts(snapshot) if snapshot else (),
         market_minimum=roadmaps.market_minimum(roadmap),

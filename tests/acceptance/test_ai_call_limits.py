@@ -1,21 +1,44 @@
 """The limits on what one roadmap can make the app pay for (#223): the steps of a path,
 the enrichment attempts of a path version, and one enrichment of a version at a time."""
 
+import threading
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 from app.config import Settings
 from app.main import create_app
+from app.models import PathVersion
 from app.web import get_github_client
-from tests.acceptance.test_cap_agent import STEPS
+from tests.acceptance.test_cap_agent import (
+    AUTO_ENRICHMENT,
+    ENRICHMENT_URL,
+    GOOD_RESULTS,
+    NOTICE,
+    RETRY,
+    STEPS,
+    ReviewWhileAnotherWriteLands,
+    enrich,
+    notice,
+    other_session,
+    step_prompts,
+    step_texts,
+    text_sources,
+)
 from tests.acceptance.test_cap_gap import DOCKER, add_to_gap, rows, undo_url
-from tests.acceptance.test_cap_path import open_python_backend
+from tests.acceptance.test_cap_path import open_python_backend, path_version
 from tests.acceptance.test_cap_profile import HTMX
 from tests.conftest import (
     CsrfTestClient,
+    FakeChatModel,
     FakeGitHub,
+    FakeSearch,
+    found,
+    timeout_error,
     use_chat_models,
     use_link_reader,
     use_market_search,
@@ -103,3 +126,167 @@ def test_a_goal_larger_than_the_limit_keeps_all_its_steps_and_takes_no_more(
 
     assert response.status_code == 422
     assert len(rows(client.get(roadmap).text, "data-step")) == STEPS
+
+
+# --- The enrichment attempts of a path version ---------------------------------------------
+
+
+def failing(client: TestClient) -> tuple[FakeChatModel, FakeSearch]:
+    """A model and a search that fail for now, and count what they are asked."""
+    model, search = FakeChatModel(error=timeout_error()), FakeSearch(error=TimeoutError())
+    use_chat_models(client, model)
+    use_resource_search(client, search)
+    return model, search
+
+
+def working(client: TestClient) -> tuple[FakeChatModel, FakeSearch]:
+    """A model and a search that answer, and count what they are asked."""
+    model = FakeChatModel(by_prompt=step_texts(range(1, STEPS + 1)))
+    search = FakeSearch(found(GOOD_RESULTS))
+    use_chat_models(client, model)
+    use_resource_search(client, search)
+    return model, search
+
+
+def enrich_version(client: TestClient, roadmap: str, number: int = 1) -> httpx2.Response:
+    """Post the enrichment request whatever the page offers, as a script would."""
+    return client.post(f"{roadmap}/versions/{number}/enrichment", headers=HTMX)
+
+
+def set_attempts(client: TestClient, attempts: int, claimed_for: timedelta | None = None) -> None:
+    """Leave every path version as requests that started `attempts` attempts would, the
+    last one still holding its claim for `claimed_for` (negative: it died before that)."""
+    now = datetime.now(UTC)
+    with other_session(client) as other:
+        other.exec(
+            update(PathVersion).values(
+                enrichment_attempts=attempts,
+                enrichment_claimed_until=None if claimed_for is None else now + claimed_for,
+            )
+        )
+        other.commit()
+
+
+def test_after_the_maximum_attempts_nothing_is_asked_and_the_notice_says_the_text_stays(
+    limited: LimitedClient,
+) -> None:
+    client = limited(max_enrichment_attempts=2)
+    roadmap = open_python_backend(client)
+    failing(client)
+    first = enrich(client, client.get(roadmap).text).text
+    assert RETRY in first
+    last = enrich(client, first).text
+    model, search = working(client)
+
+    response = enrich_version(client, roadmap)
+
+    assert response.status_code == 200
+    assert (model.received, search.queries) == ([], [])
+    for markup in (last, response.text, client.get(roadmap).text):
+        assert RETRY not in markup
+        assert ENRICHMENT_URL.search(markup) is None  # nor does the page ask by itself
+        assert text_sources(markup) == {"pending"}
+        assert NOTICE in notice(markup)
+        assert "the AI service timed out" in notice(markup)
+        assert "tried 2 times for this path version, so its standard text stays" in notice(markup)
+
+
+def test_a_re_plan_after_the_maximum_attempts_makes_a_version_the_ai_may_write(
+    limited: LimitedClient,
+) -> None:
+    client = limited(max_enrichment_attempts=1)
+    roadmap = open_python_backend(client)
+    failing(client)
+    enrich(client, client.get(roadmap).text)
+    working(client)
+
+    page = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    response = enrich(client, page).text
+
+    assert path_version(response) == "2"
+    assert text_sources(response) == {"ai"}
+
+
+def test_an_attempt_counts_before_its_calls_so_one_that_died_is_counted_too(
+    limited: LimitedClient,
+) -> None:
+    client = limited(max_enrichment_attempts=1)
+    roadmap = open_python_backend(client)
+    set_attempts(client, 1, claimed_for=timedelta(seconds=-1))
+    model, search = working(client)
+
+    response = enrich_version(client, roadmap).text
+
+    assert (model.received, search.queries) == ([], [])
+    assert "tried 1 time for this path version" in notice(response)  # with no reason stored
+
+
+def test_one_attempt_asks_for_no_more_steps_than_the_path_limit(limited: LimitedClient) -> None:
+    client = limited(max_path_steps=2)
+    roadmap = open_python_backend(client)  # a goal of more steps than that
+    model, search = working(client)
+
+    response = enrich(client, client.get(roadmap).text).text
+
+    assert len(step_prompts(model)) == len(search.queries) == 2
+    assert text_sources(response) == {"ai", "pending"}
+    assert RETRY in response
+
+
+# --- One enrichment of a version at a time -------------------------------------------------
+
+
+def test_a_request_during_another_ones_enrichment_asks_nothing_and_says_so(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    page = client.get(roadmap).text
+    once = threading.Lock()  # each step's call runs it
+    meanwhile: list[str] = []
+
+    def a_second_tab_asks() -> None:
+        if once.acquire(blocking=False):
+            meanwhile.append(enrich_version(client, roadmap).text)
+            meanwhile.append(client.get(roadmap).text)
+
+    model = ReviewWhileAnotherWriteLands(
+        by_prompt=step_texts(range(1, STEPS + 1)), meanwhile=a_second_tab_asks
+    )
+    search = FakeSearch(found(GOOD_RESULTS))
+    use_chat_models(client, model)
+    use_resource_search(client, search)
+
+    response = enrich(client, page).text
+
+    assert len(step_prompts(model)) == len(search.queries) == STEPS  # paid for once
+    assert text_sources(response) == {"ai"}
+    second_answer, second_page = meanwhile
+    assert "data-enrichment-running" in second_answer
+    assert RETRY not in second_answer and AUTO_ENRICHMENT.search(second_answer) is None
+    assert notice(second_answer) == ""  # nothing failed
+    assert AUTO_ENRICHMENT.search(second_page)  # its request learns how the first one went
+
+
+def test_an_answer_that_redraws_the_path_during_the_enrichment_keeps_the_pages_own_request(
+    client: TestClient,
+) -> None:
+    roadmap = open_python_backend(client)
+    set_attempts(client, 1, claimed_for=timedelta(minutes=1))
+
+    response = client.post(f"{roadmap}/runway/confirm", headers=HTMX).text
+
+    assert AUTO_ENRICHMENT.search(response)  # hx-preserve keeps the element already there
+    assert RETRY not in response
+
+
+def test_the_claim_of_a_request_that_died_expires(client: TestClient) -> None:
+    roadmap = open_python_backend(client)
+    model, _ = working(client)
+    set_attempts(client, 1, claimed_for=timedelta(minutes=1))
+    enrich_version(client, roadmap)
+    assert model.received == []
+
+    set_attempts(client, 1, claimed_for=timedelta(seconds=-1))
+    response = enrich_version(client, roadmap).text
+
+    assert text_sources(response) == {"ai"}

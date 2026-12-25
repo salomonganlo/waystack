@@ -517,3 +517,28 @@ def test_of_two_additions_at_once_only_the_one_that_fits_the_path_limit_is_store
 
     assert sorted(refusal is None for refusal in refusals) == [False, True]
     assert len(session.exec(select(GapAdjustment)).all()) == 1
+
+
+def test_of_many_claims_at_once_one_gets_the_version_and_one_attempt_is_counted(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git")
+    version = roadmaps.latest_version(roadmap)
+    assert version is not None
+    version_id, developer_id = version.id, roadmaps.developer.id
+    session.commit()  # end the read before the others write
+    all_read = Barrier(4)
+
+    def claim(_: int) -> int | None:
+        with Session(engine) as own:
+            theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
+            same_version = own.get_one(PathVersion, version_id)
+            all_read.wait(timeout=10)
+            return theirs.claim_enrichment(same_version)
+
+    with ThreadPoolExecutor(4) as pool:
+        claims = list(pool.map(claim, range(4)))
+
+    assert sorted(claims, key=lambda attempt: attempt or 0) == [None, None, None, 1]
+    session.expire_all()
+    assert session.get_one(PathVersion, version_id).enrichment_attempts == 1

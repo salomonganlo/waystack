@@ -15,7 +15,7 @@ the whole session.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 
 import sqlalchemy as sa
@@ -27,6 +27,7 @@ from sqlmodel import Session, col, select
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
 from app.domain import gap as gap_rules
+from app.domain.enrichment import EnrichmentState
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.gap import (
     BASELINE_SKILL_NAME,
@@ -192,6 +193,52 @@ class Roadmaps:
             .where(PathVersion.roadmap_id == roadmap.id)
             .order_by(col(PathVersion.number).desc())
         ).first()
+
+    def enrichment_state(self, version: PathVersion) -> EnrichmentState:
+        """Where the version's enrichment stands now."""
+        return version.enrichment_state(datetime.now(UTC), self.limits.enrichment_attempts)
+
+    def claim_enrichment(self, version: PathVersion) -> int | None:
+        """May the paid calls of the version's next enrichment attempt run? This is the one
+        check before them: the attempt's number, or None when the attempts are used up or
+        another request holds the version.
+
+        One conditional UPDATE counts the attempt and claims the version, so of requests at
+        the same time one gets it. The claim ends with `end_enrichment_claim`, or by itself
+        after the lease: a request that died blocks nothing for longer."""
+        self._expect_no_pending()
+        now, read = datetime.now(UTC), version.enrichment_attempts
+        claimed_until = col(PathVersion.enrichment_claimed_until)
+        claimed = self.session.exec(
+            update(PathVersion)
+            .where(
+                col(PathVersion.id) == version.id,
+                col(PathVersion.enrichment_attempts) == read,
+                col(PathVersion.enrichment_attempts) < self.limits.enrichment_attempts,
+                sa.or_(claimed_until.is_(None), claimed_until <= now),
+            )
+            .values(
+                enrichment_attempts=read + 1,
+                enrichment_claimed_until=now + self.limits.enrichment_lease,
+            )
+            .execution_options(synchronize_session=False)  # the commit expires the row
+        )
+        self.session.commit()
+        return read + 1 if claimed.rowcount == 1 else None
+
+    def end_enrichment_claim(self, version_id: int, attempt: int) -> bool:
+        """End the claim of `attempt`, in the transaction that stores its answer (the caller
+        commits). False when a later attempt has taken the version: that one's answer counts."""
+        ended = self.session.exec(
+            update(PathVersion)
+            .where(
+                col(PathVersion.id) == version_id,
+                col(PathVersion.enrichment_attempts) == attempt,
+            )
+            .values(enrichment_claimed_until=None)
+            .execution_options(synchronize_session=False)  # the row is expired already
+        )
+        return ended.rowcount == 1
 
     def adjustments(self, roadmap: Roadmap) -> list[GapAdjustment]:
         """The roadmap's gap adjustments in creation order."""

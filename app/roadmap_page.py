@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import Any
 
 from app.domain.domains import domain_key
+from app.domain.enrichment import EnrichmentState
 from app.domain.gap import AdjustmentKind, CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
@@ -473,20 +474,35 @@ def market_panel(
 
 @dataclass(frozen=True, slots=True)
 class Notice:
-    """The AI unavailable notice; `reason` is in words fit for the developer, if known."""
+    """The AI unavailable notice; `reason` is in words fit for the developer, if known.
+    `stays` says that no further attempt will replace the standard text."""
 
     reason: str | None
+    stays: str | None = None
+
+
+def attempts_used_up(version: PathVersion) -> str:
+    """What the developer reads once a version's enrichment attempts are spent."""
+    tried = version.enrichment_attempts
+    return (
+        f"AI was tried {tried} time{'s' if tried != 1 else ''} for this path version,"
+        " so its standard text stays until the path changes."
+    )
 
 
 def ai_notice(
-    goal: Roadmap, version: PathVersion | None, request_reason: str | None
+    goal: Roadmap,
+    version: PathVersion | None,
+    request_reason: str | None,
+    stays: str | None = None,
 ) -> Notice | None:
     """The notice the page shows, or None. One source wins, never the sum of all:
 
     1. the request's own reason, when it has one;
     2. else the goal's reason (only if the goal fell back to a template) followed by the
        `version`'s (given only where the page shows its enrichment state), each once;
-       a goal that fell back shows the notice even with no reason in hand;
+       a goal that fell back, or a version whose standard text `stays`, shows the notice
+       even with no reason in hand;
     3. else no notice.
     """
     if request_reason:
@@ -495,9 +511,9 @@ def ai_notice(
     goal_reason = goal.ai_unavailable_reason if goal_fell_back else None
     version_reason = version.ai_unavailable_reason if version else None
     reasons = dict.fromkeys(reason for reason in (goal_reason, version_reason) if reason)
-    if not (goal_fell_back or reasons):
+    if not (goal_fell_back or reasons or stays):
         return None
-    return Notice("; ".join(reasons) or None)
+    return Notice("; ".join(reasons) or None, stays)
 
 
 def roadmap_page_context(
@@ -518,6 +534,7 @@ def roadmap_page_context(
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enrichment_notice: bool = False,
+    enrichment_state: EnrichmentState = EnrichmentState.OPEN,
     market_snapshot: MarketSnapshot | None = None,
     market_posts: Sequence[Post] = (),
     market_minimum: int = 20,
@@ -554,8 +571,11 @@ def roadmap_page_context(
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
 
-    notice = ai_notice(
-        roadmap, version if page or enrichment_notice else None, ai_unavailable_reason
+    stays = attempts_used_up(version) if enrichment_state is EnrichmentState.USED_UP else None
+    notice = (
+        ai_notice(roadmap, version, ai_unavailable_reason, stays)
+        if page or enrichment_notice
+        else ai_notice(roadmap, None, ai_unavailable_reason)
     )
     companies = company_rows(
         target_companies, company_groups if companies_searched else None, label
@@ -639,6 +659,14 @@ def roadmap_page_context(
         "feedback": feedback,
         "ai_unavailable": notice is not None,
         "ai_unavailable_reason": notice.reason if notice else None,
+        "ai_text_stays": notice.stays if notice else None,
         "ai_notice_oob": enrichment_notice or bool(ai_unavailable_reason),
-        "auto_enrich": page or version.enrichment_attempts == 0,
+        "enrichment_state": enrichment_state,
+        "enrichment_used_up": stays,
+        # While the enrichment runs, an answer that redraws the path brings the request's own
+        # element back, and htmx keeps the one in place; only the enrichment answer itself
+        # says that another request is at it.
+        "auto_enrich": page
+        or version.enrichment_attempts == 0
+        or (enrichment_state is EnrichmentState.RUNNING and not enrichment_notice),
     }
