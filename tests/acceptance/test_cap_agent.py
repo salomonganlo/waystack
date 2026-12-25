@@ -3222,6 +3222,21 @@ def test_an_answer_that_arrives_after_its_panel_was_redrawn_can_still_land(
     assert '"htmx:beforeRequest"' in script.text and '"htmx:beforeOnLoad"' in script.text
 
 
+def test_a_new_target_domains_market_request_removes_only_its_own_line(
+    client: TestClient, today: date
+) -> None:
+    """The market answer holds out-of-band parts only: swapped in place of the gap view, as
+    this request once asked, it left the page without one (#285)."""
+    path = open_python_backend(client)
+    use_demand_search(client)
+
+    saved = client.post(f"{path}/target-domain", data={"domain": "fintech"}, headers=HTMX).text
+
+    (asking,) = opening_tags(saved, "data-market-auto")
+    assert f'hx-post="{path}/market"' in asking and 'hx-trigger="load"' in asking
+    assert 'hx-target="this"' in asking and 'hx-swap="delete"' in asking
+
+
 def test_the_full_page_without_javascript_shows_the_market_panel_and_step_list_in_place(
     client: TestClient, today: date
 ) -> None:

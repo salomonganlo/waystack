@@ -390,7 +390,7 @@ Issue #107; decision D27.
 2. Add `healthtech`, years `3` ("Add domain"). Expected: a row with "Save" and "Remove"; the card stays open and reads "Domain experience · healthtech (3 years)".
 3. Add `HEALTHTECH` again with `5`. Expected: still one row, now 5 years.
 4. Add a free-text domain (e.g. `space`). Expected: a row; the field offers the fixed list (fintech, healthtech, e-commerce, edtech, gaming, logistics, media, energy, telecom, public sector).
-5. On a roadmap, set "Target domain (optional; blank clears it)" to `fintech` and click "Save". Expected: kept on reload; on a role roadmap "Checking the job market for this domain…" then a new market answer (section 8).
+5. On a roadmap, set "Target domain (optional; blank clears it)" to `fintech` and click "Save". Expected: kept on reload; on a role roadmap "Checking the job market for this domain…", then that line goes and the market panel and the path show the new answer; the gap and the path stay on the page throughout (section 8, #285).
 6. Clear it (blank, "Save"). Expected: no target domain.
 7. Check step estimates before and after: unchanged.
 
