@@ -2,6 +2,7 @@
 is invented (`tests/hosted.py`), its tokens are really signed."""
 
 import json
+import re
 import time
 from base64 import b64decode, b64encode
 from collections.abc import Iterator
@@ -83,7 +84,10 @@ def assert_problem(answer: httpx2.Response, status: int, title: str) -> None:
     assert title in answer.text
     assert 'href="/"' in answer.text
     assert answer.headers["Cache-Control"] == "no-store"
-    lower = answer.text.lower()
+    # The page's CSRF token is random: now and then it spells "jwt".
+    token = re.search(r'name="csrf-token" content="([^"]+)"', answer.text)
+    assert token
+    lower = answer.text.replace(token[1], "").lower()
     for internal in ("traceback", "invalid_", "oidc", "jwt", "nonce", CLIENT_SECRET, CLIENT_ID):
         assert internal not in lower
 
@@ -111,7 +115,7 @@ def test_the_start_page_offers_to_sign_in_and_lists_nobody(
 
     assert page.status_code == 200
     assert 'href="/auth/login"' in page.text
-    assert "Ada" not in page.text
+    assert "Ada Example" not in page.text
 
 
 def test_a_first_sign_in_makes_a_developer_and_an_account(
