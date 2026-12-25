@@ -171,7 +171,7 @@ def check_git(args: list[str]) -> None:
     if any(
         name == "-c"
         and value.lower().startswith(HOOKS_PATH)
-        and value.partition("=")[2] != ".githooks"
+        and basename(value.partition("=")[2]) != ".githooks"  # perhaps another checkout's
         for name, value in options
     ):
         block("the command would skip the git hooks")

@@ -263,6 +263,8 @@ def test_ways_around_the_branch_tag_and_push_rules_are_blocked(command: str) -> 
         "git push --dry-run",
         "git push --verbose",
         "git config core.hooksPath .githooks",
+        "git -c core.hooksPath=.githooks commit -m x",
+        "git -c core.hooksPath=$S/checkout/.githooks commit --no-edit",
         "git config set core.hooksPath .githooks",
         "git config core.hooksPath",
         "git config --get core.hooksPath",
