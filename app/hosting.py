@@ -1,6 +1,7 @@
 """Local or hosted: what each mode refuses to start with, and the host names it answers to."""
 
 import re
+from urllib.parse import unquote
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -19,6 +20,13 @@ _PUBLIC_NAME = re.compile(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-
 # then a hosted site would let anyone open any profile, so hosted mode never starts.
 NO_ACCOUNTS_YET: tuple[str, ...] = (
     "APP_MODE cannot be hosted yet: accounts are not built, so anyone could open any profile",
+)
+
+
+# The roles, passwords and databases of compose.postgres.yaml (the default DATABASE_URL among
+# them), which anyone can read in this repository.
+_PUBLIC_LOCAL = re.compile(
+    r"local-(developer|agent)|first-start-only|waystack_(dev|agent|scratch|test)"
 )
 
 
@@ -53,12 +61,10 @@ def served_hosts(settings: Settings) -> tuple[str, ...]:
 
 def _hosted_problems(settings: Settings) -> list[str]:
     problems = [*NO_ACCOUNTS_YET]
-    # The default is the local server, with a password that is public in this repository.
-    default = Settings.model_fields["database_url"].default
-    if settings.database_url == default or not _is_postgres(settings.database_url):
+    if not _is_own_postgres(settings.database_url):
         problems.append(
-            "DATABASE_URL must be the site's own postgresql:// address, not SQLite or the"
-            " local default"
+            "DATABASE_URL must be the site's own postgresql:// address: not SQLite, nor a role,"
+            " password or database of the local server, which are public"
         )
     secret = settings.session_secret
     if secret is None or len(secret.get_secret_value().strip()) < MIN_SESSION_SECRET_LENGTH:
@@ -77,8 +83,20 @@ def _hosted_problems(settings: Settings) -> list[str]:
     return problems
 
 
-def _is_postgres(database_url: str) -> bool:
+def is_public_local(value: str) -> bool:
+    """Whether `value` holds a role, password or database of the local server."""
+    return _PUBLIC_LOCAL.search(value) is not None
+
+
+def _is_own_postgres(database_url: str) -> bool:
+    """Whether this is a Postgres address with nothing of the local server in it. Its parts are
+    read decoded; the query string can name the role, the password and the database too."""
     try:
-        return make_url(database_url).get_backend_name() == "postgresql"
+        url = make_url(database_url)
+        if url.get_backend_name() != "postgresql":
+            return False
     except (ArgumentError, ValueError):  # ValueError: a port that is not a number
         return False
+    given = [url.username, url.password, unquote(url.database or "")]
+    given += [value for values in url.normalized_query.values() for value in values]
+    return not any(is_public_local(str(part or "")) for part in given)
