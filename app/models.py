@@ -5,9 +5,10 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
+from enum import StrEnum
 from typing import Any, Self
 
-from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
+from sqlalchemy import JSON, CheckConstraint, Enum, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
@@ -46,6 +47,12 @@ from app.domain.target_companies import MAX_COMPANY_NAME, NamedCompany, company_
 DEFAULT_HOURS_PER_WEEK = 5
 
 
+def stored_as_text(members: type[StrEnum]) -> Enum:
+    """The column type of every enum here: its member name as text on both databases. A
+    Postgres enum type would need its own `ALTER TYPE` migration for each new member (D45)."""
+    return Enum(members, native_enum=False)
+
+
 class Developer(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     display_name: str = Field(max_length=MAX_DISPLAY_NAME)
@@ -81,9 +88,9 @@ class ProfileSkill(SQLModel, table=True):
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
     custom_skill: CustomSkill | None = Relationship()
-    level: Level
+    level: Level = Field(sa_type=stored_as_text(Level))
     years: int
-    source: SkillSource = SkillSource.MANUAL
+    source: SkillSource = Field(default=SkillSource.MANUAL, sa_type=stored_as_text(SkillSource))
 
 
 class DomainExperience(SQLModel, table=True):
@@ -109,6 +116,7 @@ class Roadmap(SQLModel, table=True):
             "developer_id",
             unique=True,
             sqlite_where=text("is_active"),
+            postgresql_where=text("is_active"),
         ),
         Index(
             "uq_roadmap_one_per_goal_template",
@@ -116,15 +124,16 @@ class Roadmap(SQLModel, table=True):
             "template_id",
             unique=True,
             sqlite_where=text("goal_source = 'TEMPLATE'"),
+            postgresql_where=text("goal_source = 'TEMPLATE'"),
         ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
     developer_id: int = Field(foreign_key="developer.id", index=True)
-    goal_type: GoalType
+    goal_type: GoalType = Field(sa_type=stored_as_text(GoalType))
     goal_text: str
     template_id: str | None = None  # the goal template it was made from, if any
-    goal_source: GoalSource = GoalSource.TEMPLATE
+    goal_source: GoalSource = Field(default=GoalSource.TEMPLATE, sa_type=stored_as_text(GoalSource))
     # Why the AI could not interpret the goal, in words fit for the developer; never
     # raw provider text.
     ai_unavailable_reason: str | None = None
@@ -138,14 +147,18 @@ class Roadmap(SQLModel, table=True):
     market_min_posts: int | None = None
     # A new-stack goal's "for a job, or to build something?" answer; None: not asked (role,
     # project) or not answered (a job).
-    purpose: Purpose | None = None
+    purpose: Purpose | None = Field(default=None, sa_type=stored_as_text(Purpose))
     # What a building roadmap's product needs are asked about; None means the goal text.
     project_description: str | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
     # resources (doc links) are the same for every format.
-    preferred_format: LearningFormat = LearningFormat.HANDS_ON
+    preferred_format: LearningFormat = Field(
+        default=LearningFormat.HANDS_ON, sa_type=stored_as_text(LearningFormat)
+    )
     is_active: bool = True
-    targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
+    targets: list["RoadmapTarget"] = Relationship(
+        back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapTarget.id"}
+    )
     follow_ups: list["RoadmapFollowUp"] = Relationship(
         back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapFollowUp.position"}
     )
@@ -220,7 +233,8 @@ class MarketSnapshot(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     roadmap_id: int = Field(foreign_key="roadmap.id", unique=True)
     taken_on: date
-    scope: SearchScope  # the search the posts came from
+    # The search the posts came from.
+    scope: SearchScope = Field(sa_type=stored_as_text(SearchScope))
     domain: str | None = None  # the domain that search named, if any
     target_domain: str | None = None  # the roadmap's target domain when taken
     query: str
@@ -345,7 +359,7 @@ class RoadmapTarget(SQLModel, table=True):
     roadmap: Roadmap | None = Relationship(back_populates="targets")
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    level: Level
+    level: Level = Field(sa_type=stored_as_text(Level))
     priority: int
 
     @property
@@ -371,10 +385,10 @@ class GapAdjustment(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
-    kind: gap.AdjustmentKind
+    kind: gap.AdjustmentKind = Field(sa_type=stored_as_text(gap.AdjustmentKind))
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    level: Level | None = None  # set for an add
+    level: Level | None = Field(default=None, sa_type=stored_as_text(Level))  # set for an add
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @classmethod
@@ -419,7 +433,9 @@ class PathVersion(SQLModel, table=True):
     enrichment_attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     summary: str | None = Field(default=None, max_length=MAX_SUMMARY)  # the AI's "what changed"
     summary_source: TextSource = Field(
-        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+        default=TextSource.PENDING,
+        sa_type=stored_as_text(TextSource),
+        sa_column_kwargs={"server_default": "PENDING"},
     )
     # Why a part of the last enrichment fell back, in words fit for the developer.
     ai_unavailable_reason: str | None = None
@@ -463,22 +479,26 @@ class Step(SQLModel, table=True):
     position: int  # 1 for the first step
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    current_level: Level | None
-    target_level: Level
+    current_level: Level | None = Field(sa_type=stored_as_text(Level))
+    target_level: Level = Field(sa_type=stored_as_text(Level))
     objective: str
     checkpoint: str
     why_now: str
     resources: list[dict[str, str]] = Field(sa_type=JSON)  # [{"title": ..., "url": ...}]
     estimate_hours: int
     estimate_weeks: int
-    status: StepStatus = StepStatus.PENDING
+    status: StepStatus = Field(default=StepStatus.PENDING, sa_type=stored_as_text(StepStatus))
     ai_tip: str | None = Field(default=None, max_length=MAX_STEP_TEXT)  # the AI's pairing tip
     # Where the objective, checkpoint and why-now came from, and where the resources did.
     text_source: TextSource = Field(
-        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+        default=TextSource.PENDING,
+        sa_type=stored_as_text(TextSource),
+        sa_column_kwargs={"server_default": "PENDING"},
     )
     resources_source: TextSource = Field(
-        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+        default=TextSource.PENDING,
+        sa_type=stored_as_text(TextSource),
+        sa_column_kwargs={"server_default": "PENDING"},
     )
 
     @classmethod
@@ -598,9 +618,9 @@ class PathChange(SQLModel, table=True):
     position: int  # 1 for the first line of the diff
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    target_level: Level
-    kind: ChangeKind
-    reason: ChangeReason
+    target_level: Level = Field(sa_type=stored_as_text(Level))
+    kind: ChangeKind = Field(sa_type=stored_as_text(ChangeKind))
+    reason: ChangeReason = Field(sa_type=stored_as_text(ChangeReason))
     implied_for: int | None = None  # id in the skill graph
     # For a market change: the skill's share of posts before and after a refresh, in percent.
     before_percent: int | None = None
@@ -665,7 +685,8 @@ class EvidenceSubmission(SQLModel, table=True):
     link: str | None = None
     link_read: bool | None = None  # None without a link
     ai_use: str | None = Field(default=None, max_length=MAX_AI_USE)  # how they used AI
-    verdict: Verdict | None = None  # None when the AI was unavailable
+    # None when the AI was unavailable.
+    verdict: Verdict | None = Field(default=None, sa_type=stored_as_text(Verdict))
     hint: str | None = Field(default=None, max_length=MAX_HINT)
     ai_available: bool
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

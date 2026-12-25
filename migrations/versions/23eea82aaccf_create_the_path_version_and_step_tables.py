@@ -48,12 +48,16 @@ def upgrade() -> None:
         sa.Column("custom_skill_id", sa.Integer(), nullable=True),
         sa.Column(
             "current_level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=True,
         ),
         sa.Column(
             "target_level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=False,
         ),
         sa.Column("objective", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
@@ -64,7 +68,7 @@ def upgrade() -> None:
         sa.Column("estimate_weeks", sa.Integer(), nullable=False),
         sa.Column(
             "status",
-            sa.Enum("PENDING", "DONE", "DONE_SELF_REPORTED", name="stepstatus"),
+            sa.Enum("PENDING", "DONE", "DONE_SELF_REPORTED", name="stepstatus", native_enum=False),
             nullable=False,
         ),
         sa.CheckConstraint(

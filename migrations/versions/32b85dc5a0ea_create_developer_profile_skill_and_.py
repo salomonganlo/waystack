@@ -48,11 +48,15 @@ def upgrade() -> None:
         sa.Column("custom_skill_id", sa.Integer(), nullable=True),
         sa.Column(
             "level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=False,
         ),
         sa.Column("years", sa.Float(), nullable=False),
-        sa.Column("source", sa.Enum("MANUAL", name="skillsource"), nullable=False),
+        sa.Column(
+            "source", sa.Enum("MANUAL", name="skillsource", native_enum=False), nullable=False
+        ),
         sa.ForeignKeyConstraint(
             ["custom_skill_id"],
             ["custom_skills.id"],

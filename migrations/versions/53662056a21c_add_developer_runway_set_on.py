@@ -26,7 +26,7 @@ def upgrade() -> None:
 
     # ### end Alembic commands ###
     # When an existing runway was set is unknown: its age counts from this upgrade.
-    op.execute("UPDATE developer SET runway_set_on = date('now') WHERE runway_end IS NOT NULL")
+    op.execute("UPDATE developer SET runway_set_on = CURRENT_DATE WHERE runway_end IS NOT NULL")
 
 
 def downgrade() -> None:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.domain.profile import MAX_DISPLAY_NAME
 from app.models import Developer
@@ -55,7 +55,9 @@ def _render_picker(
     form: dict[str, str] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    developers = session.exec(select(Developer).order_by(Developer.display_name)).all()
+    developers = session.exec(
+        select(Developer).order_by(col(Developer.display_name), col(Developer.id))
+    ).all()
     return templates.TemplateResponse(
         request,
         "picker.html",

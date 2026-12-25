@@ -26,7 +26,9 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("developer_id", sa.Integer(), nullable=False),
         sa.Column(
-            "goal_type", sa.Enum("ROLE", "PROJECT", "NEW_STACK", name="goaltype"), nullable=False
+            "goal_type",
+            sa.Enum("ROLE", "PROJECT", "NEW_STACK", name="goaltype", native_enum=False),
+            nullable=False,
         ),
         sa.Column("goal_text", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
         sa.Column("template_id", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
@@ -44,6 +46,7 @@ def upgrade() -> None:
             ["developer_id"],
             unique=True,
             sqlite_where=sa.text("is_active"),
+            postgresql_where=sa.text("is_active"),
         )
 
     op.create_table(
@@ -53,7 +56,9 @@ def upgrade() -> None:
         sa.Column("skill_id", sa.Integer(), nullable=False),
         sa.Column(
             "level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=False,
         ),
         sa.Column("priority", sa.Integer(), nullable=False),

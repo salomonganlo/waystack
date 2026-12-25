@@ -19,6 +19,7 @@ dependencies = [
     "langchain-openai>=1.8.7",
     "langchain-tavily>=0.2.18",
     "langgraph>=1.2.25",
+    "psycopg[binary]>=3.3.11",
     "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.34",
     "sentry-sdk>=3.0.2,<4",

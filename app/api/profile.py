@@ -12,10 +12,10 @@ from typing import Annotated
 from fastapi import APIRouter, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 from app.api.roadmaps import goal_panel
+from app.db import insert_into
 from app.domain.profile import (
     MAX_CUSTOM_NAME,
     MAX_YEARS,
@@ -196,11 +196,10 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
     """
     name = checked_custom_name(graph, name)
     key = skill_name_key(name)
-    # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused.
+    # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused. It
+    # names no index: on Postgres, two inserts at once can clash on the unique name instead.
     session.exec(
-        sqlite_insert(CustomSkill)
-        .values(name=name, name_key=key)
-        .on_conflict_do_nothing(index_elements=[col(CustomSkill.name_key)])
+        insert_into(session, CustomSkill).values(name=name, name_key=key).on_conflict_do_nothing()
     )
     return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
 

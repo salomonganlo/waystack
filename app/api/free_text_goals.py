@@ -25,9 +25,8 @@ from app.api.roadmaps import (
     validated_answers,
 )
 from app.domain.follow_ups import FollowUpAnswer, answered
-from app.domain.goal_interpretation import GoalTarget
 from app.domain.profile import MAX_GOAL_TEXT, GoalSource, GoalType
-from app.domain.skill_graph import SkillGraph
+from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.llm.failures import AIResult
 from app.models import Roadmap, RoadmapFollowUp, RoadmapTarget
 from app.roadmaps import Roadmaps
@@ -164,14 +163,19 @@ def goal_error(text: str, goal_type: str) -> str | None:
 
 
 def _roadmap_targets(session: Session, graph: SkillGraph, plan: GoalPlan) -> list[RoadmapTarget]:
-    return [_roadmap_target(session, graph, target) for target in plan.targets]
-
-
-def _roadmap_target(session: Session, graph: SkillGraph, target: GoalTarget) -> RoadmapTarget:
-    """A graph skill target as is; a custom skill by its stored row, created if new."""
-    if isinstance(target.skill, int):
-        return RoadmapTarget(skill_id=target.skill, level=target.level, priority=target.priority)
-    custom_skill = custom_skill_named(session, graph, target.skill)
-    return RoadmapTarget(
-        custom_skill_id=custom_skill.id, level=target.level, priority=target.priority
-    )
+    """A graph skill target as is; a custom skill by its stored row, created if new. New rows
+    are made in one order, by name: on Postgres, two goals naming the same new skills in
+    opposite orders would each wait for the other."""
+    names = {target.skill for target in plan.targets if isinstance(target.skill, str)}
+    custom_ids = {
+        name: custom_skill_named(session, graph, name).id
+        for name in sorted(names, key=skill_name_key)
+    }
+    return [
+        RoadmapTarget(skill_id=target.skill, level=target.level, priority=target.priority)
+        if isinstance(target.skill, int)
+        else RoadmapTarget(
+            custom_skill_id=custom_ids[target.skill], level=target.level, priority=target.priority
+        )
+        for target in plan.targets
+    ]

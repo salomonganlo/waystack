@@ -10,10 +10,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col
 
 from app.api.profile import SettingsCard, domain_rows, render_profile
+from app.db import insert_into
 from app.domain.domains import checked_domain, domain_key
 from app.domain.profile import YEARS_ERROR, parse_years
 from app.htmx import is_htmx
@@ -77,7 +77,7 @@ def add_domain(
     session = roadmaps.session
     # ON CONFLICT DO UPDATE: when another request stored the domain first, the last years win.
     session.exec(
-        sqlite_insert(DomainExperience)
+        insert_into(session, DomainExperience)
         .values(
             developer_id=roadmaps.developer.id,
             domain=name,

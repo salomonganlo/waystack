@@ -6,8 +6,10 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request, status
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import DataError
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.api import (
@@ -58,6 +60,16 @@ def _github_client(settings: Settings, http: httpx.AsyncClient) -> PublicGitHubC
     )
 
 
+async def _refuse_unstorable(_request: Request, exc: Exception) -> PlainTextResponse:
+    """Postgres refuses some values SQLite stores, such as a NUL character in text: a client
+    error, not a 500. The value itself is neither shown nor logged."""
+    cause = exc.orig if isinstance(exc, DataError) else exc
+    logger.warning("The database refused a value: %s", type(cause).__name__)
+    return PlainTextResponse(
+        "A value in this request cannot be stored.", status.HTTP_422_UNPROCESSABLE_CONTENT
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
 
@@ -86,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.engine.dispose()
 
     app = FastAPI(title="Waystack", lifespan=lifespan, dependencies=[Depends(verify_csrf)])
+    app.add_exception_handler(DataError, _refuse_unstorable)
     app.add_middleware(SwitchScopeMiddleware)
     app.add_middleware(
         SessionMiddleware,
