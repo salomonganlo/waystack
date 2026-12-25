@@ -1,39 +1,33 @@
 """Goals and roadmaps: choose a goal template, then see the roadmap's gap."""
 
-from dataclasses import asdict, dataclass
-from datetime import date, datetime
-from typing import Annotated, Any, cast
+from datetime import date
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import (
-    BaseModel,
-    BeforeValidator,
-    Field,
     ValidationError,
-    ValidationInfo,
-    field_validator,
 )
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, col, select
+from sqlmodel import select
 
 from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
 from app.domain.follow_ups import MAX_QUESTIONS, FollowUp, QuestionKind, answered
 from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
-from app.domain.path import MAX_HOURS_PER_WEEK
-from app.domain.product_needs import Purpose
-from app.domain.profile import GoalSource, GoalType, LearningFormat
-from app.domain.progress import Progress
+from app.domain.profile import GoalType, LearningFormat
 from app.domain.runway import MAX_BUFFER_WEEKS
+from app.goals import (
+    ANSWER_ERRORS,
+    RoadmapAnswers,
+    new_template_roadmap,
+    roadmap_rows,
+    template_roadmap,
+)
 from app.htmx import is_htmx
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
-    Developer,
-    PathVersion,
     ProfileSkill,
     Roadmap,
-    RoadmapFollowUp,
-    RoadmapTarget,
 )
 from app.roadmap_page import (
     EvidenceFeedback,
@@ -55,48 +49,6 @@ from app.web import (
 
 router = APIRouter(prefix="/roadmaps")
 
-
-@dataclass(frozen=True, slots=True)
-class RoadmapRow:
-    """A roadmap as the "My roadmaps" list shows it: its latest version's progress, and
-    when that version was made (None before the roadmap is first viewed)."""
-
-    roadmap: Roadmap
-    progress: Progress
-    updated: datetime | None
-
-
-class RoadmapAnswers(BaseModel):
-    """The fixed questions asked when a roadmap is made; validate with `{"today": date}`
-    as context, since a target date must lie in the future."""
-
-    hours_per_week: Annotated[int, Field(ge=1, le=MAX_HOURS_PER_WEEK)]
-    target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
-    preferred_format: LearningFormat
-    target_domain: str | None = None
-    purpose: Annotated[Purpose | None, BeforeValidator(lambda raw: raw or None)] = None
-
-    @field_validator("target_domain", mode="before")
-    @classmethod
-    def a_domain_or_none(cls, raw: object) -> str | None:
-        return optional_domain(str(raw or ""))
-
-    @field_validator("target_date")
-    @classmethod
-    def in_the_future(cls, target_date: date | None, info: ValidationInfo) -> date | None:
-        today = cast(dict[str, date], info.context)["today"]
-        if target_date is not None and target_date <= today:
-            raise ValueError("not in the future")
-        return target_date
-
-
-ANSWER_ERRORS = {
-    "hours_per_week": f"Hours per week must be a whole number from 1 to {MAX_HOURS_PER_WEEK}.",
-    "target_date": "The target date must be a date in the future.",
-    "preferred_format": "Choose a preferred format: video, reading or hands-on.",
-    "target_domain": DOMAIN_ERROR,
-    "purpose": "Choose whether this new stack is for a job or to build something.",
-}
 
 ROADMAPS_CHANGED = "Your roadmaps changed meanwhile. Choose your goal again."
 
@@ -241,18 +193,6 @@ def open_roadmap(request: Request, roadmaps: Roadmaps, roadmap: Roadmap) -> Resp
     return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
 
 
-def template_roadmap(session: Session, developer: Developer, template_id: str) -> Roadmap | None:
-    """The developer's roadmap made from this goal template, if any: choosing the template
-    again reopens it, with its own answers, instead of making a duplicate."""
-    return session.exec(
-        select(Roadmap).where(
-            col(Roadmap.developer_id) == developer.id,
-            col(Roadmap.template_id) == template_id,
-            col(Roadmap.goal_source) == GoalSource.TEMPLATE,
-        )
-    ).first()
-
-
 @router.post("")
 def choose_goal_template(
     request: Request,
@@ -291,18 +231,8 @@ def choose_goal_template(
     answers = validated_answers(request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
-    assert developer.id is not None  # a stored developer
-    roadmap = Roadmap(
-        developer_id=developer.id,
-        goal_type=template.goal_type,
-        goal_text=template.name,
-        template_id=template.id,
-        **answers.model_dump(),
-        targets=[RoadmapTarget(**asdict(target)) for target in template.targets],
-        follow_ups=RoadmapFollowUp.storing(
-            answered(follow_up_question or [], follow_up_answer or [])
-        ),
-    )
+    follow_ups = answered(follow_up_question or [], follow_up_answer or [])
+    roadmap = new_template_roadmap(developer, template, answers, follow_ups)
     try:
         return open_roadmap(request, roadmaps, roadmap)
     except IntegrityError:  # a concurrent request made this template's roadmap first
@@ -325,32 +255,10 @@ BUFFER_ERROR = f"The buffer must be a whole number of weeks from 0 to {MAX_BUFFE
 
 def owned_roadmap(roadmaps: Roadmaps, roadmap_id: int) -> Roadmap:
     """A roadmap of this developer; any other id is "not found", even if it exists."""
-    roadmap = roadmaps.session.get(Roadmap, roadmap_id)
-    if roadmap is None or roadmap.developer_id != roadmaps.developer.id:
+    roadmap = roadmaps.find(roadmap_id)
+    if roadmap is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
     return roadmap
-
-
-def roadmap_rows(roadmaps: Roadmaps) -> list[RoadmapRow]:
-    """The developer's roadmaps, the latest updated first, as they were last planned: the
-    list re-plans nothing. Path version ids grow with time, so the latest version with the
-    highest id is the latest update; a roadmap never planned counts as its creation."""
-    stored = roadmaps.session.exec(
-        select(Roadmap).where(Roadmap.developer_id == roadmaps.developer.id)
-    ).all()
-    planned = [(roadmap, roadmaps.latest_version(roadmap)) for roadmap in stored]
-
-    def updated_order(pair: tuple[Roadmap, PathVersion | None]) -> tuple[int, int]:
-        roadmap, latest = pair
-        return (latest.id or 0) if latest else 0, roadmap.id or 0
-
-    return [_roadmap_row(*pair) for pair in sorted(planned, key=updated_order, reverse=True)]
-
-
-def _roadmap_row(roadmap: Roadmap, latest: PathVersion | None) -> RoadmapRow:
-    if latest is None:
-        return RoadmapRow(roadmap, Progress.of(()), None)
-    return RoadmapRow(roadmap, Progress.of(latest.steps), latest.created_at)
 
 
 def render_gap_view(

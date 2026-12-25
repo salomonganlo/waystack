@@ -14,29 +14,34 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlmodel import Session, select
 
-from app.api.profile import (
-    ProfileError,
-    ProfileRow,
-    SkillRating,
-    checked_custom_name,
-    custom_skill_named,
-    graph_skill_id,
-    parse_rating,
-    profile_rows,
-    profile_skill_of,
-    render_profile,
-    render_skill_list,
-    upsert_profile_skill,
+from app.api.profile import custom_skill_named, render_profile, render_skill_list
+from app.domain.github_import import (
+    DetectedSkill,
+    Repo,
+    detect_skills,
+    is_github_username,
+    partial_import_notice,
+    refused_import_notice,
 )
-from app.domain.github_import import DetectedSkill, detect_skills, is_github_username
 from app.domain.profile import Level, SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
-from app.github import GitHubError, GitHubScan
+from app.github import GitHubError
 from app.htmx import is_htmx
 from app.llm.factory import ChatModels
 from app.models import CustomSkill, Developer, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
+from app.skill_profile import (
+    ProfileError,
+    ProfileRow,
+    SkillRating,
+    checked_custom_name,
+    graph_skill_id,
+    parse_rating,
+    profile_rows,
+    profile_skill_of,
+    upsert_profile_skill,
+)
 from app.web import (
     ConfiguredModels,
     CurrentDeveloper,
@@ -84,14 +89,14 @@ def _render_detected(
     request: Request,
     *,
     detected: Sequence[DetectedRow] = (),
-    complete: bool = True,
+    notice: str | None = None,
     error: str | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "partials/detected_skills.html",
-        {"detected": detected, "complete": complete, "error": error, "levels": list(Level)},
+        {"detected": detected, "notice": notice, "error": error, "levels": list(Level)},
         status_code=status_code,
     )
 
@@ -114,14 +119,27 @@ async def import_from_github(
     try:
         scan = await github.scan(username)
     except GitHubError as exc:
-        return _render_detected(request, error=str(exc))  # 200: manual entry goes on
-    return await run_in_threadpool(_render_scan, request, session, graph, developer, scan)
+        error = refused_import_notice(exc.cause, token_set=github.has_token)
+        return _render_detected(request, error=error)  # 200: manual entry goes on
+    notice = partial_import_notice(
+        scan.failures, repos_read=len(scan.repos), token_set=github.has_token
+    )
+    if notice and not scan.repos:
+        return _render_detected(request, error=notice)
+    return await run_in_threadpool(
+        _render_scan, request, session, graph, developer, scan.repos, notice
+    )
 
 
 def _render_scan(
-    request: Request, session: Session, graph: SkillGraph, developer: Developer, scan: GitHubScan
+    request: Request,
+    session: Session,
+    graph: SkillGraph,
+    developer: Developer,
+    repos: Sequence[Repo],
+    notice: str | None,
 ) -> HTMLResponse:
-    """The detected skills of `scan`, each beside the developer's own rating if they have it."""
+    """The skills detected in `repos`, each beside the developer's own rating if they have it."""
     rows = profile_rows(session, graph, developer)
     graph_rows = {row.skill_id: row for row in rows if not row.is_custom}
     custom_rows = {skill_name_key(row.label): row for row in rows if row.is_custom}
@@ -132,9 +150,9 @@ def _render_scan(
             if skill.skill_id is None
             else graph_rows.get(skill.skill_id),
         )
-        for skill in detect_skills(scan.repos, graph)
+        for skill in detect_skills(repos, graph)
     ]
-    return _render_detected(request, detected=detected, complete=scan.complete)
+    return _render_detected(request, detected=detected, notice=notice)
 
 
 @dataclass(frozen=True, slots=True)

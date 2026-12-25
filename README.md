@@ -133,7 +133,9 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Today:** Python with FastAPI, SQLModel on SQLite with Alembic migrations, LangChain + LangGraph (LangSmith tracing optional), and Jinja2 + HTMX templates styled with Tailwind CSS (compiled by the standalone Tailwind CLI, no Node).
 
-**Planned, not built yet:** self-hosted accounts, a JSON API, a React + TypeScript website in `frontend/`, an MCP server and Postgres ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
+**Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile, the gap (read only), goal templates, learning paths and progress so far; see [JSON API](#json-api).
+
+**Planned, not built yet:** self-hosted accounts, a React + TypeScript website in `frontend/`, an MCP server and Postgres ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
 
 ## Run it locally
 
@@ -158,7 +160,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 | `LLM_DEADLINE_SECONDS`, `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES` | how long one page waits for the AI in all (default 30 s; each step's text is its own call, side by side) and for each call (4 s, 2 retries); `(retries + 1) x timeout` must stay under the deadline |
 | `MAX_PATH_STEPS`, `MAX_ENRICHMENT_ATTEMPTS` | the limits on paid calls: how far added skills may grow a path (default 40 steps), and how often the AI is tried on one path version (5) |
 | `TAVILY_API_KEY` | job market search, target companies, step resources, reading evidence links |
-| `GITHUB_TOKEN` | a higher GitHub rate limit for the import (it works without one) |
+| `GITHUB_TOKEN` | a higher GitHub rate limit for the import (it works without one); sent only to `https://api.github.com` |
 | `SESSION_SECRET` | sessions that survive a restart |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY` | LangSmith traces (they include the goal and evidence text you type) |
 | `SENTRY_DSN` | Sentry error reports (unhandled errors only, scrubbed of request data and your input) |
@@ -168,6 +170,10 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 **See the AI fail on purpose.** Start with `AI_OUTAGE=true uv run fastapi dev app/main.py`: every AI call fails at once and each AI-backed screen shows the "AI is unavailable" notice with its standard result.
 
 **Local only.** By design there are no accounts: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do.
+
+## JSON API
+
+Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. No other website may call the API from a browser.
 
 ## Tests and checks
 

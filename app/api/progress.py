@@ -12,11 +12,10 @@ from datetime import date
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
-from sqlmodel import Session, select
 
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.path import StepStatus
-from app.models import PathVersion, Roadmap, Step
+from app.models import Roadmap, Step
 from app.roadmaps import Refusal, Roadmaps
 from app.web import CurrentRoadmaps, RowId, Today
 
@@ -31,13 +30,9 @@ REFUSALS = {
 }
 
 
-def roadmap_step(session: Session, roadmap: Roadmap, step_id: int) -> Step:
+def roadmap_step(roadmaps: Roadmaps, roadmap: Roadmap, step_id: int) -> Step:
     """A step of one of the roadmap's path versions; any other id is "not found"."""
-    step = session.exec(
-        select(Step)
-        .join(PathVersion)
-        .where(Step.id == step_id, PathVersion.roadmap_id == roadmap.id)
-    ).first()
+    step = roadmaps.find_step(roadmap, step_id)
     if step is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such step.")
     return step
@@ -58,7 +53,7 @@ def complete_step(
     refused with 409 and the current version, with nothing changed.
     """
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    step = roadmap_step(roadmaps.session, roadmap, step_id)
+    step = roadmap_step(roadmaps, roadmap, step_id)
     refusal = roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED)
     return render_conflict(request, roadmaps, roadmap, today, refusal)
 

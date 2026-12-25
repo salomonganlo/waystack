@@ -14,9 +14,11 @@ from sqlalchemy import update
 
 from app.agent.path_enrichment import EnricherContext, Enrichment, PathBrief, enrich_path
 from app.config import Settings
+from app.domain.limits import Limits
 from app.llm.failures import AIResult
 from app.main import create_app
 from app.models import PathVersion
+from app.roadmaps import Roadmaps
 from app.web import get_github_client
 from tests.acceptance.test_cap_agent import (
     AUTO_ENRICHMENT,
@@ -35,7 +37,7 @@ from tests.acceptance.test_cap_agent import (
 )
 from tests.acceptance.test_cap_gap import DOCKER, add_to_gap, rows, undo_url
 from tests.acceptance.test_cap_path import open_python_backend, path_version
-from tests.acceptance.test_cap_profile import HTMX
+from tests.acceptance.test_cap_profile import HTMX, create_developer
 from tests.conftest import (
     CsrfTestClient,
     FakeChatModel,
@@ -404,3 +406,19 @@ def test_the_claim_of_a_request_that_died_expires(client: TestClient) -> None:
     response = enrich_version(client, roadmap).text
 
     assert text_sources(response) == {"ai"}
+
+
+def test_the_json_api_has_the_configured_limits_too(
+    monkeypatch: pytest.MonkeyPatch, limited: LimitedClient
+) -> None:
+    client = limited(max_path_steps=7, max_enrichment_attempts=2)
+    create_developer(client)
+    seen: list[Limits] = []
+    find = Roadmaps.find
+    monkeypatch.setattr(
+        Roadmaps, "find", lambda self, id_: (seen.append(self.limits), find(self, id_))[1]
+    )
+
+    client.get("/api/v1/roadmaps/1")
+
+    assert [(limits.path_steps, limits.enrichment_attempts) for limits in seen] == [(7, 2)]

@@ -5,7 +5,8 @@ from html.parser import HTMLParser
 
 from fastapi.testclient import TestClient
 
-from app.github import GitHubRateLimited
+from app.domain.github_import import FailureCause
+from app.github import GitHubError
 from tests.acceptance.test_cap_profile import DEMO_REPOS, import_github
 from tests.conftest import FakeGitHub
 
@@ -96,7 +97,7 @@ def rendered_pages(client: TestClient, fake_github: FakeGitHub) -> dict[str, str
         "/profile/skill-options", params={"q": "node"}, headers=htmx
     ).text
     fake_github.repos = DEMO_REPOS
-    fake_github.complete = False
+    fake_github.failures = (FailureCause.TIMEOUT,)
     pages["detected skills"] = import_github(client).text
     pages["detected skills added"] = client.post(
         "/profile/github-import/confirm-selected",
@@ -104,7 +105,7 @@ def rendered_pages(client: TestClient, fake_github: FakeGitHub) -> dict[str, str
         headers=htmx,
     ).text
     pages["import refused"] = import_github(client, "-bad-").text
-    fake_github.error = GitHubRateLimited()
+    fake_github.error = GitHubError(FailureCause.RATE_LIMIT)
     pages["import failed"] = import_github(client).text
     client.post(
         "/profile/skills", data={"skill_id": "75", "level": "Advanced", "years": "3"}, headers=htmx
