@@ -1,9 +1,11 @@
 """Three databases (D34): the developer's `waystack-dev.db`, the agents' `waystack-agent.db`
 (a `DATABASE_URL`) and Docker's two volumes. No test touches the developer's file."""
 
+import re
 import sqlite3
 from pathlib import Path
 from sqlite3 import dbapi2
+from typing import Any
 
 import pytest
 import yaml
@@ -93,3 +95,62 @@ def test_seed_docker_test_resets_the_test_volume_then_restarts_app_test() -> Non
     assert seed < restart
     assert all("app-test" in line for line in lines)
     assert all("--profile test" in line for line in lines)
+
+
+def postgres_compose() -> dict[str, Any]:
+    return yaml.safe_load((PROJECT_ROOT / "compose.postgres.yaml").read_text())
+
+
+def test_postgres_runs_on_this_machine_only_with_its_data_on_a_volume() -> None:
+    compose = postgres_compose()
+    db = compose["services"]["db"]
+
+    assert db["image"] == "postgres:18-alpine"
+    assert db["ports"] == ["127.0.0.1:54329:5432"]
+    # Version 18 keeps its data in a subfolder of this one; a mount on `…/data` keeps nothing.
+    assert db["volumes"] == ["waystack-postgres:/var/lib/postgresql"]
+    assert "waystack-postgres" in compose["volumes"]
+
+
+def test_the_local_postgres_has_a_database_for_each_use() -> None:
+    compose = postgres_compose()
+    created = compose["configs"]["databases"]["content"]
+
+    assert compose["services"]["db"]["environment"]["POSTGRES_DB"] == "waystack_dev"
+    assert re.findall(r"^CREATE DATABASE (\w+);$", created, re.MULTILINE) == [
+        "waystack_agent",
+        "waystack_scratch",
+        "waystack_test",
+    ]
+
+
+def test_starting_postgres_starts_no_app_and_no_app_container_uses_it() -> None:
+    """The hook that keeps agents off `waystack_dev` cannot see what a container opens."""
+    apps = yaml.safe_load((PROJECT_ROOT / "compose.yaml").read_text())["services"]
+
+    assert list(postgres_compose()["services"]) == ["db"]
+    assert postgres_compose()["name"] == "waystack-postgres"  # the same in every worktree
+    for app in apps.values():
+        assert app["environment"]["DATABASE_URL"].startswith("sqlite:")
+
+
+def test_one_command_starts_postgres_and_one_runs_the_tests_on_it() -> None:
+    assert run_make("db") == ["docker compose -f compose.postgres.yaml up --detach --wait"]
+    (tests,) = run_make("test-postgres")
+    # The address in the one form the database hook accepts.
+    address = r"postgresql\+psycopg://\w+:[\w.~!*+=:-]+@127\.0\.0\.1:54329/waystack_test"
+    assert re.fullmatch(rf"TEST_DATABASE_URL={address} uv run pytest", tests)
+
+
+def test_ci_runs_the_suite_on_the_same_postgres_version() -> None:
+    workflow = yaml.safe_load((PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    job = workflow["jobs"]["postgres"]
+
+    assert job["services"]["postgres"]["image"] == "postgres:18-alpine"
+    assert "make test-postgres" in [step.get("run") for step in job["steps"]]
+
+
+def test_the_database_address_is_not_in_the_repr_of_the_settings() -> None:
+    settings = isolated_settings(database_url="postgresql+psycopg://offline.invalid/waystack_dev")
+
+    assert "offline.invalid" not in repr(settings)

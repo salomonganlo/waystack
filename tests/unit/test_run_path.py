@@ -9,8 +9,8 @@ import pytest
 
 ROOT = Path(__file__).parents[2]
 TARGETS = [
-    "help", "dev", "run", "check-env", "seed", "test", "lint", "css",
-    "up", "down", "seed-docker", "seed-docker-test",
+    "help", "dev", "run", "check-env", "seed", "test", "test-postgres", "lint", "css",
+    "db", "db-down", "up", "down", "seed-docker", "seed-docker-test",
 ]  # fmt: skip
 
 needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")

@@ -1,0 +1,37 @@
+# Postgres for local mode and the tests: `make db` starts it, `make db-down` stops it (#258).
+# A project of its own, with a fixed name: every checkout and worktree uses this one server, and
+# starting it starts no app. Nothing here holds a path of the checkout, so `make db` in another
+# one finds the server already running instead of making it again.
+name: waystack-postgres
+
+services:
+  db:
+    image: postgres:18-alpine
+    ports:
+      - "127.0.0.1:54329:5432"
+    environment:
+      # For this machine only: the port is open on 127.0.0.1 alone, and nothing hosted uses them.
+      POSTGRES_USER: waystack
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: waystack_dev # the developer's
+    volumes:
+      - waystack-postgres:/var/lib/postgresql # from version 18 on, the folder above PGDATA
+    configs:
+      - source: databases
+        target: /docker-entrypoint-initdb.d/databases.sql
+    healthcheck:
+      # Over TCP: the server that runs the first-start scripts only has a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "waystack", "-d", "waystack_dev"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+configs:
+  databases: # run once, while the volume is empty
+    content: |
+      CREATE DATABASE waystack_agent;
+      CREATE DATABASE waystack_scratch;
+      CREATE DATABASE waystack_test;
+
+volumes:
+  waystack-postgres:

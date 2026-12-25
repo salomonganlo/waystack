@@ -5,7 +5,7 @@ paths:
 
 # Keep the sync DB session off the event loop (#48, D15)
 
-The SQLModel `Session` is synchronous, and SQLite can wait up to `DATABASE_BUSY_TIMEOUT_SECONDS` for a lock. On the event loop, that wait stops every request.
+The SQLModel `Session` is synchronous, and a write can wait up to `DATABASE_BUSY_TIMEOUT_SECONDS` for a lock. On the event loop, that wait stops every request.
 
 - **A route with no `await` is a plain `def`.** FastAPI runs it, and its `def` dependencies such as `get_session` and `require_developer`, in its threadpool.
 - **An `async def` route never uses the `Session` itself.** It awaits only the slow call (LLM, Tavily, GitHub); its DB work goes in sync helpers called as `await run_in_threadpool(helper, session, ...)` (`fastapi.concurrency`). Passing the session to any other call, or calling its methods, counts as using it. See `app/api/evidence.py`.

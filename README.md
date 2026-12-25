@@ -184,8 +184,9 @@ uv run pytest tests/acceptance    # acceptance tests, one file per capability an
 ## For developers
 
 - **Schema:** change `app/models.py`, then `uv run alembic revision --autogenerate -m "<change>"`, review the file, and `uv run alembic check`. Agents use their own database file (`waystack-agent.db`, via `DATABASE_URL`), so they never touch yours.
+- **Postgres** is being prepared next to SQLite, which stays the default ([ADR 0004](docs/adr/0004-postgres-on-a-shared-server.md)): `make db` starts a local server in Docker, and `make test-postgres` runs the tests on it.
 - **Styles:** the compiled `app/static/css/app.css` is committed; after changing classes in `app/templates/`, run `make css` (or `uv run python scripts/build_css.py --watch`).
-- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the leak, skill ID and Node file checks, the guard hooks' self-test, and a CSS rebuild that must leave `app/static/css/app.css` unchanged.
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite on SQLite and on Postgres (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the leak, skill ID and Node file checks, the guard hooks' self-test, and a CSS rebuild that must leave `app/static/css/app.css` unchanged.
 - **Skill graph:** `skills.json` can change through a pull request, but an ID is never removed or given to another skill (`python3 scripts/check_skill_ids.py`).
 - **Node files** live in `frontend/` only (`python3 scripts/check_node_files.py`).
 - **Agent setup:** the Claude Code configuration lives in `CLAUDE.md`, `.claude/` (rules, hooks, skills, and the `spec-reviewer`, `python-idiom-reviewer` and `submission-auditor` subagents), `.githooks/` and `scripts/`; redacted session logs are in [`agent-logs/`](agent-logs/).

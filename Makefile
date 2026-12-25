@@ -1,8 +1,11 @@
 .DEFAULT_GOAL := help
-.PHONY: help prepare setup migrate dev run check-env seed test lint css up down seed-docker seed-docker-test
+.PHONY: help prepare setup migrate dev run check-env seed test test-postgres lint css db db-down up down seed-docker seed-docker-test
+
+# The server of compose.postgres.yaml: a user and password for this machine only.
+TEST_POSTGRES := postgresql+psycopg://waystack:local-only@127.0.0.1:54329/waystack_test
 
 help: ## List the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
 prepare: ## Install, set git hooks, check env, build the CSS (no database; safe to repeat)
 	uv sync
@@ -30,12 +33,21 @@ seed: ## Reset the dev database (waystack-dev.db) to the demo data
 test: ## Run the tests
 	uv run pytest
 
+test-postgres: ## Run the tests on the Postgres of `make db` (one waystack_test_* database per test)
+	TEST_DATABASE_URL=$(TEST_POSTGRES) uv run pytest
+
 lint: ## Run ruff and pyright
 	uv run ruff check
 	uv run pyright
 
 css: ## Rebuild the Tailwind stylesheet
 	uv run python scripts/build_css.py
+
+db: ## Start the local Postgres (127.0.0.1:54329) and wait until it is ready
+	docker compose -f compose.postgres.yaml up --detach --wait
+
+db-down: ## Stop the local Postgres (its volume is kept)
+	docker compose -f compose.postgres.yaml down
 
 up: ## Build and start the dev app in Docker (http://127.0.0.1:8000)
 	docker compose up --build
