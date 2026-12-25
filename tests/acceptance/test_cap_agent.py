@@ -955,6 +955,9 @@ FINAL_TEXT_FAILURES = {
     "blank text": FakeChatModel(
         answer=StepText(objective=" ", checkpoint="c", why_now="w", ai_tip="t")
     ),
+    "a NUL character": FakeChatModel(
+        answer=StepText(objective="o\x00", checkpoint="c", why_now="w", ai_tip="t")
+    ),
     "malformed output": FakeChatModel(error=malformed_output()),
 }
 TRANSIENT_TEXT_FAILURES = {

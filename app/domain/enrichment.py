@@ -154,6 +154,8 @@ def _resource(result: object) -> Resource | None:
     title = " ".join(title.split())[:MAX_TITLE]
     url = url.strip()
     parts = urlsplit(url)
+    if "\x00" in title + url:  # Postgres stores no NUL
+        return None
     if not title or parts.scheme not in {"http", "https"} or not parts.netloc:
         return None
     return Resource(title, url)

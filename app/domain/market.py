@@ -218,6 +218,8 @@ def kept_posts(results: Iterable[object], *, min_score: float, today: date) -> l
         url, title = found.get("url"), found.get("title")
         if not (isinstance(url, str) and isinstance(title, str)):
             continue
+        if "\x00" in url + title:  # Postgres stores no NUL
+            continue
         if urlsplit(url).scheme not in ("http", "https"):  # it becomes a link on the page
             continue
         if (parsed := _company_and_title(url, title)) is None:
