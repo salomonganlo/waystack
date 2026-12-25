@@ -80,6 +80,7 @@ from tests.acceptance.test_cap_progress import (
     submit_evidence,
 )
 from tests.conftest import (
+    LOCAL_URL,
     CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
@@ -2619,7 +2620,7 @@ def test_a_model_switch_notice_shows_only_on_the_response_of_the_request_that_sw
     async def both() -> tuple[str, str]:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(
-            transport=transport, base_url="http://testserver", cookies=dict(client.cookies)
+            transport=transport, base_url=LOCAL_URL, cookies=dict(client.cookies)
         ) as http:
             first, second = await asyncio.gather(
                 *(
