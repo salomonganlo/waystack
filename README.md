@@ -157,7 +157,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 | `LLM_PROVIDER`, `LLM_MODEL`, `LLM_FALLBACKS` with `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY` or `OLLAMA_BASE_URL` | another model, or backup models tried in order |
 | `LLM_DEADLINE_SECONDS`, `LLM_TIMEOUT_SECONDS`, `LLM_MAX_RETRIES` | how long one page waits for the AI in all (default 30 s; each step's text is its own call, side by side) and for each call (4 s, 2 retries); `(retries + 1) x timeout` must stay under the deadline |
 | `TAVILY_API_KEY` | job market search, target companies, step resources, reading evidence links |
-| `GITHUB_TOKEN` | a higher GitHub rate limit for the import (it works without one) |
+| `GITHUB_TOKEN` | a higher GitHub rate limit for the import (it works without one); sent only to `https://api.github.com` |
 | `SESSION_SECRET` | sessions that survive a restart |
 | `LANGSMITH_TRACING`, `LANGSMITH_API_KEY` | LangSmith traces (they include the goal and evidence text you type) |
 | `SENTRY_DSN` | Sentry error reports (unhandled errors only, scrubbed of request data and your input) |
