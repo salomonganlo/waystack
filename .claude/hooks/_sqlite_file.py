@@ -20,6 +20,7 @@ from _shell import basename, positional, printed, standard_input
 
 NAMES = ("waystack-dev.db", "waystack-dev.db-wal", "waystack-dev.db-shm")
 FILE = re.compile(r"(?<![\w.-])waystack-dev\.db(?:-(?:wal|shm|journal))?(?!\.?[\w-])")
+FILE_WORD = re.compile(rf"\S*{FILE.pattern}\S*")
 GLOB = re.compile(r"[*?\[]")
 READ_ONLY = re.compile(r"\bmode=ro\b|\bimmutable=1\b")
 
@@ -44,9 +45,14 @@ SQL_TEXT = re.compile(r"'[^']*'")
 SQL_CHANGES = re.compile(
     r"\b(?:insert|update|delete|drop|create|alter|replace\s+into|vacuum|reindex|attach)\b"
     r"|\bpragma\b[^;]*(?:=|checkpoint|optimize|vacuum)"
+    # `pragma name(value)` sets it, unless the name is a question about its argument.
+    r"|\bpragma\s+(?:\w+\.)?(?!(?:table_list|table_x?info|index_list|index_x?info"
+    r"|foreign_key_list|foreign_key_check|integrity_check|quick_check)\b)\w+\s*\("
     r"|^\s*\.(?:restore|import|read|open|shell|system|load|archive|ar)\b",
     re.IGNORECASE | re.MULTILINE,
 )
+# The shell fills this in; `'$.name'` is a JSON path.
+FILLED_IN = re.compile(r"\$[\w({@*]")
 # How SQL on another database can still change the file it names.
 SQL_REACHES = re.compile(
     r"\battach\b|\binto\b|^\s*\.(?:save|backup|open|clone|shell|system|output|once|log)\b",
@@ -126,6 +132,9 @@ def copy_changes(args: list[str], directory: Path | None) -> bool:
 def sqlite_problem(args: list[str], piped: list[str]) -> str | None:
     words, fed, from_file = standard_input(args)
     operands = positional(words, SQLITE_VALUE_OPTIONS)
+    # A variable before the file may hold options.
+    at = next((i for i, word in enumerate(operands) if FILE_WORD.fullmatch(word)), 0)
+    operands = operands[at:]
     target = operands[0] if operands else ""
     given = [after for arg, after in zip(words, words[1:]) if arg == "-cmd"]
     sql, unseen = "\n".join([*operands[1:], *given]), "-init" in words
@@ -136,7 +145,7 @@ def sqlite_problem(args: list[str], piped: list[str]) -> str | None:
     if "-readonly" in words or "--readonly" in words or READ_ONLY.search(target):
         return None
     if FILE.search(target):
-        if unseen:
+        if unseen or FILLED_IN.search(sql):
             return "gives it SQL the guard cannot see"
         return "changes it" if SQL_CHANGES.search(SQL_TEXT.sub("''", sql)) else None
     named = FILE.search(sql) and SQL_REACHES.search(sql) and not READ_ONLY.search(sql)
