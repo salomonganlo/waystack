@@ -12,7 +12,16 @@ from fastapi.security import APIKeyCookie
 from app.api.v1.problems import NOT_FOUND, NOT_SIGNED_IN, ProblemError
 from app.models import Developer, Roadmap
 from app.roadmaps import Roadmaps
-from app.web import ConfiguredLimits, DbSession, Graph, RowId, SessionDeveloper, is_hosted
+from app.web import (
+    AccountHolder,
+    ConfiguredLimits,
+    DbSession,
+    Graph,
+    RowId,
+    SessionAccountHolder,
+    SessionDeveloper,
+    is_hosted,
+)
 
 session_cookie = APIKeyCookie(
     name="session",
@@ -42,15 +51,31 @@ def api_developer(
 ) -> Developer:
     """The developer this request acts for; without one, 401."""
     if developer is None:
-        raise ProblemError(
-            NOT_SIGNED_IN,
-            _how_to_sign_in(request),
-            headers={"WWW-Authenticate": "APIKey"},
-        )
+        raise _not_signed_in(request)
     return developer
 
 
 ApiDeveloper = Annotated[Developer, Depends(api_developer)]
+
+
+def _not_signed_in(request: Request) -> ProblemError:
+    return ProblemError(
+        NOT_SIGNED_IN, _how_to_sign_in(request), headers={"WWW-Authenticate": "APIKey"}
+    )
+
+
+def api_account_holder(
+    request: Request,
+    holder: SessionAccountHolder,
+    _cookie: Annotated[str | None, Security(session_cookie)],
+) -> AccountHolder:
+    """Whose data this request downloads or deletes; without anyone, 401."""
+    if holder is None:
+        raise _not_signed_in(request)
+    return holder
+
+
+ApiAccountHolder = Annotated[AccountHolder, Depends(api_account_holder)]
 
 
 def api_roadmaps(

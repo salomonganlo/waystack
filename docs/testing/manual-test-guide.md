@@ -154,6 +154,15 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 
 - [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, D3 + D13, D44
 
+### 1.4 Your account: download and delete
+
+1. As a developer you don't need any more, click the name in the header. Expected: "Your account", with "Download your data" above "Delete this profile".
+2. Click "Download my data". Expected: a file `waystack-export-<date>.json` with your skills by name, every path version and every evidence attempt.
+3. Type `delete` and click "Delete this profile". Expected: "Nothing was deleted" and which words to type.
+4. Type `delete everything` and click again. Expected: "Your data is deleted"; the profile is gone from the picker, and the other profiles are as they were.
+
+- [ ] 1.4 passes · checks #262, D61
+
 ## 2. Gap analysis
 
 Capability 2. Issues #4, #5, #106, #136, #153, #196; decisions D4, D18, D29 + D35.
@@ -636,3 +645,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #198 | Refused runway keeps the typed value | 6 |
 | #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
+| #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |

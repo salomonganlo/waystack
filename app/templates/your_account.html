@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{# Download everything, or delete it for good (#262). Plain links and forms: no JavaScript. #}
+{% block title %}Your account · Waystack{% endblock %}
+{% block content %}
+{% if email_refusal %}
+<div class="{{ ui.notice }}" role="status">
+  {% if email_refusal == "temporary" %}
+  <p>Your sign-in now uses a temporary email address, which Waystack does not accept, so only this page opens.</p>
+  {% else %}
+  <p>Your sign-in has no verified email address any more, so only this page opens.</p>
+  {% endif %}
+  <p class="mt-1">To use Waystack again, set a verified address you will keep at the sign-in service, then sign in again. Until then you can still download your data or delete it here.</p>
+</div>
+{% endif %}
+<section class="{{ ui.card }}">
+  <h2 class="{{ ui.heading }}">Your account</h2>
+  <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_1fr]">
+    <dt class="text-slate-500">Name</dt><dd class="font-medium break-words text-slate-900">{{ developer.display_name }}</dd>
+    {% set email = account.email if account else developer.email %}
+    {% if email %}<dt class="text-slate-500">Email</dt><dd class="font-medium break-words text-slate-900">{{ email }}</dd>{% endif %}
+    {% if account %}<dt class="text-slate-500">Since</dt><dd class="font-medium text-slate-900">{{ account.created_at.day }} {{ account.created_at.strftime("%b %Y") }}</dd>{% endif %}
+  </dl>
+  {% if email_refusal %}
+  <form method="post" action="/auth/logout" class="mt-4">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <button type="submit" class="{{ ui.button_secondary }}">Sign out</button>
+  </form>
+  {% endif %}
+</section>
+<section id="download" class="{{ ui.card }}">
+  <h2 class="{{ ui.heading }}">Download your data</h2>
+  <p class="mb-4 max-w-2xl text-sm text-slate-700">One file with everything Waystack holds about you: your skill profile, goals, every version of your paths, your evidence with its reviews, and your AI use. It is a JSON file, which any text editor opens. It is made when you ask for it, and Waystack keeps no copy.</p>
+  <a href="/account/export" download class="inline-block {{ ui.button }}">Download my data</a>
+</section>
+<section id="delete" class="{{ ui.card }}">
+  <h2 class="{{ ui.heading }}">{{ "Delete your account" if account else "Delete this profile" }}</h2>
+  <div class="mb-4 max-w-2xl space-y-2 text-sm text-slate-700">
+    <p>This deletes everything of <strong class="font-semibold text-slate-900">{{ developer.display_name }}</strong> at once: the skill profile, custom skills, roadmaps, paths and evidence{{ ", and your account at the sign-in service" if account else "" }}. <strong class="font-semibold text-slate-900">Nobody can bring it back.</strong> Download your data first if you may want it later.</p>
+    {% if account %}<p>Encrypted backups and the sign-in service's own logs still hold traces for up to 30 days, then they expire. The cost of the AI calls made for you stays in the site's total, without your name.</p>{% endif %}
+  </div>
+  {% if proof_needed %}
+  <p class="mb-4 max-w-2xl text-sm text-slate-700">First sign in again, so that nobody else at your computer can delete your account. You then have {{ proof_minutes }} minutes to delete it here.</p>
+  <a href="{{ prove_link }}" class="inline-block {{ ui.button_secondary }}">Sign in again to delete</a>
+  {% else %}
+  <form method="post" action="/account/deletion" class="flex flex-wrap items-end gap-3">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <label class="{{ ui.label }}">
+      <span>Type <strong class="font-semibold text-slate-900">{{ confirmation }}</strong> to confirm</span>
+      <input name="confirmation" required maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false" class="{{ ui.field }}">
+    </label>
+    <button type="submit" class="{{ ui.button_danger }}">{{ "Delete my account" if account else "Delete this profile" }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -122,6 +122,13 @@ class Account(SQLModel, table=True):
     last_active_at: datetime  # at most a day behind
 
 
+class EmailRefusal(StrEnum):
+    """Why the hosted site opens nothing but "Your account" for someone who has an account."""
+
+    NOT_VERIFIED = "not verified"
+    TEMPORARY = "temporary"
+
+
 class WebSession(SQLModel, table=True):
     """One signed-in browser of the hosted site (ADR 0006). The browser's cookie has the random
     value; only its SHA-256 is here, so that a copy of the database opens no session."""
@@ -133,6 +140,28 @@ class WebSession(SQLModel, table=True):
     created_at: datetime
     last_used_at: datetime  # at most a day behind
     expires_at: datetime = Field(index=True)  # however much it is used
+    # When the person last proved at the sign-in service who they are; None when it signed them in
+    # without asking, or did not say. Deleting the account needs a recent one.
+    proved_at: datetime | None = None
+    # Set when a new account would be refused with their email of now: the session then only
+    # opens "Your account", to download the data or delete it.
+    email_refusal: EmailRefusal | None = Field(default=None, sa_type=stored_as_text(EmailRefusal))
+
+
+class AccountDeletion(SQLModel, table=True):
+    """The deletion record of an account of the hosted site (#262): Waystack's data is gone, and
+    the sign-in service deletes the person too, now or at a later try. It holds no email, and
+    refuses every sign-in of that subject. Removed once every backup is older."""
+
+    __tablename__ = "account_deletion"  # pyright: ignore[reportAssignmentType]
+
+    issuer: str = Field(primary_key=True)
+    subject: str = Field(primary_key=True)
+    requested_at: datetime  # Waystack's data went in the same transaction
+    sign_in_removed_at: datetime | None = None  # when the sign-in service had them no more
+    attempts: int = 0
+    next_attempt_at: datetime
+    last_error: str | None = None  # its class only
 
 
 class CustomSkill(SQLModel, table=True):
@@ -186,6 +215,13 @@ class ProfileSkill(SQLModel, table=True):
     level: Level = Field(sa_type=stored_as_text(Level))
     years: int
     source: SkillSource = Field(default=SkillSource.MANUAL, sa_type=stored_as_text(SkillSource))
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
 
 
 class DomainExperience(SQLModel, table=True):
@@ -372,6 +408,10 @@ class MarketSnapshot(SQLModel, table=True):
         """The posts of the target `companies` named now, as searched with this snapshot (a
         failed search has none); a company named since is not among them (none before #111)."""
         named = {company.name_key for company in companies}
+        return [group for group in self.company_groups() if company_key(group.company) in named]
+
+    def company_groups(self) -> list[CompanyPosts]:
+        """The posts of every company that was searched with this snapshot."""
         return [
             CompanyPosts(
                 group["company"],
@@ -379,7 +419,6 @@ class MarketSnapshot(SQLModel, table=True):
                 group["failed"],
             )
             for group in self.company_posts or ()
-            if company_key(group["company"]) in named
         ]
 
 

@@ -10,6 +10,7 @@ from alembic.config import Config
 from sqlalchemy import URL, Engine, ExceptionContext, event
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import make_url
+from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -125,7 +126,18 @@ def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
         if engine.dialect.name != "postgresql":
             raise
         raise DatabaseUnavailable from error
+    if engine.dialect.name == "sqlite":
+        # Only now: a migration copies tables, and dropping the old copy would empty the others.
+        event.listen(engine, "connect", _enforce_foreign_keys)
+        engine.dispose()  # the connection that migrated goes; the next ones enforce
     return engine
+
+
+def _enforce_foreign_keys(connection: DBAPIConnection, _record: object) -> None:
+    """SQLite checks them only when asked, on each connection. Without them, a request that
+    waited for the AI while its developer was deleted would store rows of nobody (#262), and
+    the next new developer could get the same ID."""
+    connection.cursor().execute("PRAGMA foreign_keys=ON")
 
 
 def insert_into(session: Session, table: type[SQLModel]) -> postgresql.Insert | sqlite.Insert:

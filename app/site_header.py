@@ -18,6 +18,7 @@ class NavItem(StrEnum):
     ROADMAP = "roadmap"
     PROFILE = "profile"
     SKILL_MAP = "skill-map"
+    ACCOUNT = "account"
 
 
 @dataclass(frozen=True, slots=True)

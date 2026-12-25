@@ -96,6 +96,10 @@ class Settings(BaseSettings):
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: SecretStr | None = None
+    # Hosted mode only: Waystack's machine-to-machine application there, used for nothing but
+    # deleting someone who deletes their account (#262).
+    logto_management_app_id: str | None = None
+    logto_management_app_secret: SecretStr | None = None
 
     # The developer's own database (D34), on the local server of `make db`; agents set another.
     # The password opens nothing but that server (compose.postgres.yaml). An address can hold a

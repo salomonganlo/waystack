@@ -216,6 +216,18 @@ _Avoid_: Fallback warning, provider error
 One browser's signed-in time on the hosted site. It ends when the developer signs out there, after 14 days without use, or after 30 days.
 _Avoid_: Login, token
 
+**Your account**:
+The page where a developer downloads their data export or deletes everything they have, in either mode.
+_Avoid_: Settings, account settings
+
+**Data export**:
+One file with everything Waystack holds of one developer, made when they ask for it and kept nowhere.
+_Avoid_: Backup, dump, report
+
+**Deletion record**:
+What stays for some weeks after a developer deleted their account: which sign-in account it was and whether the sign-in service has removed it too. It holds no name and no email.
+_Avoid_: Tombstone, soft delete
+
 **Hosted site**:
 The public Waystack, where developers need an account and the site budget applies.
 _Avoid_: Production, cloud version
@@ -243,6 +255,7 @@ _Avoid_: Log, usage table
 ## Relationships
 
 - On the **Hosted site**, a **Developer** has one **Account**, an **AI allowance**, and any number of **Connected assistants**.
+- Deleting an **Account** deletes its **Developer** with all they own at once and leaves one **Deletion record**; the **Ledger** keeps the cost of their calls without saying whose they were.
 - A **Developer** has one **Skill profile** and many **Roadmaps**; one **Roadmap** is active.
 - A **Developer** has at most one **Runway** and their **Domain experience**, both shared by all their **Roadmaps**.
 - A **Detected skill** comes from one or more **Import sources**, each with its **Clues**; it joins the **Skill profile** only once the developer confirms it.

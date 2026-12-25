@@ -226,14 +226,15 @@ def test_an_account_does_not_change_to_an_email_a_new_one_could_not_have(
     sign_in(site, service)
     browser = another_browser(site)
 
-    assert_problem(
-        sign_in(browser, service, {**ADA, "email": f"ada@{TEMPORARY}"}), 403, "temporary email"
-    )
-    assert_problem(
-        sign_in(browser, service, {**ADA, "email_verified": False}), 403, "verified email"
-    )
-
-    assert_signed_out(browser)
+    for changed, reason in (
+        ({"email": f"ada@{TEMPORARY}"}, "a temporary email address"),
+        ({"email_verified": False}, "no verified email address"),
+    ):
+        sign_in(browser, service, {**ADA, **changed})
+        page = browser.get("/")
+        assert page.url.path == "/account"  # the one page they keep (#262)
+        assert reason in page.text
+        assert_signed_out(browser)
     assert [a.email for a in rows(site, Account)] == ["ada@example.com"]
 
 

@@ -1,8 +1,9 @@
 # Hosting requirements
 
 What must be true before Waystack opens to the public. Status: **draft**, from the public hosting
-grilling. Built so far: hosted mode (`APP_MODE=hosted`), its startup refusals, and accounts with
-sign-in through Logto, tested with an invented sign-in service only.
+grilling. Built so far: hosted mode (`APP_MODE=hosted`), its startup refusals, accounts with sign-in
+through Logto, and the download and deletion of someone's data; all of Logto's part tested with an
+invented sign-in service only.
 
 Items marked *(estimate)* are starting values; the load test confirms or changes them.
 
@@ -79,6 +80,16 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] GitHub and Google as social connectors, asking for the email address. Social sign-up must also
       ask for a verified email when the connector gives none. GitHub only after the check below.
 - [ ] No users created by hand in the console: Logto calls any main email verified, a typed one included.
+- [ ] A second application, of type **Machine-to-machine**, with which Waystack deletes the Logto user of
+      someone who deletes their account. Its ID and secret in `LOGTO_MANAGEMENT_APP_ID` and
+      `LOGTO_MANAGEMENT_APP_SECRET`. Its role has the fewest permissions the pinned version accepts:
+      - `delete:users` of the Logto Management API and nothing else, on a version that takes it;
+      - on **1.47.0**, `all` of that API: this version refuses any other token. The secret can then change
+        everything in Logto, so it is guarded like the database password, and the role is reduced to
+        `delete:users` after the upgrade. Waystack asks for both and gets what the role has.
+- [ ] Tried with a real Logto and an invented account: "Sign in again to delete" asks for the password
+      again although the browser is signed in, for social sign-in too, and the deletion removes the user.
+      If Logto does not ask or does not say when (`auth_time`), Waystack refuses and nobody can delete.
 - [ ] `PRIVATE_KEY_ROTATION_GRACE_PERIOD` above 300 (seconds; Logto's default is 0). Waystack keeps the
       signing keys for up to 5 minutes, so a new key must be published before Logto signs with it.
 - [ ] Waystack's server can reach `<ENDPOINT>` over HTTPS. If it can't, nobody can sign in; people already
@@ -127,14 +138,21 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 
 ## Privacy
 
-- [ ] Developers can download their data and delete their account themselves at any time.
-- [ ] Deletion is final and takes effect immediately, in Waystack and in Logto, after a download is offered.
-      Backup copies expire within 30 days.
-- [ ] Disabling or deleting a user in Logto does not end their Waystack session, which lasts up to 30 days:
-      the deletion work must delete their `web_session` rows too, and give the operator a way to do so.
+- [x] Developers can download their data and delete their account themselves at any time, on "Your
+      account" or through the API; also when Waystack refuses their email today.
+- [x] Deletion is final and takes effect immediately in Waystack, after a download is offered. Logto comes
+      right after. If it does not answer, Waystack tries again by itself with growing waits, up to 6 hours
+      apart, and refuses that person's sign-in meanwhile.
+- [ ] An alert on the log line "A deleted account is still at the sign-in service", at level `ERROR` from an
+      hour after the deletion. `ManagementAccessRefused` in it means a wrong ID, secret or role.
+- [ ] Logto's audit log keeps the deleted user's ID, address and browser: rows older than 30 days are
+      deleted from it regularly. Backup copies expire within 30 days. "Your account" promises both.
+- [ ] The operator knows that disabling or deleting a user **in Logto** does not end their Waystack
+      session, which lasts up to 30 days. Their `web_session` rows are deleted by hand:
+      `DELETE FROM web_session WHERE developer_id = (SELECT developer_id FROM account WHERE subject = '<Logto user ID>')`.
 - [x] A custom skill is visible only to the developer who added it (#260).
 - [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.
-- [ ] A restore from backup applies again any deletions made since that backup.
+- [ ] A restore from backup applies again any deletions made since that backup (next section).
 - [ ] The privacy notice says what is stored, where, and for how long, and that goals and evidence go to the
       AI provider and search terms go to Tavily.
 - [ ] LangSmith tracing is off, because traces hold goals and evidence. Hosted mode refuses to start with it.
@@ -146,6 +164,21 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 - [ ] Logto's configuration and signing keys are included.
 - [ ] Targets: lose at most 24 hours of data, and be back within 4 hours *(estimate)*.
 - [ ] A full restore onto a clean machine done once before launch, then every three months.
+- [ ] The deletion records are copied off the server at least every hour, **apart from** the database's
+      backup: `uv run python scripts/deletion_records.py > deletions.jsonl`. They hold Logto user IDs, so the
+      copy is encrypted too. Each copy holds every deletion of the last 35 days, so only the newest is kept.
+
+**After a restore, before the site opens again**, because the backup brings back people who have deleted
+their account since:
+
+1. Restore both databases, and keep the proxy closed.
+2. Start the app once, so that it brings the database up to date.
+3. `uv run python scripts/deletion_records.py --apply deletions.jsonl`, with the newest copy. It deletes
+   these people from Waystack again; applying twice is fine. The running app then deletes them from Logto.
+4. Wait until no row of `account_deletion` has an empty `sign_in_removed_at`, then open the site.
+5. Deletions made after the newest copy are lost with it. If there may be any, say so publicly.
+6. The ledger misses the AI calls made since the backup: until the month ends, compare it with
+   the providers' own bills.
 
 ## Monitoring
 

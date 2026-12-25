@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Nothing was deleted · Waystack{% endblock %}
+{% block content %}
+<section class="{{ ui.card }} space-y-4">
+  <h2 class="text-lg font-semibold text-slate-900">Nothing was deleted</h2>
+  <p class="max-w-2xl text-slate-700" role="alert">{{ error }}</p>
+  <p><a href="/account#delete" class="inline-block {{ ui.button }}">Back to your account</a></p>
+</section>
+{% endblock %}

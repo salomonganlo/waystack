@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{# After a deletion: nobody is signed in any more, so there is no header. #}
+{% block title %}Your data is deleted · Waystack{% endblock %}
+{% block content %}
+<section class="{{ ui.card }} space-y-4" role="status">
+  <h2 class="text-lg font-semibold text-slate-900">Your data is deleted</h2>
+  {% if not hosted %}
+  <p class="max-w-2xl text-slate-700">The profile and everything in it are gone from this Waystack.</p>
+  {% elif everywhere %}
+  <p class="max-w-2xl text-slate-700">Everything you had in Waystack is gone, and so is your account at the sign-in service.</p>
+  {% else %}
+  <p class="max-w-2xl text-slate-700">Everything you had in Waystack is gone. <strong class="font-semibold text-slate-900">Your sign-in account is still being removed:</strong> the sign-in service does not answer as it should right now. Waystack goes on trying by itself, and you don't have to do anything. Until it is done, that account opens nothing here.</p>
+  {% endif %}
+  <p><a href="/" class="inline-block {{ ui.button_secondary }}">{{ "To the start page" if hosted else "Choose another profile" }}</a></p>
+</section>
+{% endblock %}

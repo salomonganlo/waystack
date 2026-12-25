@@ -15,8 +15,9 @@ import logging
 import secrets
 import time
 from base64 import b64encode, urlsafe_b64encode
+from datetime import UTC, datetime
 from hmac import compare_digest
-from typing import Self
+from typing import Any, Self
 from urllib.parse import quote_plus
 
 import httpx
@@ -24,6 +25,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.accounts import MAX_SUBJECT, Person
 from app.auth.tokens import (
+    CLOCK_SKEW_SECONDS,
     InvalidToken,
     IssuerKeys,
     SigningKeysUnavailable,
@@ -42,6 +44,8 @@ MAX_CODE_LENGTH = 4096
 
 
 MOVED = "moved"
+PROVE = "prove"
+"""In the query of the login page: the person has to prove again who they are."""
 
 
 class SignInError(Exception):
@@ -63,10 +67,12 @@ class PendingSignIn(BaseModel):
     nonce: str
     verifier: str
     started_at: float
+    prove: bool = False  # the service must ask who they are, even when it knows
 
     @classmethod
-    def new(cls) -> Self:
+    def new(cls, *, prove: bool = False) -> Self:
         return cls(
+            prove=prove,
             state=secrets.token_urlsafe(32),
             nonce=secrets.token_urlsafe(32),
             verifier=secrets.token_urlsafe(48),
@@ -94,6 +100,20 @@ class PendingSignIn(BaseModel):
         """The PKCE S256 code challenge (RFC 7636)."""
         digest = hashlib.sha256(self.verifier.encode()).digest()
         return urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+def _proof(claims: dict[str, Any], pending: PendingSignIn) -> datetime:
+    """When the person proved who they are, after this sign-in started. Someone at a computer
+    left signed in could take the request for a proof out of the address, so without a new one
+    the sign-in is refused."""
+    proved = claims.get("auth_time")
+    if (
+        not isinstance(proved, int | float)
+        or not pending.started_at - CLOCK_SKEW_SECONDS <= proved <= time.time() + CLOCK_SKEW_SECONDS
+    ):
+        logger.warning("Sign-in refused: the service did not ask again who it is")
+        raise SignInRefused("Not a new proof of who it is")
+    return datetime.fromtimestamp(proved, UTC)
 
 
 def _name(host: str) -> str:
@@ -126,9 +146,10 @@ class SignIn:
         self._client_secret = client_secret
         self._callback = f"{public_url}{CALLBACK_PATH}"
 
-    async def start(self) -> tuple[str, PendingSignIn]:
-        """Where to send the browser, and what to keep for its callback."""
-        pending = PendingSignIn.new()
+    async def start(self, *, prove: bool = False) -> tuple[str, PendingSignIn]:
+        """Where to send the browser, and what to keep for its callback. With `prove`, the
+        service asks who they are even when it knows, and says when they answered."""
+        pending = PendingSignIn.new(prove=prove)
         address = await self._endpoint("authorization_endpoint")
         parameters = {
             "response_type": "code",
@@ -139,6 +160,8 @@ class SignIn:
             "nonce": pending.nonce,
             "code_challenge": pending.challenge,
             "code_challenge_method": "S256",
+            # `max_age` makes it state the time of the proof (`auth_time`), which is checked.
+            **({"prompt": "login", "max_age": str(MAX_PENDING_SECONDS)} if prove else {}),
         }
         return str(httpx.URL(address).copy_merge_params(parameters)), pending
 
@@ -159,12 +182,14 @@ class SignIn:
         subject, email, name = claims["sub"], claims.get("email"), claims.get("name")
         if len(subject) > MAX_SUBJECT or not subject.isprintable():
             raise SignInRefused("The ID token has an unusable subject")
+        proved_at = _proof(claims, pending) if pending.prove else None
         return Person(
             issuer=self.issuer,
             subject=subject,
             email=email if isinstance(email, str) else None,
             email_verified=claims.get("email_verified") is True,
             name=name if isinstance(name, str) else None,
+            proved_at=proved_at,
         )
 
     async def sign_out_address(self) -> str:
@@ -177,10 +202,9 @@ class SignIn:
         }
         return str(httpx.URL(address).copy_merge_params(parameters))
 
-    @property
-    def login_page(self) -> str:
+    def login_page(self, *, prove: bool = False) -> str:
         """The website's own login page. The query says that the browser was already moved."""
-        return f"{self.public_url}/auth/login?{MOVED}=1"
+        return f"{self.public_url}/auth/login?{MOVED}=1" + (f"&{PROVE}=1" if prove else "")
 
     def is_at_home(self, host: str) -> bool:
         """Whether a `Host` header names the website's own address. The port does not count, as

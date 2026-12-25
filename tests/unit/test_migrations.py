@@ -36,6 +36,7 @@ APP_TABLES = {
     "path_change",
     "account",
     "web_session",
+    "account_deletion",
 }
 
 
@@ -424,6 +425,35 @@ def test_a_downgrade_refuses_to_strand_developers_with_an_account(engine: Engine
             command.downgrade(_config(connection), "c4e8a17d92b6")
 
         assert "account" in inspect(connection).get_table_names()
+
+
+def test_a_downgrade_refuses_to_forget_an_unfinished_deletion(engine: Engine) -> None:
+    """`36d36cd8b307`: finished ones go, and so do sessions that only open "Your account"."""
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "36d36cd8b307")
+        connection.execute(text("INSERT INTO developer (id, display_name) VALUES (1, 'Ada')"))
+        for raw, refusal in (("kept", "NULL"), ("ended", "'TEMPORARY'")):
+            connection.execute(
+                text(
+                    "INSERT INTO web_session (token_hash, developer_id, created_at, last_used_at,"
+                    f" expires_at, email_refusal) VALUES ('{raw}', 1, '2026-12-25',"
+                    f" '2026-12-25', '2026-12-25', {refusal})"
+                )
+            )
+        connection.execute(
+            text(
+                "INSERT INTO account_deletion (issuer, subject, requested_at, attempts,"
+                " next_attempt_at) VALUES ('i', 's', '2026-12-25', 0, '2026-12-25')"
+            )
+        )
+
+        with pytest.raises(RuntimeError, match="1 deleted account"):
+            command.downgrade(_config(connection), "9767afcc80d5")
+        connection.execute(text("UPDATE account_deletion SET sign_in_removed_at = '2026-12-25'"))
+        command.downgrade(_config(connection), "9767afcc80d5")
+
+        assert "account_deletion" not in inspect(connection).get_table_names()
+        assert connection.execute(text("SELECT token_hash FROM web_session")).all() == [("kept",)]
 
 
 def test_the_ledger_and_the_running_checks_are_added_to_a_database_in_use(engine: Engine) -> None:

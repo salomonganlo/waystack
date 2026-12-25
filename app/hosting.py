@@ -8,6 +8,7 @@ from sqlalchemy.exc import ArgumentError
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.auth.logto import ISSUER_PATH
 from app.config import AppMode, Settings
 from app.domain.budget import DECIDED, Budget
 from app.llm.prices import model_price
@@ -21,6 +22,8 @@ HOSTED_ONLY = (
     "oidc_issuer",
     "oidc_client_id",
     "oidc_client_secret",
+    "logto_management_app_id",
+    "logto_management_app_secret",
 )
 
 MIN_SESSION_SECRET_LENGTH = 32
@@ -149,16 +152,27 @@ def _budget_problems(budget: Budget) -> list[str]:
 
 def _sign_in_problems(settings: Settings) -> list[str]:
     problems: list[str] = []
-    if not _is_public_https(settings.oidc_issuer or ""):
+    issuer = settings.oidc_issuer or ""
+    if not (_is_public_https(issuer) and issuer.endswith(ISSUER_PATH)):
         problems.append(
-            "OIDC_ISSUER must be the sign-in service's issuer, on a public https:// name,"
-            " e.g. https://auth.example.com/oidc"
+            "OIDC_ISSUER must be the issuer of a self-hosted Logto, on a public https:// name,"
+            f" e.g. https://auth.example.com{ISSUER_PATH}"
         )
     if not (settings.oidc_client_id or "").strip():
         problems.append("OIDC_CLIENT_ID must be set, to Waystack's ID at the sign-in service")
     secret = settings.oidc_client_secret
     if secret is None or not secret.get_secret_value().strip():
         problems.append("OIDC_CLIENT_SECRET must be set, to the secret of OIDC_CLIENT_ID")
+    if not (settings.logto_management_app_id or "").strip():
+        problems.append(
+            "LOGTO_MANAGEMENT_APP_ID must be set, to Waystack's machine-to-machine application"
+            " in Logto: without it nobody can delete their account there"
+        )
+    secret = settings.logto_management_app_secret
+    if secret is None or not secret.get_secret_value().strip():
+        problems.append(
+            "LOGTO_MANAGEMENT_APP_SECRET must be set, to the secret of that application"
+        )
     return problems
 
 

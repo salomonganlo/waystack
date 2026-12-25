@@ -28,6 +28,8 @@ SAFE: dict[str, Any] = {
     "oidc_issuer": "https://auth.example.com/oidc",
     "oidc_client_id": "waystack-web",
     "oidc_client_secret": SecretStr("test-secret"),
+    "logto_management_app_id": "waystack-server",
+    "logto_management_app_secret": SecretStr("test-secret"),
 }
 
 
@@ -74,6 +76,8 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
         "OIDC_ISSUER",
         "OIDC_CLIENT_ID",
         "OIDC_CLIENT_SECRET",
+        "LOGTO_MANAGEMENT_APP_ID",
+        "LOGTO_MANAGEMENT_APP_SECRET",
         "LANGSMITH_TRACING",
     ):
         assert message.count(f"\n- {name} ") == 1
@@ -103,7 +107,10 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
         ({"oidc_issuer": "https://auth.example.com/oidc?a=b"}, "OIDC_ISSUER"),
         ({"oidc_issuer": "https://test-user:test-password@example.com"}, "OIDC_ISSUER"),
         ({"oidc_issuer": "https://[broken"}, "OIDC_ISSUER"),
+        ({"oidc_issuer": "https://auth.example.com/other"}, "OIDC_ISSUER"),  # not a Logto's
         ({"oidc_client_id": " "}, "OIDC_CLIENT_ID"),
+        ({"logto_management_app_id": None}, "LOGTO_MANAGEMENT_APP_ID"),
+        ({"logto_management_app_secret": SecretStr(" ")}, "LOGTO_MANAGEMENT_APP_SECRET"),
         ({"oidc_client_secret": None}, "OIDC_CLIENT_SECRET"),
         ({"oidc_client_secret": SecretStr(" ")}, "OIDC_CLIENT_SECRET"),
         ({"langsmith_tracing": True}, "LANGSMITH_TRACING"),

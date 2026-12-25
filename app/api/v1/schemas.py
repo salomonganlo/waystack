@@ -1,21 +1,12 @@
 """Models that several JSON API resources share."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime
-from typing import Annotated, Self, cast
+from typing import Self, cast
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.gap import CustomSkillRef, SkillKey
 from app.domain.progress import Progress
-
-
-def _in_utc(moment: datetime) -> datetime:
-    """The database may give back a time without its zone; every stored time is UTC."""
-    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
-
-
-UtcDatetime = Annotated[datetime, AfterValidator(_in_utc)]
 
 
 def _check_storable(value: object) -> None:

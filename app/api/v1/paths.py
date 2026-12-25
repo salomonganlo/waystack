@@ -20,7 +20,7 @@ from app.api.v1.problems import (
     ProblemError,
     problem_responses,
 )
-from app.api.v1.schemas import ProgressOut, SkillRef, UtcDatetime
+from app.api.v1.schemas import ProgressOut, SkillRef
 from app.domain.enrichment import EnrichmentState, TextSource
 from app.domain.gap import AdjustmentKind, GapItem, GapKind, SkillKey
 from app.domain.path import StepStatus
@@ -39,6 +39,7 @@ from app.roadmap_page import (
     roadmap_deadline,
 )
 from app.roadmaps import Refusal, Roadmaps
+from app.utc import UtcDatetime
 from app.web import RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}", responses=problem_responses(NOT_FOUND))
