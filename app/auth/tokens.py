@@ -1,7 +1,7 @@
 """Check an access token without asking the issuer: who issued it, for whom, until when.
 
-    keys = IssuerKeys(issuer, http)  # one per issuer, for the life of the app
-    verifier = TokenVerifier(issuer=issuer, audience=api_url, keys=keys)
+    keys = IssuerKeys(issuer, http)  # one per issuer; `await keys.aclose()` at shutdown
+    verifier = TokenVerifier(keys, audience=api_url)
 
     token = await verifier.verify(bearer)  # InvalidToken -> 401, SigningKeysUnavailable -> 503
     token.require("waystack:write")  # MissingScope -> 403
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # Public-key signatures only: `none` and the shared-secret HMAC family are never valid here.
 ALGORITHMS = frozenset({"ES256", "ES384", "ES512", "RS256", "PS256"})
 CLOCK_SKEW_SECONDS = 5
-MAX_TOKEN_LENGTH = 16_384  # in characters; ours are well under 2,000
+MAX_TOKEN_LENGTH = 16_384  # in characters
 
 MAX_AGE_SECONDS = 5 * 60
 MIN_INTERVAL_SECONDS = 10
@@ -107,7 +107,7 @@ class IssuerKeys:
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._issuer = issuer
+        self.issuer = issuer
         self._origin = _safe_origin(issuer)
         self._http = http
         self._clock = clock
@@ -172,9 +172,9 @@ class IssuerKeys:
         return True
 
     async def _download(self) -> dict[str, jwt.PyJWK]:
-        url = f"{self._issuer.rstrip('/')}/.well-known/openid-configuration"
+        url = f"{self.issuer.rstrip('/')}/.well-known/openid-configuration"
         discovery = _Discovery.model_validate_json(await self._get(url))
-        if discovery.issuer != self._issuer:
+        if discovery.issuer != self.issuer:
             raise _UntrustedAnswer("the discovery document is for another issuer")
         # The issuer's own origin is https (or this machine), so the keys' address is too.
         if _origin(httpx.URL(discovery.jwks_uri)) != self._origin:
@@ -232,10 +232,11 @@ def _is_loopback(host: str) -> bool:
 
 
 class TokenVerifier:
-    """Accepts only unexpired access tokens that `issuer` signed for `audience` alone."""
+    """Accepts only unexpired tokens that the issuer of `keys` signed for `audience` alone."""
 
-    def __init__(self, *, issuer: str, audience: str, keys: IssuerKeys) -> None:
-        self._issuer = issuer
+    def __init__(self, keys: IssuerKeys, *, audience: str) -> None:
+        if not audience.strip():
+            raise ValueError("The audience must not be empty")
         self._audience = audience
         self._keys = keys
 
@@ -268,7 +269,7 @@ class TokenVerifier:
             token,
             key,
             algorithms=[key.algorithm_name],  # the key's own algorithm, not the token's choice
-            issuer=self._issuer,
+            issuer=self._keys.issuer,
             audience=self._audience,
             leeway=CLOCK_SKEW_SECONDS,
             options={

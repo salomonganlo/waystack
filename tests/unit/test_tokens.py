@@ -129,7 +129,7 @@ class FakeIssuer:
         return IssuerKeys(issuer, http, clock=lambda: self.now)
 
     def verifier(self, issuer: str = ISSUER) -> TokenVerifier:
-        return TokenVerifier(issuer=issuer, audience=AUDIENCE, keys=self.issuer_keys(issuer))
+        return TokenVerifier(self.issuer_keys(issuer), audience=AUDIENCE)
 
 
 def verify(verifier: TokenVerifier, token: str) -> AccessToken:
@@ -376,11 +376,18 @@ def test_printing_an_accepted_token_does_not_name_the_person(issuer: FakeIssuer,
         pytest.param("https:///oidc", id="no host"),
         pytest.param("https://auth.example.com/oidc?tenant=1", id="query"),
         pytest.param("", id="empty"),
+        pytest.param(" ", id="blank"),
     ],
 )
 def test_an_unsafe_issuer_address_is_refused_at_startup(url: str):
     with pytest.raises(ValueError, match="issuer"):
         IssuerKeys(url, httpx.AsyncClient())
+
+
+@pytest.mark.parametrize("audience", ["", " "])
+def test_an_empty_audience_is_refused_at_startup(issuer: FakeIssuer, audience: str):
+    with pytest.raises(ValueError, match="audience"):
+        TokenVerifier(issuer.issuer_keys(), audience=audience)
 
 
 @pytest.mark.parametrize("host", ["localhost:3001", "127.0.0.1:3001", "[::1]:3001"])
