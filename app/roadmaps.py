@@ -27,6 +27,7 @@ from sqlmodel import Session, col, select
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
 from app.domain import gap as gap_rules
+from app.domain.domains import domain_key
 from app.domain.enrichment import EnrichmentState
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.gap import (
@@ -73,6 +74,7 @@ from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.domain.target_companies import (
     MAX_TARGET_COMPANIES,
     TOO_MANY_COMPANIES,
+    NamedCompany,
     company_key,
 )
 from app.models import (
@@ -538,8 +540,9 @@ class Roadmaps:
     ) -> PathVersion:
         """Replace the roadmap's product needs with `needs`, ranked for `description`, and
         re-plan against them: the new path version says, for each step kept, how its rank
-        moved, and that the project description changed when it did. Concurrent refreshes
-        both store: the last write stands."""
+        moved, and that the project description changed when it did. A ranking of a description
+        that is no longer the roadmap's is dropped (#289). Concurrent refreshes for the same
+        one both store: the last write stands."""
         targets = [target.skill_id for target in self.goal_targets(roadmap)]
         before = self.product_needs(roadmap)  # read now: the store below expires it
         was = ranks(needs_ranking(before.ranked(), targets) if before else [])
@@ -551,14 +554,18 @@ class Roadmaps:
             ProductNeeds.storing(roadmap.id, today, description, needs),
             ChangeReason.DESCRIPTION if changed else ChangeReason.NEEDS,
             lambda skill: Shift(was.get(skill), now.get(skill)),
+            still_asked=lambda: roadmap.description == description,
         )
 
-    def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:
-        """Replace the roadmap's market snapshot with `check` and re-plan against it: the new
-        path version says, for each step kept, how its share of posts moved. Concurrent
-        refreshes both store: the last write stands. Only the companies still named when it
-        is written keep their posts: one removed during the check is not searched yet when
-        named again."""
+    def store_market(
+        self, roadmap: Roadmap, brief: MarketBrief, check: MarketCheck, today: date
+    ) -> PathVersion:
+        """Replace the roadmap's market snapshot with `check`, the answer to `brief`, and
+        re-plan against it: the new path version says, for each step kept, how its share of
+        posts moved. A check of a target domain that is no longer the roadmap's is dropped
+        (#289). Concurrent refreshes for the same one both store: the last write stands. Only
+        the companies still named as they were searched keep their posts: one removed during
+        the check is not searched yet when named again."""
         before = self.market_snapshot(roadmap)  # read now: the store below expires it
         earlier = skill_counts(self.market_posts(before)) if before else None
         earlier_posts = len(before.posts) if before else 0
@@ -571,27 +578,34 @@ class Roadmaps:
 
         roadmap_id = roadmap.id
         assert roadmap_id is not None  # a stored roadmap
-        snapshot = MarketSnapshot.storing(roadmap_id, today, roadmap.target_domain, check)
+        snapshot = MarketSnapshot.storing(roadmap_id, today, brief.target_domain, check)
+        searched = domain_key(brief.target_domain or "")
         return self._store_priority(
             roadmap,
             snapshot,
             ChangeReason.MARKET,
             shift,
-            before_commit=lambda: self._keep_named_company_posts(snapshot),
+            still_asked=lambda: domain_key(roadmap.target_domain or "") == searched,
+            before_commit=lambda: self._keep_named_company_posts(snapshot, brief.companies),
         )
 
-    def _keep_named_company_posts(self, snapshot: MarketSnapshot) -> None:
-        """Drop from the `snapshot` just written the posts of companies no longer named. Read
-        inside the snapshot's write transaction, so no removal commits in between. A group
-        names its company: it is found by its name key, as the page finds it; the match key
-        (a job board's, #170) only chose its posts."""
-        named = set(
-            self.session.exec(
-                select(TargetCompany.name_key).where(
+    def _keep_named_company_posts(
+        self, snapshot: MarketSnapshot, searched: Iterable[NamedCompany]
+    ) -> None:
+        """Drop from the `snapshot` just written the posts of companies no longer named as they
+        were `searched`: removed, or named again with another job board (#170). Read inside the
+        snapshot's write transaction, so no change commits in between. A group names its
+        company: it is found by its name key, as the page finds it."""
+        match_keys = {company_key(company.name): company.key for company in searched}
+        named = {
+            name_key
+            for name_key, board in self.session.exec(
+                select(TargetCompany.name_key, TargetCompany.board).where(
                     TargetCompany.roadmap_id == snapshot.roadmap_id
                 )
             )
-        )
+            if match_keys.get(name_key) == (board or name_key)
+        }
         groups = snapshot.company_posts or []
         kept = [group for group in groups if company_key(group["company"]) in named]
         if kept != groups:
@@ -608,14 +622,20 @@ class Roadmaps:
         reason: ChangeReason,
         shift: Callable[[SkillKey], Shift | None],
         *,
+        still_asked: Callable[[], bool],
         before_commit: Callable[[], None] = lambda: None,
     ) -> PathVersion:
         """Replace the roadmap's one row of `row`'s table (a market snapshot or its product
         needs) and re-plan against it: each step kept whose `shift` moved says so, for
         `reason`. ON CONFLICT DO UPDATE on the roadmap's one row: of two refreshes at once,
-        the last to write stands, and neither fails. `before_commit` runs in the write's
-        transaction, right after it."""
+        the last to write stands, and neither fails.
+
+        The answer took seconds, and the roadmap may ask about something else by now: unless
+        it is `still_asked`, nothing is stored (#289). That is checked, and `before_commit`
+        runs, in the write's transaction, right after it: no change of the roadmap commits in
+        between, on SQLite because the write has begun, on Postgres because of the lock."""
         self._expect_no_pending()
+        self._lock(Roadmap, roadmap.id)  # a company removed at once is seen, or waits
         table = type(row)
         values = row.model_dump(exclude={"id"})
         self.session.exec(
@@ -623,6 +643,10 @@ class Roadmaps:
             .values(**values)
             .on_conflict_do_update(index_elements=[col(table.roadmap_id)], set_=values)
         )
+        self.session.refresh(roadmap)
+        if not still_asked():
+            self.session.rollback()
+            return self.current_path(roadmap)
         before_commit()
         self.session.commit()
         gap = self.gap(roadmap)
@@ -708,6 +732,15 @@ class Roadmaps:
         assert not (self.session.new or self.session.dirty), (
             "commit or roll back pending changes before calling a Roadmaps write method"
         )
+
+    def _lock(self, table: type[Developer] | type[Roadmap], row_id: int | None) -> None:
+        """Make other writers that lock this row wait until this transaction ends: on Postgres
+        two transactions write side by side, each on what it read before the other committed.
+        The next statement reads what the last holder wrote. SQLite has one writer at a time
+        and leaves the clause out. `key_share` lets inserts that only refer to the row pass."""
+        self.session.exec(
+            select(table.id).where(col(table.id) == row_id).with_for_update(key_share=True)
+        ).first()
 
     def _roadmap_of(self, step: Step) -> Roadmap:
         version = self.session.get_one(PathVersion, step.path_version_id)

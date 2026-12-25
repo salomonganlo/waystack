@@ -228,7 +228,7 @@ class MarketSnapshot(SQLModel, table=True):
     taken_on: date
     scope: SearchScope  # the search the posts came from
     domain: str | None = None  # the domain that search named, if any
-    target_domain: str | None = None  # the roadmap's target domain when taken
+    target_domain: str | None = None  # the target domain the check was asked about
     query: str
     widened: bool  # the first search of the plan gave too few posts
     # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (required, or

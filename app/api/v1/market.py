@@ -153,7 +153,7 @@ class MarketSnapshotOut(BaseModel):
     is_old: bool = Field(description="Old enough to offer a new check.")
     query: str = Field(description="What was searched.")
     scope: SearchScope
-    target_domain: str | None = Field(description="The roadmap's target domain at the time.")
+    target_domain: str | None = Field(description="The target domain the check was for.")
     widened: bool = Field(description="The first search gave too few posts.")
     orders_path: bool = Field(description="Whether it has enough posts to order the path.")
     notice: str | None = Field(
@@ -357,12 +357,13 @@ def _store(
     roadmaps: Roadmaps,
     roadmap: Roadmap,
     today: date,
+    brief: MarketBrief,
     result: AIResult[MarketCheck | None],
     *,
     search_on: bool,
 ) -> MarketCheckOut:
     if result.value is not None:
-        roadmaps.store_market(roadmap, result.value, today)
+        roadmaps.store_market(roadmap, brief, result.value, today)
     market = _market_out(
         roadmaps,
         roadmap,
@@ -384,11 +385,15 @@ async def refresh_market(
     marketer: ApiMarketer,
 ) -> MarketCheckOut:
     """Search recent job posts for the role and the target companies, and re-plan the path
-    against them. Without a search key nothing is searched and nothing changes."""
+    against them. Without a search key nothing is searched and nothing changes. When the
+    target domain changes during the search, its result is dropped: the market still
+    `needs_refresh`, for the new domain."""
     brief = await run_in_threadpool(_brief, roadmaps, roadmap, goal_templates)
     result = await check_market(brief, marketer, today)
     search_on = marketer.search is not None
-    return await run_in_threadpool(_store, roadmaps, roadmap, today, result, search_on=search_on)
+    return await run_in_threadpool(
+        _store, roadmaps, roadmap, today, brief, result, search_on=search_on
+    )
 
 
 class MarketMinimum(RequestModel):
