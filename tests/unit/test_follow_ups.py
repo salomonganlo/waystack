@@ -135,6 +135,12 @@ def test_only_answered_questions_are_kept_tidied_and_at_most_three() -> None:
     )
 
 
+def test_a_nul_only_a_tampered_form_sends_is_left_out() -> None:
+    assert answered(["Which\x00 one?"], ["This\x00 one"]) == (
+        FollowUpAnswer("Which one?", "This one"),
+    )
+
+
 def test_answers_are_cut_to_the_maximum_length() -> None:
     long_text = "x" * (MAX_QUESTION_LENGTH + 50)
 

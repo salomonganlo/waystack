@@ -155,7 +155,7 @@ def _open_planned_roadmap(
 
 
 def goal_error(text: str, goal_type: str) -> str | None:
-    if not text or len(text) > MAX_GOAL_TEXT:
+    if not text or len(text) > MAX_GOAL_TEXT or "\x00" in text:  # Postgres stores no NUL
         return GOAL_TEXT_ERROR
     if goal_type not in GoalType:
         return GOAL_TYPE_ERROR

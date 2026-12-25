@@ -31,6 +31,13 @@ LINK_ERROR = "The link must start with http:// or https:// and name a public pag
 AI_USE_ERROR = f"Write at most {MAX_AI_USE:,} characters about how you used AI."
 
 
+def _storable(text: str | None) -> str | None:
+    """`text` without a NUL character, which Postgres does not store."""
+    if text and "\x00" in text:
+        raise ValueError("a NUL character")
+    return text
+
+
 _HTTP_URL = TypeAdapter(HttpUrl)
 
 
@@ -50,14 +57,20 @@ class Evidence(BaseModel):
     account of how the developer used AI."""
 
     text: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=MIN_TEXT, max_length=MAX_TEXT)
+        str,
+        StringConstraints(strip_whitespace=True, min_length=MIN_TEXT, max_length=MAX_TEXT),
+        AfterValidator(_storable),
     ]
     link: Annotated[
-        str | None, BeforeValidator(lambda raw: raw.strip() or None), AfterValidator(_http_url)
+        str | None,
+        BeforeValidator(lambda raw: raw.strip() or None),
+        AfterValidator(_storable),
+        AfterValidator(_http_url),
     ] = None
     ai_use: Annotated[
         Annotated[str, StringConstraints(max_length=MAX_AI_USE)] | None,
         BeforeValidator(lambda raw: (raw or "").strip() or None),
+        AfterValidator(_storable),
     ] = None  # "How did you use AI, and what did you change?", optional
 
 

@@ -336,12 +336,15 @@ def test_a_failed_goal_with_no_plan_shows_the_notice_once_with_or_without_htmx(
     assert ('hx-swap-oob="true"' in response.text) is bool(headers)
 
 
-def test_an_empty_free_text_goal_is_refused_before_any_ai_call(client: TestClient) -> None:
+@pytest.mark.parametrize("goal", ["   ", "Build an API\x00"])  # Postgres stores no NUL
+def test_an_unusable_free_text_goal_is_refused_before_any_ai_call(
+    client: TestClient, goal: str
+) -> None:
     create_developer(client)
     model = FakeChatModel(answer=INTERPRETATION)
     use_chat_models(client, model)
 
-    response = post_goal(client, "   ")
+    response = post_goal(client, goal)
 
     assert response.status_code == 422
     assert "Describe your goal" in response.text
@@ -586,12 +589,26 @@ def test_an_unknown_goal_template_gets_no_questions(client: TestClient) -> None:
     assert ask_questions(client, {"template_id": "no-such-template"}).status_code == 404
 
 
-def test_an_empty_free_text_goal_is_refused_before_asking_the_ai(client: TestClient) -> None:
+def test_a_nul_in_the_target_domain_is_refused_before_any_ai_call(client: TestClient) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[QUESTIONS])
+    use_chat_models(client, model)
+    goal = {"goal_text": "Build an API", "goal_type": "project", "target_domain": "fin\x00tech"}
+
+    assert ask_questions(client, goal).status_code == 422
+    assert client.post("/roadmaps/free-text", data=goal).status_code == 422
+    assert model.received == []
+
+
+@pytest.mark.parametrize("goal", ["  ", "Build an API\x00"])
+def test_an_unusable_free_text_goal_is_refused_before_asking_the_ai(
+    client: TestClient, goal: str
+) -> None:
     create_developer(client)
     model = FakeChatModel(answers=[QUESTIONS])
     use_chat_models(client, model)
 
-    response = ask_questions(client, {"goal_text": "  ", "goal_type": "project"})
+    response = ask_questions(client, {"goal_text": goal, "goal_type": "project"})
 
     assert response.status_code == 422
     assert "Describe your goal" in response.text

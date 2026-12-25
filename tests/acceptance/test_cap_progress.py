@@ -492,21 +492,38 @@ def submit_evidence(
         (EVIDENCE, "ftp://example.com/repo", "The link must start with http:// or https://"),
         (EVIDENCE, "javascript:alert(1)", "The link must start with http:// or https://"),
         (EVIDENCE, "not a link", "The link must start with http:// or https://"),
+        (f"{EVIDENCE}\x00", "", "Write 20 to 10,000 characters"),  # Postgres stores no NUL
+        (EVIDENCE, "https://example.com/\x00", "The link must start with http:// or https://"),
     ],
 )
 def test_invalid_evidence_re_renders_the_step_with_the_error(
     client: TestClient, text: str, link: str, error: str
 ) -> None:
     page = client.get(open_python_backend(client)).text
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE))
+    use_chat_models(client, model)
 
     response = submit_evidence(client, page, 1, text, link)
 
     assert response.status_code == 422
+    assert model.received == []  # refused before the paid review
     (shown,) = rows_without_skill(response.text, "data-evidence-error")
     assert shown == {"evidence-error": str(1)}
     assert error in response.text
     assert rows(response.text, "data-step")[GIT]["status"] == "pending"
     assert "data-evidence-attempt" not in response.text
+
+
+def test_a_nul_in_how_ai_was_used_is_refused_before_the_review(client: TestClient) -> None:
+    page = client.get(open_python_backend(client)).text
+    model = FakeChatModel(answer=ReviewAnswer(verdict=Verdict.DONE))
+    use_chat_models(client, model)
+
+    response = submit_evidence(client, page, 1, ai_use="It wrote\x00 the tests")
+
+    assert response.status_code == 422
+    assert "Write at most 2,000 characters about how you used AI" in response.text
+    assert model.received == []
 
 
 HINT = "Add a test for the 404 path of your GET endpoint, then submit again."
