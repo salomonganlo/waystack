@@ -145,7 +145,7 @@ class Settings(BaseSettings):
     def _per_call_timeouts_fit_the_deadline(self) -> Self:
         """The calls of one model, retries included, and a Tavily call must each end before
         the overall deadline; otherwise the first slow call uses the whole budget and a
-        fallback model never gets a turn (the provider SDKs retry a timeout)."""
+        fallback model never gets a turn (a timeout is retried)."""
         tries = self.llm_max_retries + 1
         if tries * self.llm_timeout_seconds >= self.llm_deadline_seconds:
             raise ValueError(
