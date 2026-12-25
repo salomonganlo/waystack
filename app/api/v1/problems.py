@@ -67,6 +67,15 @@ STEP_ALREADY_DONE = ProblemKind(
 STALE_STEP = ProblemKind(
     "stale-step", HTTPStatus.CONFLICT, "The step is from an earlier path version"
 )
+TOO_MANY_STEPS = ProblemKind(
+    "too-many-steps", HTTPStatus.CONFLICT, "The path would grow past its step limit"
+)
+ENRICHMENT_RUNNING = ProblemKind(
+    "enrichment-running", HTTPStatus.CONFLICT, "Another request is enriching the path"
+)
+ENRICHMENT_USED_UP = ProblemKind(
+    "enrichment-used-up", HTTPStatus.CONFLICT, "The path version has no enrichment attempt left"
+)
 
 
 class FieldError(BaseModel):
