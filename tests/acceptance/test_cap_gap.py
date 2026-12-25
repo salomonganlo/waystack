@@ -1021,6 +1021,55 @@ def test_the_enrichment_answer_after_a_gap_change_keeps_what_changed_under_the_g
     assert_changes_under_the_gap_form(retried, roadmap)
 
 
+def refusal_in(page: str, start: str, end: str) -> str:
+    """The text of the page's only alert, which sits between `start` and `end`."""
+    (alert,) = re.findall(r'<p [^>]*role="alert"[^>]*>([^<]+)</p>', page)
+    assert page.index(start) < page.index('role="alert"') < page.index(end, page.index(start))
+    return alert
+
+
+@pytest.mark.parametrize(
+    ("route", "data", "message"),
+    [
+        ("additions", {"name": "Rust", "level": "Guru"}, "Choose a target level"),
+        ("additions", {"name": " ", "level": "Beginner"}, "Enter the name of the skill to add."),
+        ("exclusions", {"skill_id": "999999"}, "That skill is not in this gap."),
+    ],
+    ids=["addition-bad-level", "addition-no-name", "exclusion-not-in-gap"],
+)
+def test_a_refused_gap_change_says_why_once_under_the_gap_form(
+    client: TestClient, route: str, data: dict[str, str], message: str
+) -> None:
+    roadmap = open_roadmap(client)
+
+    response = client.post(f"{roadmap}/{route}", data=data, headers=HTMX)
+
+    assert response.status_code == 422
+    assert message in refusal_in(response.text, "data-add-form", 'id="path"')
+
+
+def test_a_refusal_leaves_what_changed_where_it_was_so_the_page_does_not_jump(
+    client: TestClient,
+) -> None:
+    """At the top as the page opened, or under the gap form after an accepted change."""
+    roadmap = open_roadmap(client)
+    changed = client.post(f"{roadmap}/exclusions", data={"skill_id": DOCKER}, headers=HTMX).text
+    opened = client.get(roadmap).text
+
+    for page, under_the_form in ((opened, False), (changed, True)):
+        (view,) = opening_tags(page, 'id="gap-view"')
+        sent = re.search(r"hx-vals='([^']*)'", view)  # htmx adds it to every form inside
+        data = {"name": " ", "level": "Beginner", **(json.loads(sent[1]) if sent else {})}
+
+        refused = client.post(f"{roadmap}/additions", data=data, headers=HTMX).text
+
+        assert "Enter the name" in refusal_in(refused, "data-add-form", 'id="path"')
+        for shown in (page, refused):
+            below = shown.index("data-add-form") < shown.index('id="what-changed"')
+            assert below is under_the_form
+        assert opening_tags(refused, 'id="gap-view"') == [view]
+
+
 def gap_row_text(page: str, marker: str) -> str:
     """The text of the gap row whose opening tag carries `marker`."""
     start = page.index(marker, page.index('id="gap"'))

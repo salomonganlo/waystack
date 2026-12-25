@@ -274,6 +274,8 @@ def render_gap_view(
     enriched_version: int | None = None,
     out_of_band: bool = False,
     gap_change: bool = False,
+    error_at_click: bool = False,
+    refused_suggestion: str | None = None,
     market_only: bool = False,
     needs_only: bool = False,
     auto_needs: bool = False,
@@ -291,7 +293,9 @@ def render_gap_view(
     notice of the goal and the path version is, even if empty.
     With `out_of_band`, the gap view replaces the page's by id, wherever it now is (the
     enrichment answer, #184). With `gap_change`, an HTMX answer shows "What changed" under
-    the gap form, where the click was, rather than at the top (#192).
+    the gap form, where the click was, rather than at the top (#192). With
+    `error_at_click` (a refused gap change), the `error` shows there too, or in the row of
+    the `refused_suggestion`, by its name.
 
     With `market_only`, the answer holds just the market panel and the step list, swapped
     out of band (the market check changes nothing else, #141); with `needs_only`, the
@@ -344,6 +348,7 @@ def render_gap_view(
         today=today,
         page=page,
         error=error,
+        refused_suggestion=refused_suggestion,
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
         enriched_version=enriched_version,
@@ -374,6 +379,7 @@ def render_gap_view(
             **context,
             "gap_view_oob": out_of_band,
             "changed_under_gap": gap_change and not page,
+            "error_at_click": error_at_click,
             **site_header(roadmaps, today, NavItem.ROADMAP if roadmap.is_active else None),
         },
         status_code=error_status

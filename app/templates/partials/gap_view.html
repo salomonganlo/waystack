@@ -19,10 +19,12 @@
 {# The notice slot sits outside the gap view: an out-of-band gap view (the enrichment
    answer) must not carry a second notice inside it. #}
 {% if ai_notice_oob or model_switch_oob %}{% include "partials/ai_notice.html" %}{% endif %}
-<div id="gap-view"{% if gap_view_oob %} hx-swap-oob="true"{% endif %} class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML">
-{% if error %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
+<div id="gap-view"{% if gap_view_oob %} hx-swap-oob="true"{% endif %} class="space-y-8" hx-target="#gap-view" hx-swap="outerHTML"{% if changed_under_gap %} hx-vals='{"changed_under_gap": "true"}'{% endif %}>
+{% if error and not error_at_click %}<p class="{{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
 {# Top to bottom (#192): summary, What changed, gap, path, market or product needs, history.
-   After a gap change, What changed shows under the gap form instead, where the click was. #}
+   After a gap change, What changed shows under the gap form instead, where the click was; so
+   does the reason of a refused one, or in the row of the suggestion that was clicked. A
+   refusal leaves What changed where it was: `hx-vals` above sends that with every form. #}
 {% include "partials/roadmap_summary.html" %}
 {% if not changed_under_gap %}{% include "partials/what_changed.html" %}{% endif %}
 <section id="gap" class="{{ ui.card }}">
@@ -119,6 +121,7 @@
     </label>
     <button type="submit" class="{{ ui.button }}">Add to gap</button>
   </form>
+  {% if error and error_at_click and not refused_suggestion %}<p class="mt-4 {{ ui.error }}" role="alert">{{ error }}</p>{% endif %}
   <p class="mt-2 {{ ui.muted }}">A name from the skill graph adds that skill with its parents; any other name adds a custom skill.</p>
 </section>
 {% if changed_under_gap %}{% include "partials/what_changed.html" %}{% endif %}

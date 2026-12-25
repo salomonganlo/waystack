@@ -531,6 +531,7 @@ def roadmap_page_context(
     today: date,
     page: bool = False,
     error: str | None = None,
+    refused_suggestion: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
     enriched_version: int | None = None,
@@ -553,6 +554,8 @@ def roadmap_page_context(
     The notice shows the version's enrichment state only on the page or in the answer to an
     enrichment request (of version number `enriched_version`); an `ai_unavailable_reason`
     of the request overrides it and swaps the notice into the page's slot out of band.
+    A `refused_suggestion` that is no longer offered has no row to show the `error` in: it is
+    dropped, and the error shows under the gap form.
     """
     steps = version.steps
     upcoming = next_step(steps)
@@ -580,6 +583,21 @@ def roadmap_page_context(
     companies = company_rows(
         target_companies, company_groups if companies_searched else None, label
     )
+    suggestion_rows = [
+        SuggestionRow(
+            found.skill,
+            suggestion_name(found.skill),
+            found.count,
+            found.percent,
+            found.companies,
+        )
+        for found in market_suggestions
+    ]
+    need_rows = [
+        NeedRow(need, suggestion_name(need))
+        for need in (product_needs.suggestions if product_needs else ())
+    ]
+    offered = {row.name for row in (*suggestion_rows, *need_rows)}
     return {
         "developer": developer,
         "roadmap": roadmap,
@@ -626,16 +644,7 @@ def roadmap_page_context(
             search_on=market_search_on,
             new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
         ),
-        "market_suggestions": [
-            SuggestionRow(
-                found.skill,
-                suggestion_name(found.skill),
-                found.count,
-                found.percent,
-                found.companies,
-            )
-            for found in market_suggestions
-        ],
+        "market_suggestions": suggestion_rows,
         "target_companies": companies,
         "shared_domain": shared_domain(
             (company.domain for company in target_companies), roadmap.target_domain
@@ -649,12 +658,13 @@ def roadmap_page_context(
                 NeedRow(skill, label(skill), rank)
                 for rank, skill in enumerate(product_needs.ranking, start=1)
             ],
-            [NeedRow(need, suggestion_name(need)) for need in product_needs.suggestions],
+            need_rows,
         ),
         "auto_needs": auto_needs,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,
+        "refused_suggestion": refused_suggestion if refused_suggestion in offered else None,
         "header_oob": not page,
         "feedback": feedback,
         "ai_unavailable": notice is not None,

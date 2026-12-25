@@ -312,7 +312,7 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 8. Click "Retry AI" twice fast. Expected: one request.
 9. **AI off**, started with `MAX_ENRICHMENT_ATTEMPTS=2`: open a new roadmap and click "Retry AI" once. Expected: no "Retry AI" any more, and the notice and the path both say "AI was tried 2 times for this path version, so its standard text stays until the path changes." A reload does not ask again; excluding a skill makes a version that does.
    **No AI and no Tavily key** (`AI_OUTAGE` off, `MAX_ENRICHMENT_ATTEMPTS=2`): reload a new roadmap three times. Expected: "Retry AI" stays. Restart with a key and reload: the same path version gets its AI text.
-10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps."
+10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps.", once, right under the "Add to gap" form; nothing shows at the top of the gap view. The same on a market or product needs suggestion ("Add to gap at Beginner"): the message shows in that suggestion's row.
 11. Open a new roadmap in several tabs at once, with and without a key. Expected: no tab keeps the spinner once the answers are in; each shows AI text, a notice or a button ("Retry AI", "Check again"). Stop the server while a tab shows the spinner: "The AI request got no answer. Reload the page to ask again."
 
 - [ ] 5.3 passes · checks #12, #36, #155, #184, #223, D6, D16, D17, D47
@@ -496,7 +496,7 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 5. **[GitHub]** Import needs JavaScript, so import a username with it on, then turn JavaScript off without reloading (devtools: Disable JavaScript). Untick a row and click the Add button. Expected: back on the profile at the skill table, the ticked skills added and the unticked one not. With years `51` in a ticked row the browser refuses the field; with the field's limits removed in devtools, a full page with "FastAPI: Years of experience must be a whole number from 0 to 50." (the skill named) above the table, nothing added.
 
 6. Gap forms (#153). On a roadmap, click "Exclude" on a gap row, add `Elixir` under "Add a skill to the gap", click "Undo" on an adjustment, and (with a market snapshot) "Add to gap at Beginner" on a suggestion. Expected: each lands back on the full roadmap page (a redirect) with the change made. Undo is now a POST to `…/adjustments/<id>/delete`, so it works as a plain form.
-7. A refused gap change: in devtools change an option value of the add form's level select to `Guru` and submit. Expected: the full roadmap page with "Choose a target level: Beginner, Intermediate, Advanced or Expert." (status 422), nothing added.
+7. A refused gap change (the message is at the top of the page here; with JavaScript it is where the click was, 5.3 step 10): in devtools change an option value of the add form's level select to `Guru` and submit. Expected: the full roadmap page with "Choose a target level: Beginner, Intermediate, Advanced or Expert." (status 422), nothing added.
 
 - [ ] 11.1 passes · checks #39, #78, #79, #100, #107, #153, #189
 

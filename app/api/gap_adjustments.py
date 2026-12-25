@@ -6,10 +6,11 @@ Plain form posts work without JavaScript (#153): a redirect back to the roadmap 
 the whole page with the message.
 """
 
+from dataclasses import dataclass
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Form, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 from sqlmodel import Session
 
@@ -62,17 +63,49 @@ def _is_id(raw: str) -> bool:
     return raw.isascii() and raw.isdecimal()
 
 
-def _answer(
+@dataclass(frozen=True, slots=True)
+class Click:
+    """Where on the page a gap change was asked for, so that a refusal shows there."""
+
+    request: Request
+    changed_under_gap: bool  # the page showed "What changed" under the gap form
+    suggestion: str | None  # the market or product needs suggestion clicked, by its name
+
+
+def get_click(
     request: Request,
+    changed_under_gap: Annotated[bool, Form()] = False,
+    from_suggestion: Annotated[bool, Form()] = False,
+    name: Annotated[str, Form()] = "",
+) -> Click:
+    return Click(request, changed_under_gap, name if from_suggestion else None)
+
+
+GapClick = Annotated[Click, Depends(get_click)]
+
+
+def _answer(
+    click: Click,
     roadmaps: Roadmaps,
     roadmap: Roadmap,
     today: date,
     error: str | None = None,
 ) -> Response:
     """The recomputed gap view for HTMX; for a plain form post, a redirect back to the
-    roadmap page, or the whole page with the `error` (422)."""
+    roadmap page, or the whole page with the `error` (422). For HTMX the error shows where
+    the click was; the refusal changed nothing, so "What changed" stays where it was."""
+    request = click.request
     if is_htmx(request):
-        return render_gap_view(request, roadmaps, roadmap, today, gap_change=True, error=error)
+        return render_gap_view(
+            request,
+            roadmaps,
+            roadmap,
+            today,
+            gap_change=click.changed_under_gap or not error,
+            error=error,
+            error_at_click=True,
+            refused_suggestion=click.suggestion,
+        )
     if error:
         return render_gap_view(request, roadmaps, roadmap, today, page=True, error=error)
     return RedirectResponse(f"/roadmaps/{roadmap.id}", status.HTTP_303_SEE_OTHER)
@@ -80,7 +113,7 @@ def _answer(
 
 @router.post("/exclusions", response_model=None)
 def exclude_skill(
-    request: Request,
+    click: GapClick,
     roadmaps: CurrentRoadmaps,
     today: Today,
     roadmap_id: RowId,
@@ -94,17 +127,17 @@ def exclude_skill(
     skill = _posted_skill(skill_id, custom_skill_id)
     current = roadmaps.gap(roadmap)
     if any(item.mandatory and item.skill == skill for item in (*current.items, *current.covered)):
-        return _answer(request, roadmaps, roadmap, today, MANDATORY_ERROR)
+        return _answer(click, roadmaps, roadmap, today, MANDATORY_ERROR)
     if skill is None or skill not in {item.skill for item in current.items}:
-        return _answer(request, roadmaps, roadmap, today, "That skill is not in this gap.")
+        return _answer(click, roadmaps, roadmap, today, "That skill is not in this gap.")
     session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill)))
     session.commit()
-    return _answer(request, roadmaps, roadmap, today)
+    return _answer(click, roadmaps, roadmap, today)
 
 
 @router.post("/additions", response_model=None)
 def add_skill(
-    request: Request,
+    click: GapClick,
     roadmaps: CurrentRoadmaps,
     today: Today,
     roadmap_id: RowId,
@@ -119,14 +152,14 @@ def add_skill(
             _skill_named(roadmaps.session, roadmaps.graph, name), _target_level(level)
         )
     except ProfileError as exc:
-        return _answer(request, roadmaps, roadmap, today, str(exc))
+        return _answer(click, roadmaps, roadmap, today, str(exc))
     refused = roadmaps.add_adjustment(roadmap, adjustment)
-    return _answer(request, roadmaps, roadmap, today, refused)
+    return _answer(click, roadmaps, roadmap, today, refused)
 
 
 @router.post("/adjustments/{adjustment_id}/delete", response_model=None)
 def undo_adjustment(
-    request: Request,
+    click: GapClick,
     roadmaps: CurrentRoadmaps,
     today: Today,
     roadmap_id: RowId,
@@ -138,4 +171,4 @@ def undo_adjustment(
     if adjustment is None or adjustment.roadmap_id != roadmap.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such gap adjustment.")
     refused = roadmaps.undo_adjustment(roadmap, adjustment)
-    return _answer(request, roadmaps, roadmap, today, refused)
+    return _answer(click, roadmaps, roadmap, today, refused)
