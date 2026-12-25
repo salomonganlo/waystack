@@ -267,8 +267,9 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     for problem in found:
         print(f"LEAK {problem}", file=sys.stderr)
     print(
-        "Fix the file (logs: `python3 .claude/hooks/export_session_log.py --all --force`), then "
-        "stage it again.",
+        "Fix the file (logs: `python3 .claude/hooks/export_session_log.py --all --force`, or for "
+        "a log exported before a new pattern `python3 scripts/redact_logs.py --in-place FILE`), "
+        "then stage it again.",
         file=sys.stderr,
     )
     if argv and argv[0] == "--push":
