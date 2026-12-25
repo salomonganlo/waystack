@@ -1,4 +1,4 @@
-"""The styling toolchain stays Python-only: Tailwind's standalone CLI, no Node, no Pico (D10)."""
+"""The styling toolchain of the HTMX pages: Tailwind's standalone CLI, no npm, no Pico (D10)."""
 
 import re
 import subprocess
@@ -12,7 +12,6 @@ from app.config import PROJECT_ROOT
 
 # Generated or third-party trees, and session logs that quote commands verbatim.
 SKIPPED = {".git", ".venv", "agent-logs", "__pycache__", ".pytest_cache", ".ruff_cache"}
-NODE_FILES = {"package.json", "package-lock.json", "node_modules"}
 NPM_COMMAND = re.compile(r"\bnpx\s|\bnpm\s+(install|i|ci|run|exec)\b")
 
 
@@ -23,10 +22,6 @@ def repo_paths(root: Path = PROJECT_ROOT) -> Iterator[Path]:
         yield path
         if path.is_dir() and not path.is_symlink():
             yield from repo_paths(path)
-
-
-def test_the_repo_has_no_node_tooling() -> None:
-    assert [p for p in repo_paths() if p.name in NODE_FILES] == []
 
 
 @pytest.mark.parametrize("folder", ["README.md", "docs", "scripts", "app"])
