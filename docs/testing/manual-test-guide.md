@@ -119,9 +119,9 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 6. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
 7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page, one row at desktop width: "My roadmap · Python backend" (her active roadmap's goal, once), "Skill profile" and "Skill map" links, then on the right the deadline chip (if she has a runway), "Maya Python" and "Switch developer". No "Next step" in the header. As Sam Newcomer (no roadmap, no skills): "Skill profile" only, plus the name and "Switch developer".
 8. Click "Waystack" (top left). Expected: her active roadmap (home is the active roadmap; the skill profile when there is none, as for Sam Newcomer).
-9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too.
+9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too. A model switch notice (5.8) that no page has shown yet is gone as well: the next developer never sees it (#207).
 
-- [ ] 1.1 passes · checks #2, #20, #186, #191, #225, D3
+- [ ] 1.1 passes · checks #2, #20, #186, #191, #207, #225, D3
 
 ### 1.2 Add, edit and remove skills
 
@@ -231,10 +231,10 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 
 1. As Maya Python, click "Skill map" in the header. Expected: "The skill graph by where you stand against your active roadmap, Python backend." (the goal links to the roadmap), a count "… known · … to learn · … done" and the legend "Known", "To learn", "Done", "Not needed".
 2. Expected: one card per tree of the skill graph with her skills: Python "Intermediate" (known), Git "Intermediate · done", SQL "Beginner → Intermediate" with a "Step 3" link; AI-assisted coding under "Outside the graph"; the trees with nothing known or needed folded under "Rest of the graph (N trees, nothing known or needed)".
-3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step lands on its one-line summary and leaves it folded until you click it (#219).
+3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step (a later "Step N") lands on it and opens it; it stays open when the market or AI answer redraws the path, unless you fold it again. With JavaScript off it lands on the one-line summary, folded (#219).
 4. As Sam Newcomer (empty profile), expected: no "Skill map" link in the header; opening `/skill-map` says "Your map is empty for now. Add your skills to your skill profile to see where you stand."
 
-- [ ] 3.5 passes · checks #190
+- [ ] 3.5 passes · checks #190, #219
 
 ## 4. Progress check
 
@@ -312,7 +312,7 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 8. Click "Retry AI" twice fast. Expected: one request.
 9. **AI off**, started with `MAX_ENRICHMENT_ATTEMPTS=2`: open a new roadmap and click "Retry AI" once. Expected: no "Retry AI" any more, and the notice and the path both say "AI was tried 2 times for this path version, so its standard text stays until the path changes." A reload does not ask again; excluding a skill makes a version that does.
    **No AI and no Tavily key** (`AI_OUTAGE` off, `MAX_ENRICHMENT_ATTEMPTS=2`): reload a new roadmap three times. Expected: "Retry AI" stays. Restart with a key and reload: the same path version gets its AI text.
-10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps."
+10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps.", once, right under the "Add to gap" form; nothing shows at the top of the gap view. The same on a market or product needs suggestion ("Add to gap at Beginner"): the message shows in that suggestion's row.
 11. Open a new roadmap in several tabs at once, with and without a key. Expected: no tab keeps the spinner once the answers are in; each shows AI text, a notice or a button ("Retry AI", "Check again"). Stop the server while a tab shows the spinner: "The AI request got no answer. Reload the page to ask again."
 
 - [ ] 5.3 passes · checks #12, #36, #155, #184, #223, D6, D16, D17, D47
@@ -390,7 +390,7 @@ Issue #107; decision D27.
 2. Add `healthtech`, years `3` ("Add domain"). Expected: a row with "Save" and "Remove"; the card stays open and reads "Domain experience · healthtech (3 years)".
 3. Add `HEALTHTECH` again with `5`. Expected: still one row, now 5 years.
 4. Add a free-text domain (e.g. `space`). Expected: a row; the field offers the fixed list (fintech, healthtech, e-commerce, edtech, gaming, logistics, media, energy, telecom, public sector).
-5. On a roadmap, set "Target domain (optional; blank clears it)" to `fintech` and click "Save". Expected: kept on reload; on a role roadmap "Checking the job market for this domain…" then a new market answer (section 8).
+5. On a roadmap, set "Target domain (optional; blank clears it)" to `fintech` and click "Save". Expected: kept on reload; on a role roadmap "Checking the job market for this domain…", then that line goes and the market panel and the path show the new answer; the gap and the path stay on the page throughout (section 8, #285).
 6. Clear it (blank, "Save"). Expected: no target domain.
 7. Check step estimates before and after: unchanged.
 
@@ -431,12 +431,12 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 
 The browser-only checks PRs #145 and #158 asked for.
 
-1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in the next step's evidence text, link and AI-use fields, and in a folded step's (open it first) (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there (a folded step folds again: open it to see it); the gap's add form keeps what you typed too; the summary and the version history follow the new version.
+1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in the next step's evidence text, link and AI-use fields, and in a folded step's (open it first) (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there (a folded step folds again: open it to see it); the gap's add form keeps what you typed too; the summary, the version history and the header's deadline chip follow the new version (#208).
 2. **Market first:** click "Refresh market data", wait for the answer, then type evidence. Expected: the form works and "Submit for review" posts to the new version's step.
-3. **Enrichment and market in either order** **[AI]**: on a fresh role roadmap both run after the page. Expected: in the end you see the AI step text **and** the market order; neither undoes the other.
+3. **Enrichment and market in either order** **[AI]**: on a fresh role roadmap both run after the page. Expected: in the end you see the AI step text **and** the market order; neither undoes the other, with no reload: the market panel never stays on "The job market could not be checked yet." The same for a project goal's product needs, and for an "Exclude" clicked while either runs (#285).
 4. Submit evidence while a refresh runs. Expected: no error; the attempt is stored.
 
-- [ ] 8.3 passes · checks #141, #152, D33, D37
+- [ ] 8.3 passes · checks #141, #152, #208, #285, D33, D37
 
 ## 9. Target companies **[Tavily]**
 
@@ -496,7 +496,7 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 5. **[GitHub]** Import needs JavaScript, so import a username with it on, then turn JavaScript off without reloading (devtools: Disable JavaScript). Untick a row and click the Add button. Expected: back on the profile at the skill table, the ticked skills added and the unticked one not. With years `51` in a ticked row the browser refuses the field; with the field's limits removed in devtools, a full page with "FastAPI: Years of experience must be a whole number from 0 to 50." (the skill named) above the table, nothing added.
 
 6. Gap forms (#153). On a roadmap, click "Exclude" on a gap row, add `Elixir` under "Add a skill to the gap", click "Undo" on an adjustment, and (with a market snapshot) "Add to gap at Beginner" on a suggestion. Expected: each lands back on the full roadmap page (a redirect) with the change made. Undo is now a POST to `…/adjustments/<id>/delete`, so it works as a plain form.
-7. A refused gap change: in devtools change an option value of the add form's level select to `Guru` and submit. Expected: the full roadmap page with "Choose a target level: Beginner, Intermediate, Advanced or Expert." (status 422), nothing added.
+7. A refused gap change (the message is at the top of the page here; with JavaScript it is where the click was, 5.3 step 10): in devtools change an option value of the add form's level select to `Guru` and submit. Expected: the full roadmap page with "Choose a target level: Beginner, Intermediate, Advanced or Expert." (status 422), nothing added.
 
 - [ ] 11.1 passes · checks #39, #78, #79, #100, #107, #153, #189
 

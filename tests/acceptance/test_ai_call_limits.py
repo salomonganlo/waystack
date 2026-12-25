@@ -35,15 +35,23 @@ from tests.acceptance.test_cap_agent import (
     step_texts,
     text_sources,
 )
-from tests.acceptance.test_cap_gap import DOCKER, add_to_gap, rows, undo_url
-from tests.acceptance.test_cap_path import open_python_backend, path_version
+from tests.acceptance.test_cap_gap import DOCKER, add_to_gap, refusal_in, rows, undo_url
+from tests.acceptance.test_cap_path import (
+    open_clinic_project,
+    open_python_backend,
+    path_version,
+    rank_needs,
+)
 from tests.acceptance.test_cap_profile import HTMX, create_developer
 from tests.conftest import (
     CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
+    FakeMarketSearch,
     FakeSearch,
     found,
+    job_post_results,
+    opening_tags,
     timeout_error,
     use_chat_models,
     use_link_reader,
@@ -94,6 +102,49 @@ def test_a_custom_skill_past_the_path_limit_is_refused_with_a_message_and_not_st
     assert "Gleam" not in rows(page, "data-gap-item")
     assert set(rows(page, "data-adjustment")) == {"Elixir"}
     assert len(rows(page, "data-step")) == STEPS + 1
+
+
+def suggestion_fields(page: str, marker: str, name: str) -> tuple[str, dict[str, str]]:
+    """The opening tag of the suggestion of `name`, and the fields its form posts."""
+    (row,) = [tag for tag in opening_tags(page, marker) if f'data-name="{name}"' in tag]
+    form = page[page.index(row) : page.index("</form>", page.index(row))]
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+    return row, fields
+
+
+@pytest.mark.parametrize("panel", ["market", "product-needs"])
+def test_a_suggestion_past_the_path_limit_is_refused_once_in_its_own_row(
+    limited: LimitedClient, panel: str
+) -> None:
+    client = limited(max_path_steps=STEPS)
+    if panel == "market":
+        roadmap, marker = open_python_backend(client), "data-market-suggestion"
+        posts = job_post_results(26, {"Docker": 21, "Redis": 16, "Kubernetes": 6})
+        use_market_search(client, FakeMarketSearch(posts))
+    else:
+        roadmap, marker = open_clinic_project(client), "data-needs-suggestion"
+        rank_needs(client, "Docker", "Redis", "Kubernetes")  # Docker is a target
+    client.post(f"{roadmap}/{panel}", headers=HTMX)
+    row, fields = suggestion_fields(client.get(roadmap).text, marker, "Kubernetes")
+
+    response = client.post(f"{roadmap}/additions", data=fields, headers=HTMX)
+
+    assert response.status_code == 422
+    alert = refusal_in(response.text, row, "</li>")
+    assert alert.startswith(f"This would take the path past its limit of {STEPS} steps.")
+    assert "Kubernetes" not in rows(client.get(roadmap).text, "data-gap-item")
+
+
+def test_a_refused_suggestion_that_is_no_longer_offered_says_why_under_the_gap_form(
+    limited: LimitedClient,
+) -> None:
+    client = limited(max_path_steps=STEPS)
+    roadmap = open_python_backend(client)
+    stale = {"name": "Redis", "level": "Beginner", "from_suggestion": "true"}
+
+    response = client.post(f"{roadmap}/additions", data=stale, headers=HTMX)
+
+    assert "past its limit" in refusal_in(response.text, "data-add-form", 'id="path"')
 
 
 def test_at_the_limit_a_change_that_adds_no_step_is_still_accepted(limited: LimitedClient) -> None:
