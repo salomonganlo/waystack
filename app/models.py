@@ -776,6 +776,25 @@ class EvidenceSubmission(SQLModel, table=True):
         return gap.CustomSkillRef(self.custom_skill_id)
 
 
+class CheckKind(StrEnum):
+    MARKET = "market"
+    PRODUCT_NEEDS = "product needs"
+
+
+class RunningCheck(SQLModel, table=True):
+    """The last market check or product needs ranking of a roadmap: who makes it, so that two
+    requests never pay for the same one at once (`app.running_checks`)."""
+
+    __tablename__ = "running_check"  # pyright: ignore[reportAssignmentType]
+
+    roadmap_id: int = Field(foreign_key="roadmap.id", primary_key=True)
+    kind: CheckKind = Field(primary_key=True, sa_type=stored_as_text(CheckKind))
+    question: str  # a digest of what is asked
+    claim_id: UUID  # the request that makes it
+    claimed_until: datetime  # in the past once it ended
+    answered_at: datetime | None = None  # None while it runs, or when it failed
+
+
 class LedgerEntry(SQLModel, table=True):
     """One attempt at a paid AI or search call (ADR 0005), written before it is made. Numbers
     and names only: never a prompt, an answer, a search query or a link."""

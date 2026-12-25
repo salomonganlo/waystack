@@ -6,10 +6,11 @@ holds no connection while it is awaited (D15).
 """
 
 from collections.abc import Callable, Iterable
-from datetime import date
+from datetime import date, datetime
+from functools import partial
 from typing import Annotated, Self
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -64,6 +65,13 @@ from app.roadmap_page import (
 )
 from app.roadmap_settings import set_market_minimum
 from app.roadmaps import Roadmaps
+from app.running_checks import (
+    Claimed,
+    Elsewhere,
+    claim_check,
+    claimed_or_answered,
+    end_check,
+)
 from app.web import GoalTemplates, RowId, Today, release_connection
 
 
@@ -346,24 +354,32 @@ def get_market(
     return _market_out(roadmaps, roadmap, today, search_on=search is not None)
 
 
-def _brief(roadmaps: Roadmaps, roadmap: Roadmap, goal_templates: GoalTemplates) -> MarketBrief:
+def _claim(
+    roadmaps: Roadmaps, roadmap: Roadmap, goal_templates: GoalTemplates, since: datetime
+) -> Claimed[MarketBrief] | Elsewhere:
     brief = roadmaps.market_brief(roadmap, goal_templates)
     assert brief is not None  # a `MarketRoadmap` has a role
+    assert roadmap.id is not None  # a stored roadmap
+    claimed = claim_check(
+        roadmaps.session, roadmap.id, brief, since, roadmaps.limits.enrichment_lease
+    )
     release_connection(roadmaps.session)
-    return brief
+    return claimed
 
 
 def _store(
     roadmaps: Roadmaps,
     roadmap: Roadmap,
     today: date,
-    brief: MarketBrief,
+    claimed: Claimed[MarketBrief] | None,
     result: AIResult[MarketCheck | None],
     *,
     search_on: bool,
 ) -> MarketCheckOut:
-    if result.value is not None:
-        roadmaps.store_market(roadmap, brief, result.value, today)
+    if claimed is not None:
+        if result.value is not None:
+            roadmaps.store_market(roadmap, claimed.brief, result.value, today)
+        end_check(roadmaps.session, claimed.id, answered=result.value is not None)
     market = _market_out(
         roadmaps,
         roadmap,
@@ -378,6 +394,7 @@ def _store(
 
 @router.post("/market", operation_id="refresh_market", responses=problem_responses(*WRITE_PROBLEMS))
 async def refresh_market(
+    request: Request,
     roadmaps: ApiRoadmaps,
     roadmap: MarketRoadmap,
     goal_templates: GoalTemplates,
@@ -387,12 +404,17 @@ async def refresh_market(
     """Search recent job posts for the role and the target companies, and re-plan the path
     against them. Without a search key nothing is searched and nothing changes. When the
     target domain changes during the search, its result is dropped: the market still
-    `needs_refresh`, for the new domain."""
-    brief = await run_in_threadpool(_brief, roadmaps, roadmap, goal_templates)
-    result = await check_market(brief, marketer, today)
+    `needs_refresh`, for the new domain. Sent again while the same check runs, it waits and
+    answers with that check's result."""
+    claimed = await claimed_or_answered(
+        partial(_claim, roadmaps, roadmap, goal_templates),
+        marketer.deadline_seconds,
+        request.is_disconnected,
+    )
+    result = await check_market(claimed.brief, marketer, today) if claimed else AIResult(None)
     search_on = marketer.search is not None
     return await run_in_threadpool(
-        _store, roadmaps, roadmap, today, brief, result, search_on=search_on
+        _store, roadmaps, roadmap, today, claimed, result, search_on=search_on
     )
 
 

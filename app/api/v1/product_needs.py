@@ -5,10 +5,11 @@ Only `POST /product-needs` asks the AI: the database work runs in the threadpool
 after it, and holds no connection while it is awaited (D15).
 """
 
-from datetime import date
+from datetime import date, datetime
+from functools import partial
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -32,6 +33,13 @@ from app.models import Roadmap
 from app.roadmap_page import needs_panel
 from app.roadmap_settings import set_project_description
 from app.roadmaps import Roadmaps
+from app.running_checks import (
+    Claimed,
+    Elsewhere,
+    claim_check,
+    claimed_or_answered,
+    end_check,
+)
 from app.web import Today, release_connection
 
 
@@ -93,22 +101,30 @@ def get_product_needs(roadmaps: ApiRoadmaps, roadmap: BuildingRoadmap) -> Produc
     return _needs_out(roadmaps, roadmap)
 
 
-def _brief(roadmaps: Roadmaps, roadmap: Roadmap) -> NeedsBrief:
+def _claim(
+    roadmaps: Roadmaps, roadmap: Roadmap, since: datetime
+) -> Claimed[NeedsBrief] | Elsewhere:
     brief = roadmaps.needs_brief(roadmap)
     assert brief is not None  # a `BuildingRoadmap` is ordered by product needs
+    assert roadmap.id is not None  # a stored roadmap
+    claimed = claim_check(
+        roadmaps.session, roadmap.id, brief, since, roadmaps.limits.enrichment_lease
+    )
     release_connection(roadmaps.session)
-    return brief
+    return claimed
 
 
 def _store(
     roadmaps: Roadmaps,
     roadmap: Roadmap,
     today: date,
-    brief: NeedsBrief,
+    claimed: Claimed[NeedsBrief] | None,
     result: AIResult[tuple[Need, ...] | None],
 ) -> ProductNeedsCheckOut:
-    if result.value is not None:
-        roadmaps.store_product_needs(roadmap, brief.description, result.value, today)
+    if claimed is not None:
+        if result.value is not None:
+            roadmaps.store_product_needs(roadmap, claimed.brief.description, result.value, today)
+        end_check(roadmaps.session, claimed.id, answered=result.value is not None)
     return ProductNeedsCheckOut(
         **dict(_needs_out(roadmaps, roadmap)),
         ai_unavailable=ai_unavailable(result),
@@ -118,13 +134,20 @@ def _store(
 
 @router.post("", operation_id="refresh_product_needs", responses=problem_responses(*WRITE_PROBLEMS))
 async def refresh_product_needs(
-    roadmaps: ApiRoadmaps, roadmap: BuildingRoadmap, today: Today, planner: ApiPlanner
+    request: Request,
+    roadmaps: ApiRoadmaps,
+    roadmap: BuildingRoadmap,
+    today: Today,
+    planner: ApiPlanner,
 ) -> ProductNeedsCheckOut:
     """Ask the AI to rank the product needs again, and re-plan the path against them. When
-    the description changes meanwhile, the ranking is dropped: `needs_refresh` stays set."""
-    brief = await run_in_threadpool(_brief, roadmaps, roadmap)
-    result = await rank_product_needs(brief, planner)
-    return await run_in_threadpool(_store, roadmaps, roadmap, today, brief, result)
+    the description changes meanwhile, the ranking is dropped: `needs_refresh` stays set. Sent
+    again while the same ranking runs, it waits and answers with that ranking's result."""
+    claimed = await claimed_or_answered(
+        partial(_claim, roadmaps, roadmap), planner.deadline_seconds, request.is_disconnected
+    )
+    result = await rank_product_needs(claimed.brief, planner) if claimed else AIResult(None)
+    return await run_in_threadpool(_store, roadmaps, roadmap, today, claimed, result)
 
 
 class ProjectDescription(RequestModel):

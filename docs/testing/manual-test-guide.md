@@ -422,6 +422,7 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 7. Set "Minimum posts (10 to 50)" to `10`, "Change it". Expected: the label loses "· our default"; values outside 10–50 are refused.
 8. When the order changes: "What changed" lists "market demand: in N% of job posts" or "market demand moved from X% to Y% of job posts".
 9. Click "Refresh market data". Expected: a new search; a reload reuses the snapshot without searching.
+10. Click "Refresh market data" and reload, or click it in a second tab, while it runs. Expected: the second one waits and shows the same result; `scripts/ai_spending.py` counts the searches of one check only.
 
 - AI off variant (Tavily key set): the search runs; the answer shows "AI is unavailable right now — showing a standard result. Reason: AI switched off: counted by keyword match.".
 - No LLM key: "Reason: No AI provider configured: counted by keyword match.". A slow model: "Reason: AI unavailable: N of M posts counted by keyword match." (M = the posts the model was asked to read, at most 20), or "Reason: AI unavailable: counted by keyword match." when every post fell back.

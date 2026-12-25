@@ -9,7 +9,8 @@ unavailable notice.
 """
 
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime
+from functools import partial
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
@@ -21,6 +22,13 @@ from app.domain.goal_templates import GoalTemplate
 from app.domain.market import MarketCheck
 from app.llm.failures import AIResult
 from app.roadmaps import Roadmaps
+from app.running_checks import (
+    Claimed,
+    Elsewhere,
+    claim_check,
+    claimed_or_answered,
+    end_check,
+)
 from app.web import CurrentRoadmaps, GoalTemplates, Marketer, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
@@ -36,20 +44,28 @@ async def refresh_market(
     roadmap_id: RowId,
 ) -> HTMLResponse:
     """Take a new market snapshot of a role roadmap and re-plan against it; answer with the
-    gap view. Any other goal is not searched (its path is not ordered by the market)."""
-    brief = await run_in_threadpool(_market_brief, roadmaps, templates, roadmap_id)
-    result = await check_market(brief, market, today) if brief else None
+    gap view. Any other goal is not searched (its path is not ordered by the market). While
+    another request makes the same check, this one waits and shows its result."""
+    claimed = await claimed_or_answered(
+        partial(_claim, roadmaps, templates, roadmap_id),
+        market.deadline_seconds,
+        request.is_disconnected,
+    )
+    result = await check_market(claimed.brief, market, today) if claimed else None
     return await run_in_threadpool(
-        _store_market, request, roadmaps, today, roadmap_id, brief, result
+        _store_market, request, roadmaps, today, roadmap_id, claimed, result
     )
 
 
-def _market_brief(
-    roadmaps: Roadmaps, templates: Mapping[str, GoalTemplate], roadmap_id: int
-) -> MarketBrief | None:
+def _claim(
+    roadmaps: Roadmaps, templates: Mapping[str, GoalTemplate], roadmap_id: int, since: datetime
+) -> Claimed[MarketBrief] | Elsewhere | None:
     brief = roadmaps.market_brief(owned_roadmap(roadmaps, roadmap_id), templates)
+    claimed = brief and claim_check(
+        roadmaps.session, roadmap_id, brief, since, roadmaps.limits.enrichment_lease
+    )
     release_connection(roadmaps.session)
-    return brief
+    return claimed
 
 
 def _store_market(
@@ -57,12 +73,14 @@ def _store_market(
     roadmaps: Roadmaps,
     today: date,
     roadmap_id: int,
-    brief: MarketBrief | None,
+    claimed: Claimed[MarketBrief] | None,
     result: AIResult[MarketCheck | None] | None,
 ) -> HTMLResponse:
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    if brief is not None and result is not None and result.value is not None:
-        roadmaps.store_market(roadmap, brief, result.value, today)
+    if claimed is not None and result is not None:
+        if result.value is not None:
+            roadmaps.store_market(roadmap, claimed.brief, result.value, today)
+        end_check(roadmaps.session, claimed.id, answered=result.value is not None)
     return render_gap_view(
         request,
         roadmaps,
