@@ -53,6 +53,16 @@ PROFILE_CHANGED = ProblemKind(
     "profile-changed", HTTPStatus.CONFLICT, "The skill profile changed meanwhile"
 )
 
+ROADMAPS_CHANGED = ProblemKind(
+    "roadmaps-changed", HTTPStatus.CONFLICT, "The roadmaps changed meanwhile"
+)
+STEP_ALREADY_DONE = ProblemKind(
+    "step-already-done", HTTPStatus.CONFLICT, "The step is already done"
+)
+STALE_STEP = ProblemKind(
+    "stale-step", HTTPStatus.CONFLICT, "The step is from an earlier path version"
+)
+
 
 class FieldError(BaseModel):
     """What is wrong with one part of the request."""

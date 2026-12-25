@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, FastAPI
 
-from app.api.v1 import profile
+from app.api.v1 import goals, paths, profile
 from app.api.v1.problems import (
     API_PREFIX,
     INVALID_REQUEST,
@@ -18,5 +18,7 @@ def install_api(app: FastAPI) -> None:
         prefix=API_PREFIX, responses=problem_responses(NOT_SIGNED_IN, INVALID_REQUEST)
     )
     router.include_router(profile.router)
+    router.include_router(goals.router)
+    router.include_router(paths.router)
     app.include_router(router)
     install_problems(app)

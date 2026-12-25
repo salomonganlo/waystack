@@ -1,11 +1,21 @@
 """Models that several JSON API resources share."""
 
 from collections.abc import Callable
-from typing import Self
+from datetime import UTC, datetime
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from app.domain.gap import CustomSkillRef, SkillKey
+from app.domain.progress import Progress
+
+
+def _in_utc(moment: datetime) -> datetime:
+    """The database may give back a time without its zone; every stored time is UTC."""
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(_in_utc)]
 
 
 class RequestModel(BaseModel):
@@ -30,3 +40,21 @@ class SkillRef(BaseModel):
                 return cls(skill_id=None, custom_skill_id=custom_skill_id, label=label(skill))
             case skill_id:
                 return cls(skill_id=skill_id, custom_skill_id=None, label=label(skill))
+
+
+class ProgressOut(BaseModel):
+    """How far along a path is."""
+
+    done: int = Field(description="Steps done.")
+    total: int = Field(description="Steps in all; 0 before the path is first made.")
+    percent: int
+    complete: bool
+
+    @classmethod
+    def of(cls, progress: Progress) -> Self:
+        return cls(
+            done=progress.done,
+            total=progress.total,
+            percent=progress.percent,
+            complete=progress.complete,
+        )
