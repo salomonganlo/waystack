@@ -6,6 +6,8 @@
 //    while its answer is swapped in, and is removed before anything is painted;
 //  - a target that was redrawn is found again by its id;
 //  - `hx-swap` can come from a parent the element has lost, so it is read when it asks.
+// A late answer with an older path version than the page shows is ignored. Two answers with
+// the same version cannot be told apart: the last to arrive shows.
 
 document.addEventListener("htmx:beforeRequest", (event) => {
   const { elt, etc } = event.detail;
@@ -14,16 +16,30 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   elt.addEventListener("htmx:beforeOnLoad", putBack);
 });
 
+function isOlderThanPage(answer) {
+  const answered = answer.match(/data-path-version="(\d+)"/)?.[1];
+  const shown = document.querySelector("[data-path-version]")?.dataset.pathVersion;
+  return Number(answered) < Number(shown); // false when either has no version
+}
+
 function putBack(event) {
-  const { elt, target } = event.detail;
-  // The path's own enrichment request is kept through every redraw (hx-preserve) until a
-  // newer path version replaces it, which asks for its own text: this answer is out of date.
+  const { elt, target, xhr } = event.detail;
+  // The path's own enrichment request is kept through redraws (hx-preserve) until the page
+  // shows a newer path version, which asks for its own text, or this one's stored text. Its
+  // answer is then dropped: at most an updated AI notice is missing until a reload.
   if (event.target !== elt || elt.matches("[data-enrichment]")) return;
+  if (!elt.isConnected && isOlderThanPage(xhr.responseText)) {
+    event.preventDefault(); // htmx swaps nothing
+    return;
+  }
   if (!target.isConnected && target.id) {
     event.detail.target = document.getElementById(target.id) ?? target;
   }
   if (!elt.isConnected) {
     document.body.append(elt);
-    elt.addEventListener("htmx:afterRequest", () => elt.remove(), { once: true });
+    // The second when the swap throws: htmx then never sends the first.
+    for (const end of ["htmx:afterRequest", "htmx:onLoadError"]) {
+      elt.addEventListener(end, () => elt.remove(), { once: true });
+    }
   }
 }
