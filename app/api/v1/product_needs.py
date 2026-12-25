@@ -121,7 +121,9 @@ async def refresh_product_needs(
     roadmaps: ApiRoadmaps, roadmap: BuildingRoadmap, today: Today, planner: ApiPlanner
 ) -> ProductNeedsCheckOut:
     """Ask the AI to rank the product needs again, and re-plan the path against them. When
-    the description changes meanwhile, the ranking is dropped: `needs_refresh` stays set."""
+    the description changes meanwhile, the ranking is dropped: `needs_refresh` stays set. The
+    new path version keeps the text the AI wrote; `POST .../path/enrichment` writes the rest,
+    best asked after this."""
     brief = await run_in_threadpool(_brief, roadmaps, roadmap)
     result = await rank_product_needs(brief, planner)
     return await run_in_threadpool(_store, roadmaps, roadmap, today, brief, result)

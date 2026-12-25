@@ -387,7 +387,8 @@ async def refresh_market(
     """Search recent job posts for the role and the target companies, and re-plan the path
     against them. Without a search key nothing is searched and nothing changes. When the
     target domain changes during the search, its result is dropped: the market still
-    `needs_refresh`, for the new domain."""
+    `needs_refresh`, for the new domain. The new path version keeps the text the AI wrote;
+    `POST .../path/enrichment` writes the rest, best asked after this."""
     brief = await run_in_threadpool(_brief, roadmaps, roadmap, goal_templates)
     result = await check_market(brief, marketer, today)
     search_on = marketer.search is not None

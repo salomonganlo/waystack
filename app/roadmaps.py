@@ -22,13 +22,14 @@ import sqlalchemy as sa
 from sqlalchemy import delete, func, literal, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
 from app.domain import gap as gap_rules
 from app.domain.domains import domain_key
-from app.domain.enrichment import EnrichmentState
+from app.domain.enrichment import EnrichmentState, TextSource
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.gap import (
     BASELINE_SKILL_NAME,
@@ -212,30 +213,56 @@ class Roadmaps:
         ).first()
 
     def enrichment_state(self, version: PathVersion) -> EnrichmentState:
-        """Where the version's enrichment stands now."""
+        """Where the version's enrichment stands now; running too while it must wait for an
+        earlier version's."""
+        waits = self.waits_for_earlier_version(version)
+        return EnrichmentState.RUNNING if waits else self._own_enrichment_state(version)
+
+    def waits_for_earlier_version(self, version: PathVersion) -> bool:
+        """The version's enrichment could start, but a request still writes an earlier version
+        of the same path: what that one writes is not paid for again (#261)."""
+        if self._own_enrichment_state(version) is not EnrichmentState.OPEN:
+            return False
+        running = select(PathVersion.id).where(
+            PathVersion.roadmap_id == version.roadmap_id,
+            col(PathVersion.number) < version.number,
+            col(PathVersion.enrichment_claimed_until) > datetime.now(UTC),
+        )
+        return self.session.exec(running).first() is not None
+
+    def _own_enrichment_state(self, version: PathVersion) -> EnrichmentState:
         return version.enrichment_state(datetime.now(UTC), self.limits.enrichment_attempts)
 
     def claim_enrichment(self, version: PathVersion, *, counted: bool = True) -> int | None:
         """May the paid calls of the version's next enrichment attempt run? This is the one
-        check before them: the attempt's number, or None when the attempts are used up or
-        another request holds the version.
+        check before them: the attempt's number, or None when the attempts are used up,
+        another request holds a version of this path, or the path has a later version (the
+        one the page shows).
 
         One conditional UPDATE counts the attempt and claims the version, so of requests at
-        the same time one gets it. The claim ends with `end_enrichment_claim`, or by itself
+        the same time one gets it; the roadmap's row is locked, so that also holds for
+        requests for two versions. The claim ends with `end_enrichment_claim`, or by itself
         after the lease: a request that died blocks nothing for longer. An attempt that can
         reach no paid service is claimed but not `counted`: without any key, page loads
         leave the attempts for when one is set."""
         self._expect_no_pending()
         now, read = datetime.now(UTC), version.enrichment_attempts
         attempt = read + 1 if counted else read
-        claimed_until = col(PathVersion.enrichment_claimed_until)
+        other = aliased(PathVersion)
+        self._lock(Roadmap, version.roadmap_id)
         claimed = self.session.exec(
             update(PathVersion)
             .where(
                 col(PathVersion.id) == version.id,
                 col(PathVersion.enrichment_attempts) == read,
                 col(PathVersion.enrichment_attempts) < self.limits.enrichment_attempts,
-                sa.or_(claimed_until.is_(None), claimed_until <= now),
+                ~sa.exists().where(
+                    col(other.roadmap_id) == version.roadmap_id,
+                    sa.or_(
+                        col(other.number) > version.number,
+                        col(other.enrichment_claimed_until) > now,  # this version's included
+                    ),
+                ),
             )
             .values(
                 enrichment_attempts=attempt,
@@ -245,6 +272,26 @@ class Roadmaps:
         )
         self.session.commit()
         return attempt if claimed.rowcount == 1 else None
+
+    def carry_enrichment(self, version: PathVersion) -> None:
+        """Give each step of the version what an earlier version has for the same step (same
+        skill and levels) by now, the newest first: its enrichment may have ended after this
+        version was planned (the caller commits)."""
+        pending = TextSource.PENDING
+        earlier = self.session.exec(
+            select(Step)
+            .join(PathVersion)
+            .where(
+                PathVersion.roadmap_id == version.roadmap_id,
+                col(PathVersion.number) < version.number,
+                sa.or_(col(Step.text_source) != pending, col(Step.resources_source) != pending),
+            )
+            .order_by(col(PathVersion.number).desc())
+        ).all()
+        for step in version.steps:
+            for before in earlier:
+                if before.work == step.work:
+                    step.carry_enrichment(before)
 
     def end_enrichment_claim(self, version_id: int, attempt: int) -> bool:
         """End the claim of `attempt`, in the transaction that stores its answer (the caller
@@ -842,12 +889,10 @@ class Roadmaps:
             result = replan(previous, planned, gap, self.graph, done=done, shifts=shifts)
             if result is None:
                 return latest
-            before = {
-                (step.skill, step.current_level, step.target_level): step for step in latest.steps
-            }
+            before = {step.work: step for step in latest.steps}
             steps = [Step.planned(step.planned, step.status) for step in result.steps]
             for step in steps:
-                if carried := before.get((step.skill, step.current_level, step.target_level)):
+                if carried := before.get(step.work):
                     step.carry_enrichment(carried)
             version = PathVersion(
                 roadmap_id=roadmap.id,

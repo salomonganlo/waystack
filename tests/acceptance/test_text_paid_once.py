@@ -1,0 +1,354 @@
+"""The text and resources of a step are paid for once (#261): an answer that re-plans the path
+while the AI writes, such as the job market check of a first visit, does not ask for them again
+for the new path version."""
+
+import asyncio
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+from datetime import timedelta
+
+import httpx2
+import pytest
+from fastapi.testclient import TestClient
+
+from app.domain.enrichment import ChangeSummary
+from app.domain.market import PostSearch
+from app.domain.product_needs import ProductNeedsAnswer
+from tests.acceptance.test_ai_call_limits import set_attempts
+from tests.acceptance.test_api_roadmaps import make_roadmap, problem_type
+from tests.acceptance.test_cap_agent import (
+    ENRICHMENT_URL,
+    GOOD_RESULTS,
+    STEPS,
+    enrich,
+    resource_sources,
+    step_prompts,
+    step_texts,
+    summary_prompts,
+    text_sources,
+)
+from tests.acceptance.test_cap_gap import rows
+from tests.acceptance.test_cap_path import (
+    DEMAND,
+    open_clinic_project,
+    open_python_backend,
+    path_version,
+    search_posts,
+)
+from tests.acceptance.test_cap_profile import HTMX
+from tests.acceptance.test_cap_progress import complete
+from tests.conftest import (
+    FakeChatModel,
+    demand_readings,
+    found,
+    opening_tags,
+    timeout_error,
+    use_chat_models,
+    use_market_search,
+    use_resource_search,
+)
+
+
+def asks_by_itself(markup: str) -> bool:
+    return any(ENRICHMENT_URL.search(tag) for tag in opening_tags(markup, 'hx-trigger="load"'))
+
+
+@pytest.fixture(autouse=True)
+def check_again_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.api.enrichment.CHECK_AGAIN_SECONDS", 0.01, raising=False)
+
+
+@dataclass
+class SearchWhile:
+    """A resource search that answers after `meanwhile` ran, once, in other requests."""
+
+    meanwhile: Callable[[], object]
+    queries: list[str] = field(default_factory=list[str])
+
+    async def __call__(self, query: str) -> object:
+        self.queries.append(query)
+        if len(self.queries) == 1:
+            await asyncio.to_thread(self.meanwhile)
+        return found(GOOD_RESULTS)
+
+
+@dataclass
+class Visit:
+    """A roadmap page, whose AI and search calls are counted."""
+
+    client: TestClient
+    roadmap: str
+    pool: ThreadPoolExecutor
+    model: FakeChatModel
+    search: SearchWhile
+    asked: list[Future[httpx2.Response]] = field(default_factory=list[Future[httpx2.Response]])
+
+    def while_writing(self, do: Callable[[], object]) -> None:
+        self.search.meanwhile = do
+
+    def page(self) -> str:
+        return self.client.get(self.roadmap).text
+
+    def post(self, path: str, **data: str) -> str:
+        """A click or a page's own request; the text a new path version asks for by itself is
+        asked for at the same time, as the page does."""
+        response = self.client.post(f"{self.roadmap}/{path}", data=data, headers=HTMX)
+        assert response.status_code == 200, response.text
+        self.ask_as_the_page_does(response.text)
+        return response.text
+
+    def ask_as_the_page_does(self, markup: str) -> None:
+        if asks_by_itself(markup):
+            self.asked.append(self.pool.submit(enrich, self.client, markup))
+            wait(self.asked[-1:], timeout=0.2)  # time to pay again, if nothing stops it
+
+    def answers(self) -> list[str]:
+        """The answers to the text requests a re-plan made."""
+        return [asked.result(timeout=10).text for asked in self.asked]
+
+    def paid(self) -> tuple[int, int, int]:
+        """The calls made: step texts, resource searches, summaries."""
+        return (
+            len(step_prompts(self.model)),
+            len(self.search.queries),
+            len(summary_prompts(self.model)),
+        )
+
+
+@pytest.fixture
+def pool() -> Iterator[ThreadPoolExecutor]:
+    with ThreadPoolExecutor() as pool:
+        yield pool
+
+
+def visiting(client: TestClient, pool: ThreadPoolExecutor, roadmap: str) -> Visit:
+    search_posts(client)
+    model = FakeChatModel(
+        answers=[
+            ChangeSummary(summary="Demand moved your steps."),
+            ProductNeedsAnswer(needs=["Docker", "PostgreSQL"]),
+        ],
+        by_prompt={**step_texts(range(1, STEPS + 2)), **demand_readings(26, DEMAND)},
+    )
+    search = SearchWhile(lambda: None)
+    use_chat_models(client, model)
+    use_resource_search(client, search)  # pyright: ignore[reportArgumentType]
+    return Visit(client, roadmap, pool, model, search)
+
+
+@pytest.fixture
+def role(client: TestClient, pool: ThreadPoolExecutor) -> Visit:
+    return visiting(client, pool, open_python_backend(client))
+
+
+@pytest.fixture
+def project(client: TestClient, pool: ThreadPoolExecutor) -> Visit:
+    return visiting(client, pool, open_clinic_project(client))
+
+
+def assert_all_written(markup: str, version: str) -> None:
+    assert path_version(markup) == version
+    assert (text_sources(markup), resource_sources(markup)) == ({"ai"}, {"ai"})
+
+
+# --- A first visit: the text and the order are asked for together ----------------------------
+
+
+@pytest.mark.parametrize(("goal", "order"), [("role", "market"), ("project", "product-needs")])
+def test_an_order_that_arrives_while_the_ai_writes_pays_for_no_step_twice(
+    request: pytest.FixtureRequest, goal: str, order: str
+) -> None:
+    visit: Visit = request.getfixturevalue(goal)
+    page = visit.page()
+    steps = len(rows(page, "data-step"))
+    visit.while_writing(lambda: visit.post(order))
+
+    enrich(visit.client, page)
+
+    (answer,) = visit.answers()
+    assert_all_written(answer, "2")
+    assert visit.paid() == (steps, steps, 1)
+
+
+@pytest.mark.parametrize(("goal", "order"), [("role", "market"), ("project", "product-needs")])
+def test_an_order_that_arrives_after_the_text_pays_for_the_summary_alone(
+    request: pytest.FixtureRequest, goal: str, order: str
+) -> None:
+    visit: Visit = request.getfixturevalue(goal)
+    page = visit.page()
+    steps = len(rows(page, "data-step"))
+    enrich(visit.client, page)
+
+    visit.post(order)
+
+    (answer,) = visit.answers()
+    assert_all_written(answer, "2")
+    assert visit.paid() == (steps, steps, 1)
+
+
+# --- The text never waits for the order, so nothing that happens to it can stop the text -----
+
+
+async def failing_search(_: PostSearch) -> object:
+    raise timeout_error()
+
+
+@pytest.mark.parametrize("search", [failing_search, None], ids=["fails", "no key"])
+def test_the_text_is_written_once_whatever_becomes_of_the_market_check(
+    role: Visit, search: Callable[[PostSearch], object] | None
+) -> None:
+    use_market_search(role.client, search)  # pyright: ignore[reportArgumentType]
+    page = role.page()
+    role.while_writing(lambda: role.post("market"))
+
+    answer = enrich(role.client, page).text
+
+    assert_all_written(answer, "1")
+    assert role.paid() == (STEPS, STEPS, 0)
+
+
+def test_the_text_is_written_when_the_market_check_is_never_answered(role: Visit) -> None:
+    answer = enrich(role.client, role.page()).text
+
+    assert_all_written(answer, "1")
+
+
+# --- What else can change the path while the AI writes ----------------------------------------
+
+
+def test_a_gap_change_while_the_ai_writes_pays_for_the_new_step_alone(role: Visit) -> None:
+    page = role.page()
+    role.while_writing(lambda: role.post("additions", name="Elixir", level="Beginner"))
+
+    enrich(role.client, page)
+
+    (answer,) = role.answers()
+    assert_all_written(answer, "2")
+    assert role.paid() == (STEPS + 1, STEPS + 1, 1)
+
+
+def test_a_completed_step_while_the_ai_writes_pays_for_no_step_twice(role: Visit) -> None:
+    page = role.page()
+    role.while_writing(
+        lambda: role.ask_as_the_page_does(complete(role.client, page, position=1).text)
+    )
+
+    enrich(role.client, page)
+
+    (answer,) = role.answers()
+    assert_all_written(answer, "2")
+    assert role.paid() == (STEPS, STEPS, 1)
+
+
+def test_of_two_re_plans_while_the_ai_writes_only_the_last_is_enriched(role: Visit) -> None:
+    page = role.page()
+
+    def two_changes() -> None:
+        role.post("market")
+        role.post("additions", name="Elixir", level="Beginner")
+
+    role.while_writing(two_changes)
+
+    enrich(role.client, page)
+
+    replaced, answer = role.answers()
+    assert path_version(replaced) == "3"  # its page part is gone; it says what is current
+    assert_all_written(answer, "3")
+    assert role.paid() == (STEPS + 1, STEPS + 1, 1)
+
+
+def test_a_new_target_domain_while_the_ai_writes_pays_for_no_step_twice(role: Visit) -> None:
+    page = role.page()
+
+    def aim_elsewhere() -> None:
+        role.post("target-domain", domain="healthtech")
+        role.post("market")
+
+    role.while_writing(aim_elsewhere)
+
+    enrich(role.client, page)
+
+    role.answers()
+    assert_all_written(role.page(), "2")
+    assert role.paid() == (STEPS, STEPS, 1)
+
+
+def test_a_reload_or_a_second_tab_while_a_new_version_waits_pays_nothing_more(
+    role: Visit,
+) -> None:
+    page = role.page()
+
+    def market_then_reload() -> None:
+        role.post("market")
+        role.ask_as_the_page_does(role.page())
+
+    role.while_writing(market_then_reload)
+
+    enrich(role.client, page)
+
+    role.answers()
+    assert_all_written(role.page(), "2")
+    assert role.paid() == (STEPS, STEPS, 1)
+
+
+def test_what_the_earlier_version_could_not_get_is_asked_for_again(role: Visit) -> None:
+    page = role.page()
+
+    role.model.error = timeout_error()
+    role.while_writing(lambda: role.post("market"))
+    enrich(role.client, page)
+    role.answers()
+    role.model.error = None
+
+    answer = enrich(role.client, role.page()).text
+
+    assert_all_written(answer, "2")
+    assert len(role.search.queries) == STEPS  # these had succeeded the first time
+
+
+def test_a_version_whose_earlier_request_died_offers_to_check_again_and_starts_after_the_claim(
+    role: Visit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    role.page()
+    set_attempts(role.client, 1, claimed_for=timedelta(minutes=1))
+    role.client.app.state.llm_deadline_seconds = 0.05  # type: ignore[attr-defined]
+    markup = role.client.post(f"{role.roadmap}/market", headers=HTMX).text
+    assert asks_by_itself(markup)
+
+    waited = enrich(role.client, markup).text
+
+    assert "data-enrichment-running" in waited and not asks_by_itself(waited)
+    assert role.paid() == (0, 0, 0)
+
+    set_attempts(role.client, 0, claimed_for=timedelta(seconds=-1))
+    role.client.app.state.llm_deadline_seconds = 30  # type: ignore[attr-defined]
+    assert_all_written(enrich(role.client, waited).text, "2")
+
+
+# --- The JSON API ----------------------------------------------------------------------------
+
+
+def test_an_api_client_that_asks_for_both_at_once_is_told_to_wait_and_pays_once(
+    client: TestClient, pool: ThreadPoolExecutor
+) -> None:
+    url = make_roadmap(client)
+    visit = visiting(client, pool, url)
+    seen: list[object] = []
+
+    def check_the_market_and_ask_again() -> None:
+        assert client.post(f"{url}/market").status_code == 200
+        refused = client.post(f"{url}/path/enrichment")
+        seen.extend((refused.status_code, problem_type(refused)))
+        seen.append(client.get(f"{url}/path").json()["enrichment"])
+
+    visit.while_writing(check_the_market_and_ask_again)
+
+    first = client.post(f"{url}/path/enrichment").json()
+    second = client.post(f"{url}/path/enrichment").json()
+
+    assert seen == [409, "enrichment-running", "running"]
+    assert (first["version"], first["enrichment"]) == (2, "open")
+    assert second["enrichment"] == "done"
+    assert {step["text_source"] for step in second["steps"]} == {"ai"}
+    assert visit.paid() == (STEPS, STEPS, 1)
