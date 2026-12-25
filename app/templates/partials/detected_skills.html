@@ -1,12 +1,12 @@
 {% import "_ui.html" as ui %}
 <section id="detected-skills" class="space-y-4">
+  {% if notice %}<p class="{{ ui.notice }}" role="status">{{ notice }}</p>{% endif %}
   {% if error %}
   <p class="{{ ui.error }}" role="alert">{{ error }}</p>
   {% elif detected is not defined %}{# no import yet #}
   {% elif not detected %}
   <p class="{{ ui.muted }}" role="status">No skills could be detected from this user's public repositories. You can add your skills by hand.</p>
   {% else %}
-  {% if not complete %}<p class="{{ ui.notice }}" role="status">Some repositories could not be read (GitHub limits requests without sign-in), so a few skills may be missing.</p>{% endif %}
   <p class="{{ ui.muted }}">Untick the skills that are wrong, edit a level or years if needed, then add them. Only the ticked skills enter your profile. A skill already in your profile keeps your rating unless you pick "Use suggested".</p>
   {# One form, one request: every ticked row is added and the path re-planned once (#189).
      Without JS it posts as a plain form; detected-skills.js counts the ticks and shows the toggle. #}

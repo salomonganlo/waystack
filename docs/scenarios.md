@@ -44,7 +44,7 @@ sequenceDiagram
     Dev->>B: type a GitHub username, click Import
     B->>R: POST /profile/github-import
     R->>G: list public repos, languages, file tree, manifests (GitHubClient)
-    G-->>R: repos (some may be unreadable or rate limited)
+    G-->>R: repos, plus the cause for each one that could not be read
     R->>D: detect_skills(repos, skill graph)
     D-->>R: detected skills with clues, suggested level and years
     R->>DB: read the profile (to mark "already in profile")
