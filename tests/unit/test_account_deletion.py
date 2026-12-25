@@ -36,7 +36,7 @@ from app.db import create_db_engine
 from app.domain.gap import AdjustmentKind
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
-from app.domain.skill_graph import SkillGraph, load_skill_graph
+from app.domain.skill_graph import SkillGraph, load_skill_graph, skill_name_key
 from app.kept_usage import Fingerprints
 from app.ledger import Ledger
 from app.llm.asking import AIRequest
@@ -58,6 +58,7 @@ from app.models import (
 from app.roadmaps import Roadmaps
 from app.skill_profile import custom_skill_named
 from tests.databases import SERVER, first_writes_together, needs_postgres, stored_rows
+from tests.scratch_repo import load_script
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
 TODAY = date(2026, 12, 25)
@@ -227,8 +228,15 @@ def test_every_table_that_names_a_custom_skill_is_known() -> None:
     assert naming == {str(table.__tablename__) for table in _NAME_A_SKILL}
 
 
+@pytest.mark.parametrize(
+    ("taken", "given"),
+    [
+        ((), "Unknown skill {}"),
+        (("unknown SKILL {}", "Unknown skill {} (2)"), "Unknown skill {} (3)"),
+    ],
+)
 def test_rows_of_others_that_name_a_deleted_skill_do_not_stop_the_deletion(
-    engine: Engine, graph: SkillGraph
+    engine: Engine, graph: SkillGraph, taken: tuple[str, ...], given: str
 ) -> None:
     """Only a damaged database has such rows. The other developer keeps theirs."""
     ada, bo = with_roadmap(engine, graph), with_roadmap(engine, graph, BO)
@@ -238,6 +246,9 @@ def test_rows_of_others_that_name_a_deleted_skill_do_not_stop_the_deletion(
         session.commit()
         assert skill.id is not None
         skill_id = skill.id
+        for name in taken:
+            name = name.format(skill_id)
+            session.add(CustomSkill(developer_id=bo, name=name, name_key=skill_name_key(name)))
         roadmap = session.exec(select(Roadmap).where(Roadmap.developer_id == bo)).one()
         step = session.exec(
             select(Step).join(PathVersion).where(PathVersion.roadmap_id == roadmap.id)
@@ -270,7 +281,7 @@ def test_rows_of_others_that_name_a_deleted_skill_do_not_stop_the_deletion(
     with Session(engine) as session:
         assert session.get(Developer, ada) is None
         left = session.get_one(CustomSkill, skill_id)
-        assert (left.developer_id, left.name) == (bo, f"Unknown skill {skill_id}")
+        assert (left.developer_id, left.name) == (bo, given.format(skill_id))
     assert "Ada Lang" not in str(after)
 
 
@@ -740,6 +751,7 @@ def test_applying_again_keeps_the_same_of_the_ai_use(
         lambda text: text[:-20],  # or cut
         lambda text: text.replace('"bo"', '""'),
         lambda text: text.replace('"bo"', '" "'),
+        lambda text: text.replace('"bo"', r'"b\u0000o"'),  # NUL, which Postgres cannot hold
     ],
 )
 def test_a_damaged_file_deletes_nobody(
@@ -753,6 +765,7 @@ def test_a_damaged_file_deletes_nobody(
 
     assert refused.returncode == 1
     assert "Nothing was deleted" in refused.stderr
+    assert "Traceback" not in refused.stderr
     assert enter(engine)
     assert not records(engine)
 
@@ -776,6 +789,39 @@ def test_a_failed_save_leaves_the_earlier_copy(tmp_path: Path) -> None:
     assert failed.returncode == 1
     assert file.read_text() == "the earlier copy"
     assert {found.name for found in tmp_path.iterdir()} <= {"deletions.jsonl", "empty.db"}
+
+
+def test_a_save_that_breaks_off_leaves_the_earlier_copy(tmp_path: Path) -> None:
+    script = load_script("deletion_records")
+
+    class FullDisk(script.Saved):
+        def model_dump_json(self, **_: object) -> str:
+            raise OSError("no space left")
+
+    values = {"issuer": ISSUER, "subject": "ada", "requested_at": NOW}
+    deletions = [script.Saved(**values)] * 5000 + [FullDisk(**values)]  # more than a buffer
+    file = tmp_path / "deletions.jsonl"
+    file.write_text("the earlier copy")
+
+    with pytest.raises(OSError, match="no space left"):
+        script.save(file, deletions)
+
+    assert file.read_text() == "the earlier copy"
+    assert list(tmp_path.iterdir()) == [file]
+
+
+def test_a_repeated_deletion_is_shown_and_done_once(
+    engine: Engine, database_url: str, tmp_path: Path
+) -> None:
+    ada = enter(engine)
+    file = str(saved_as(tmp_path, "ada", "ada", "gone"))
+
+    shown = command(database_url, tmp_path, "--apply", file).stdout
+    done = command(database_url, tmp_path, "--apply", file, "--yes").stdout
+
+    assert shown.count(f"developer {ada},") == 1
+    assert "Would delete 1 of 2 again; 1 are not in this database" in shown
+    assert "Deleted: 1. Not found in this database: 1." in done
 
 
 def test_the_script_says_who_the_app_will_never_remove(

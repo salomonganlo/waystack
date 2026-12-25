@@ -21,7 +21,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from app.domain.email_domains import is_temporary_email
 from app.domain.profile import MAX_DISPLAY_NAME
-from app.kept_usage import Fingerprints, take_back
+from app.kept_usage import Fingerprints, note_email
 from app.models import Account, AccountDeletion, Developer, EmailRefusal, WebSession
 
 IDLE_LIFETIME = timedelta(days=14)
@@ -115,14 +115,16 @@ def sign_in(
     if account.email == email:
         refusal = None  # the list of temporary emails grows, and must not shut anyone out
     elif refusal is None and email is not None:
+        if fingerprints.of(email) != fingerprints.of(account.email):
+            _leave_email(session, account, fingerprints, now)
         account.email = email
         account.email_verified_at = now
+    # Each time: a changed SESSION_SECRET makes other ones.
+    account.email_fingerprint = fingerprints.of(account.email)
     account.last_sign_in_at = account.last_active_at = now
     session.add(account)
     session.flush()
     developer_id = account.developer_id
-    # What a deleted account with this email used this month still counts (D61).
-    take_back(session, developer_id, account.email, fingerprints, now=now)
     _end(session, col(WebSession.token_hash).in_(_ended(now)))
     if previous is not None:
         _end(session, col(WebSession.token_hash) == _hash(previous))
@@ -241,6 +243,16 @@ def _account_of(session: Session, person: Person) -> Account | None:
         .where(Account.issuer == person.issuer, Account.subject == person.subject)
         .with_for_update()
     ).first()
+
+
+def _leave_email(
+    session: Session, account: Account, fingerprints: Fingerprints, now: datetime
+) -> None:
+    """The AI use with the account's email stays with that address (D61). The lock, in the order
+    of a deletion, makes this wait for a call that is being written, and later ones wait for it."""
+    developer_id = account.developer_id
+    session.exec(select(Developer.id).where(Developer.id == developer_id).with_for_update()).one()
+    note_email(session, developer_id, account.email, fingerprints, now=now)
 
 
 def _create(session: Session, person: Person, email: str, now: datetime) -> Account:

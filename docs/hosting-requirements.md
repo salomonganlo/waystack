@@ -82,6 +82,10 @@ Logto, Postgres and the MCP server have not been measured.
       or a phone number only: Waystack opens no account without a verified email.
 - [ ] GitHub and Google as social connectors, asking for the email address. Social sign-up must also
       ask for a verified email when the connector gives none. GitHub only after the check below.
+- [ ] Checked whether people can change their email in Logto by themselves (its account center or Account
+      API), and only to an address verified by a code. Waystack takes the new one at the next sign-in, and
+      the AI use stays with the old address too. Each verified address has its own allowance, so
+      a changed one gives no more than a second sign-up would.
 - [ ] No users created by hand in the console: Logto calls any main email verified, a typed one included.
 - [ ] A second application, of type **Machine-to-machine**, with which Waystack deletes the Logto user of
       someone who deletes their account. Its ID and secret in `LOGTO_MANAGEMENT_APP_ID` and
@@ -146,11 +150,13 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 - [x] Deletion is final and takes effect immediately in Waystack, after a download is offered. Logto comes
       right after. If it does not answer, Waystack tries again by itself with growing waits, up to 6 hours
       apart, and refuses that person's sign-in meanwhile.
-- [x] Signing up again after a deletion gives no new AI allowance. If the developer used AI this month,
-      those calls in the ledger keep a keyed fingerprint (HMAC-SHA256) of their verified email, which is
-      **still personal data**, until the calendar month ends (UTC). The app then removes it, at its next look
-      (every 30 seconds) or its next start. A sign-in with the same email, in capital or small letters, takes
-      the calls back. "Your account" says so before the deletion, and the privacy notice says the same. A backup can hold it for 30 days more.
+- [x] Neither signing up again after a deletion nor changing the email gives a new AI allowance: it belongs
+      to the address, in capital or small letters. When an account gets another email or is deleted, this
+      month's calls in the ledger get a keyed fingerprint (HMAC-SHA256) of the email they were made with,
+      which is **still personal data**, until the calendar month ends (UTC). The app then removes it, at its
+      next look (every 30 seconds) or its next start; a backup can hold it for up to 30 days more. "Your
+      account" says so before the deletion, and the privacy notice says the same, also for a changed email.
+      Whoever gets the address within the month starts with the use so far, and sees a percentage only.
 - [ ] An alert on `ERROR` log lines of `app.account_deletion`: a deletion that Logto has not done after an
       hour; a wrong ID, secret or role of the machine-to-machine application, also soon after each start;
       deleted accounts of another `OIDC_ISSUER`.
@@ -179,7 +185,8 @@ victim's address on their own GitHub profile could be linked to the victim's Log
       database's backup: `uv run python scripts/deletion_records.py --save deletions-<date and hour>.jsonl`.
       - Each run writes a file of its own, and the copies of the last 7 days are kept, never only the newest.
       - Each file holds Logto user IDs, so it is encrypted, and deleted after 7 days: "Your account" says that
-        a deletion is noted for about six weeks (35 days in the database, then 7 in the copies).
+        the note of a deletion stays for up to ten weeks (35 days in the database, then 30 in its backups;
+        the copies are gone before that).
       - A run that fails (exit code other than 0) raises an alert. It leaves no file, or the earlier one.
 
 **Before a restore, stop the hourly saving**, or it saves the old database's records as if they were the

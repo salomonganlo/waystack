@@ -9,6 +9,7 @@ in between included, until they are gone there too.
 """
 
 import asyncio
+import itertools
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -28,7 +29,7 @@ from app.auth.logto import (
 )
 from app.db import insert_into
 from app.domain.skill_graph import skill_name_key
-from app.kept_usage import Fingerprints, forget_ended_months, lock_email, release
+from app.kept_usage import Fingerprints, forget_ended_months, release
 from app.models import (
     Account,
     AccountDeletion,
@@ -88,8 +89,8 @@ def delete_developer(
     session: Session, developer_id: int, fingerprints: Fingerprints | None, *, now: datetime
 ) -> None:
     """Delete the developer and all they own, together or not at all. With an account it also
-    leaves the deletion record, and what they used of this month's AI allowance under a
-    fingerprint of their email; `fingerprints` is None in local mode, which keeps nothing. Nothing
+    leaves the deletion record, and this month's AI use under a fingerprint of the email it was
+    made with; `fingerprints` is None in local mode, which keeps nothing. Nothing
     happens when they are gone already."""
     for left in reversed(range(TRIES)):
         session.rollback()  # what this request read may have changed since
@@ -130,7 +131,7 @@ def _delete(
 ) -> None:
     """Requests of the developer may be writing. On Postgres the locks make this wait for
     those that have begun, and those that come later find their developer gone (a foreign key
-    refuses the row). In the order of a sign-in (account, email, developer) and of the other writers
+    refuses the row). In the order of a sign-in (account, developer) and of the other writers
     (developer, roadmap, path version). On SQLite the first statement, which changes nothing,
     locks out every other writer."""
     session.exec(
@@ -144,8 +145,6 @@ def _delete(
     ).first()
     if account is not None:
         _record(session, account.issuer, account.subject, requested_at=now, now=now)
-        if fingerprints is not None:
-            lock_email(session, account.email, fingerprints)
     session.exec(select(Developer.id).where(Developer.id == developer_id).with_for_update()).all()
     # After the lock above, so that a call that has just begun counts too.
     release(session, developer_id, account.email if account else None, fingerprints, now=now)
@@ -202,13 +201,21 @@ def _free_custom_skills(session: Session, developer_id: int) -> None:
         _delete_from(session, table, col(table.id).in_([row for row, _, to in rows if to is None]))
         heirs |= {skill_id: to for _, skill_id, to in rows if skill_id and to}
     for skill_id, heir in heirs.items():
-        name = f"Unknown skill {skill_id}"
+        name = _free_name(session, heir, f"Unknown skill {skill_id}")
         session.exec(
             sa.update(CustomSkill)
             .where(col(CustomSkill.id) == skill_id)
             .values(developer_id=heir, name=name, name_key=skill_name_key(name))
             .execution_options(synchronize_session=False)
         )
+
+
+def _free_name(session: Session, developer_id: int, name: str) -> str:
+    """The name, with a number if the developer has a custom skill of that name already."""
+    keys = select(CustomSkill.name_key).where(CustomSkill.developer_id == developer_id)
+    taken = set(session.exec(keys))
+    names = itertools.chain([name], (f"{name} ({number})" for number in itertools.count(2)))
+    return next(free for free in names if skill_name_key(free) not in taken)
 
 
 def _delete_from(session: Session, table: type[SQLModel], which: sa.ColumnElement[bool]) -> None:

@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import ColumnElement, Engine, func, or_, update
+from sqlalchemy import ColumnElement, Engine, func, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, select
 
@@ -30,6 +30,7 @@ from app.domain.budget import (
     SpendingLimit,
     in_dollars,
 )
+from app.kept_usage import counted_for
 from app.llm.asking import AIRequest, current_request
 from app.llm.failures import BudgetUsedUp, CallRefused
 from app.llm.paid_calls import LogMeter, Outcome, PaidCall
@@ -115,11 +116,12 @@ class Ledger:
         self, session: Session, call: PaidCall, request: AIRequest, now: datetime
     ) -> bool:
         """Whether the developer's other requests of the last minute leave no room for this."""
+        counted = counted_for(session, request.developer_id)
         for limit in self.budget.request_limits:
             if limit.kind not in (None, call.kind):
                 continue
             others = select(func.count(func.distinct(col(LedgerEntry.request_id)))).where(
-                col(LedgerEntry.developer_id) == request.developer_id,
+                counted,
                 col(LedgerEntry.reserved_at) > now - RATE_WINDOW,
                 col(LedgerEntry.request_id) != request.id,
             )
@@ -162,17 +164,16 @@ class Ledger:
         ]
 
     def most_by_one_developer(self, period: Period) -> Decimal:
-        """What the developer who spent the most did spend in the current `period`, a deleted
-        one included: the fingerprint of their email keeps their calls of this month together."""
+        """What the developer who spent the most did spend in the current `period`. Deleted ones
+        are left out: the fingerprint of an email serves the allowance and nothing else."""
         spent = func.sum(_COUNTED)
-        who = col(LedgerEntry.developer_id), col(LedgerEntry.email_fingerprint)
         query = (
             select(spent)
             .where(
                 col(LedgerEntry.reserved_at) >= period.start(self.clock()),
-                or_(*(part.is_not(None) for part in who)),
+                col(LedgerEntry.developer_id).is_not(None),
             )
-            .group_by(*who)
+            .group_by(col(LedgerEntry.developer_id))
         )
         with Session(self.engine) as session:
             return max((most or FREE for most in session.exec(query)), default=FREE)
@@ -203,7 +204,8 @@ def _spent(session: Session, since: datetime, *of: ColumnElement[bool]) -> Decim
 
 
 def _spent_by(session: Session, developer_id: int, since: datetime) -> Decimal:
-    return _spent(session, since, col(LedgerEntry.developer_id) == developer_id)
+    """What counts for the developer's allowance."""
+    return _spent(session, since, counted_for(session, developer_id))
 
 
 def _settle_lost_calls(session: Session, now: datetime) -> None:
@@ -296,7 +298,8 @@ def spending_report(ledger: Ledger, period: Period) -> str:
     lines.append(f"  {'total':<20} {total:>10.4f} USD  {of_budget}")
     if allowance:
         most = ledger.most_by_one_developer(period)
-        lines.append(f"  {'most by 1 developer':<20} {most:>10.4f} USD  {_of(allowance, most)}")
+        label = "most by 1 developer (without deleted accounts)"
+        lines.append(f"  {label} {most:.4f} USD  {_of(allowance, most)}")
     return "\n".join(lines)
 
 

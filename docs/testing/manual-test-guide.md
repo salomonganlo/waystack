@@ -390,7 +390,7 @@ Costs nothing: every paid call is refused before it is made.
 2. Restart with `AI_ALLOWANCE_DAY_USD=0.20`, `AI_ALLOWANCE_MONTH_USD=0.35` and `SITE_BUDGET_DAY_USD=0.02`, and open the profile. Expected: "AI allowance · …% used …", closed; opened, a line for this month and one for today, each with a percentage and the day it starts again, and no amount of money.
 3. Make a new role roadmap, then open the profile again. Expected: both percentages went up. As another developer: theirs did not.
 4. Read the server's log while roadmaps are made. Expected: at most one line each of "The site has used 50% of its AI budget for the day (limit 0.02 USD, since …, UTC)", "… 80% …" and "AI calls are refused: the site's AI budget for the day is reached …"; a jump may skip a lower one, and calls under way can bring the last one first. Restart and go on: none comes again that day. Restart with `SITE_BUDGET_DAY_USD=0.03`: they may come once more, for that limit.
-5. Run `uv run python scripts/ai_spending.py`. Expected: "of 0.02 USD (…%)" next to today's total, and "most by 1 developer" next to the allowance.
+5. Run `uv run python scripts/ai_spending.py`. Expected: "of 0.02 USD (…%)" next to today's total, and "most by 1 developer (without deleted accounts)" next to the allowance.
 
 - [ ] 5.10 passes · checks #261, D62
 

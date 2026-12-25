@@ -72,6 +72,8 @@ class ExportedSession(BaseModel):
 
 
 class ExportedAccount(BaseModel):
+    """The keyed fingerprint of the email is not exported: it only repeats the email."""
+
     issuer: str
     subject: str = Field(description="Your ID at the sign-in service.")
     email: str
@@ -490,7 +492,7 @@ def _account(session: Session, developer: Developer) -> ExportedAccount | None:
         .order_by(col(WebSession.created_at))
     )
     return ExportedAccount(
-        **account.model_dump(exclude={"developer_id"}),
+        **account.model_dump(exclude={"developer_id", "email_fingerprint"}),
         sessions=[ExportedSession.model_validate(row, from_attributes=True) for row in sessions],
     )
 

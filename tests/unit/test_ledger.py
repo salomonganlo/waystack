@@ -598,4 +598,4 @@ def test_the_report_shows_the_most_one_developer_spent_and_names_nobody(
 
     today = spending_report(ledger, Period.DAY)
 
-    assert "most by 1 developer      0.0900 USD  of 0.20 USD (45%)" in today
+    assert "most by 1 developer (without deleted accounts) 0.0900 USD  of 0.20 USD (45%)" in today

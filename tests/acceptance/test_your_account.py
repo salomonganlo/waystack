@@ -300,8 +300,10 @@ def test_the_page_says_before_the_deletion_what_is_kept(
 
     for outside in ("AI providers", "Tavily", "outside our server"):
         assert outside in page
-    kept = page.index("keyed fingerprint of your email address")
+    assert "up to ten weeks, backups included" in page
+    kept = page.index("keyed fingerprint of each email address")
     assert "until the end of January 2030 (UTC)" in page[kept:]
+    assert "backups can hold it for up to 30 days more" in page[kept:]
     assert kept < page.index("Sign in again to delete")
 
 
@@ -319,6 +321,32 @@ def test_an_unusable_token_is_tried_again_and_no_server_error(
     assert "being removed" in gone.text or "being deleted" in gone.text
     assert rows(site, Developer) == []
     assert len(rows(site, AccountDeletion)) == 1
+
+
+@pytest.mark.parametrize("path", ["/account/deletion", f"{API}/deletion"])
+def test_an_unexpected_error_at_the_service_is_no_server_error(
+    site: CsrfTestClient,
+    service: FakeSignInService,
+    path: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The data is gone already: whatever happens next, they are told so."""
+    sign_in(site, service, prove=True)
+
+    def break_down() -> None:
+        raise RuntimeError("ada@example.com")
+
+    service.while_deleting = break_down
+
+    body: dict[str, Any] = {"json" if path.startswith("/api") else "data": CONFIRMED}
+    gone = site.post(path, **body)
+
+    assert gone.status_code == 200
+    assert "being removed" in gone.text or "being deleted" in gone.text
+    assert rows(site, Developer) == []
+    assert len(rows(site, AccountDeletion)) == 1
+    assert "RuntimeError" in caplog.text
+    assert "ada@example.com" not in caplog.text
 
 
 # --- A database error is "deleted meanwhile" only when somebody was --------------------------

@@ -1,14 +1,17 @@
-"""The AI use of someone who deleted their account, until the month ends (#262, D61).
+"""An AI allowance belongs to an email address, until the month ends (#262, D61).
 
+    note_email(session, developer_id, email, fingerprints, now=now)  # before the email changes
     release(session, developer_id, email, fingerprints, now=now)  # in the deletion
-    take_back(session, developer_id, email, fingerprints, now=now)  # in every sign-in
+    counted_for(session, developer_id)  # the calls that a limit adds up
     forget_ended_months(session, now=now)  # by the app, all the time
 
-Signing up again must not give a new AI allowance. So this month's calls of a deleted account
-carry a keyed fingerprint of its email, which is personal data still: it is in no log and in no
-error, and nothing links it to the account it came from. A sign-in with the same email takes
-the calls back. A fingerprint only ever stands on calls of the month of the deletion, so it is
-due for removal once its call is of an earlier month.
+Neither signing up again after a deletion nor changing the email must give a new AI allowance.
+A call without a fingerprint was made with the email its developer's account has now. Before that
+email changes or the account goes, this month's calls get a keyed fingerprint of it, which is
+personal data still: it is in no log and in no error. Whoever has the address next starts with
+that use, as a sum: the calls are never theirs, so no page or download shows them. A fingerprint
+only ever stands on calls of the month it was set in, so it is due for removal once its call is of
+an earlier month.
 """
 
 import hashlib
@@ -17,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Self
 
-from sqlalchemy import ColumnElement, func, update
+from sqlalchemy import ColumnElement, and_, or_, update
 from sqlmodel import Session, col, select
 
 from app.domain.budget import Period
@@ -45,6 +48,24 @@ class Fingerprints:
         return hmac.new(self._key, email.lower().encode(), hashlib.sha256).hexdigest()
 
 
+def note_email(
+    session: Session, developer_id: int, email: str, fingerprints: Fingerprints, *, now: datetime
+) -> None:
+    """Mark the developer's calls of this month that have no fingerprint yet with the one of
+    `email`, the address they were made with, before the account gets another one or goes. The
+    caller holds the lock on the developer's row, so that no call can begin meanwhile."""
+    session.exec(
+        update(LedgerEntry)
+        .where(
+            col(LedgerEntry.developer_id) == developer_id,
+            col(LedgerEntry.email_fingerprint).is_(None),
+            _this_month(now),
+        )
+        .values(email_fingerprint=fingerprints.of(email))
+        .execution_options(synchronize_session=False)
+    )
+
+
 def release(
     session: Session,
     developer_id: int,
@@ -53,50 +74,33 @@ def release(
     *,
     now: datetime,
 ) -> None:
-    """Take the developer off their calls, which stay in the site's totals. This month's go
-    to whoever has the email next: another account that has it already, or its fingerprint.
-    Without an email or `fingerprints` (local mode) nothing is kept of whose they were."""
-    own = col(LedgerEntry.developer_id) == developer_id
+    """Take the developer off their calls, which stay in the site's totals, and this month's
+    under the email they were made with. Without an email or `fingerprints` (local mode)
+    nothing is kept of whose they were."""
     if email is not None and fingerprints is not None:
-        heir = session.exec(
-            select(Account.developer_id)
-            .where(func.lower(Account.email) == email.lower(), Account.developer_id != developer_id)
-            .order_by(col(Account.developer_id))
-        ).first()
-        kept = None if heir is not None else fingerprints.of(email)
-        session.exec(
-            update(LedgerEntry)
-            .where(own, _this_month(now))
-            .values(developer_id=heir, email_fingerprint=kept)
-            .execution_options(synchronize_session=False)
-        )
+        note_email(session, developer_id, email, fingerprints, now=now)
     session.exec(
         update(LedgerEntry)
-        .where(own)
+        .where(col(LedgerEntry.developer_id) == developer_id)
         .values(developer_id=None)
         .execution_options(synchronize_session=False)
     )
 
 
-def take_back(
-    session: Session, developer_id: int, email: str, fingerprints: Fingerprints, *, now: datetime
-) -> None:
-    """Give the developer this month's calls of a deleted account with their email."""
-    lock_email(session, email, fingerprints)
-    session.exec(
-        update(LedgerEntry)
-        .where(col(LedgerEntry.email_fingerprint) == fingerprints.of(email), _this_month(now))
-        .values(developer_id=developer_id, email_fingerprint=None)
-        .execution_options(synchronize_session=False)
-    )
-
-
-def lock_email(session: Session, email: str, fingerprints: Fingerprints) -> None:
-    """Until the commit, no other deletion or sign-in with this email goes on: the later of
-    the two sees what the earlier one did. SQLite has one writer at a time anyway."""
-    if session.get_bind().dialect.name == "postgresql":
-        key = int.from_bytes(bytes.fromhex(fingerprints.of(email))[:8], signed=True)
-        session.exec(select(func.pg_advisory_xact_lock(key)))
+def counted_for(session: Session, developer_id: int) -> ColumnElement[bool]:
+    """The calls that count for the developer's allowance: their own, and every other one made
+    with their email of now, by a deleted account or by one that had the address before."""
+    own = col(LedgerEntry.developer_id) == developer_id
+    fingerprint = col(LedgerEntry.email_fingerprint)
+    address = session.exec(
+        select(Account.email_fingerprint).where(Account.developer_id == developer_id)
+    ).first()
+    if address is None:  # local mode
+        return own
+    # An account whose person changed the email, but has not signed in since, still has it here.
+    holders = select(Account.developer_id).where(Account.email_fingerprint == address)
+    made_by_holders = and_(fingerprint.is_(None), col(LedgerEntry.developer_id).in_(holders))
+    return or_(own, fingerprint == address, made_by_holders)
 
 
 def forget_ended_months(session: Session, *, now: datetime) -> None:

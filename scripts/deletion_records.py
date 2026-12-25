@@ -35,7 +35,8 @@ from app.kept_usage import Fingerprints  # noqa: E402
 from app.models import Account, AccountDeletion  # noqa: E402
 from app.utc import UtcDatetime  # noqa: E402
 
-type NotBlank = Annotated[str, Field(pattern=r"\S")]
+type NotBlank = Annotated[str, Field(pattern=r"^[^\x00]*[^\s\x00][^\x00]*$")]
+"""Without NUL, which Postgres cannot hold."""
 
 
 class Header(BaseModel):
@@ -90,7 +91,7 @@ def save(path: Path, deletions: Sequence[Saved]) -> None:
 
 
 def read(path: Path) -> list[Saved]:
-    """Every deletion of a complete file, or `Unusable`."""
+    """Every deletion of a complete file, each person once, or `Unusable`."""
     first, *rest = path.read_text(encoding="utf-8").removesuffix("\n").split("\n")
     try:
         header = Header.model_validate_json(first)
@@ -98,13 +99,14 @@ def read(path: Path) -> list[Saved]:
         raise Unusable("it is empty, or this script did not save it") from None
     if header.count != len(rest):
         raise Unusable(f"it is not complete: {len(rest)} of {header.count} deletions are there")
-    found: list[Saved] = []
+    found: dict[tuple[str, str], Saved] = {}
     for number, line in enumerate(rest, start=2):
         try:
-            found.append(Saved.model_validate_json(line))
+            saved = Saved.model_validate_json(line)
         except ValidationError:
             raise Unusable(f"line {number} is not a deletion") from None
-    return found
+        found[saved.issuer, saved.subject] = saved
+    return list(found.values())
 
 
 def developer_of(session: Session, deletion: Saved) -> int | None:

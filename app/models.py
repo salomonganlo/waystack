@@ -116,6 +116,8 @@ class Account(SQLModel, table=True):
     issuer: str
     subject: str  # the person's ID at the issuer
     email: str  # as of the last sign-in; two accounts may have the same one
+    # Of that email: its AI use counts for whoever has the address (`app/kept_usage.py`).
+    email_fingerprint: str | None = Field(default=None, index=True, repr=False)
     email_verified_at: datetime  # when a sign-in first brought this email as verified
     created_at: datetime
     last_sign_in_at: datetime
@@ -930,7 +932,8 @@ class LedgerEntry(SQLModel, table=True):
     id: UUID = Field(primary_key=True)
     # None for a call that no developer asked for, and once their data is deleted.
     developer_id: int | None = Field(default=None, foreign_key="developer.id", ondelete="SET NULL")
-    # Of a deleted account, until its month ends (`app/kept_usage.py`). Personal data.
+    # Of the email it was made with, once the account has another one or is deleted, until the
+    # month ends (`app/kept_usage.py`). Personal data.
     email_fingerprint: str | None = Field(default=None, repr=False)
     request_id: UUID | None = None  # the developer's request that made it, with other calls
     kind: str  # the graph node, or which Tavily call

@@ -118,7 +118,7 @@ def test_signing_up_again_after_a_deletion_gives_no_new_allowance(
     assert refusal(ask(site.browser_of(again))) == TOO_MANY_REQUESTS
     assert refusal(ask(site.browser_of(BO))) is None
 
-    assert site.charged() == {site.id_of(again): PER_MINUTE, site.id_of(BO): 1}
+    assert site.charged() == {None: PER_MINUTE, site.id_of(BO): 1}
     assert kept not in caplog.text
 
 

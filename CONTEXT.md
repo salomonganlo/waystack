@@ -229,7 +229,7 @@ What stays for some weeks after a developer deleted their account: which sign-in
 _Avoid_: Tombstone, soft delete
 
 **Email fingerprint**:
-What the ledger keeps of a deleted account's email until the month ends, so that signing up again gives no new AI allowance. It is made with a secret key and is still personal data.
+What the ledger keeps, until the month ends, of the email that calls were made with, once the account has another email or is deleted, so that neither gives a new AI allowance. It is made with a secret key and is still personal data.
 _Avoid_: Anonymous ID, hash
 
 **Hosted site**:
@@ -245,7 +245,7 @@ An AI assistant a developer already has (e.g. Claude, ChatGPT) that they allow t
 _Avoid_: Plugin, bot, integration
 
 **AI allowance**:
-How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over. The developer sees the percentage they have used, never the money.
+How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over. It belongs to the email address: whoever has the address next starts with what was used. The developer sees the percentage they have used, never the money.
 _Avoid_: Credits, tokens, quota
 
 **Site budget**:
