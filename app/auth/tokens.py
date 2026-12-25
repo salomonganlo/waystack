@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 import jwt
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ class InvalidToken(TokenError):
 
 
 class SigningKeysUnavailable(TokenError):
-    """The issuer's keys cannot be read, so no token can be checked for now (503)."""
+    """The issuer's current keys are not known, so this token cannot be judged now (503)."""
 
 
 class MissingScope(TokenError):
@@ -74,7 +74,7 @@ class _Discovery(BaseModel):
 
 
 class _KeySet(BaseModel):
-    keys: list[dict[str, Any]]
+    keys: list[Any]  # read one by one: an odd key must not spoil the others
 
 
 class _UntrustedAnswer(Exception):
@@ -88,8 +88,13 @@ class IssuerKeys:
     most once every `MIN_INTERVAL_SECONDS`, so made-up key IDs cannot flood the issuer. While
     the issuer is down the known keys stay in use, for at most `MAX_OUTAGE_SECONDS`.
 
-    Create one per issuer and share it between verifiers. `http` must not add credentials to
-    its requests.
+    What a client with an unknown key ID sees: 401 when a key set downloaded for its request
+    lacks the key; 503 when that download failed or it is too soon for another one, because the
+    key may be new. Trying again after `MIN_INTERVAL_SECONDS` settles it. Known keys go on
+    working meanwhile.
+
+    Create one per issuer, share it between verifiers, and `aclose()` it before `http`, which
+    must not add credentials to its requests.
     """
 
     def __init__(
@@ -106,26 +111,42 @@ class IssuerKeys:
         self._keys: dict[str, jwt.PyJWK] = {}
         self._downloaded_at = float("-inf")
         self._tried_at = float("-inf")
-        self._refreshing = asyncio.Lock()
+        self._refreshing: asyncio.Task[bool] | None = None
 
     async def find(self, key_id: str) -> jwt.PyJWK | None:
-        """Return the key with that ID, or None when the issuer does not publish it.
+        """Return the key with that ID, or None when a fresh key set does not have it.
 
-        Raises `SigningKeysUnavailable` when there are no keys recent enough to decide.
+        Raises `SigningKeysUnavailable` when it is not known whether the issuer has the key.
         """
-        # A known key does not wait for a refresh that another request is already doing.
-        if (key := self._usable_keys().get(key_id)) and (
-            self._refreshing.locked() or not self._refresh_is_due(key_id)
-        ):
+        refresh_is_due = self._refresh_is_due(key_id)
+        if not refresh_is_due and (key := self._usable_keys().get(key_id)):
             return key
-        async with self._refreshing:
-            # Asked only now: the request we waited for may have brought the key.
-            if self._refresh_is_due(key_id):
-                await self._refresh()
-        keys = self._usable_keys()
-        if not keys:
-            raise SigningKeysUnavailable("The sign-in service cannot be reached")
-        return keys.get(key_id)
+        refreshed = await self._refreshed(start=refresh_is_due)
+        if key := self._usable_keys().get(key_id):
+            return key
+        if not refreshed:
+            raise SigningKeysUnavailable("Access tokens cannot be checked right now")
+        return None
+
+    async def aclose(self) -> None:
+        """Stop a running download; requests that wait for it get `SigningKeysUnavailable`."""
+        if self._refreshing and not self._refreshing.done():
+            self._refreshing.cancel()
+            await asyncio.wait({self._refreshing})
+
+    async def _refreshed(self, *, start: bool) -> bool:
+        """Wait for the running download, if any (or `start` one): did it bring new keys?
+
+        The download is a task of its own, shared by all who wait: `asyncio.wait` leaves it
+        running when a waiting request is cancelled.
+        """
+        running = self._refreshing
+        if running is None or running.done():
+            if not start:
+                return False
+            running = self._refreshing = asyncio.create_task(self._refresh())
+        await asyncio.wait({running})
+        return not running.cancelled() and running.result()
 
     def _usable_keys(self) -> dict[str, jwt.PyJWK]:
         age = self._clock() - self._downloaded_at
@@ -136,22 +157,16 @@ class IssuerKeys:
         wanted = key_id not in self._keys or now - self._downloaded_at > MAX_AGE_SECONDS
         return wanted and now - self._tried_at >= MIN_INTERVAL_SECONDS
 
-    async def _refresh(self) -> None:
+    async def _refresh(self) -> bool:
         self._tried_at = started_at = self._clock()
         try:
             async with asyncio.timeout(DOWNLOAD_TIMEOUT_SECONDS):
                 self._keys = await self._download()
-        except (
-            httpx.HTTPError,
-            httpx.InvalidURL,
-            jwt.PyJWTError,
-            TimeoutError,
-            ValidationError,
-            _UntrustedAnswer,
-        ) as error:
+        except Exception as error:  # whatever went wrong, the known keys must stay in use
             logger.warning("Signing keys not refreshed: %s", type(error).__name__)
-        else:
-            self._downloaded_at = started_at
+            return False
+        self._downloaded_at = started_at
+        return True
 
     async def _download(self) -> dict[str, jwt.PyJWK]:
         url = f"{self._issuer.rstrip('/')}/.well-known/openid-configuration"
@@ -162,13 +177,8 @@ class IssuerKeys:
         if _origin(httpx.URL(discovery.jwks_uri)) != self._origin:
             raise _UntrustedAnswer("the keys are not on the issuer's origin")
         key_set = _KeySet.model_validate_json(await self._get(discovery.jwks_uri))
-        keys = {
-            key.key_id: key
-            for key in jwt.PyJWKSet(key_set.keys).keys
-            if isinstance(key.key_id, str)
-            and key.algorithm_name in ALGORITHMS
-            and key.public_key_use in (None, "sig")
-        }
+        signing_keys = [key for data in key_set.keys if (key := _signing_key(data))]
+        keys = {key.key_id: key for key in signing_keys if isinstance(key.key_id, str)}
         if not keys:
             raise _UntrustedAnswer("no key can be used")
         return keys
@@ -186,6 +196,16 @@ class IssuerKeys:
                 if len(body) > MAX_DOCUMENT_BYTES:
                     raise _UntrustedAnswer("the answer is too large")
         return bytes(body)
+
+
+def _signing_key(data: Any) -> jwt.PyJWK | None:
+    """The published key, or None when it is not one that can sign our tokens."""
+    try:
+        key = jwt.PyJWK(data)
+    except Exception:  # PyJWT raises almost anything for an odd key, not only its own errors
+        return None
+    usable = key.algorithm_name in ALGORITHMS and key.public_key_use in (None, "sig")
+    return key if usable else None
 
 
 def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
@@ -234,7 +254,9 @@ class TokenVerifier:
         # RFC 9068: tells an access token apart from an ID token.
         if str(header.get("typ")).lower().removeprefix("application/") != "at+jwt":
             raise InvalidToken("Not an access token")
-        key = await self._keys.find(header.get("kid", ""))
+        if not (key_id := header.get("kid")):
+            raise InvalidToken("Access token without a key ID")
+        key = await self._keys.find(key_id)
         if key is None:
             raise InvalidToken("Access token signed with an unknown key")
         claims = jwt.decode(

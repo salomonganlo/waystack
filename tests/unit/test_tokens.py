@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import gzip
 import json
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -89,16 +90,18 @@ class FakeIssuer:
 
     def __init__(self, *keys: dict[str, Any]) -> None:
         self.discovery: dict[str, Any] = {"issuer": ISSUER, "jwks_uri": JWKS}
-        self.keys = list(keys)
+        self.keys: list[Any] = list(keys)
         self.up = True
         self.answers: dict[str, httpx.Response] = {}  # URL -> answer, in place of the document
         self.requests: list[str] = []
+        self.accepted_encodings: list[str] = []
         self.pause: Callable[[], Coroutine[Any, Any, object]] | None = None
         self.now = 1000.0
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         self.requests.append(url)
+        self.accepted_encodings.append(request.headers["Accept-Encoding"])
         if self.pause:
             await self.pause()
         if not self.up:
@@ -115,11 +118,13 @@ class FakeIssuer:
     def refreshes(self) -> int:
         return sum(url.endswith("/.well-known/openid-configuration") for url in self.requests)
 
-    def verifier(self, issuer: str = ISSUER) -> TokenVerifier:
+    def issuer_keys(self, issuer: str = ISSUER) -> IssuerKeys:
         # Even a client that follows redirects must not follow one here.
         http = httpx.AsyncClient(transport=httpx.MockTransport(self), follow_redirects=True)
-        keys = IssuerKeys(issuer, http, clock=lambda: self.now)
-        return TokenVerifier(issuer=issuer, audience=AUDIENCE, keys=keys)
+        return IssuerKeys(issuer, http, clock=lambda: self.now)
+
+    def verifier(self, issuer: str = ISSUER) -> TokenVerifier:
+        return TokenVerifier(issuer=issuer, audience=AUDIENCE, keys=self.issuer_keys(issuer))
 
 
 def verify(verifier: TokenVerifier, token: str) -> AccessToken:
@@ -418,6 +423,17 @@ def test_a_key_set_without_a_usable_key_never_replaces_the_known_keys(
     assert verify(verifier, sign(key)).subject == "user-1"
 
 
+def test_a_key_set_for_encryption_only_never_replaces_the_known_keys(
+    issuer: FakeIssuer, key: SigningKey
+):
+    verifier = issuer.verifier()
+    verify(verifier, sign(key))
+    issuer.keys = [public_jwk(new_key(), "key-1", use="enc")]
+    issuer.now += HOUR
+
+    assert verify(verifier, sign(key)).subject == "user-1"
+
+
 def test_gives_up_on_an_issuer_that_does_not_answer(
     issuer: FakeIssuer, key: SigningKey, monkeypatch: pytest.MonkeyPatch
 ):
@@ -426,6 +442,56 @@ def test_gives_up_on_an_issuer_that_does_not_answer(
 
     with pytest.raises(SigningKeysUnavailable):
         verify(issuer.verifier(), sign(key))
+
+
+def test_keys_are_requested_uncompressed(issuer: FakeIssuer, key: SigningKey):
+    verify(issuer.verifier(), sign(key))
+
+    assert issuer.accepted_encodings == ["identity", "identity"]
+
+
+def test_never_unpacks_a_compressed_answer(issuer: FakeIssuer, key: SigningKey):
+    packed = gzip.compress(json.dumps({"keys": issuer.keys}).encode())
+    headers = {"Content-Encoding": "gzip"}
+    issuer.answers[JWKS] = httpx.Response(200, headers=headers, stream=Body(packed))
+
+    with pytest.raises(SigningKeysUnavailable):
+        verify(issuer.verifier(), sign(key))
+
+
+@pytest.mark.parametrize(("size", "accepted"), [(256_000, True), (256_001, False)])
+def test_the_size_limit_of_an_answer(
+    issuer: FakeIssuer, key: SigningKey, size: int, accepted: bool
+):
+    document = json.dumps({"keys": issuer.keys}).encode().ljust(size)
+    issuer.answers[JWKS] = httpx.Response(200, stream=Body(document))
+
+    if accepted:
+        assert verify(issuer.verifier(), sign(key)).subject == "user-1"
+    else:
+        with pytest.raises(SigningKeysUnavailable):
+            verify(issuer.verifier(), sign(key))
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        pytest.param({"alg": "none"}, id="no algorithm"),
+        pytest.param({"alg": ["ES384"]}, id="algorithms in a list"),
+        pytest.param({"alg": "made-up"}, id="unknown algorithm"),
+        pytest.param({"kid": ["key-2"]}, id="key ID in a list"),
+        pytest.param({"kty": 7}, id="key type is a number"),
+        pytest.param({"x": 7}, id="coordinate is a number"),
+        pytest.param({"crv": None}, id="no curve"),
+        pytest.param(None, id="not an object"),
+    ],
+)
+def test_one_odd_key_does_not_spoil_the_others(key: SigningKey, odd: dict[str, Any] | None):
+    spoiled = None if odd is None else public_jwk(new_key(), "key-2") | odd
+    issuer = FakeIssuer(public_jwk(key, "key-1"))
+    issuer.keys = [spoiled, *issuer.keys, spoiled]
+
+    assert verify(issuer.verifier(), sign(key)).subject == "user-1"
 
 
 # Keeping the keys
@@ -462,12 +528,36 @@ def test_a_new_key_is_picked_up_at_once(issuer: FakeIssuer, key: SigningKey):
 
 def test_random_key_ids_cannot_flood_the_issuer(issuer: FakeIssuer, key: SigningKey):
     verifier = issuer.verifier()
+    refusals: list[type[TokenError]] = []
     for number in range(20):  # one second apart
-        with pytest.raises(InvalidToken):
+        with pytest.raises(TokenError) as refused:
             verify(verifier, sign(key, key_id=f"made-up-{number}"))
+        refusals.append(refused.type)
+        verify(verifier, sign(key))  # a good token is not affected
         issuer.now += 1
 
     assert issuer.refreshes == 2
+    # Refused for good only by a key set downloaded for it; in between, nobody can tell.
+    not_known = [SigningKeysUnavailable] * 9
+    assert refusals == [InvalidToken, *not_known, InvalidToken, *not_known]
+
+
+def test_an_unknown_key_is_not_judged_by_an_old_key_set(issuer: FakeIssuer, key: SigningKey):
+    verifier = issuer.verifier()
+    verify(verifier, sign(key))
+    issuer.up = False
+    issuer.now += 11
+
+    with pytest.raises(SigningKeysUnavailable):
+        verify(verifier, sign(new_key(), key_id="key-2"))
+    assert verify(verifier, sign(key)).subject == "user-1"
+
+
+def test_a_token_without_a_key_id_never_causes_a_download(issuer: FakeIssuer, key: SigningKey):
+    with pytest.raises(InvalidToken):
+        verify(issuer.verifier(), sign(key, key_id=None))
+
+    assert issuer.requests == []
 
 
 def test_failed_downloads_cannot_flood_the_issuer(issuer: FakeIssuer, key: SigningKey):
@@ -521,20 +611,83 @@ def test_a_slow_refresh_does_not_hold_up_tokens_with_a_known_key(
     async def verify_during_a_refresh() -> AccessToken:
         await verifier.verify(sign(key))
         issuer.now += 301
-        asked, may_answer = asyncio.Event(), asyncio.Event()
-
-        async def pause() -> None:
-            asked.set()
-            await may_answer.wait()
-
-        issuer.pause = pause
+        issuer.pause = gate = Gate()
         refreshing = asyncio.create_task(verifier.verify(sign(key)))
-        await asyncio.wait_for(asked.wait(), timeout=1)
+        await until_reached(gate)
         try:
             return await asyncio.wait_for(verifier.verify(sign(key)), timeout=1)
         finally:
-            may_answer.set()
+            gate.open.set()
             await refreshing
 
     assert asyncio.run(verify_during_a_refresh()).subject == "user-1"
     assert issuer.refreshes == 2
+
+
+class Gate:
+    """Holds the issuer's answers back until `open` is set."""
+
+    def __init__(self) -> None:
+        self.reached = asyncio.Event()
+        self.open = asyncio.Event()
+
+    async def __call__(self) -> None:
+        self.reached.set()
+        await self.open.wait()
+
+
+async def until_reached(gate: Gate) -> None:
+    await asyncio.wait_for(gate.reached.wait(), timeout=1)
+
+
+def test_a_client_that_disconnects_does_not_stop_the_download(issuer: FakeIssuer, key: SigningKey):
+    verifier = issuer.verifier()
+
+    async def disconnect_then_retry() -> AccessToken:
+        issuer.pause = gate = Gate()
+        gone = asyncio.create_task(verifier.verify(sign(key)))
+        await until_reached(gate)
+        gone.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        waiting = asyncio.create_task(verifier.verify(sign(key)))
+        await asyncio.sleep(0)
+        gate.open.set()
+        return await asyncio.wait_for(waiting, timeout=1)
+
+    assert asyncio.run(disconnect_then_retry()).subject == "user-1"
+    assert issuer.requests == [DISCOVERY, JWKS]
+
+
+def test_closing_stops_a_running_download(issuer: FakeIssuer):
+    keys = issuer.issuer_keys()
+
+    async def close_during_a_download() -> None:
+        issuer.pause = gate = Gate()
+        waiting = asyncio.create_task(keys.find("key-1"))
+        await until_reached(gate)
+
+        await asyncio.wait_for(keys.aclose(), timeout=1)
+
+        with pytest.raises(SigningKeysUnavailable):
+            await asyncio.wait_for(waiting, timeout=1)
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(close_during_a_download())
+
+
+def test_closing_without_a_download_does_nothing(issuer: FakeIssuer):
+    asyncio.run(issuer.issuer_keys().aclose())
+
+
+def test_an_unexpected_error_in_a_download_is_logged_and_contained(
+    issuer: FakeIssuer, key: SigningKey, caplog: pytest.LogCaptureFixture
+):
+    async def fail() -> None:
+        raise RuntimeError("a bug")
+
+    issuer.pause = fail
+
+    with pytest.raises(SigningKeysUnavailable):
+        verify(issuer.verifier(), sign(key))
+    assert "RuntimeError" in caplog.text
