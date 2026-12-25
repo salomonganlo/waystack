@@ -2714,6 +2714,30 @@ def test_a_free_text_goal_whose_every_model_fails_shows_only_the_ai_unavailable_
     assert SWITCH not in client.get("/profile").text  # nothing is left to show later
 
 
+@pytest.mark.parametrize("way", [["switch", "1/select"], ["1/select"]], ids=["switch", "pick"])
+def test_the_next_developer_never_sees_the_previous_ones_model_switch_notice(
+    client: CsrfTestClient, way: list[str]
+) -> None:
+    """Through "Switch developer", or a picker still open in another tab (#207)."""
+    create_developer(client, "Leo Example", "leo@example.com")
+    create_developer(client, "Maya Example", "maya@example.com")
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=INTERPRETATION),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    token = {HEADER_NAME: client.page_token()}  # sent by hand: reading it again shows a page
+    assert "HX-Redirect" in post_goal(client).headers  # not followed: the notice waits
+
+    pages = [client.post(f"/developers/{step}", headers=token) for step in way]
+
+    assert {page.status_code for page in pages} == {200}  # the session kept its CSRF token
+    assert not [page.url for page in pages if SWITCH in page.text]
+    assert "Leo Example" in pages[-1].text
+    assert client.page_token() == token[HEADER_NAME]
+
+
 # --- Market snapshot: job post search, its fallback and the runway's privacy (D30) ---------
 
 

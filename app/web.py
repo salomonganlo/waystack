@@ -14,7 +14,7 @@ from app.agent.graph import PlannerContext
 from app.agent.market import MarketContext
 from app.agent.path_enrichment import EnricherContext
 from app.config import PROJECT_ROOT
-from app.csrf import csrf_context
+from app.csrf import SESSION_TOKEN_KEY, csrf_context
 from app.domain.domains import DOMAINS
 from app.domain.evidence import MAX_AI_USE
 from app.domain.goal_templates import GoalTemplate
@@ -139,6 +139,13 @@ SESSION_KEY = "developer_id"
 def get_current_developer_id(request: Request) -> int | None:
     developer_id = request.session.get(SESSION_KEY)
     return developer_id if isinstance(developer_id, int) else None
+
+
+def forget_developer(request: Request) -> None:
+    """Take everything about the signed-in developer out of the session, pending notices
+    included: only its CSRF token stays, so a page still open can post (#207)."""
+    for key in request.session.keys() - {SESSION_TOKEN_KEY}:
+        del request.session[key]
 
 
 def get_session_developer(request: Request, session: DbSession) -> Developer | None:

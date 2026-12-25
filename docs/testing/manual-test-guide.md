@@ -119,9 +119,9 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 6. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
 7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page, one row at desktop width: "My roadmap · Python backend" (her active roadmap's goal, once), "Skill profile" and "Skill map" links, then on the right the deadline chip (if she has a runway), "Maya Python" and "Switch developer". No "Next step" in the header. As Sam Newcomer (no roadmap, no skills): "Skill profile" only, plus the name and "Switch developer".
 8. Click "Waystack" (top left). Expected: her active roadmap (home is the active roadmap; the skill profile when there is none, as for Sam Newcomer).
-9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too.
+9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too. A model switch notice (5.8) that no page has shown yet is gone as well: the next developer never sees it (#207).
 
-- [ ] 1.1 passes · checks #2, #20, #186, #191, #225, D3
+- [ ] 1.1 passes · checks #2, #20, #186, #191, #207, #225, D3
 
 ### 1.2 Add, edit and remove skills
 
