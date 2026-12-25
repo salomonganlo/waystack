@@ -619,6 +619,20 @@ def test_the_hook_is_plain_python_that_needs_no_project_environment() -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -rn API_KEY . --exclude-dir=.env",
+        "grep -rn API_KEY . --exclude-dir='.[a-z]*'",
+        "grep -rn API_KEY . --exclude-dir='.*'",
+        "grep -rn --exclude-dir='.*' token",
+        "grep -rn --exclude-dir '.*' --exclude-dir node_modules secret ..",
+    ],
+)
+def test_leaving_out_folders_does_not_leave_out_env_files(command: str) -> None:
+    assert_blocked(command)
+
+
 # The Logto trial keeps the secrets it generates and its backups there (#255).
 LOCAL = "trials/logto/.local"
 
@@ -631,6 +645,14 @@ LOCAL = "trials/logto/.local"
         f'cat "$ROOT/{LOCAL}/secrets.json"',
         f"head -c 20 {LOCAL}/*",
         "cat trials/logto/.loc*/secrets.json",
+        "cat trials/*/.local/*",
+        "cat trials/logto/.*/x",
+        "cat t*/l*/.l*/x",
+        "cat */logto/.local/x",
+        "cat trials/{logto,x}/.local/x",
+        "cd trials/logto && cat .*/secrets.json",
+        "cd trials && cat */.local/x",
+        "grep -rn --exclude='.env*' secret trials/logto",
         "cd trials/logto && cat .local/secrets.json",
         "cd trials/logto/tests && cat ../.local/secrets.json",
         f"cd {LOCAL} && cat secrets.json",
@@ -671,6 +693,9 @@ def test_the_file_tools_cannot_open_the_logto_trials_secrets(tool: str) -> None:
         "cat .claude/settings.local.json",
         "grep -rn compose trials/logto",
         "grep -rn --exclude-dir=.local secret trials/logto",
+        "grep -rn --exclude-dir='.*' secret trials/logto",
+        "cat ~/*/.local/x",
+        "sed -i '' 's/x=.*/y/' notes.md",
         "grep -rln secret trials/logto",
         "grep -n secret trials/logto/trial.py",
         "rg secret trials/logto",

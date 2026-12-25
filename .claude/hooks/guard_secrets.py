@@ -162,13 +162,21 @@ def is_env_name(name: str, *, dotglob: bool = False) -> bool:
     return bool(ENV_NAME.fullmatch(name)) and not ENV_TEMPLATE.fullmatch(name)
 
 
-def in_trial_secrets(path: str) -> bool:
+def in_trial_secrets(path: str, *, whole: bool = True) -> bool:
     """Whether a path is the `.local` folder of the Logto trial or in it: after `logto/`, or
-    relative, as from inside the trial. `~/.local` and `/x/.local` are other folders."""
+    relative, as from inside the trial. `~/.local` and `/x/.local` are other folders. Any part
+    may be a glob. A path that starts with `.*` counts only as a `whole` word: in a piece of a
+    word it is far more often a regex."""
     before: list[str] = []
     for part in path.lstrip("<>+ ").split("/"):
-        if part.startswith(".l") and fnmatch(".local", part):  # `.*` is far more often a regex
-            return before[-1:] == ["logto"] or all(name in {".", ".."} for name in before)
+        if part.startswith(".") and part not in {".", ".."} and fnmatch(".local", part):
+            named = [name for name in before if name not in {".", ".."}]
+            if not named:
+                return whole or part.startswith(".l")
+            if named[-1] == "logto":
+                return True
+            # `*/.local`, `trials/*/.local`
+            return fnmatch("logto", named[-1]) and (not named[:-1] or fnmatch("trials", named[-2]))
         before.append(part)
     return False
 
@@ -196,7 +204,7 @@ def names_env(word: str, *, dotglob: bool = False) -> bool:
     text = re.sub(r"\$\{\w+:?[-=+]([^{}]*)\}", r"\1", text)  # `${F:-.env}`
     return any(
         is_env_name(basename(part).lstrip("<>+ ").rstrip(), dotglob=dotglob)
-        or in_trial_secrets(part)
+        or in_trial_secrets(part, whole=part == word)
         for expanded in expand_braces(text)
         for part in (*re.split(r"[=@:,]", expanded), re.sub(r"^-\w", "", expanded))
     )
@@ -245,6 +253,7 @@ class Search:
         self.files: list[str] = []
         self.included: list[str] = []
         self.excluded: list[str] = []
+        self.excluded_folders: list[str] = []  # they leave no file of the searched folder out
         self.flags: set[str] = set()
         self.unrestricted = 0  # how many `-u` ripgrep got
         short = set("efmABC") | set("gtTrjME" if self.ripgrep else "dD")
@@ -286,8 +295,10 @@ class Search:
             self.pattern_files.append(value)
         elif name in {"g", "--glob", "--iglob", "--include"}:
             (self.excluded if value.startswith("!") else self.included).append(value.lstrip("!"))
-        elif name in {"--exclude", "--exclude-dir"}:
+        elif name == "--exclude":
             self.excluded.append(value)
+        elif name == "--exclude-dir":
+            self.excluded_folders.append(value)
         elif name == "d" and value == "recurse":
             self.flags.add("r")
 
@@ -315,7 +326,10 @@ def searches_env(head: str, args: list[str]) -> bool:
     if not (search.recursive() or head == "rgrep") or not search.prints_lines():
         return False
     keys = any(KEY_SEARCH.search(pattern) for pattern in search.patterns)
-    if keys and ".local" not in search.excluded and any(map(holds_trial, search.files)):
+    # ripgrep has one option for both: `-g '!.local'`.
+    folders = search.excluded if search.ripgrep else search.excluded_folders
+    without_local = any(fnmatch(".local", folder.rstrip("/")) for folder in folders)
+    if keys and not without_local and any(map(holds_trial, search.files)):
         return True
     if search.included and not included:
         return False
