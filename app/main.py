@@ -46,7 +46,7 @@ from app.hosting import NeverStoredMiddleware, UnsafeConfiguration, check_startu
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
-from app.logs import show_app_logs
+from app.logs import set_up_logs
 from app.web import require_developer
 
 logger = logging.getLogger(__name__)
@@ -97,7 +97,7 @@ async def _sign_in_service(settings: Settings) -> AsyncGenerator[SignIn | None]:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    show_app_logs()
+    set_up_logs()
     settings = settings or Settings()
     check_startup(settings)
     hosted = settings.app_mode is AppMode.HOSTED
