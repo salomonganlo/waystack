@@ -56,6 +56,7 @@ class AIFailure:
 
     reason: str  # developer-facing, as in the notice
     final: bool  # kept for good (a malformed answer) rather than retried later
+    refused: bool = False  # the app did not make the call: a limit is reached
 
 
 @dataclass(frozen=True, slots=True)

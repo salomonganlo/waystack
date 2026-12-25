@@ -117,7 +117,7 @@ class Enrichment:
     `text_failures` say why each step whose call failed kept its template text, and
     `summary_failure` why the summary fell back (each `final` for a malformed answer, not a
     skipped tool call); `no_resources` are the steps whose search found no usable link,
-    and `search_failure` says a search failed.
+    and `search_reasons` say why searches failed, each once.
     """
 
     texts: Mapping[int, WrittenText] = field(default_factory=dict[int, WrittenText])
@@ -126,7 +126,7 @@ class Enrichment:
         default_factory=dict[int, tuple[Resource, ...]]
     )
     no_resources: frozenset[int] = frozenset()
-    search_failure: str | None = None
+    search_reasons: tuple[str, ...] = ()
     summary: str | None = None
     summary_failure: AIFailure | None = None
 
@@ -139,7 +139,7 @@ class Enrichment:
     def failures(self) -> tuple[str, ...]:
         """Each reason a part fell back for, once: the step text, the search, the summary."""
         summary = self.summary_failure and self.summary_failure.reason
-        found = (*self.text_reasons, self.search_failure, summary)
+        found = (*self.text_reasons, *self.search_reasons, summary)
         return tuple(dict.fromkeys(reason for reason in found if reason))
 
 
@@ -150,7 +150,7 @@ class EnrichUpdate(TypedDict, total=False):
     text_failures: dict[int, AIFailure]
     resources: dict[int, tuple[Resource, ...]]
     no_resources: frozenset[int]
-    search_failure: str | None
+    search_reasons: tuple[str, ...]
     summary: str | None
     summary_failure: AIFailure | None
 
@@ -268,13 +268,13 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     setting, not a failure: the fallback doc links for good, and no notice (#193)."""
     path, context = state["path"], runtime.context
     if not path.to_search:
-        return {"resources": {}, "search_failure": None}
+        return {"resources": {}, "search_reasons": ()}
     search = context.search
     if search is None:  # no Tavily key: configuration, so the fallback doc links for good
         return {
             "resources": {},
             "no_resources": frozenset(step.step_id for step in path.to_search),
-            "search_failure": None,
+            "search_reasons": (),
         }
     at_once = asyncio.Semaphore(MAX_SEARCHES_AT_ONCE)
     reasons: list[str] = []
@@ -306,7 +306,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     return {
         "resources": resources,
         "no_resources": frozenset(step_id for step_id, links in by_step.items() if links == ()),
-        "search_failure": "; ".join(dict.fromkeys(reasons)) or None,
+        "search_reasons": tuple(dict.fromkeys(reasons)),
     }
 
 
@@ -351,7 +351,7 @@ async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enr
         text_failures=state.get("text_failures", {}),
         resources=state.get("resources", {}),
         no_resources=state.get("no_resources", frozenset()),
-        search_failure=state.get("search_failure"),
+        search_reasons=state.get("search_reasons", ()),
         summary=state.get("summary"),
         summary_failure=state.get("summary_failure"),
     )

@@ -363,11 +363,13 @@ def search_plan(target_domain: str | None, experience_domain: str | None) -> lis
 @dataclass(frozen=True, slots=True)
 class CompanyPosts:
     """A target company's current posts on its own hiring pages (#111); `failed` when its
-    search failed. Shown apart from the market's posts: they never set the order."""
+    search failed, with the app's own reason if it refused to search (never stored). Shown
+    apart from the market's posts: they never set the order."""
 
     company: str
     posts: tuple[Post, ...] = ()
     failed: bool = False
+    refusal: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,6 +12,7 @@ from app.agent.path_enrichment import Enrichment, PathBrief, StepBrief
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.profile import RatedSkill
+from app.llm.asking import current_request
 from app.llm.failures import SEARCH_UNAVAILABLE, UNUSABLE_ANSWER
 from app.models import PathVersion, Roadmap, Step
 from app.roadmap_page import change_rows
@@ -36,16 +37,21 @@ def start_enrichment(
     may_cost: bool,
 ) -> StartedEnrichment | None:
     """Claim the version's next attempt; None when no paid call may run: nothing is left to
-    do, or the claim was refused. The brief is read after the claim, so it never holds what
-    an attempt that just ended has stored. Of a path longer than the limit, one attempt
-    takes the first steps still to do. An attempt that cannot reach a paid service
-    (`may_cost` false) is not counted."""
+    do, or the claim was refused. What an earlier version has by now is carried over and the
+    brief read after the claim, so it never holds what an attempt that just ended has stored.
+    Of a path longer than the limit, one attempt takes the first steps still to do. An
+    attempt that cannot reach a paid service (`may_cost` false) is not counted."""
     if not version.needs_enrichment:
         return None
     attempt = roadmaps.claim_enrichment(version, counted=may_cost)
     if attempt is None:
         return None
     assert version.id is not None  # a stored version
+    roadmaps.carry_enrichment(version)
+    if not version.needs_enrichment:
+        roadmaps.end_enrichment_claim(version.id, attempt)
+        roadmaps.session.commit()
+        return None
     steps, changes = version.steps, version.changes
     label = roadmaps.labeller([*(s.skill for s in steps), *(c.skill for c in changes)])
     to_write = [step for step in steps if step.text_source is TextSource.PENDING]
@@ -80,9 +86,12 @@ def store_enrichment(
 
     A step takes the AI's text or resources, keeps its fallback for good after an unusable
     answer, or stays to do after any other failure. Without a Tavily key (`search_on`
-    false) the doc links kept for good are a setting, not a failure (#193).
+    false) the doc links kept for good are a setting, not a failure (#193). An attempt whose
+    paid calls the budget all refused does not count: the version keeps it for later (D58).
     """
-    if roadmaps.end_enrichment_claim(started.version_id, started.attempt):
+    request = current_request()
+    counted = request is None or not request.paid_nothing
+    if roadmaps.end_enrichment_claim(started.version_id, started.attempt, counted=counted):
         _store(roadmaps.session.get_one(PathVersion, started.version_id), enrichment, search_on)
     roadmaps.session.commit()
 
@@ -105,11 +114,15 @@ def _store(version: PathVersion, enrichment: Enrichment, search_on: bool) -> Non
             version.summary, version.summary_source = enrichment.summary, TextSource.AI
         elif summary_failure and summary_failure.final:
             version.summary_source = TextSource.FALLBACK
-    reasons = (
-        _step_text_reason(version.steps, enrichment.text_reasons),
-        enrichment.search_failure,
+    # A reason already given for the step text is not said again for the other parts.
+    others = (
+        *enrichment.search_reasons,
         summary_failure and summary_failure.reason,
         *_kept_fallbacks(version, search_on),
+    )
+    reasons = (
+        _step_text_reason(version.steps, enrichment.text_reasons),
+        *(reason for reason in others if reason not in enrichment.text_reasons),
     )
     version.ai_unavailable_reason = "; ".join(dict.fromkeys(filter(None, reasons))) or None
 

@@ -15,6 +15,7 @@ from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain import gap
+from app.domain.enrichment import TextSource, WrittenText
 from app.domain.gap import BASELINE_SKILL_NAME, CustomSkillRef
 from app.domain.limits import Limits
 from app.domain.market import MarketCheck, Post, SearchScope
@@ -632,3 +633,33 @@ def test_of_many_claims_at_once_one_gets_the_version_and_one_attempt_is_counted(
     assert sorted(claims, key=lambda attempt: attempt or 0) == [None, None, None, 1]
     session.expire_all()
     assert session.get_one(PathVersion, version_id).enrichment_attempts == 1
+
+
+def test_older_ai_text_wins_over_a_newer_fallback_and_an_old_fallback_is_not_carried(
+    session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git")
+    first = roadmaps.latest_version(roadmap)
+    assert first is not None and roadmap.id is not None
+    (git, *_) = first.steps
+    git.store_text(WrittenText("AI objective", "AI checkpoint", "AI why now", "AI tip"))
+    git.store_resources(None)
+    assert first.id is not None
+
+    def next_version(number: int) -> PathVersion:
+        step = Step(**git.model_dump(exclude={"id", "path_version_id", "text_source"}))
+        step.text_source = step.resources_source = TextSource.PENDING
+        version = PathVersion(roadmap_id=roadmap.id or 0, number=number, steps=[step])
+        session.add(version)
+        return version
+
+    second = next_version(2)
+    second.steps[0].store_text(None)
+    third = next_version(3)
+    session.commit()
+
+    roadmaps.carry_enrichment(third)
+
+    (step,) = third.steps
+    assert (step.text_source, step.objective) == (TextSource.AI, "AI objective")
+    assert step.resources_source is TextSource.PENDING  # only version 1 fell back for good

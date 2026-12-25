@@ -5,15 +5,20 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
+from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
 from typing import Any, Self
+from uuid import UUID
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     CheckConstraint,
     Connection,
+    Dialect,
     Enum,
     Index,
+    TypeDecorator,
     UniqueConstraint,
     event,
     insert,
@@ -23,6 +28,7 @@ from sqlalchemy.orm import Mapper
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
+from app.domain.budget import CallStatus
 from app.domain.enrichment import (
     MAX_STEP_TEXT,
     MAX_SUMMARY,
@@ -69,6 +75,22 @@ def stored_as_text(members: type[StrEnum]) -> Enum:
     """The column type of every enum here: its member name as text on both databases. A
     Postgres enum type would need its own `ALTER TYPE` migration for each new member (D48)."""
     return Enum(members, native_enum=False)
+
+
+class NanoDollars(TypeDecorator[Decimal]):
+    """An amount in US dollars, stored as a whole number of billionths: exact, sums included,
+    on both databases (SQLite has no decimal type). A finer amount is rounded up."""
+
+    impl = BigInteger
+    cache_ok = True
+
+    def process_bind_param(self, value: Decimal | None, dialect: Dialect) -> int | None:
+        if value is None:
+            return None
+        return int(value.scaleb(9).to_integral_value(ROUND_CEILING))
+
+    def process_result_value(self, value: Any | None, dialect: Dialect) -> Decimal | None:
+        return None if value is None else Decimal(value).scaleb(-9)  # Postgres sums to a Decimal
 
 
 class Developer(SQLModel, table=True):
@@ -584,18 +606,28 @@ class Step(SQLModel, table=True):
             status=status,
         )
 
-    def carry_enrichment(self, previous: "Step") -> None:
+    @property
+    def work(self) -> tuple[gap.SkillKey, Level | None, Level]:
+        """What the step closes. Steps of two path versions with the same work are the same."""
+        return self.skill, self.current_level, self.target_level
+
+    def carry_enrichment(self, previous: "Step", *, only_from_ai: bool = False) -> None:
         """Keep what the enrichment made of the same step (same skill and levels) in the
-        version before: its AI text and found resources, or a fallback kept for good, so a
-        re-plan asks nothing twice. A part still pending stays pending, and template text
-        and links stay as planned now."""
-        self.text_source, self.resources_source = previous.text_source, previous.resources_source
-        if previous.text_source is TextSource.AI:
-            self.objective, self.checkpoint = previous.objective, previous.checkpoint
-            self.why_now = previous.why_now
-            self.ai_tip = previous.ai_tip
-        if previous.resources_source is TextSource.AI:
-            self.resources = list(previous.resources)
+        version before: its AI text and found resources, or (unless `only_from_ai`) a fallback
+        kept for good, so a re-plan asks nothing twice. A part this step has already is kept,
+        one still pending there stays pending, and template text and links stay as planned
+        now."""
+        kept = {TextSource.AI} if only_from_ai else {TextSource.AI, TextSource.FALLBACK}
+        if self.text_source is TextSource.PENDING and previous.text_source in kept:
+            self.text_source = previous.text_source
+            if previous.text_source is TextSource.AI:
+                self.objective, self.checkpoint = previous.objective, previous.checkpoint
+                self.why_now = previous.why_now
+                self.ai_tip = previous.ai_tip
+        if self.resources_source is TextSource.PENDING and previous.resources_source in kept:
+            self.resources_source = previous.resources_source
+            if previous.resources_source is TextSource.AI:
+                self.resources = list(previous.resources)
 
     def store_text(self, text: WrittenText | None) -> None:
         """The AI's text for this step, or (None) its template text, kept for good."""
@@ -782,3 +814,59 @@ class EvidenceSubmission(SQLModel, table=True):
             return self.skill_id
         assert self.custom_skill_id is not None  # a graph skill or a custom skill
         return gap.CustomSkillRef(self.custom_skill_id)
+
+
+class CheckKind(StrEnum):
+    MARKET = "market"
+    PRODUCT_NEEDS = "product needs"
+
+
+class RunningCheck(SQLModel, table=True):
+    """The last market check or product needs ranking of a roadmap: who makes it, so that two
+    requests never pay for the same one at once (`app.running_checks`)."""
+
+    __tablename__ = "running_check"  # pyright: ignore[reportAssignmentType]
+
+    roadmap_id: int = Field(foreign_key="roadmap.id", primary_key=True)
+    kind: CheckKind = Field(primary_key=True, sa_type=stored_as_text(CheckKind))
+    question: str  # a digest of what is asked
+    claim_id: UUID  # the request that makes it
+    claimed_until: datetime  # in the past once it ended
+    answered_at: datetime | None = None  # None while it runs, or when it failed
+    # What a part of the answer fell back for, in the words of the AI unavailable notice.
+    ai_unavailable_reason: str | None = None
+
+
+class LedgerEntry(SQLModel, table=True):
+    """One attempt at a paid AI or search call (ADR 0005), written before it is made. Numbers
+    and names only: never a prompt, an answer, a search query or a link."""
+
+    __tablename__ = "paid_call"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        Index("ix_paid_call_developer_id_reserved_at", "developer_id", "reserved_at"),
+        Index(
+            "ix_paid_call_open",
+            "reserved_at",
+            sqlite_where=text("status = 'RESERVED'"),
+            postgresql_where=text("status = 'RESERVED'"),
+        ),
+    )
+
+    id: UUID = Field(primary_key=True)
+    # None for a call that no developer asked for, and once their data is deleted.
+    developer_id: int | None = Field(default=None, foreign_key="developer.id", ondelete="SET NULL")
+    request_id: UUID | None = None  # the developer's request that made it, with other calls
+    kind: str  # the graph node, or which Tavily call
+    provider: str
+    model: str
+    status: CallStatus = Field(default=CallStatus.RESERVED, sa_type=stored_as_text(CallStatus))
+    # US dollars: the most the call can cost, and what it did cost. None when the price is not
+    # known, and `cost` until the call is settled.
+    reserved: Decimal | None = Field(
+        sa_type=NanoDollars, sa_column_kwargs={"name": "reserved_nano_usd"}
+    )
+    cost: Decimal | None = Field(
+        default=None, sa_type=NanoDollars, sa_column_kwargs={"name": "cost_nano_usd"}
+    )
+    reserved_at: datetime = Field(index=True)  # its day, month and year pay for the call
+    settled_at: datetime | None = None

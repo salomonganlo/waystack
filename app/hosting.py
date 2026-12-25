@@ -7,6 +7,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from app.config import AppMode, Settings
+from app.domain.budget import DECIDED, Budget
+from app.llm.prices import model_price
 
 # Local mode answers only to these, on any port: `make dev`, and Docker's published port.
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
@@ -80,6 +82,35 @@ def _hosted_problems(settings: Settings) -> list[str]:
         )
     if settings.langsmith_tracing:
         problems.append("LANGSMITH_TRACING must be off: traces hold what developers type")
+    problems.extend(_budget_problems(settings.budget))
+    if unpriced := [c.name for c in settings.model_choices if model_price(c) is None]:
+        problems.append(
+            f"LLM_MODEL and LLM_FALLBACKS name models without a price ({', '.join(unpriced)}):"
+            " the budget would refuse every call to them (app/llm/prices.py)"
+        )
+    return problems
+
+
+def _budget_problems(budget: Budget) -> list[str]:
+    """What is wrong with the hosted budget; an amount that is not set is the decided one."""
+    year, month, day = budget.site_year, budget.site_month, budget.site_day
+    own_month, own_day = budget.developer_month, budget.developer_day
+    if year is None or month is None or day is None or own_month is None or own_day is None:
+        return ["SITE_BUDGET_* and AI_ALLOWANCE_* must all have an amount"]
+    problems: list[str] = []
+    for name, amount, decided in (
+        ("SITE_BUDGET_YEAR_USD", year, DECIDED.site_year),
+        ("SITE_BUDGET_MONTH_USD", month, DECIDED.site_month),
+        ("SITE_BUDGET_DAY_USD", day, DECIDED.site_day),
+    ):
+        if decided is not None and amount > decided:
+            problems.append(f"{name} must be at most {decided}, the decided amount (ADR 0005)")
+    if not day <= month <= year:
+        problems.append("SITE_BUDGET_DAY_USD, _MONTH_USD and _YEAR_USD must not go down")
+    if own_day > own_month:
+        problems.append("AI_ALLOWANCE_DAY_USD must not be more than AI_ALLOWANCE_MONTH_USD")
+    if own_day > day or own_month > month:
+        problems.append("AI_ALLOWANCE_* must not be more than SITE_BUDGET_* of the same period")
     return problems
 
 

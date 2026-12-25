@@ -19,7 +19,7 @@ Offline (`--sql`) there are no rows to read. The script fits a database without 
 in any other, a row without an owner stops it.
 
 Revision ID: c4e8a17d92b6
-Revises: 7275257c78e0
+Revises: 644cb4f3cda0
 Create Date: 2026-12-25 15:20:00.000000
 
 """
@@ -35,7 +35,7 @@ from sqlmodel.sql.sqltypes import AutoString
 
 # revision identifiers, used by Alembic.
 revision: str = "c4e8a17d92b6"
-down_revision: str | Sequence[str] | None = "7275257c78e0"
+down_revision: str | Sequence[str] | None = "644cb4f3cda0"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

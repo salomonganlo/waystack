@@ -104,8 +104,9 @@ class ReviewOut(AiAnswer):
         description="Whether the review could read the page; none without a link."
     )
     ai_unavailable: AiUnavailable | None = Field(
-        description="Set when the AI gave no review: show it. The attempt is kept, and the step"
-        " can still be self-reported as done."
+        description="Set when the AI gave no review, or the AI budget did not allow reading the"
+        " link: show it. The attempt is kept, and without a verdict the step can still be"
+        " self-reported as done."
     )
     path: PathOut = Field(description="Re-planned, with new step IDs, after a `done` verdict.")
 

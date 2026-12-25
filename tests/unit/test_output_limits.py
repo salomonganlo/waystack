@@ -37,6 +37,7 @@ from app.llm.output_limits import (
     output_limit,
     with_output_limit,
 )
+from app.llm.paid_calls import LogMeter
 from tests.conftest import isolated_settings
 
 HAIKU = ModelChoice(provider="anthropic", model="claude-haiku-5-5")
@@ -122,7 +123,8 @@ def sent_by(provider: LLMProvider) -> dict[str, Any]:
             openai_api_key=key,
             google_api_key=key,
             openrouter_api_key=key,
-        )
+        ),
+        meter=LogMeter(),
     ).models
     limited: Any = with_output_limit(model, provider, 321)
     messages = [HumanMessage("hi")]

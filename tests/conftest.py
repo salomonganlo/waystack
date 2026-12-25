@@ -41,6 +41,7 @@ from app.domain.github_import import FailureCause, Repo
 from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
+from app.llm.paid_calls import CallMeter, LogMeter
 from app.llm.tavily import SearchPosts
 from app.main import create_app
 from app.web import (
@@ -250,14 +251,18 @@ def use_chat_models(
     choices: tuple[ModelChoice, ...] = (),
     tracing: LangSmithTracing | None = None,
     outage: bool | None = None,
+    meter: CallMeter | None = None,
 ) -> ChatModels:
     """Serve `models` as the configured chat models, primary first; none = no key set.
     `callbacks` record runs, `tracing` is LangSmith's, `choices` name each model; `outage`
-    is the switch, by default the one the app was built with (`AI_OUTAGE`). Every request
+    is the switch, by default the one the app was built with (`AI_OUTAGE`); `meter` hears of
+    the calls, by default only a log. Every request
     is served the one instance returned, as the app serves its own `app.state.chat_models`."""
     app = cast(FastAPI, client.app)
     switched: bool = app.state.chat_models.outage if outage is None else outage
-    chat_models = ChatModels(models, callbacks, choices, tracing, switched)
+    chat_models = ChatModels(
+        models, callbacks, choices, tracing, switched, meter=meter or LogMeter()
+    )
     app.dependency_overrides[get_chat_models] = lambda: chat_models
     return chat_models
 
