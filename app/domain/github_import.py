@@ -7,6 +7,7 @@ import json
 import math
 import re
 import tomllib
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -25,6 +26,77 @@ MAX_USERNAME = 39
 
 def is_github_username(username: str) -> bool:
     return len(username) <= MAX_USERNAME and _USERNAME.fullmatch(username) is not None
+
+
+class FailureCause(StrEnum):
+    """Why GitHub did not serve a user's listing, or one repository."""
+
+    RATE_LIMIT = "rate limit"
+    NOT_FOUND = "not found"
+    SERVER_ERROR = "server error"
+    TIMEOUT = "timeout"
+    OTHER = "other"
+
+
+_REFUSED: Final[Mapping[FailureCause, str]] = {
+    FailureCause.RATE_LIMIT: (
+        "GitHub is limiting requests from this server right now. Try again in a while,"
+        " or add your skills by hand."
+    ),
+    FailureCause.NOT_FOUND: (
+        "No public GitHub user has that username. Check the spelling, or add your skills by hand."
+    ),
+    FailureCause.SERVER_ERROR: (
+        "GitHub had an error on its side. Try again later, or add your skills by hand."
+    ),
+    FailureCause.TIMEOUT: "GitHub took too long to answer. Try again, or add your skills by hand.",
+    FailureCause.OTHER: (
+        "GitHub could not be reached or gave an unexpected answer."
+        " You can still add your skills by hand."
+    ),
+}
+_UNREAD_REPO: Final[Mapping[FailureCause, str]] = {
+    FailureCause.RATE_LIMIT: "GitHub is limiting requests from this server",
+    FailureCause.NOT_FOUND: "not found on GitHub",
+    FailureCause.SERVER_ERROR: "GitHub had an error on its side",
+    FailureCause.TIMEOUT: "GitHub took too long to answer",
+    FailureCause.OTHER: "GitHub could not be reached or gave an unexpected answer",
+}
+_TOKEN_HINT = " This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit."
+
+
+def _token_hint(causes: Collection[FailureCause], *, token_set: bool) -> str:
+    """A token only helps against a rate limit, and only when none is set."""
+    return _TOKEN_HINT if FailureCause.RATE_LIMIT in causes and not token_set else ""
+
+
+def refused_import_notice(cause: FailureCause, *, token_set: bool) -> str:
+    """What to say when GitHub did not list the user's repositories at all."""
+    return _REFUSED[cause] + _token_hint([cause], token_set=token_set)
+
+
+def partial_import_notice(
+    failures: Collection[FailureCause], *, repos_read: int, token_set: bool
+) -> str | None:
+    """What to say about the repositories left out, one cause per repository in `failures`;
+    None when every repository was read."""
+    if not failures:
+        return None
+    counts = Counter(failures)
+    reasons = "; ".join(
+        reason if len(counts) == 1 else f"{reason} ({counts[cause]})"
+        for cause, reason in _UNREAD_REPO.items()
+        if cause in counts
+    )
+    if repos_read:
+        total = repos_read + len(failures)
+        notice = (
+            f"{len(failures)} of {total} repositories could not be read,"
+            f" so some skills may be missing: {reasons}."
+        )
+    else:
+        notice = f"No repository could be read: {reasons}. You can still add your skills by hand."
+    return notice + _token_hint(failures, token_set=token_set)
 
 
 class Signal(StrEnum):

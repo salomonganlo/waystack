@@ -33,7 +33,7 @@ from sqlalchemy import Engine
 
 from app.config import ModelChoice, Settings
 from app.csrf import HEADER_NAME, SAFE_METHODS
-from app.domain.github_import import Repo
+from app.domain.github_import import FailureCause, Repo
 from app.domain.market import PostSearch, PostSkill, PostSkills, Requirement
 from app.github import GitHubError, GitHubScan
 from app.llm.factory import ChatModels, LangSmithTracing
@@ -120,7 +120,8 @@ class FakeGitHub:
     `meanwhile` ran (a concurrent request finishing while the scan is under way)."""
 
     repos: list[Repo] = field(default_factory=list[Repo])
-    complete: bool = True
+    failures: tuple[FailureCause, ...] = ()
+    has_token: bool = False
     error: GitHubError | None = None
     usernames: list[str] = field(default_factory=list[str])
     meanwhile: Callable[[], object] = lambda: None
@@ -130,7 +131,7 @@ class FakeGitHub:
         self.meanwhile()
         if self.error:
             raise self.error
-        return GitHubScan(repos=self.repos, complete=self.complete)
+        return GitHubScan(repos=self.repos, failures=self.failures)
 
 
 @dataclass
