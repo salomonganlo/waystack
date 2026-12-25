@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import cast
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,14 +17,15 @@ from sqlalchemy import Connection, Engine, event
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlmodel import Session, create_engine, delete, select
 
-from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
 from app.domain.gap import BASELINE_SKILL_NAME
 from app.domain.github_import import FailureCause, Repo
 from app.domain.profile import YEARS_ERROR
 from app.github import GitHubError
+from app.github_import import MAX_CONFIRMED_SKILLS
 from app.main import create_app
 from app.models import CustomSkill, Developer, PathVersion
+from app.profile_settings import UNKNOWN_MODEL
 from app.web import get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,
@@ -988,6 +990,30 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
     for shown in ('data-level="Advanced"', 'data-years="3"', 'data-source="github"'):
         assert shown in row
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_one_import_adds_at_most_the_maximum_of_ticked_skills(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    def confirm(ticked: int) -> httpx2.Response:
+        keys = [f"custom:Skill {n}" for n in range(MAX_CONFIRMED_SKILLS + 1)]
+        ratings = {"level": ["Beginner"] * len(keys), "years": ["1"] * len(keys)}
+        return client.post(
+            CONFIRM_SELECTED,
+            data={"key": keys, **ratings, "selected": keys[:ticked]},
+            headers=headers,
+        )
+
+    refused = confirm(MAX_CONFIRMED_SKILLS + 1)
+
+    assert refused.status_code == 422
+    assert f"at most {MAX_CONFIRMED_SKILLS} skills at once" in refused.text
+    assert "No skills yet" in client.get("/profile").text
+    assert confirm(MAX_CONFIRMED_SKILLS).status_code == 200
+    assert f"Skill {MAX_CONFIRMED_SKILLS - 1}" in client.get("/profile").text
 
 
 def test_adding_an_imported_skill_again_by_hand_updates_it_and_keeps_its_source(

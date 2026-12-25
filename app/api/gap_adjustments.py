@@ -12,16 +12,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
-from sqlmodel import Session
 
-from app.api.profile import ProfileError, custom_skill_named
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain import gap
 from app.domain.profile import Level
-from app.domain.skill_graph import SkillGraph
+from app.gap_changes import exclude_from_gap, find_adjustment, skill_named
 from app.htmx import is_htmx
-from app.models import GapAdjustment, Roadmap
+from app.models import Roadmap
 from app.roadmaps import Roadmaps
+from app.skill_profile import ProfileError
 from app.web import CurrentRoadmaps, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
@@ -29,25 +28,11 @@ router = APIRouter(prefix="/roadmaps/{roadmap_id}")
 LEVEL_ERROR = "Choose a target level: Beginner, Intermediate, Advanced or Expert."
 
 
-MANDATORY_ERROR = "AI-assisted coding is always part of the path: it cannot be excluded."
-
-
 def _target_level(raw: str) -> Level:
     try:
         return Level(raw)
     except ValueError as exc:
         raise ProfileError(LEVEL_ERROR) from exc
-
-
-def _skill_named(session: Session, graph: SkillGraph, name: str) -> gap.SkillKey:
-    """A name from the skill graph means that skill; any other is a custom skill."""
-    if graph_skill := graph.find_by_name(name):
-        return graph_skill.id
-    if not name.strip():
-        raise ProfileError("Enter the name of the skill to add.")
-    custom_skill = custom_skill_named(session, graph, name)
-    assert custom_skill.id is not None  # stored by custom_skill_named
-    return gap.CustomSkillRef(custom_skill.id)
 
 
 def _posted_skill(skill_id: str, custom_skill_id: str) -> gap.SkillKey | None:
@@ -122,17 +107,8 @@ def exclude_skill(
 ) -> Response:
     """Exclude a gap item: a graph skill by `skill_id`, or a custom skill by its id."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    session = roadmaps.session
-    assert roadmap.id is not None  # a stored roadmap
-    skill = _posted_skill(skill_id, custom_skill_id)
-    current = roadmaps.gap(roadmap)
-    if any(item.mandatory and item.skill == skill for item in (*current.items, *current.covered)):
-        return _answer(click, roadmaps, roadmap, today, MANDATORY_ERROR)
-    if skill is None or skill not in {item.skill for item in current.items}:
-        return _answer(click, roadmaps, roadmap, today, "That skill is not in this gap.")
-    session.add(GapAdjustment.storing(roadmap.id, gap.GapAdjustment.exclude(skill)))
-    session.commit()
-    return _answer(click, roadmaps, roadmap, today)
+    refused = exclude_from_gap(roadmaps, roadmap, _posted_skill(skill_id, custom_skill_id))
+    return _answer(click, roadmaps, roadmap, today, refused)
 
 
 @router.post("/additions", response_model=None)
@@ -148,9 +124,7 @@ def add_skill(
     refused when the path would grow past its limit."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     try:
-        adjustment = gap.GapAdjustment.add(
-            _skill_named(roadmaps.session, roadmaps.graph, name), _target_level(level)
-        )
+        adjustment = gap.GapAdjustment.add(skill_named(roadmaps, name), _target_level(level))
     except ProfileError as exc:
         return _answer(click, roadmaps, roadmap, today, str(exc))
     refused = roadmaps.add_adjustment(roadmap, adjustment)
@@ -167,8 +141,8 @@ def undo_adjustment(
 ) -> Response:
     """Undo one adjustment of the roadmap (a POST, so a plain form can send it)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    adjustment = roadmaps.session.get(GapAdjustment, adjustment_id)
-    if adjustment is None or adjustment.roadmap_id != roadmap.id:
+    adjustment = find_adjustment(roadmaps, roadmap, adjustment_id)
+    if adjustment is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such gap adjustment.")
     refused = roadmaps.undo_adjustment(roadmap, adjustment)
     return _answer(click, roadmaps, roadmap, today, refused)

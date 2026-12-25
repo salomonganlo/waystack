@@ -60,7 +60,7 @@ from app.domain.profile import GoalType, LearningFormat, Level, RatedSkill
 from app.domain.resources import Resource
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
 from app.llm.factory import ChatModels
-from app.llm.failures import SEARCH_UNAVAILABLE, AIFailure, AIResult
+from app.llm.failures import SEARCH_UNAVAILABLE, AIFailure, AIResult, why_search_failed
 from app.llm.tavily import SearchResources
 
 logger = logging.getLogger(__name__)
@@ -277,6 +277,7 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
             "search_failure": None,
         }
     at_once = asyncio.Semaphore(MAX_SEARCHES_AT_ONCE)
+    reasons: list[str] = []
 
     async def resources_for(step: StepBrief) -> tuple[Resource, ...] | None:
         """The step's resources; none when no link was usable, None when it failed."""
@@ -291,20 +292,21 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
             return found_resources(response)
         except InvalidEnrichment:  # answered, without a usable link: for good
             logger.warning("Resource search found no usable link")
+            reasons.append(SEARCH_UNAVAILABLE)
             return ()
         except Exception as error:  # failed this time: the fallback doc links, for now
             # The class name only: Tavily's message may quote the request.
             logger.warning("Resource search fell back (%s)", type(error).__name__)
+            reasons.append(why_search_failed(error))
             return None
 
     found = await asyncio.gather(*map(resources_for, path.to_search))
     by_step = dict(zip((step.step_id for step in path.to_search), found, strict=True))
     resources = {step_id: links for step_id, links in by_step.items() if links}
-    failed = len(resources) < len(path.to_search)
     return {
         "resources": resources,
         "no_resources": frozenset(step_id for step_id, links in by_step.items() if links == ()),
-        "search_failure": SEARCH_UNAVAILABLE if failed else None,
+        "search_failure": "; ".join(dict.fromkeys(reasons)) or None,
     }
 
 

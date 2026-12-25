@@ -1,7 +1,7 @@
 """The roadmap page, built from loaded data: the AI unavailable notice and the page's
 template context. Pure: no request, no session (D20 loads, this builds)."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
@@ -209,6 +209,41 @@ class NeedsPanel:
     view: NeedsView
     ranked: list[NeedRow]
     suggestions: list[NeedRow]
+
+
+def _suggestion_name(
+    skill: SkillKey | NewSkill, graph: SkillGraph, label: Callable[[SkillKey], str]
+) -> str:
+    match skill:
+        case NewSkill(name):
+            return name  # what the add route stores as a custom skill
+        case CustomSkillRef():
+            return label(skill)
+        case int():
+            return graph[skill].name
+
+
+def suggestion_rows(
+    suggestions: Iterable[MarketSuggestion], graph: SkillGraph, label: Callable[[SkillKey], str]
+) -> list[SuggestionRow]:
+    return [
+        SuggestionRow(
+            found.skill,
+            _suggestion_name(found.skill, graph, label),
+            found.count,
+            found.percent,
+            found.companies,
+        )
+        for found in suggestions
+    ]
+
+
+def needs_panel(view: NeedsView, graph: SkillGraph, label: Callable[[SkillKey], str]) -> NeedsPanel:
+    return NeedsPanel(
+        view,
+        [NeedRow(skill, label(skill), rank) for rank, skill in enumerate(view.ranking, start=1)],
+        [NeedRow(need, _suggestion_name(need, graph, label)) for need in view.suggestions],
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,15 +597,6 @@ def roadmap_page_context(
     deadline = roadmap_deadline(developer, roadmap, steps, today)
     first_late = next((step for step in steps if step.id in deadline.late_step_ids), None)
 
-    def suggestion_name(skill: SkillKey | NewSkill) -> str:
-        match skill:
-            case NewSkill(name):
-                return name  # what the add route stores as a custom skill
-            case CustomSkillRef():
-                return label(skill)
-            case int():
-                return graph[skill].name
-
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
 
@@ -583,21 +609,9 @@ def roadmap_page_context(
     companies = company_rows(
         target_companies, company_groups if companies_searched else None, label
     )
-    suggestion_rows = [
-        SuggestionRow(
-            found.skill,
-            suggestion_name(found.skill),
-            found.count,
-            found.percent,
-            found.companies,
-        )
-        for found in market_suggestions
-    ]
-    need_rows = [
-        NeedRow(need, suggestion_name(need))
-        for need in (product_needs.suggestions if product_needs else ())
-    ]
-    offered = {row.name for row in (*suggestion_rows, *need_rows)}
+    suggestions = suggestion_rows(market_suggestions, graph, label)
+    needs = None if product_needs is None else needs_panel(product_needs, graph, label)
+    offered = {row.name for row in (*suggestions, *(needs.suggestions if needs else ()))}
     return {
         "developer": developer,
         "roadmap": roadmap,
@@ -644,22 +658,13 @@ def roadmap_page_context(
             search_on=market_search_on,
             new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
         ),
-        "market_suggestions": suggestion_rows,
+        "market_suggestions": suggestions,
         "target_companies": companies,
         "shared_domain": shared_domain(
             (company.domain for company in target_companies), roadmap.target_domain
         ),
         "auto_market": page or ask_market,
-        "needs": None
-        if product_needs is None
-        else NeedsPanel(
-            product_needs,
-            [
-                NeedRow(skill, label(skill), rank)
-                for rank, skill in enumerate(product_needs.ranking, start=1)
-            ],
-            need_rows,
-        ),
+        "needs": needs,
         "auto_needs": auto_needs,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
