@@ -115,7 +115,7 @@ jobs:
           refused() { # refused <the server's words> <command>
             local words=$1 output
             shift
-            if output=$("$@"); then
+            if output=$("$@" 2>&1); then
               echo "::error::Not refused: $*"
               return 1
             fi
