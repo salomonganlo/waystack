@@ -112,7 +112,7 @@ SKILL_ID = TypeAdapter(int)
 NOT_IN_GRAPH = "That skill is not in the skill graph: add it as a custom skill."
 
 
-def graph_skill_id(graph: SkillGraph, raw_id: str) -> int:
+def graph_skill_id(graph: SkillGraph, raw_id: str | int) -> int:
     """The posted id of a skill in the graph; anything else, malformed or unknown, is refused."""
     try:
         skill_id = SKILL_ID.validate_python(raw_id)
