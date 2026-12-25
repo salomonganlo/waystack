@@ -110,3 +110,18 @@ def test_the_header_links_the_map_once_the_developer_has_a_skill(client: TestCli
 
     assert ("/skill-map", "Skill map", False) in main_nav(client.get("/profile").text)
     assert ("/skill-map", "Skill map", True) in main_nav(client.get("/skill-map").text)
+
+
+def test_every_page_loads_the_script_that_opens_a_linked_folded_step(client: TestClient) -> None:
+    """The opening itself is checked live; the `step-N` ids in the folded steps' summaries
+    are in `test_a_folded_step_keeps_its_skill_map_anchor_in_its_summary_line` (#219)."""
+    page = client.get(open_python_backend(client)).text
+
+    linked = re.search(r'<script src="([^"]*/static/js/linked-step\.js)" defer></script>', page)
+    assert linked
+    script = client.get(linked[1])
+
+    assert script.status_code == 200
+    assert "javascript" in script.headers["content-type"]
+    for moment in ("htmx.onLoad", '"hashchange"'):
+        assert moment in script.text
