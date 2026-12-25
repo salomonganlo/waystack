@@ -55,7 +55,8 @@ class CallMeter(Protocol):
         ...
 
     async def after(self, call: PaidCall, outcome: Outcome, cost: Decimal | None) -> None:
-        """Called once after the attempt, and finished even when the request is cancelled.
+        """Called once after the attempt. A cancelled request waits for it; cancelled again
+        meanwhile, it goes on, and this finishes by itself unless the app stops.
         `cost` is what it really cost; `call.most` when that is not known."""
         ...
 
@@ -130,9 +131,15 @@ async def _report(meter: CallMeter, call: PaidCall, outcome: Outcome, cost: Deci
         logger.error("Paid call %s could not be recorded (%s)", call.kind, type(error).__name__)
 
 
+_running: set[asyncio.Task[None]] = set()  # the event loop itself keeps weak references only
+
+
 async def _uninterrupted(work: Coroutine[None, None, None]) -> None:
-    """Runs `work` to its end; a cancellation meanwhile goes on after it."""
+    """Runs `work` to its end; a cancellation meanwhile goes on after it, and a second one at
+    once, while `work` still runs."""
     task = asyncio.create_task(work)
+    _running.add(task)
+    task.add_done_callback(_running.discard)
     try:
         await asyncio.shield(task)
     except asyncio.CancelledError:

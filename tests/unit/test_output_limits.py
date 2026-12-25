@@ -104,6 +104,13 @@ def test_a_model_that_may_think_first_gets_room_for_it() -> None:
     assert output_limit("review", other) == OUTPUT_LIMITS["review"] + THINKING_ROOM
 
 
+def test_the_setting_for_an_older_model_caps_every_limit() -> None:
+    older = ModelChoice(provider="openai", model="some-older-model")
+
+    assert output_limit("review", older, 4_096) == 4_096
+    assert output_limit("review", HAIKU, 4_096) == OUTPUT_LIMITS["review"]
+
+
 def sent_by(provider: LLMProvider) -> dict[str, Any]:
     """What the provider's real chat class puts in a request limited to 321 tokens."""
     key = SecretStr("test-key")

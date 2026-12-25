@@ -37,13 +37,17 @@ _LIMIT_FIELDS: dict[LLMProvider, str] = {
 }
 
 
-def output_limit(node: str, choice: ModelChoice) -> int:
-    """The output limit of `node`'s call to the model `choice`."""
+def output_limit(node: str, choice: ModelChoice, most: int | None = None) -> int:
+    """The output limit of `node`'s call to the model `choice`: at most `most`
+    (`LLM_MAX_OUTPUT_TOKENS`), for a model that refuses a request for more than it can write."""
     limit = OUTPUT_LIMITS.get(node, DEFAULT_OUTPUT_LIMIT)
-    thinks = (choice.provider, choice.model) not in ANSWERS_WITHOUT_THINKING
-    return limit + THINKING_ROOM if thinks else limit
+    if (choice.provider, choice.model) not in ANSWERS_WITHOUT_THINKING:
+        limit += THINKING_ROOM
+    return limit if most is None else min(limit, most)
 
 
 def with_output_limit(model: BaseChatModel, provider: LLMProvider, tokens: int) -> BaseChatModel:
-    """`model` (a copy, sharing its client) answering with at most `tokens` tokens."""
+    """A copy of `model` answering with at most `tokens` tokens. The copy keeps the client
+    `model` was built with, except for Anthropic: LangChain makes that SDK client at the first
+    call, so each copy makes its own, over one shared connection pool."""
     return model.model_copy(update={_LIMIT_FIELDS[provider]: tokens})

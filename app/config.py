@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     ] = ()
     llm_timeout_seconds: float = Field(default=4.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=2)
+    # Only for a model that can write less than the app asks for (up to 12,288 tokens, its
+    # thinking included) and answers 400: the most it can write.
+    llm_max_output_tokens: int | None = Field(default=None, ge=1)
     # The most one AI-backed request waits for all its AI calls together (model and
     # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
     llm_deadline_seconds: float = Field(default=DEFAULT_DEADLINE_SECONDS, gt=0, le=120)

@@ -172,6 +172,16 @@ def test_a_chat_call_is_announced_with_its_maximum_and_settled_with_its_real_cos
     assert provider.requests[0]["max_tokens"] == 4_096
 
 
+def test_the_output_cap_of_the_settings_reaches_the_request() -> None:
+    settings = isolated_settings(llm_max_output_tokens=900)
+    provider = FakeProvider([anthropic_answer(GOOD)])
+    capped = factory.build_chat_models(settings).max_output_tokens
+
+    ask(ChatModels((haiku(provider),), choices=(HAIKU,), max_output_tokens=capped))
+
+    assert provider.requests[0]["max_tokens"] == 900
+
+
 def test_without_reported_usage_the_maximum_counts() -> None:
     meter, provider = FakeMeter(), FakeProvider([anthropic_answer(GOOD)])
 
@@ -314,16 +324,20 @@ def test_a_call_cut_by_the_deadline_is_settled_at_its_maximum() -> None:
     assert meter.outcomes == [(Outcome.UNCERTAIN, Decimal(1))]
 
 
-def test_a_cancellation_while_settling_waits_for_it() -> None:
+@pytest.mark.parametrize(("cancellations", "settled_first"), [(1, True), (2, False)])
+def test_a_cancellation_while_settling_never_stops_it(
+    cancellations: int, settled_first: bool
+) -> None:
+    """One cancellation waits for the meter; a second one does not, but the meter ends."""
     meter = FakeMeter()
 
-    async def cancelled_while_settling() -> None:
-        started = asyncio.Event()
+    async def cancelled_while_settling() -> bool:
+        started, finish = asyncio.Event(), asyncio.Event()
 
         class SlowMeter(LogMeter):
             async def after(self, call: PaidCall, outcome: Outcome, cost: Decimal | None) -> None:
                 started.set()
-                await asyncio.sleep(0.01)
+                await finish.wait()
                 await meter.after(call, outcome, cost)
 
         async def call() -> None:
@@ -332,12 +346,17 @@ def test_a_cancellation_while_settling_waits_for_it() -> None:
 
         task = asyncio.create_task(call())
         await started.wait()
-        task.cancel()
+        for _ in range(cancellations):
+            task.cancel()
+            await asyncio.sleep(0.01)
+        returned_early = task.done()
+        finish.set()
         with pytest.raises(asyncio.CancelledError):
             await task
+        await asyncio.sleep(0.01)
+        return not returned_early
 
-    asyncio.run(cancelled_while_settling())
-
+    assert asyncio.run(cancelled_while_settling()) is settled_first
     assert meter.outcomes == [(Outcome.ANSWERED, Decimal(1))]
 
 

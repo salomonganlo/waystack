@@ -80,6 +80,7 @@ class ChatModels:
     tracing: LangSmithTracing | None = None
     outage: bool = False  # the demo switch: every LLM call fails; Tavily searches still run
     max_retries: int = 0  # per model, after its first attempt; Ollama is never retried
+    max_output_tokens: int | None = None  # caps every call's own output limit
     # Hears of every attempt, and may refuse it.
     meter: CallMeter = field(default_factory=LogMeter, compare=False)
 
@@ -244,7 +245,7 @@ class ChatModels:
         price = None if named is None else model_price(named)
         if named is not None:
             provider, name = named.provider, named.model
-            limit = output_limit(node, named)
+            limit = output_limit(node, named, self.max_output_tokens)
             model = with_output_limit(model, named.provider, limit)
             if price is not None:
                 sent = (asked.to_string(), json.dumps(schema.model_json_schema()))
@@ -361,6 +362,7 @@ def build_chat_models(
         tracing=_tracing(settings),
         outage=settings.ai_outage,
         max_retries=settings.llm_max_retries,
+        max_output_tokens=settings.llm_max_output_tokens,
         meter=meter or LogMeter(),
     )
 
