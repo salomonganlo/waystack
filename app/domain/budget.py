@@ -69,7 +69,7 @@ class RequestLimit:
 
 RATE_WINDOW = timedelta(minutes=1)
 # Making one roadmap takes up to five requests: questions, goal, market, and the path's text
-# before and after the market re-orders it. A market check is the expensive one, up to 0.11 USD.
+# before and after the market re-orders it. A market check is the expensive one: up to 14 searches.
 REQUEST_LIMITS = (RequestLimit(10), RequestLimit(2, kind="search_posts"))
 
 TOO_MANY_REQUESTS = "too many AI requests in a short time; try again in a minute"

@@ -18,13 +18,13 @@ from sqlmodel import Session, select
 
 from app.config import Settings
 from app.domain.budget import TOO_MANY_REQUESTS, CallStatus
+from app.domain.enrichment import ChangeSummary
 from app.domain.market import PostSkill, PostSkills, Requirement
 from app.domain.product_needs import ProductNeedsAnswer
-from app.llm.factory import ChatModels
 from app.llm.failures import CallRefused
 from app.main import create_app
 from app.models import LedgerEntry, PathVersion
-from app.web import get_chat_models, get_github_client
+from app.web import get_github_client
 from tests.acceptance.test_api_evidence import DONE, first_step
 from tests.acceptance.test_api_free_text_goals import CLINIC, FREE_TEXT, QUESTIONS, QUESTIONS_URL
 from tests.acceptance.test_api_roadmaps import make_roadmap
@@ -40,6 +40,7 @@ from tests.acceptance.test_cap_agent import (
     open_free_text_goal,
     step_texts,
 )
+from tests.acceptance.test_cap_gap import add_to_gap
 from tests.acceptance.test_cap_path import open_clinic_project, open_python_backend
 from tests.acceptance.test_cap_profile import HTMX, create_developer
 from tests.acceptance.test_cap_progress import EVIDENCE, submit_evidence
@@ -110,15 +111,14 @@ def start(
             by_prompt=step_texts(range(1, STEPS + 1)),
             answers=[
                 QUESTIONS,
+                ChangeSummary(summary="Elixir was added."),
                 INTERPRETATION,
                 DONE,
                 ProductNeedsAnswer(needs=["Docker"]),
                 PostSkills(skills=[PostSkill(name="Docker", requirement=Requirement.REQUIRED)]),
             ],
         )
-        meter = app.state.chat_models.meter
-        chat_models = ChatModels((model,), choices=(ANTHROPIC,), meter=meter)
-        app.dependency_overrides[get_chat_models] = lambda: chat_models
+        use_chat_models(client, model, choices=(ANTHROPIC,), meter=app.state.chat_models.meter)
         return Budgeted(client, model, sent)
 
     yield run
@@ -144,7 +144,10 @@ def page_market(client: TestClient) -> str:
 
 
 def page_text(client: TestClient) -> str:
-    return enrich(client, client.get(open_python_backend(client)).text).text
+    """The text of a path just re-planned, so with a summary of the change."""
+    path = open_python_backend(client)
+    add_to_gap(client, path, "Elixir")
+    return enrich(client, client.get(path).text).text
 
 
 def page_review(client: TestClient) -> str:
@@ -171,7 +174,10 @@ def api_market(client: TestClient) -> dict[str, Any]:
 
 
 def api_text(client: TestClient) -> dict[str, Any]:
-    return client.post(f"{make_roadmap(client)}/path/enrichment").json()
+    url = make_roadmap(client)
+    client.get(f"{url}/path")  # plans version 1
+    add_to_gap(client, url.removeprefix("/api/v1"), "Elixir")
+    return client.post(f"{url}/path/enrichment").json()
 
 
 def api_review(client: TestClient) -> dict[str, Any]:
@@ -189,7 +195,7 @@ PAGES: dict[str, tuple[Callable[[TestClient], str], set[str]]] = {
     "questions": (page_questions, {"ask_follow_ups"}),
     "goal": (page_goal, {"interpret_goal"}),
     "market": (page_market, {"search_posts", "market_post"}),
-    "text": (page_text, {"write_step_text", "find_resources"}),
+    "text": (page_text, {"write_step_text", "find_resources", "summarize_changes"}),
     "review": (page_review, {"read_link", "review"}),
     "needs": (page_needs, {"interpret_goal", "rank_product_needs"}),
 }
@@ -197,7 +203,7 @@ API: dict[str, tuple[Callable[[TestClient], dict[str, Any]], set[str]]] = {
     "questions": (api_questions, {"ask_follow_ups"}),
     "goal": (api_goal, {"interpret_goal"}),
     "market": (api_market, {"search_posts", "market_post"}),
-    "text": (api_text, {"write_step_text", "find_resources"}),
+    "text": (api_text, {"write_step_text", "find_resources", "summarize_changes"}),
     "review": (api_review, {"read_link", "review"}),
     "needs": (api_needs, {"interpret_goal", "rank_product_needs"}),
 }
@@ -349,8 +355,7 @@ def test_an_attempt_that_paid_for_a_part_counts(start: Start) -> None:
 
     assert USED_UP in notice(page)
     assert app.calls_made > 0
-    [version] = app.rows(PathVersion)
-    assert version.enrichment_attempts == 1
+    assert [version.enrichment_attempts for version in app.rows(PathVersion)] == [0, 1]
 
 
 def test_a_third_market_check_in_a_minute_is_refused_and_a_review_is_not(start: Start) -> None:
