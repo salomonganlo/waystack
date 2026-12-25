@@ -211,6 +211,11 @@ class PathOut(PathVersionOut):
 @router.get("/gap", operation_id="get_gap", tags=["Gap analysis"])
 def get_gap(roadmaps: ApiRoadmaps, roadmap: OwnRoadmap) -> GapOut:
     """The gap as it is now: the goal against the profile, after the developer's changes."""
+    return gap_out(roadmaps, roadmap)
+
+
+def gap_out(roadmaps: Roadmaps, roadmap: Roadmap) -> GapOut:
+    """The roadmap's gap now, as the API answers it."""
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
     label = roadmaps.labeller(

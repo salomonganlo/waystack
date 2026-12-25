@@ -67,6 +67,9 @@ STEP_ALREADY_DONE = ProblemKind(
 STALE_STEP = ProblemKind(
     "stale-step", HTTPStatus.CONFLICT, "The step is from an earlier path version"
 )
+TOO_MANY_STEPS = ProblemKind(
+    "too-many-steps", HTTPStatus.CONFLICT, "The path would grow past its step limit"
+)
 
 
 class FieldError(BaseModel):
