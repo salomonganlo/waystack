@@ -58,6 +58,8 @@ def kinds(text: str) -> list[str]:
         f'"account": {{\n  "uuid": "{ACCOUNT}"\n}}'.replace("\n", "\\n"),
         f'"organizations": [{{"uuid": "{ORGANIZATION}"}}]',
         f'"account": {{"uuid": "{ACCOUNT}", "id": "{ORGANIZATION}"}}',
+        f'"organizations": ["{ORGANIZATION}"]',
+        f'"accountUuids": ["{ACCOUNT}", "{ORGANIZATION}"]',
         f"GET https://api.example.com/api/organizations/{ORGANIZATION}/usage",
         # Only a part of the ID, as a `cut -c1-10` or a table shows it.
         f'"accountUuid":"{ACCOUNT[:8]}"',
@@ -124,6 +126,8 @@ def test_the_synced_skills_folder_is_found_and_redacted(text: str, redacted: str
         f'"account": {{"name": "Example", "session_id": "{ACCOUNT}"}}',
         '"organization": {"login": "example", "id": 12345678}',
         "/organizations/new",
+        '"organizations": ["example"]',
+        f'"accounts": [], "uuids": ["{ACCOUNT}"]',
         "synced/20261225/x",
         "synced/20261225-1/x",
         "account_id: " + "ab12" * 16,  # a hash

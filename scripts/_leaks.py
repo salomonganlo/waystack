@@ -40,10 +40,11 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "private-key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
     # A quoted value after a secret's name and `:` or `=`: `"client_secret": "…"`, also with the
     # quotes escaped, and `NAME_KEY='…'`. In lower case only some keys are secrets: `sort_key` and
-    # `cache-key` are not. The value needs a digit or both cases, as a random one has:
+    # `cache-key` are not. In upper case every `_KEY` is, but for a database's or a cache's. The value needs a digit or both cases, as a random one has:
     # `your-client-secret-here` passes. `keep` stays when the redactor replaces the value.
     "quoted-secret": re.compile(
-        r"(?P<keep>(?:[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Pp]assword|PASSWORD|[_-]KEY|API-?KEY"
+        r"(?P<keep>(?:[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Pp]assword|PASSWORD|API-?KEY"
+        r"|(?<!PRIMARY)(?<!FOREIGN)(?<!SORT)(?<!PARTITION)(?<!CACHE)[_-]KEY"
         r"|(?:[Aa]pi|API|[Ss]ecret|[Pp]rivate|[Aa]ccess|[Ss]igning|[Cc]lient|[Ee]ncryption|[Aa]uth)"
         r"[_-]?[Kk]ey)"
         r"\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`])"
@@ -85,7 +86,7 @@ NOREPLY_EMAIL_RE = re.compile(
 )
 
 # An account or organization ID next to its label: `"accountUuid": "…"`, `organization_id=…`,
-# `"account": {"uuid": "…"}` or `/organizations/<uuid>`. Any number of backslashes may stand
+# `"account": {"uuid": "…"}`, `"organizations": ["…"]` or `/organizations/<uuid>`. Any number of backslashes may stand
 # before a quote, as a log holds JSON inside JSON; the runs have a limit, so that a long one
 # after a label takes no quadratic time. The value is a UUID, with or without dashes, or its
 # first 8 characters or more. Eight digits alone count only as a quoted `uuid`: as an `id` they
@@ -97,7 +98,10 @@ _INTO_OBJECT = r"s?[\\\"'` \t]{0,80}[:=][\\n\[ \t]{0,80}\{[^{}\n]{0,200}?(?<![\w
 ACCOUNT_ID_RE = re.compile(
     r"(?P<keep>(?:[Aa]ccount|ACCOUNT|[Oo]rgani[sz]ation|ORGANI[SZ]ATION|(?<![A-Za-z])(?:[Oo]rg|ORG))"
     rf"(?:(?:[ _-]?|{_INTO_OBJECT})(?:(?P<uuid>[Uu]uid|UUID)|[Ii]d|ID){_LABEL_END}"
-    r"|s[\\/]{1,40}(?=[0-9A-Fa-f]{8}-)))"
+    r"|s[\\/]{1,40}(?=[0-9A-Fa-f]{8}-)"
+    # `"organizations": ["…", "…"]`, also past the ones already redacted.
+    r"|(?:[ _-]?(?:[Uu]uid|UUID|[Ii]d|ID))?s[\\\"'` \t]{0,80}[:=][\\n \t]{0,80}"
+    r"\[(?:<id>|[\\n\"'`, \t]){0,200}(?=[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-)))"
     r"(?:(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-)[0-9A-Fa-f]{8}[0-9A-Fa-f-]{0,28}"
     r"|(?(uuid)(?<=[\"'`])[0-9]{8}|(?!)))(?![0-9A-Za-z-])"
 )
