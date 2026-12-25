@@ -40,6 +40,7 @@ from tests.acceptance.test_cap_agent import (
     enrich,
     notice,
     open_free_text_goal,
+    step_key,
     step_texts,
 )
 from tests.acceptance.test_cap_gap import add_to_gap
@@ -52,12 +53,14 @@ from tests.conftest import (
     FakeGitHub,
     FakeLinkReader,
     FakeMarketSearch,
+    FakeSearch,
     extracted,
     found,
     job_post_results,
     use_chat_models,
     use_link_reader,
     use_market_search,
+    use_resource_search,
 )
 
 LINK = "https://example.com/my-api"
@@ -333,6 +336,8 @@ def test_a_link_the_budget_did_not_let_the_app_read_keeps_the_review_and_says_wh
     page = submit_evidence(client, client.get(open_python_backend(client)).text, 1, link=LINK).text
 
     assert reason(page) == LINK_NOT_READ
+    assert "The AI review is incomplete." in notice(page)
+    assert "standard result" not in notice(page)  # the review is the AI's own
     assert 'data-verdict="done"' in page
 
 
@@ -356,6 +361,21 @@ def test_an_attempt_the_budget_refused_is_not_one_of_the_five(start: Start) -> N
 
     [version] = app.rows(PathVersion)
     assert (version.enrichment_attempts, version.enrichment_claimed_until) == (0, None)
+
+
+def test_a_reason_that_stopped_both_the_text_and_the_searches_is_said_once(
+    client: TestClient,
+) -> None:
+    refused = CallRefused("your AI allowance is used up")
+    texts = step_texts(range(1, STEPS + 1)) | {step_key(STEPS): refused}
+    use_chat_models(client, FakeChatModel(by_prompt=texts))
+    use_resource_search(client, FakeSearch(error=refused))
+
+    page = enrich(client, client.get(open_python_backend(client)).text).text
+
+    assert reason(page) == (
+        f"1 of {STEPS} steps kept their standard text (your AI allowance is used up)"
+    )
 
 
 def test_an_attempt_that_paid_for_a_part_counts(start: Start) -> None:
