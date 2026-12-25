@@ -3,6 +3,7 @@ and in the JSON API, is written down for the developer who asked, and one the bu
 not made: the standard result shows, with the reason. The app is wired as at startup; only the
 chat model's answers and Tavily's HTTP calls are fakes."""
 
+import asyncio
 import re
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -30,6 +31,7 @@ from tests.acceptance.test_api_free_text_goals import CLINIC, FREE_TEXT, QUESTIO
 from tests.acceptance.test_api_roadmaps import make_roadmap
 from tests.acceptance.test_cap_agent import (
     ANTHROPIC,
+    GOOD_RESULTS,
     INTERPRETATION,
     NOTICE,
     RETRY,
@@ -51,6 +53,7 @@ from tests.conftest import (
     FakeLinkReader,
     FakeMarketSearch,
     extracted,
+    found,
     job_post_results,
     use_chat_models,
     use_link_reader,
@@ -67,6 +70,8 @@ class Budgeted:
 
     def __init__(self, client: CsrfTestClient, model: FakeChatModel, sent: list[object]) -> None:
         self.client, self.model, self.sent = client, model, sent
+        # Called in a thread with "posts" or "resources" while each Tavily search is awaited.
+        self.while_searching: Callable[[str], object] = lambda _: None
 
     @property
     def calls_made(self) -> int:
@@ -86,10 +91,14 @@ def start(
 ) -> Iterator[Start]:
     sent: list[object] = []
     started: list[CsrfTestClient] = []
+    apps: list[Budgeted] = []
 
     async def search(self: object, **asked: Any) -> object:
         sent.append(asked)
         hosts = cast(list[str], asked["include_domains"] or [])
+        await asyncio.to_thread(apps[-1].while_searching, "posts" if hosts else "resources")
+        if not hosts:
+            return found(GOOD_RESULTS) | {"usage": {"credits": 1}}
         posts = job_post_results(5, {"Docker": 5}) if "greenhouse.io" in hosts else []
         return {"results": posts, "usage": {"credits": 1}}
 
@@ -108,7 +117,7 @@ def start(
         client.__enter__()
         started.append(client)
         model = FakeChatModel(
-            by_prompt=step_texts(range(1, STEPS + 1)),
+            by_prompt=step_texts(range(1, STEPS + 2)),
             answers=[
                 QUESTIONS,
                 ChangeSummary(summary="Elixir was added."),
@@ -119,7 +128,8 @@ def start(
             ],
         )
         use_chat_models(client, model, choices=(ANTHROPIC,), meter=app.state.chat_models.meter)
-        return Budgeted(client, model, sent)
+        apps.append(Budgeted(client, model, sent))
+        return apps[-1]
 
     yield run
     for client in started:
