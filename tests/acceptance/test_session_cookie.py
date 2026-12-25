@@ -5,10 +5,11 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from tests.conftest import LOCAL_URL
 
 
 def session_cookie(settings: Settings) -> str:
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), base_url=LOCAL_URL) as client:
         response = client.get("/")
     cookie = response.headers.get("set-cookie", "")
     assert cookie.startswith("session="), "the page sets no session cookie"
