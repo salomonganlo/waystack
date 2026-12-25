@@ -49,7 +49,7 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 | Option | Reset the demo data | Start the app | URL |
 | --- | --- | --- | --- |
 | **A. Docker test app** (recommended: its own volume `waystack-test`, never your dev data) | then, in a second terminal, `make seed-docker-test` | first `docker compose --profile test up --build app-test` (foreground; rebuilds the image and starts only the test app) | <http://127.0.0.1:8001> |
-| **B. Local** (resets **your own** database: `waystack_dev` on the local Postgres, or `waystack-dev.db`) | first `make db`, then `make seed` (= `uv run python scripts/seed_demo.py --yes`) | `uv run fastapi dev app/main.py` (or `make dev`: prepare, seed, start) | <http://127.0.0.1:8000> |
+| **B. Local** (resets **your own** database: `waystack_dev` on the local Postgres, or `waystack-dev.db`) | first `make db`, then `make seed` (= `uv run python scripts/seed_demo.py --yes`) | `uv run fastapi dev app/main.py` (or `make dev`: prepare, seed, start; it keeps an existing `waystack-dev.db`) | <http://127.0.0.1:8000> |
 
 - Order for option A: start the test app first, then seed it from a second terminal (the seed restarts the test app so it opens the new database).
 - Expected: the seed prints "Seeded 3 demo developers". Without `--yes` it prints "Refusing: this deletes the local database. Run again with --yes." and changes nothing.

@@ -26,7 +26,8 @@ start-database: ## Start the local Postgres, unless DATABASE_URL names another d
 migrate: ## Upgrade the database of DATABASE_URL (default: waystack_dev on the local Postgres) to the latest revision
 	uv run python scripts/migrate.py
 
-dev: prepare start-database seed ## prepare, start the database, seed the demo data (rebuilds it), start the dev server
+dev: prepare start-database ## prepare, start the database, reset it to the demo data (an existing waystack-dev.db is kept), start the dev server
+	uv run python scripts/seed_demo.py --yes --keep-sqlite-file
 	uv run fastapi dev app/main.py
 
 run: dev ## Alias of dev

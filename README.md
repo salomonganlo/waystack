@@ -148,8 +148,8 @@ make dev
 This installs the dependencies, sets the repo's git hooks (local config only), checks your environment, builds the CSS, starts a local Postgres in Docker, **resets** its database `waystack_dev` to the demo data, and starts the app on <http://127.0.0.1:8000>. Pick one of the three invented demo developers (`@example.com`) and go.
 
 - Next time, to keep your data: `make db`, then `uv run fastapi dev app/main.py` (the app migrates its database at startup). `make seed` resets the demo data again; `make db-down` stops Postgres and keeps its data.
-- **No Docker?** For one more release, a SQLite file works too: `DATABASE_URL=sqlite:///waystack-dev.db make dev`, or put that setting in your `.env`.
-- **You ran Waystack before?** Your earlier data is still in `waystack-dev.db`; the app never touches that file unless you ask it to. To keep using it, set `DATABASE_URL=sqlite:///waystack-dev.db` in your `.env` and start the app with `uv run fastapi dev app/main.py` (`make dev` and `make seed` would reset it). Its data is not copied to Postgres.
+- **No Docker?** For one more release, a SQLite file works too: `DATABASE_URL=sqlite:///waystack-dev.db make dev`, or put that setting in your `.env`. `make dev` fills a new file with the demo data and leaves an existing one as it is.
+- **You ran Waystack before?** Your earlier data is still in `waystack-dev.db`; the app never touches that file unless you ask it to. To keep using it, set `DATABASE_URL=sqlite:///waystack-dev.db` in your `.env` and start the app with `uv run fastapi dev app/main.py` (`make dev` keeps that file's data too; only `make seed` resets it). Its data is not copied to Postgres.
 - `make help` lists every target.
 - The app in Docker too: `make up` serves it, on a SQLite volume of its own, on <http://127.0.0.1:8000>; `make seed-docker` loads the demo data into it.
 

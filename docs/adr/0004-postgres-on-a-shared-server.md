@@ -11,7 +11,7 @@ The website, API and MCP server will write at the same time, which suits Postgre
 ## Moving from SQLite
 
 - Postgres is the default, for local use too, since the whole test suite passed on Postgres 18. SQLite stays supported and tested for one more release, then its support is removed.
-- An existing `waystack-dev.db` is never touched: the app says that it is there, and `DATABASE_URL=sqlite:///waystack-dev.db` keeps using it. There is no script to copy its data for now.
+- An existing `waystack-dev.db` is never touched: the app says at startup that it is there, and `DATABASE_URL=sqlite:///waystack-dev.db` keeps using it (`make dev` never resets it; `make seed` does). There is no script to copy its data for now.
 - The app's own Docker image (`make up`) keeps its SQLite volume until then.
 
 ## Consequences

@@ -43,6 +43,12 @@ def test_dev_checks_the_env_then_seeds_then_serves() -> None:
 
 
 @needs_make
+def test_only_seed_resets_an_earlier_sqlite_file() -> None:
+    assert "--keep-sqlite-file" in make("-n", "dev").stdout
+    assert "--keep-sqlite-file" not in make("-n", "seed").stdout
+
+
+@needs_make
 def test_run_is_an_alias_of_dev() -> None:
     assert make("-n", "run").stdout == make("-n", "dev").stdout
 

@@ -287,3 +287,44 @@ def test_a_postgres_that_cannot_be_reset_says_what_to_do_in_one_line(
 
     (message,) = capsys.readouterr().err.splitlines()
     assert "make db" in message
+
+
+def test_make_dev_seeds_a_new_sqlite_file_and_never_resets_it_afterwards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = tmp_path / "earlier.db"  # stands in for waystack-dev.db, which no test may open
+    monkeypatch.setattr(seed, "SQLITE_FILE", file)
+    settings = isolated_settings(database_url=f"sqlite:///{file}")
+    as_make_dev = ["--yes", "--keep-sqlite-file"]
+    assert seed.main(as_make_dev, settings) == 0
+    engine = create_engine(settings.database_url)
+    with Session(engine) as session:
+        session.add(Developer(display_name="Kept", email="kept@example.com"))
+        session.commit()
+    engine.dispose()
+
+    assert seed.main(as_make_dev, settings) == 0
+
+    assert "make seed" in capsys.readouterr().out
+    with Session(engine) as session:
+        assert developer(session, "kept@example.com")
+    engine.dispose()
+
+    assert seed.main(["--yes"], settings) == 0  # `make seed`, asked for by name
+    with Session(engine) as session:
+        assert len(session.exec(select(Developer)).all()) == 3
+    engine.dispose()
+
+
+def test_seeding_does_not_repeat_the_notice_about_an_earlier_file(
+    seeded_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    earlier = Path(seed.__file__)  # any file that exists
+    monkeypatch.setattr("app.db.SQLITE_FILE", earlier)
+    settings = isolated_settings()
+    settings.database_url = seeded_url
+    settings.model_fields_set.discard("database_url")
+
+    seed.seed_demo(settings)
+
+    assert "earlier data" not in caplog.text

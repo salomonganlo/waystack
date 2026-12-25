@@ -5,6 +5,8 @@
 Without a flag it resets only the developer's own database: `waystack_dev` on the local
 Postgres, or the file `waystack-dev.db`. `--configured-database` resets whatever local one
 `DATABASE_URL` names; the Docker volume's database needs it (`make seed-docker`).
+`--keep-sqlite-file` (`make dev`) leaves a `waystack-dev.db` that exists as it is: it may hold
+data from before Postgres, and only `make seed` asks to reset it.
 
 The seeds go through the app itself (its routes and completion code), so they stay valid
 as the app changes. Nothing here calls the LLM, Tavily or GitHub: the chat models and
@@ -48,7 +50,8 @@ def seed_demo(settings: Settings) -> None:
     """Empty the database of `settings`, migrate it to head and fill it."""
     _reset_database(settings)
     graph = load_skill_graph(settings.skill_graph_path)
-    app = create_app(settings)
+    # As if the address were set by hand: `make dev` has already told of an earlier SQLite file.
+    app = create_app(settings.model_copy(update={"database_url": settings.database_url}))
     app.dependency_overrides[verify_csrf] = lambda: None  # no browser here: nothing to forge
     app.dependency_overrides[get_chat_models] = lambda: ChatModels((), outage=settings.ai_outage)
     app.dependency_overrides[get_link_reader] = lambda: None
@@ -203,6 +206,11 @@ def main(argv: Sequence[str] | None = None, settings: Settings | None = None) ->
         action="store_true",
         help="reset the local database DATABASE_URL names, whichever it is (the Docker volume)",
     )
+    parser.add_argument(
+        "--keep-sqlite-file",
+        action="store_true",
+        help=f"leave {SQLITE_FILE.name} as it is when it exists (`make dev`)",
+    )
     args = parser.parse_args(argv)
     settings = settings or Settings()
     if not args.yes:
@@ -215,10 +223,14 @@ def main(argv: Sequence[str] | None = None, settings: Settings | None = None) ->
             file=sys.stderr,
         )
         return 2
+    is_sqlite = make_url(settings.database_url).get_backend_name() == "sqlite"
+    if args.keep_sqlite_file and is_sqlite and SQLITE_FILE.exists():
+        print(f"Kept {SQLITE_FILE.name} as it is; `make seed` resets it to the demo data")
+        return 0
     try:
         seed_demo(settings)
     except (OperationalError, DatabaseUnavailable):
-        if make_url(settings.database_url).get_backend_name() != "postgresql":
+        if is_sqlite:
             raise
         print(DatabaseUnavailable(), file=sys.stderr)
         return 1

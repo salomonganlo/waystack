@@ -43,6 +43,7 @@ def earlier_file_notice(settings: Settings) -> str | None:
     return (
         f"Waystack now keeps its data in Postgres. Your earlier data is still in"
         f" {SQLITE_FILE.name}, untouched, but is not shown. {USE_SQLITE}"
+        " `make dev` keeps its data then; only `make seed` resets it."
     )
 
 

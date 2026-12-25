@@ -11,10 +11,11 @@ from typing import Any
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.exc import OperationalError
 
-from app import db
+from app import db, main
 from app.config import PROJECT_ROOT, Settings
 from tests.conftest import isolated_settings
 from tests.scratch_repo import load_script
@@ -270,4 +271,16 @@ def test_someone_with_an_earlier_sqlite_file_is_told_how_to_keep_using_it(
     assert (notice is not None) is told
     if notice:
         assert f"DATABASE_URL={SQLITE}" in notice
+        assert "`make dev` keeps its data" in notice
         assert file.read_bytes() == b"kept as it is"
+
+
+def test_the_app_says_once_at_startup_that_an_earlier_file_is_there(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, empty_database_url: str
+) -> None:
+    monkeypatch.setattr(main, "earlier_file_notice", lambda _: "Your earlier data is still in x.")
+
+    with TestClient(main.create_app(isolated_settings(database_url=empty_database_url))) as client:
+        client.get("/")
+
+    assert caplog.messages.count("Your earlier data is still in x.") == 1
