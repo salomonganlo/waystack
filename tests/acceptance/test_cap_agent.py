@@ -3194,6 +3194,34 @@ def test_the_ai_enrichment_after_the_market_answer_keeps_the_market_order_and_pa
     assert "AI objective 1" in page
 
 
+@pytest.mark.parametrize("panel", ["market", "product-needs"])
+def test_an_answer_that_arrives_after_its_panel_was_redrawn_can_still_land(
+    client: TestClient, today: date, panel: str
+) -> None:
+    """The AI text can redraw the page while a slower search runs (#285). The swap itself is
+    checked live, in both orders; this holds the markup and the script that make it work."""
+    if panel == "market":
+        path = ai_enriched_role_page(client)
+    else:
+        path = open_clinic_project(client)
+        use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["Docker"])))
+    page = client.get(path).text
+
+    redrawn = enrich(client, page).text  # the AI text first: the panel that asked is replaced
+    answer = client.post(f"{path}/{panel}", headers=HTMX).text
+
+    assert swapped_out_of_band(redrawn, "gap-view")
+    for element in (panel, "path", "what-changed-slot", "roadmap-summary", "history-slot"):
+        assert f'id="{element}"' in redrawn, element  # the answer finds each by its id
+        assert swapped_out_of_band(answer, element), element
+    assert swapped_out_of_band(answer, "site-header")
+    linked = re.search(r'<script src="([^"]*/static/js/late-answers\.js)" defer></script>', page)
+    assert linked
+    script = client.get(linked[1])
+    assert script.status_code == 200
+    assert '"htmx:beforeRequest"' in script.text and '"htmx:beforeOnLoad"' in script.text
+
+
 def test_the_full_page_without_javascript_shows_the_market_panel_and_step_list_in_place(
     client: TestClient, today: date
 ) -> None:
