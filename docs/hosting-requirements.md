@@ -1,0 +1,153 @@
+# Hosting requirements
+
+What must be true before Waystack opens to the public. Status: **draft**, from the public hosting
+grilling. Nothing here is built yet.
+
+Items marked *(estimate)* are starting values; the load test confirms or changes them.
+
+## What runs
+
+| Part | Role | Public? |
+| --- | --- | --- |
+| Reverse proxy | HTTPS, request size and rate limits | Yes, ports 80 and 443 only |
+| Frontend | React + TypeScript website | Through the proxy |
+| API and MCP server | FastAPI; both use the same application logic | Through the proxy |
+| Logto (open source, self-hosted) | GitHub, Google and email + password sign-in; OAuth for MCP clients | Sign-in address through the proxy; admin console private |
+| Postgres | One database for Waystack, one for Logto, separate users | No |
+| Backup job | Nightly encrypted copy to a different company | No |
+
+The server may be shared with another product. Waystack then keeps its own containers, private
+network, volumes, Postgres instance and passwords.
+
+## Server
+
+Free capacity for Waystack, **on top of** what other products on the server already use:
+
+| Resource | Minimum *(estimate)* | Recommended *(estimate)* |
+| --- | --- | --- |
+| CPU | 2 vCPU | 4 vCPU |
+| Memory | 4 GB | 8 GB |
+| Disk | 40 GB SSD | 80 GB SSD |
+
+For scale: today's app uses about 195 MB in one process on a development Mac after 100 light requests.
+Logto, Postgres and the MCP server have not been measured.
+
+- [ ] Located in the EU.
+- [ ] Linux release that still gets security updates, with automatic security updates on.
+- [ ] Docker with Compose. Every container has a memory limit, a CPU limit, a health check and a restart policy.
+- [ ] Memory and CPU limits also set on the other product, so neither can starve the other.
+- [ ] Firewall opens 80 and 443 only. SSH uses keys, not passwords, and is restricted.
+- [ ] Database ports are never published on the server's public address.
+
+## Addresses and HTTPS
+
+- [ ] Separate addresses for the website, the API and MCP server, and sign-in.
+- [ ] Valid certificates that renew automatically; HTTP redirects to HTTPS.
+- [ ] Secure cookies on, and a fixed session secret if the API keeps sessions.
+- [ ] The API accepts browser requests only from the Waystack website address.
+
+## Sign-in
+
+- [ ] Logto pinned to an exact version, never `latest`. `ENDPOINT` set to the final sign-in address
+      before the first real user: it sets the token issuer. `TRUST_PROXY_HEADER=1` behind the proxy.
+- [ ] Email verified before an account can use AI. Known temporary-email domains refused.
+- [ ] Lockout after repeated failed sign-ins, and breached-password checks, both on.
+- [ ] GitHub and Google app registrations owned by the project.
+- [ ] Emails sent through an email service, with SPF, DKIM and DMARC set.
+- [ ] Waystack gives each developer its own ID and links the Logto ID to it.
+- [ ] A developer can reach only their own data. Tests cover every route and MCP tool with a second account.
+- [ ] The public profile picker is gone. The local mode without sign-in refuses to start on the public site.
+
+**Trial before building on Logto.** On the self-hosted version, check that:
+
+- [ ] Claude and ChatGPT both connect to a test MCP server, and stay connected after the token refreshes.
+      This uses Logto's "dynamic app" feature, which needs its SSRF protection left on.
+- [ ] Tokens are issued for the Waystack API only, and the API refuses any others.
+- [ ] Accounts, including protected passwords, survive a backup and restore onto a clean machine.
+
+## Database
+
+- [ ] A supported Postgres version. Logto documents version 14 and says higher ones usually work but
+      are not guaranteed, so test the chosen version in the trial.
+- [ ] Waystack's SQLite-only inserts, partial indexes and migrations ported and tested on Postgres.
+- [ ] On the hosted site, migrations run once per release, before the new version starts. Local mode keeps
+      upgrading at startup.
+
+## AI and search limits
+
+- [ ] AI and Tavily together cost at most **100 (USD or EUR) a year**, split into monthly and daily limits.
+- [ ] The app enforces the limit before each call; provider-side spending limits are set as a second barrier.
+- [ ] AI features need a signed-in, verified account, with an allowance and a rate limit per developer.
+- [ ] At a limit, the fixed fallback shows with a notice that says why.
+- [ ] No one's own API key is stored. MCP users bring their own assistant; people who clone the
+      project put their key in their local environment file.
+
+## Privacy
+
+- [ ] Developers can download their data and delete their account themselves at any time.
+- [ ] Deletion takes effect immediately, in Waystack and in Logto. Backup copies expire within 30 days.
+- [ ] After 12 months without a sign-in, a warning email is sent; the account is deleted 30 days later.
+- [ ] A restore from backup applies again any deletions made since that backup.
+- [ ] The privacy notice says what is stored, where, and for how long, and that goals and evidence go to the
+      AI provider and search terms go to Tavily.
+
+## Backups and recovery
+
+- [ ] Nightly encrypted backups of both databases, stored with a different company in the EU and deleted
+      within 30 days. The key is kept elsewhere.
+- [ ] Logto's configuration and signing keys are included.
+- [ ] Targets: lose at most 24 hours of data, and be back within 4 hours *(estimate)*.
+- [ ] A full restore onto a clean machine done once before launch, then every three months.
+
+## Monitoring
+
+- [ ] An uptime check from outside the server for the website, the API and sign-in.
+- [ ] Alerts for low disk, high memory, failed backups, expiring certificates, and 50%, 80% and 100% of the AI budget.
+- [ ] Error reports and logs hold no emails, goals, evidence, tokens or keys.
+
+## Load test with Grafana k6
+
+Must pass before going live, and again after any large change to the API, database or server.
+
+**Setup**
+
+- Run the final configuration on the real server size, using invented accounts and data.
+- Run k6 from another machine: on the same server it would compete for the same CPU.
+- If the server is shared, pick a quiet hour and watch the other product.
+- Never call paid services. Set `AI_OUTAGE=true` **and** leave the Tavily key empty: the outage
+  switch does not stop Tavily searches. Test slow AI separately with a fake model.
+- Don't load-test GitHub, Google or the email service. Use test accounts with email and password.
+
+**Scenarios** *(estimates, until real traffic is known)*
+
+| Scenario | Load | Purpose |
+| --- | --- | --- |
+| Smoke | 1 user, 1 minute | The script and all five capabilities work |
+| Normal | 50 users at once, 10 minutes | Expected launch traffic |
+| Spike | 0 to 200 users in 30 seconds, held for 2 minutes | A launch post gets shared |
+| Endurance | 25 users, 2 hours | Memory leaks, connections running out |
+| Breaking point | Add users until a limit fails | Know the real ceiling |
+
+Each user signs in, opens their profile, edits a skill, reads the gap, opens a path and completes a
+step. A share of the traffic goes through MCP.
+
+**Pass marks** for the normal scenario, written as k6 thresholds so a failure stops the release:
+
+- [ ] Fewer than 1% of requests fail (`http_req_failed: rate<0.01`).
+- [ ] 95% of requests finish within 500 ms and 99% within 1.5 s (`http_req_duration`).
+- [ ] More than 99% of checks pass (`checks: rate>0.99`).
+- [ ] No container restarts; memory stays under 80% of its limit.
+- [ ] No developer ever receives another developer's data.
+- [ ] The other product on the server stays within its normal response times.
+
+For the spike, slower answers and "too many requests" replies are fine; crashes, lost data and
+manual recovery are not.
+
+## Go-live gate
+
+- [ ] Every box above is ticked, or its exception is written in the decision log.
+- [ ] Security review done, with no serious finding open.
+- [ ] Privacy notice and terms published.
+- [ ] Written permission to use `skills.json` in a public product, or our own skill list in its place.
+- [ ] Any hackathon terms accepted at registration checked for public hosting.
+- [ ] Rolling back to the previous version has been tried.

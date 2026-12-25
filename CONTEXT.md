@@ -8,7 +8,11 @@ Waystack turns a developer's current skills and a goal into a personal learning 
 
 **Developer**:
 The person who owns a skill profile and one or more roadmaps.
-_Avoid_: User, learner, student, account
+_Avoid_: User, learner, student
+
+**Account**:
+What a developer signs in with on the hosted site. It opens exactly one developer's data and nobody else's. The developer is the person; the account is their way in.
+_Avoid_: Login, profile (that is the skill profile), user record
 
 **Skill graph**:
 The fixed tree of known skills, where each skill may have one parent skill (e.g. JavaScript > Node.js > Next.js).
@@ -206,8 +210,31 @@ _Avoid_: Default model, favourite model
 The info message shown with a response when the first model in the order failed and another model answered. It names both models and the reason; it is per response and never stored. The AI unavailable notice wins when the fixed fallback answered.
 _Avoid_: Fallback warning, provider error
 
+### Using Waystack
+
+**Hosted site**:
+The public Waystack, where developers need an account and the site budget applies.
+_Avoid_: Production, cloud version
+
+**Local mode**:
+Waystack run from a clone by one person, without accounts and with their own AI keys.
+_Avoid_: Demo mode, offline mode
+
+**Connected assistant**:
+An AI assistant a developer already has (e.g. Claude, ChatGPT) that they allow to use their Waystack data. It does its own reasoning, so it does not use the AI allowance.
+_Avoid_: Plugin, bot, integration
+
+**AI allowance**:
+How much AI one developer may use on the hosted site in a period.
+_Avoid_: Credits, tokens, quota
+
+**Site budget**:
+The most the hosted site may spend on AI and search for everyone together. Once it is used up, the fixed fallbacks answer until the next period.
+_Avoid_: Credits, global quota
+
 ## Relationships
 
+- On the **Hosted site**, a **Developer** has one **Account**, an **AI allowance**, and any number of **Connected assistants**.
 - A **Developer** has one **Skill profile** and many **Roadmaps**; one **Roadmap** is active.
 - A **Developer** has at most one **Runway** and their **Domain experience**, both shared by all their **Roadmaps**.
 - A **Detected skill** comes from one or more **Import sources**, each with its **Clues**; it joins the **Skill profile** only once the developer confirms it.

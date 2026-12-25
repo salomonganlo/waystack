@@ -82,13 +82,16 @@ Built solo in a week with Claude Code as the coding agent. The practice is part 
 - **Product needs:** for a project goal, the path starts with what the first working version needs.
 - **Small comforts:** a header deadline chip, gap forms that work without JavaScript, and a leave-page prompt when you have typed answers you have not sent.
 
-### Coming next (v0.0.5)
+### Coming next
 
-- **CV import** beside GitHub: pasted text, LLM extraction with verbatim clues, and PDF upload (#113, #115, #116, #117).
-- GitHub import rate limit and the optional `GITHUB_TOKEN` (#27).
-- A cap on AI calls per roadmap: path size and enrichment retries (#223).
-- Keep a stored market snapshot visible without a Tavily key (#209).
-- Smaller fixes: a skill map link opens its folded step (#219), market and product-needs updates refresh the header (#208), switching developer clears pending notices (#207), one shared profile format in prompts (#204), htmx forms guarded against inherited swaps (#202).
+Waystack is moving from a local app to a public one, in this order:
+
+- **v0.0.5, safe foundation:** accounts with private profiles, Postgres, a JSON API, a capped AI budget, and data download and deletion.
+- **v0.0.6, new ways in:** a React + TypeScript website, and an MCP server so you can use Waystack from an assistant you already have.
+- **v0.0.7, public launch:** hosting, backups, monitoring, a k6 load test and a security review ([requirements](docs/hosting-requirements.md)).
+- **v0.0.8, CV import** beside GitHub: pasted text, LLM extraction with verbatim clues, and PDF upload.
+
+The reasons are in the [decision records](docs/adr/).
 
 ## Key choices and why
 
