@@ -9,8 +9,9 @@ from typing import Any
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app import hosting
+from app import config, hosting
 from app.config import PROJECT_ROOT, AppMode, Settings
+from app.domain.budget import Budget
 from app.envcheck import main as check_env
 from app.hosting import UnsafeConfiguration
 from app.main import create_app
@@ -55,13 +56,7 @@ def test_a_complete_hosted_configuration_is_accepted() -> None:
     assert hosting.startup_problems(isolated_settings(**SAFE)) == []
 
 
-@pytest.mark.skipif(
-    not (PROJECT_ROOT / "app" / "domain" / "budget.py").exists(),
-    reason="REQUIRED BEFORE THE HOSTED SITE STARTS: the AI budget of #261 (feature/261-budget)",
-)
 def test_hosted_mode_refuses_a_site_budget_beyond_the_decided_one() -> None:
-    """The budget is the one barrier that comes with another branch: once `app/domain/budget.py`
-    is here, this test runs, and fails if merging the two lost the refusal in `app/hosting.py`."""
     assert "\n- SITE_BUDGET_YEAR_USD " in refusal(site_budget_year_usd="800")
 
 
@@ -112,6 +107,14 @@ def test_a_bare_hosted_mode_names_every_problem_at_once() -> None:
         ({"oidc_client_secret": None}, "OIDC_CLIENT_SECRET"),
         ({"oidc_client_secret": SecretStr(" ")}, "OIDC_CLIENT_SECRET"),
         ({"langsmith_tracing": True}, "LANGSMITH_TRACING"),
+        ({"site_budget_year_usd": "800"}, "SITE_BUDGET_YEAR_USD"),
+        ({"site_budget_month_usd": "8.01"}, "SITE_BUDGET_MONTH_USD"),
+        ({"site_budget_day_usd": "0.81"}, "SITE_BUDGET_DAY_USD"),
+        ({"site_budget_year_usd": "5"}, "SITE_BUDGET_DAY_USD,"),  # less than a month's 8
+        ({"ai_allowance_day_usd": "0.36"}, "AI_ALLOWANCE_DAY_USD"),
+        ({"ai_allowance_day_usd": "0.1", "site_budget_day_usd": "0.05"}, "AI_ALLOWANCE_*"),
+        ({"llm_model": "claude-unpriced"}, "LLM_MODEL"),
+        ({"llm_fallbacks": "openai:gpt-x"}, "LLM_MODEL"),
     ],
 )
 def test_each_unsafe_setting_alone_is_refused(changes: dict[str, Any], name: str) -> None:
@@ -120,6 +123,23 @@ def test_each_unsafe_setting_alone_is_refused(changes: dict[str, Any], name: str
     assert f"\n- {name} " in message
     assert message.count("\n- ") == 1
     assert "test-" not in message
+
+
+def test_hosted_mode_never_starts_without_a_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "DECIDED", Budget())  # what an unset amount falls back to
+
+    message = refusal()
+
+    assert message.count("\n- ") == 1
+    assert "\n- SITE_BUDGET_* and AI_ALLOWANCE_* must all have an amount" in message
+
+
+def test_a_lower_budget_and_a_free_local_model_are_fine() -> None:
+    settings = isolated_settings(
+        **SAFE, site_budget_day_usd="0.5", llm_fallbacks="ollama:llama-test"
+    )
+
+    assert hosting.startup_problems(settings) == []
 
 
 @pytest.mark.parametrize(

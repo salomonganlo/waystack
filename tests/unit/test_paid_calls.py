@@ -175,7 +175,7 @@ def test_a_chat_call_is_announced_with_its_maximum_and_settled_with_its_real_cos
 def test_the_output_cap_of_the_settings_reaches_the_request() -> None:
     settings = isolated_settings(llm_max_output_tokens=900)
     provider = FakeProvider([anthropic_answer(GOOD)])
-    capped = factory.build_chat_models(settings).max_output_tokens
+    capped = factory.build_chat_models(settings, meter=LogMeter()).max_output_tokens
 
     ask(ChatModels((haiku(provider),), choices=(HAIKU,), max_output_tokens=capped))
 
@@ -573,7 +573,7 @@ def test_a_refused_search_is_not_made_and_its_reason_reaches_the_notice(
     enriched = asyncio.run(enrich_path(path, EnricherContext(ChatModels(()), resources)))
     market = asyncio.run(check_market(brief, MarketContext(posts), TODAY))
 
-    assert enriched.value.search_failure == LIMIT_REACHED
+    assert enriched.value.search_reasons == (LIMIT_REACHED,)
     assert enriched.value.no_resources == frozenset()  # searched again later
     assert market.reason == LIMIT_REACHED
     assert sent == []

@@ -25,6 +25,7 @@ OFFLINE_URL = "postgresql+psycopg://offline.invalid/waystack_test"
 PARTIAL_INDEXES = {
     "uq_roadmap_one_active_per_developer": "WHERE is_active",
     "uq_roadmap_one_per_goal_template": "WHERE goal_source = 'TEMPLATE'",
+    "ix_paid_call_open": "WHERE status = 'RESERVED'",
 }
 
 
@@ -52,7 +53,7 @@ def test_the_migrations_write_postgres_sql_from_base_to_head(
     # An enum type per table would be created twice ("level"), and needs its own ALTER TYPE.
     assert "CREATE TYPE" not in sql
     for name, where in PARTIAL_INDEXES.items():
-        assert re.search(rf"CREATE UNIQUE INDEX {name} [^;]* {re.escape(where)};", sql), name
+        assert re.search(rf"CREATE (?:UNIQUE )?INDEX {name} [^;]* {re.escape(where)};", sql), name
 
 
 def test_the_migrations_write_postgres_sql_back_to_base(
@@ -78,7 +79,8 @@ def test_no_model_stores_an_enum_as_a_native_database_type() -> None:
 def test_the_partial_indexes_of_the_models_stay_partial_on_postgres() -> None:
     indexes = {
         str(index.name): str(CreateIndex(index).compile(dialect=postgresql.dialect()))
-        for index in SQLModel.metadata.tables["roadmap"].indexes
+        for table in SQLModel.metadata.sorted_tables
+        for index in table.indexes
     }
 
     for name, where in PARTIAL_INDEXES.items():

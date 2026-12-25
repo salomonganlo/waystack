@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -15,7 +16,7 @@ from sqlmodel import create_engine
 from app.config import PROJECT_ROOT
 from tests.databases import SERVER
 
-BEFORE, OWNED = "7275257c78e0", "c4e8a17d92b6"
+BEFORE, OWNED = "644cb4f3cda0", "c4e8a17d92b6"
 ADA, BO, CY = 1, 2, 3  # Cy has no data at all
 OF_ROADMAP = {10: ADA, 20: BO, 21: BO}
 BASELINE = "AI-assisted coding"
@@ -48,16 +49,20 @@ def _migrate(connection: Connection, revision: str, *, down: bool = False) -> No
 
 
 def _insert(connection: Connection, table: str, **values: Any) -> int:
-    """A row with these values; the other required columns get any that fits."""
+    """A row with these values; the other required columns get any that fits. Its first key."""
     columns = sa.Table(table, sa.MetaData(), autoload_with=connection)
     fillers: dict[type, Any] = {str: "x", int: 1, bool: False, date: date(2026, 1, 1)}
     fillers[datetime] = datetime(2026, 1, 1, tzinfo=UTC)
+    fillers[UUID] = uuid4()
     filled = {
         column.name: [] if isinstance(column.type, sa.JSON) else fillers[column.type.python_type]
         for column in columns.columns
         if not column.nullable and column.server_default is None and column.name != "id"
     }
-    result = connection.execute(columns.insert().values(filled | values).returning(columns.c.id))
+    key = columns.primary_key.columns[0]
+    if key.name == "id" and not isinstance(key.type, sa.Integer):  # the app makes this one
+        filled["id"] = uuid4() if key.type.python_type is UUID else uuid4().hex
+    result = connection.execute(columns.insert().values(filled | values).returning(key))
     return result.scalar_one()
 
 
@@ -101,6 +106,8 @@ def _fill(connection: Connection) -> None:
             connection, "market_snapshot", roadmap_id=roadmap, posts=posts,
             company_posts=companies if developer == BO else None,
         )  # fmt: skip
+        _insert(connection, "running_check", roadmap_id=roadmap)
+        _insert(connection, "paid_call", developer_id=developer)
         needs = [{"skill": rust}, {"name": "c1 billing"}, {"skill": "75"}]
         _insert(connection, "product_needs", roadmap_id=roadmap, needs=needs)
     _insert(connection, "roadmaptarget", roadmap_id=21, custom_skill_id=ids["Elixir"])
@@ -120,7 +127,8 @@ def _names(connection: Connection) -> dict[int, str]:
 
 
 def _meaning(connection: Connection) -> dict[str, Any]:
-    """Every row's custom skill by name, and the stored JSON with names for its tokens."""
+    """Every row's custom skill by name, the stored JSON with names for its tokens, and the
+    whole rows of the tables that know no skill but refer to a developer or a roadmap."""
     names = _names(connection)
     found: dict[str, Any] = {
         table: [
@@ -134,6 +142,9 @@ def _meaning(connection: Connection) -> dict[str, Any]:
         ]
         for table in OWNER
     }
+    for table in ("paid_call", "running_check"):
+        rows = connection.execute(sa.text(f"SELECT * FROM {table}"))
+        found[table] = sorted(map(repr, rows))
     for column, table in (("posts", "market_snapshot"), ("company_posts", "market_snapshot"),
                           ("needs", "product_needs")):  # fmt: skip
         found[column] = [

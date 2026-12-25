@@ -43,6 +43,7 @@ from sqlmodel import SQLModel
 
 from app.api.v1.problems import API_PREFIX
 from app.config import AppMode
+from app.domain.budget import Budget
 from app.domain.github_import import Repo
 from app.domain.profile import Level
 from app.main import create_app
@@ -348,6 +349,9 @@ def shared_world(world_mode: AppMode, world_database_url: str) -> Iterator[World
         for variable in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
             patch.delenv(variable, raising=False)  # `langsmith_isolation` starts later
         if service:
+            # Making the data takes more AI requests than the hosted site allows in a minute, and
+            # the invented models have no price: test_hosted_ai_budget.py is about the limits.
+            patch.setattr("app.config.DECIDED", Budget())
             app, new_browser = hosted_app(world_database_url, service), hosted_browser
         else:
             settings = isolated_settings(
@@ -735,6 +739,16 @@ def test_a_valid_request_neither_shows_nor_changes_anothers_data(world: World, r
         )
         assert_first_unseen(world, answer, asked.was_sent())
         assert_first_untouched(world)
+        charged = _paid_since(world)
+        assert charged <= {second.id}, "a paid call of theirs is charged to someone else, or nobody"
+        assert bool(charged) == bool(asked.model.received)
+
+
+def _paid_since(world: World) -> set[int | None]:
+    """Whom the ledger charges for the calls made since the test began."""
+    known = {row["id"] for row in world.before["paid_call"]}
+    rows = dump(world.engine)["paid_call"]
+    return {row["developer_id"] for row in rows if row["id"] not in known}
 
 
 def test_a_developer_with_the_same_skills_and_goals_changes_nothing_of_another(
@@ -779,6 +793,29 @@ def test_without_a_signed_in_developer_the_route_refuses(world: World, route: st
     else:
         assert (answer.status_code, answer.headers["Location"]) == (303, "/")
     assert world.first.marker.casefold() not in everything_in(answer).casefold()
+    assert dump(world.engine) == world.before
+
+
+ASKS = [route for route in NOT_PUBLIC if cast(OwnData, ROUTES[route]).asks]
+
+
+@pytest.mark.parametrize("route", ASKS)
+def test_a_session_does_not_pay_for_a_request_that_brings_a_token(world: World, route: str) -> None:
+    """The `Authorization` header alone says who asks, and no token is accepted yet."""
+    second = world.second
+    asked = Outside.naming(second.marker, second.custom_skill)
+    asked.answer(second.client)
+
+    answer = send(
+        second.client,
+        route,
+        usable_ids(second, route),
+        headers={"Authorization": "Bearer test-token"},
+        follow_redirects=False,
+    )
+
+    assert answer.status_code == (401 if API_PREFIX in route else 303)
+    assert not asked.was_sent()
     assert dump(world.engine) == world.before
 
 

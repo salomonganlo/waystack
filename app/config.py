@@ -1,6 +1,7 @@
 """Typed settings read from the environment (and the gitignored env file)."""
 
 from datetime import timedelta
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -8,6 +9,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from app.domain.budget import DECIDED, Budget
 from app.domain.limits import (
     DEFAULT_MAX_ENRICHMENT_ATTEMPTS,
     DEFAULT_MAX_PATH_STEPS,
@@ -146,6 +148,15 @@ class Settings(BaseSettings):
     max_path_steps: int = Field(default=DEFAULT_MAX_PATH_STEPS, ge=1)
     max_enrichment_attempts: int = Field(default=DEFAULT_MAX_ENRICHMENT_ATTEMPTS, ge=1)
 
+    # The most to spend on paid AI and search calls, in US dollars (ADR 0005): the site budget
+    # for everyone together, and one developer's AI allowance. Unset: no limit in local mode,
+    # and the decided amounts in hosted mode.
+    site_budget_year_usd: Decimal | None = Field(default=None, gt=0)
+    site_budget_month_usd: Decimal | None = Field(default=None, gt=0)
+    site_budget_day_usd: Decimal | None = Field(default=None, gt=0)
+    ai_allowance_month_usd: Decimal | None = Field(default=None, gt=0)
+    ai_allowance_day_usd: Decimal | None = Field(default=None, gt=0)
+
     anthropic_api_key: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     google_api_key: SecretStr | None = None
@@ -180,6 +191,23 @@ class Settings(BaseSettings):
             enrichment_attempts=self.max_enrichment_attempts,
             enrichment_lease=timedelta(seconds=self.llm_deadline_seconds + 30),
         )
+
+    @property
+    def budget(self) -> Budget:
+        """The limits on spending: the ones set, and in hosted mode the decided ones."""
+        unset = DECIDED if self.app_mode is AppMode.HOSTED else Budget()
+        return Budget(
+            site_year=self.site_budget_year_usd or unset.site_year,
+            site_month=self.site_budget_month_usd or unset.site_month,
+            site_day=self.site_budget_day_usd or unset.site_day,
+            developer_month=self.ai_allowance_month_usd or unset.developer_month,
+            developer_day=self.ai_allowance_day_usd or unset.developer_day,
+        )
+
+    @property
+    def model_choices(self) -> tuple[ModelChoice, ...]:
+        """The configured chat models, the main one first, whether or not they have a key."""
+        return (ModelChoice(provider=self.llm_provider, model=self.llm_model), *self.llm_fallbacks)
 
     @model_validator(mode="after")
     def _per_call_timeouts_fit_the_deadline(self) -> Self:

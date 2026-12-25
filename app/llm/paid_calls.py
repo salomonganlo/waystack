@@ -3,8 +3,8 @@ models included, and each Tavily search or page read, is made inside `metered`.
 
 A `CallMeter` hears of an attempt before it is made, with the most it can cost, and after it,
 with what it cost. Before it, the meter may raise `CallRefused`: the call is then not made,
-and its caller falls back as after any failure, with the refusal's reason. `LogMeter`, for
-now the only meter, refuses nothing and logs the numbers.
+and its caller falls back as after any failure, with the refusal's reason. The app's meter is
+the ledger with its budget (`app.ledger`); `LogMeter` refuses nothing and logs the numbers.
 
 A meter only ever gets the kind of call, the model, amounts and the outcome: never a prompt,
 an answer, a search query or a link.

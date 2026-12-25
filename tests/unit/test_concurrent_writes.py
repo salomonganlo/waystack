@@ -3,13 +3,13 @@ Postgres both transactions are open together, so these run there (`make test-pos
 
 import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import UTC, date, datetime
 from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, delete, text, update
+from sqlalchemy import Engine, delete, event, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, col, create_engine, select
 
@@ -54,6 +54,7 @@ from app.models import (
 from app.profile_settings import domain_rows, find_domain, remove_domain_experience, store_domain
 from app.roadmap_settings import set_project_description, set_target_domain
 from app.roadmaps import Refusal, Roadmaps
+from app.running_checks import Claimed, claim_check
 from app.skill_profile import SkillRating, custom_skill_named
 from tests.acceptance.test_cap_profile import create_developer
 from tests.databases import another_connection, first_writes_together, needs_postgres
@@ -419,20 +420,29 @@ def test_a_missing_baseline_skill_made_by_two_views_at_once_is_one_row(
         assert len(session.exec(select(CustomSkill)).all()) == 1
 
 
+@pytest.mark.parametrize("ranking", [False, True])
 def test_a_missing_baseline_skill_is_no_deadlock_between_a_view_and_a_gap_change(
-    engine: Engine, graph: SkillGraph, roadmap_id: int
+    engine: Engine, graph: SkillGraph, roadmap_id: int, ranking: bool
 ) -> None:
-    """Both need the baseline row and the roadmap: they must take them in the same order."""
+    """Both need the baseline row and the roadmap: they must take them in the same order.
+    So does the claim of a product needs ranking (#261), whose row refers to the roadmap."""
     git = graph.find_by_name("Git")
     assert git is not None
     with Session(engine) as session:
         session.exec(delete(Step))
         session.exec(delete(PathVersion))
         session.exec(delete(CustomSkill))
+        session.exec(update(Roadmap).values(goal_type=GoalType.PROJECT))
         session.commit()
 
     def view(roadmaps: Roadmaps) -> object:
-        return roadmaps.current_path(roadmaps.session.get_one(Roadmap, roadmap_id)).number
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        if not ranking:
+            return roadmaps.current_path(roadmap).number
+        brief = roadmaps.needs_brief(roadmap)
+        assert brief is not None
+        lease, now = roadmaps.limits.enrichment_lease, datetime.now(UTC)
+        return type(claim_check(roadmaps.session, roadmap_id, brief, now, lease))
 
     def change(roadmaps: Roadmaps) -> object:
         adjustment = GapAdjustment.exclude(git.id)
@@ -441,7 +451,7 @@ def test_a_missing_baseline_skill_is_no_deadlock_between_a_view_and_a_gap_change
     with first_writes_together(engine, pause_between_writes=0.3), ThreadPoolExecutor(2) as pool:
         answers = list(pool.map(partial(in_session, engine, graph), (view, change)))
 
-    assert answers == [1, None]
+    assert answers == [Claimed if ranking else 1, None]
 
 
 def test_a_custom_skill_whose_id_is_taken_is_an_error_not_a_silent_skip(
@@ -614,6 +624,61 @@ def test_a_step_reviewed_done_twice_at_once_is_completed_once_and_keeps_both_att
     assert version_numbers(engine, roadmap_id) == [1, 2]
     with Session(engine) as session:
         assert len(session.exec(select(EvidenceSubmission)).all()) == 2
+
+
+def claiming(roadmap_id: int, number: int) -> Callable[[Roadmaps], int | None]:
+    """Claim the enrichment of path version `number`."""
+
+    def request(roadmaps: Roadmaps) -> int | None:
+        version = roadmaps.version(roadmaps.session.get_one(Roadmap, roadmap_id), number)
+        assert version is not None
+        return roadmaps.claim_enrichment(version)
+
+    return request
+
+
+def add_version_2(engine: Engine, roadmap_id: int) -> None:
+    with Session(engine) as session:
+        session.add(PathVersion(roadmap_id=roadmap_id, number=2))
+        session.commit()
+
+
+def test_of_two_versions_claimed_at_once_only_the_later_one_is_enriched(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    add_version_2(engine, roadmap_id)
+
+    claims = at_once(engine, graph, claiming(roadmap_id, 2), claiming(roadmap_id, 1), in_order=True)
+
+    assert claims == [1, None]
+
+
+def test_a_version_made_while_an_earlier_one_is_being_claimed_waits_and_is_refused(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    committing, go_on = threading.Event(), threading.Event()
+
+    def hold(_: object) -> None:
+        committing.set()
+        assert go_on.wait(5)
+
+    def claim(number: int) -> int | None:
+        with Session(engine) as session:
+            roadmaps = Roadmaps(session, graph, session.get_one(Developer, 1))
+            if number == 1:
+                event.listen(session, "before_commit", hold)
+            return claiming(roadmap_id, number)(roadmaps)
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(claim, 1)
+        assert committing.wait(5)  # its claim is written, not committed
+        add_version_2(engine, roadmap_id)  # a re-plan does not wait for it
+        second = pool.submit(claim, 2)
+        wait([second], timeout=0.3)
+        waited = not second.done()
+        go_on.set()
+
+        assert (waited, first.result(5), second.result(5)) == (True, 1, None)
 
 
 def test_a_write_gives_up_on_a_lock_when_its_wait_is_over(engine: Engine, roadmap_id: int) -> None:

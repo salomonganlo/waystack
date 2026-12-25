@@ -28,7 +28,7 @@ from app.main import create_app
 
 HEAD = "head"
 OLD = "8068047102c9"  # several revisions before the one that fails
-BEFORE, OWNED = "7275257c78e0", "c4e8a17d92b6"
+BEFORE, OWNED = "644cb4f3cda0", "c4e8a17d92b6"
 LAST_CHANGE = {  # the last statement of each direction that can still fail
     "upgrade": "uq_custom_skills_developer_id_name_key",
     "downgrade": "CREATE UNIQUE INDEX ix_custom_skills_name_key",

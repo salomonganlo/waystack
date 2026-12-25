@@ -24,6 +24,7 @@ from app.domain.limits import Limits
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.htmx import is_htmx
+from app.llm.asking import ask_for
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
 from app.llm.switches import recorded_switches
@@ -233,12 +234,17 @@ def open_home(session: Session, graph: SkillGraph, developer: Developer) -> Redi
     return RedirectResponse(home, status_code=status.HTTP_303_SEE_OTHER)
 
 
-def get_request_chat_models(
+async def get_request_chat_models(
     developer: CurrentDeveloper,
     chat_models: Annotated[ChatModels, Depends(get_chat_models)],
 ) -> ChatModels:
     """The configured models in this request's order: the developer's preferred model
-    first. Its model switches are the request's own (`app.llm.switches`), not its state."""
+    first. Its model switches are the request's own (`app.llm.switches`), not its state.
+
+    Every AI-backed request comes through here, so its paid calls are the developer's from here
+    on. `async`, because a thread could not set that for the route; it reads only loaded data."""
+    assert developer.id is not None  # a stored developer
+    ask_for(developer.id)
     return chat_models.preferring(developer.preferred_model)
 
 
