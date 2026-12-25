@@ -7,6 +7,7 @@ import io
 import json
 import subprocess
 import sys
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -593,10 +594,10 @@ def load_guard() -> ModuleType:
 guard = load_guard()
 
 
-def verdict(command: str, **session: str) -> tuple[int, str]:
+def verdict(command: str, cwd: Path = PROJECT_ROOT, **session: str) -> tuple[int, str]:
     """The hook's exit code and message for `command`, in a session with these variables."""
     stderr = io.StringIO()
-    payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd)}
     with (
         pytest.MonkeyPatch.context() as patch,
         contextlib.redirect_stderr(stderr),
@@ -611,7 +612,7 @@ def verdict(command: str, **session: str) -> tuple[int, str]:
 
 
 def blocked(command: str, **session: str) -> bool:
-    return verdict(command, **session)[0] == 2
+    return verdict(command, PROJECT_ROOT, **session)[0] == 2
 
 
 @pytest.mark.parametrize(
@@ -967,3 +968,42 @@ def test_deleting_the_postgres_volume_is_blocked(command: str) -> None:
     assert "volume" in message
     assert "DATABASE_URL" not in message  # no address makes this safe
     assert len(message.strip().splitlines()) == 1
+
+
+# Findings of the independent review of #258.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker compose down \\\n -v",
+        "docker compose \\\n down -v",
+        "docker volume prune \\\n --all",
+        "docker system prune -af \\\n --volumes",
+        f"psql {LOCAL} -d waystack_scratch \\\n -c 'drop database waystack_dev'",
+        f"pg_restore {LOCAL} -d waystack_scratch \\\n --create dump.bin",
+        "uv run alembic \\\n upgrade head",
+        'echo "$(make \\\n dev)"',
+        "echo a\\\n#b; make dev",  # the shell joins `a#b`: no comment starts here
+        "ls # don't \\\nmake dev",  # a comment is not continued
+        "echo 'it \\\nis'; make dev",
+        "cat <<EOF \\\n | bash\nmake dev\nEOF",
+        f"psql {LOCAL} -d waystack_scratch <<EOF\ndrop data\\\nbase waystack_dev\nEOF",
+    ],
+)
+def test_a_continued_line_is_one_command(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "psql \\\n -h 127.0.0.1 -p 54329 \\\n -d waystack_scratch \\\n -c 'select 1'",
+        f"{AGENT_PG} \\\n uv run alembic upgrade head",
+        f"{AGENT} \\\n uv run alembic upgrade head",
+        "docker compose exec -T db \\\n psql -U waystack -d waystack_scratch",
+        "docker compose down \\\n --remove-orphans",
+        "git commit -m 'Block this \\\nmake dev'",
+        "cat <<'EOF'\ntext \\\nmake dev\nEOF",
+    ],
+)
+def test_a_harmless_continued_line_passes(command: str) -> None:
+    assert not blocked(command)

@@ -31,6 +31,7 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     "nice": ({"-n", "--adjustment"}, 0),
     "time": (set(), 0),
     "caffeinate": ({"-t", "-w"}, 0),
+    "stdbuf": ({"-i", "-o", "-e"}, 0),
     "xargs": ({"-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s", "-d", "-E", "-a"}, 0),
     "exec": ({"-a"}, 0),
     "command": (set(), 0),
@@ -38,8 +39,11 @@ WRAPPERS: dict[str, tuple[set[str], int]] = {
     # Reserved words of a compound command (`if x; then y; fi`): the command after them runs.
     **dict.fromkeys(RESERVED_WORDS, (set[str](), 0)),
 }
+WATCH_VALUE_OPTIONS = {"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"}
 SEPARATORS = set(";&|\n()")
 HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
+CONTINUATION = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # an odd number of backslashes, a newline
+WORD_BREAKS = set(" \t\n;&|(")  # a `#` after one of these (or at the start) opens a comment
 PROCESS = {"<(", ">("}  # process substitution, a command like `$(...)` outside quotes
 HEREDOC_MARK = "\x01"
 # The body in hex, after `x` when its delimiter is unquoted (the shell expands the body) and `u`
@@ -63,8 +67,12 @@ def fold_heredocs(cmd: str) -> str:
     word that carries the body, so that only a shell reading it runs the body."""
     kept: list[str] = []
     opened: tuple[int, re.Match[str], list[str]] | None = None
-    for line in cmd.split("\n"):
+    lines = cmd.split("\n")
+    for number, line in enumerate(lines):
         if opened is None:
+            while HEREDOC.search(line) and CONTINUATION.search(f"{line}\n") and lines[number + 1 :]:
+                # The `<<EOF` line goes on: the body starts after its last continued line.
+                line = f"{line[:-1]}{lines.pop(number + 1)}"
             kept.append(line)
             match = HEREDOC.search(line)
             opened = (len(kept) - 1, match, []) if match else None
@@ -82,8 +90,11 @@ def fold(
     lines: list[str], index: int, heredoc: re.Match[str], body: list[str], *, closed: bool = True
 ) -> None:
     """Replace the `<<EOF` of `lines[index]` with a word that carries `body`."""
+    text = "\n".join(body)
+    if not heredoc[1]:
+        text = CONTINUATION.sub(r"\1", text)
     flags = ("" if heredoc[1] else "x") + ("" if closed else "u")
-    word = f"{HEREDOC_MARK}{flags}{'\n'.join(body).encode().hex()}{HEREDOC_MARK}"
+    word = f"{HEREDOC_MARK}{flags}{text.encode().hex()}{HEREDOC_MARK}"
     line = lines[index]
     lines[index] = f"{line[: heredoc.start()]} {word} {line[heredoc.end() :]}"
 
@@ -92,6 +103,34 @@ def heredoc_body(word: str) -> str | None:
     """The body a word made by `fold_heredocs` carries, or None for any other word."""
     match = HEREDOC_WORD.fullmatch(word)
     return bytes.fromhex(match[3]).decode() if match else None
+
+
+def join_lines(text: str) -> str:
+    """`text` with its continued lines (a backslash before the newline) joined as a shell does:
+    not inside single quotes, and not in a comment."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'":
+            if text[i + 1 : i + 2] != "\n":
+                out.append(text[i : i + 2])
+            i += 2
+            continue
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (not out or out[-1] in WORD_BREAKS):
+            stop = text.find("\n", i)
+            stop = len(text) if stop < 0 else stop
+            out.append(text[i:stop])
+            i = stop
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
 
 
 def substitution_end(text: str, start: int) -> int:
@@ -121,7 +160,9 @@ def substitution_end(text: str, start: int) -> int:
 def substitutions(text: str) -> tuple[str, list[str]]:
     """`text` with each `$(...)` and backtick substitution outside single quotes, and each
     `<(...)` and `>(...)` outside quotes, replaced by a placeholder and its comments (a `#`
-    that starts a word) dropped, and the commands the substitutions run."""
+    that starts a word) dropped, and the commands the substitutions run. Continued lines are
+    joined first."""
+    text = join_lines(text)
     out: list[str] = []
     inner: list[str] = []
     quote: str | None = None
@@ -138,7 +179,7 @@ def substitutions(text: str) -> tuple[str, list[str]]:
             quote = "'"
         elif char == '"':
             quote = None if quote else '"'
-        elif char == "#" and quote is None and (i == 0 or text[i - 1] in " \t\n;&|("):
+        elif char == "#" and quote is None and (not out or out[-1] in WORD_BREAKS):
             stop = text.find("\n", i)  # a comment: dropped, its newline kept
             i = len(text) if stop < 0 else stop
             continue
@@ -343,10 +384,16 @@ def shell_script(args: list[str], piped: list[str]) -> str | None:
 
 
 def nested_script(command: list[str], piped: list[str]) -> str | None:
-    """The text `command` runs as shell commands: what a shell is given, or `eval`'s words."""
+    """The text `command` runs as shell commands: what a shell is given, or the words of `eval`
+    and `watch`."""
     head = basename(command[0])
     if head in SHELLS:
         return shell_script(command[1:], piped)
+    if head == "watch":
+        i = 1
+        while i < len(command) and command[i].startswith("-"):
+            i += 2 if command[i] in WATCH_VALUE_OPTIONS else 1
+        return " ".join(command[i:])
     return " ".join(command[1:]) if head == "eval" else None
 
 
