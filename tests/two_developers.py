@@ -47,6 +47,7 @@ from tests.conftest import (
     use_market_search,
     use_resource_search,
 )
+from tests.hosted import FakeSignInService, sign_in
 
 PYTHON, API, REST_API, SQL, POSTGRESQL = 75, 221, 377, 92, 14  # skills of the skill graph
 DOCKER, FASTAPI = 13, 430
@@ -234,8 +235,14 @@ class Answers:
     templates: tuple[str, ...] = ()  # goals with a roadmap, besides the two all have
 
 
-def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
-    """Make a developer with data in every table, all of it through the app. The latest path
+def sign_up(
+    client: CsrfTestClient,
+    marker: str,
+    answers: Answers,
+    service: FakeSignInService | None = None,
+) -> SignedIn:
+    """Make a developer with data in every table, all of it through the app: in the profile
+    picker, or by signing in to the hosted site through `service`. The latest path
     version of their role roadmap has a step the AI has not written yet; their project
     roadmap, whose goal holds the marker, is the active one."""
     skill = _custom_skill(marker)
@@ -245,7 +252,12 @@ def sign_up(client: CsrfTestClient, marker: str, answers: Answers) -> SignedIn:
         return _done(client.post(path, data=form))
 
     rating = {"level": answers.level.value, "years": str(answers.years)}
-    post("/developers", display_name=f"{marker} Example", email=f"{marker}@example.com")
+    name, email = f"{marker} Example", f"{marker}@example.com"
+    if service is None:
+        post("/developers", display_name=name, email=email)
+    else:
+        person = {"sub": marker, "name": name, "email": email, "email_verified": True}
+        _done(sign_in(client, service, person))
     for known in (PYTHON, API, REST_API, SQL, POSTGRESQL):  # a short path makes fast tests
         post("/profile/skills", skill_id=str(known), **rating)
     for known in answers.known:
@@ -359,6 +371,9 @@ def rows_of(developer: SignedIn, rows: Rows) -> Rows:
         ]
     return owned
 
+
+HOSTED_TABLES = frozenset({"account", "web_session"})
+"""Tables only the hosted site fills: in local mode nobody signs in."""
 
 SHARED_TABLES = frozenset[str]()
 """Tables whose rows belong to no developer: none. A table that belongs here holds nothing a

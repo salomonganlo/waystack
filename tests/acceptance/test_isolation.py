@@ -2,7 +2,8 @@
 
 **You added a route?** Add one line for it to `ROUTES`, keyed as FastAPI spells it:
 
-- `Public("why")`: it answers without a signed-in developer, and here is why that is fine.
+- `Public("why")`: it answers without a signed-in developer, and here is why that is fine;
+  `Public("why", AppMode.LOCAL)` if only that mode has it.
 - `OwnData(...)`: it takes no ID of a developer's thing, and acts on the signed-in developer.
 - `OwnedId(...)`: it takes such an ID, in its path, its query or its body.
 
@@ -19,7 +20,8 @@ values that would change the first one's too. Also say:
 - `asks=True`: a valid request asks the AI or a search;
 - `project=True`: send it about the roadmap ordered by product needs.
 
-Every test below runs over the table. If a JSON answer has the `id` of something a developer
+Every test below runs over the table, in local mode (developers of the profile picker) and on
+the hosted site (accounts and web sessions). If a JSON answer has the `id` of something a developer
 owns, also add the name it is under to `JSON_THINGS`. A new database table needs rows
 of both developers: fill it in `tests/two_developers.py`.
 """
@@ -40,6 +42,7 @@ from sqlalchemy import Engine
 from sqlmodel import SQLModel
 
 from app.api.v1.problems import API_PREFIX
+from app.config import AppMode
 from app.domain.github_import import Repo
 from app.domain.profile import Level
 from app.main import create_app
@@ -60,10 +63,14 @@ from tests.conftest import (
     TODAY,
     CsrfTestClient,
     FakeGitHub,
+    database_at_head,
     isolated_settings,
 )
+from tests.databases import TestRun
+from tests.hosted import FakeSignInService, hosted_app, hosted_browser
 from tests.two_developers import (
     FASTAPI,
+    HOSTED_TABLES,
     MODELS,
     PYTHON,
     SHARED_TABLES,
@@ -83,9 +90,10 @@ from tests.two_developers import (
 
 @dataclass(frozen=True, slots=True)
 class Public:
-    """A route that answers anyone."""
+    """A route that answers anyone; `only` in one mode, if the other does not have it."""
 
     reason: str
+    only: AppMode | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,21 +131,25 @@ RATING = {"level": "Beginner", "years": 1}
 EVIDENCE = {"text": "I built the checkpoint and tested that every part of it works."}
 CHOSEN = [{"skill_id": PYTHON, "replace": True, **RATING}, {"name": "Zig", **RATING}]
 DETECTED = {"key": "custom:Zig", "level": "Beginner", "years": "1", "selected": "custom:Zig"}
-PICKER = "the profile picker: it lists every developer until accounts replace it (#260, part E)"
+PICKER = "the profile picker: one person's own computer, where nobody has an account"
+SIGN_IN = "signing in and out: it tells who someone is before there is a developer"
 DOCS = "the API's documentation: it holds no developer's data"
 
 ROUTES: dict[str, Public | OwnData] = {
     # The framework's own
-    "GET /openapi.json": Public(DOCS),
-    "GET /docs": Public(DOCS),
-    "GET /docs/oauth2-redirect": Public(DOCS),
-    "GET /redoc": Public(DOCS),
+    "GET /openapi.json": Public(DOCS, AppMode.LOCAL),
+    "GET /docs": Public(DOCS, AppMode.LOCAL),
+    "GET /docs/oauth2-redirect": Public(DOCS, AppMode.LOCAL),
+    "GET /redoc": Public(DOCS, AppMode.LOCAL),
     "MOUNT /static": Public("stylesheets and scripts, the same for everyone"),
-    # Pages: the picker
-    "GET /": Public(PICKER),
-    "POST /developers": Public(PICKER),
-    "POST /developers/switch": Public("it signs out: there is nothing to refuse"),
-    "POST /developers/{developer_id}/select": Public(PICKER),
+    # Pages: the picker, and signing in to the hosted site
+    "GET /": Public("the picker in local mode; hosted, a page that names nobody"),
+    "POST /developers": Public(PICKER, AppMode.LOCAL),
+    "POST /developers/switch": Public(PICKER, AppMode.LOCAL),
+    "POST /developers/{developer_id}/select": Public(PICKER, AppMode.LOCAL),
+    "GET /auth/login": Public(SIGN_IN, AppMode.HOSTED),
+    "GET /auth/callback": Public(SIGN_IN, AppMode.HOSTED),
+    "POST /auth/logout": Public(SIGN_IN, AppMode.HOSTED),
     # Pages: the skill profile
     "GET /profile": OwnData(),
     "GET /profile/skill-options": OwnData(query={"q": "a"}),
@@ -301,6 +313,7 @@ TAKES_AN_ID = [route for route in NOT_PUBLIC if ids_taken(route)]
 
 
 class World(NamedTuple):
+    mode: AppMode
     first: SignedIn
     second: SignedIn
     nobody: CsrfTestClient
@@ -309,21 +322,42 @@ class World(NamedTuple):
     second_alone: Rows  # what it held before the first developer signed up
 
 
+@pytest.fixture(scope="module", params=AppMode)
+def world_mode(request: pytest.FixtureRequest) -> AppMode:
+    return request.param
+
+
 @pytest.fixture(scope="module")
-def shared_world(module_database_url: str) -> Iterator[World]:
-    """The app with both developers: made once, as it takes most of the time."""
+def world_database_url(
+    world_mode: AppMode,
+    tmp_path_factory: pytest.TempPathFactory,
+    postgres_run: TestRun | None,
+    migrated_template: str | None,
+) -> Iterator[str]:
+    """One database for all the tests of a mode: a test that changes it puts it back."""
+    folder = tmp_path_factory.mktemp(world_mode)
+    with database_at_head(folder, postgres_run, migrated_template) as url:
+        yield url
+
+
+@pytest.fixture(scope="module")
+def shared_world(world_mode: AppMode, world_database_url: str) -> Iterator[World]:
+    """The app with both developers: made once in each mode, as it takes most of the time."""
+    service = FakeSignInService() if world_mode is AppMode.HOSTED else None
     with pytest.MonkeyPatch.context() as patch:
         for variable in ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2"):
             patch.delenv(variable, raising=False)  # `langsmith_isolation` starts later
-        app = create_app(
-            isolated_settings(
-                database_url=module_database_url,
+        if service:
+            app, new_browser = hosted_app(world_database_url, service), hosted_browser
+        else:
+            settings = isolated_settings(
+                database_url=world_database_url,
                 session_secret=SecretStr(FAKE_SESSION_KEY),
                 sentry_dsn=None,
                 langsmith_tracing=False,
                 ai_outage=False,
             )
-        )
+            app, new_browser = create_app(settings), CsrfTestClient
         repo = Repo(
             name="a",
             pushed_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -334,8 +368,8 @@ def shared_world(module_database_url: str) -> Iterator[World]:
         app.dependency_overrides[get_github_client] = lambda: FakeGitHub([repo])
         app.dependency_overrides[get_link_reader] = lambda: None
         app.dependency_overrides[get_today] = lambda: TODAY - timedelta(days=30)
-        with CsrfTestClient(app) as nobody:
-            browsers = CsrfTestClient(app), CsrfTestClient(app)
+        with new_browser(app) as nobody:
+            browsers = new_browser(app), new_browser(app)
             for browser in browsers:
                 browser.portal = nobody.portal  # one event loop, not a new one for each request
             second = sign_up(
@@ -348,6 +382,7 @@ def shared_world(module_database_url: str) -> Iterator[World]:
                     model=MODELS[0],
                     spelling="Common LANG",
                 ),
+                service,
             )
             second_alone = dump(engine_of(nobody))
             first = sign_up(
@@ -364,10 +399,12 @@ def shared_world(module_database_url: str) -> Iterator[World]:
                     domains=("Health",),
                     templates=("data-engineer",),
                 ),
+                service,
             )
             app.dependency_overrides[get_today] = lambda: TODAY
             engine = engine_of(nobody)
-            yield World(first, second, nobody, engine, dump(engine), second_alone)
+            before = dump(engine)
+            yield World(world_mode, first, second, nobody, engine, before, second_alone)
 
 
 @pytest.fixture
@@ -513,7 +550,7 @@ def app_routes(app: FastAPI) -> set[str]:
 
 @cache
 def local_app() -> FastAPI:
-    """The app with every route: hosted mode has fewer."""
+    """The local app: the hosted one has no OpenAPI document."""
     return create_app(isolated_settings(session_secret=SecretStr(FAKE_SESSION_KEY)))
 
 
@@ -572,20 +609,24 @@ def suggested_line(route: str) -> str:
     return f'    "{route}": {kind}({", ".join(sent)}),'
 
 
-def test_every_route_says_how_it_keeps_developers_apart() -> None:
-    served = {
-        f"{method} {route.path}"
-        for route in iter_route_contexts(local_app().routes)
-        for method in (route.methods or {"MOUNT"}) - {"HEAD"}
+@pytest.mark.parametrize("mode", AppMode)
+def test_every_route_says_how_it_keeps_developers_apart(mode: AppMode) -> None:
+    hosted = mode is AppMode.HOSTED
+    served = app_routes(hosted_app("sqlite://", FakeSignInService()) if hosted else local_app())
+    expected = {
+        route
+        for route, how in ROUTES.items()
+        if not isinstance(how, Public) or how.only in (None, mode)
     }
 
-    missing = [suggested_line(route) for route in sorted(served - ROUTES.keys())]
+    missing = [suggested_line(route) for route in sorted(served - expected)]
     assert not missing, (
         "These routes do not say how they keep one developer's data from another. Add a line"
         " for each to ROUTES in tests/acceptance/test_isolation.py, with a valid request (the"
         " top of that file says what to write). To start from:\n" + "\n".join(missing)
     )
-    assert not (gone := sorted(ROUTES.keys() - served)), f"Remove from ROUTES, not served: {gone}"
+    gone = sorted(expected - served)
+    assert not gone, f"Remove from ROUTES, or say in which mode: not served in {mode} mode: {gone}"
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -612,7 +653,8 @@ def test_both_developers_have_rows_in_every_table(world: World) -> None:
     """Else a leak from an empty table would go unseen."""
     for developer in (world.first, world.second):
         empty = {name for name, rows in rows_of(developer, world.before).items() if not rows}
-        assert empty == SHARED_TABLES, f"fill {empty ^ SHARED_TABLES} in tests/two_developers.py"
+        expected = SHARED_TABLES | (HOSTED_TABLES if world.mode is AppMode.LOCAL else set())
+        assert empty == expected, f"fill {empty ^ expected} in tests/two_developers.py"
 
 
 # --- One developer never reaches another's data ----------------------------------------------
