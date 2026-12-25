@@ -18,6 +18,7 @@ from app.auth.tokens import (
     InvalidToken,
     IssuerKeys,
     MissingScope,
+    SigningKeysUnavailable,
     TokenError,
     TokenVerifier,
 )
@@ -318,3 +319,222 @@ def test_errors_and_logs_never_repeat_the_token(
 
 def test_printing_an_accepted_token_does_not_name_the_person(issuer: FakeIssuer, key: SigningKey):
     assert "user-1" not in repr(verify(issuer.verifier(), sign(key)))
+
+
+# Finding the keys
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param("http://auth.example.com/oidc", id="http"),
+        pytest.param("http://localhost.example.com/oidc", id="http, looks like localhost"),
+        pytest.param("ftp://localhost/oidc", id="another scheme"),
+        pytest.param("auth.example.com/oidc", id="no scheme"),
+        pytest.param("https:///oidc", id="no host"),
+        pytest.param("https://auth.example.com/oidc?tenant=1", id="query"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_an_unsafe_issuer_address_is_refused_at_startup(url: str):
+    with pytest.raises(ValueError, match="issuer"):
+        IssuerKeys(url, httpx.AsyncClient())
+
+
+@pytest.mark.parametrize("host", ["localhost:3001", "127.0.0.1:3001", "[::1]:3001"])
+def test_http_is_allowed_on_this_machine(key: SigningKey, host: str):
+    url = f"http://{host}/oidc"
+    issuer = FakeIssuer(public_jwk(key, "key-1"))
+    issuer.discovery = {"issuer": url, "jwks_uri": f"{url}/jwks"}
+
+    assert verify(issuer.verifier(url), sign(key, iss=url)).subject == "user-1"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({"issuer": "https://evil.example.com/oidc"}, id="another issuer"),
+        pytest.param({"issuer": f"{ISSUER}/"}, id="issuer with a trailing slash"),
+        pytest.param({"issuer": None}, id="no issuer"),
+        pytest.param({"jwks_uri": None}, id="no key address"),
+        pytest.param({"jwks_uri": "http://auth.example.com/oidc/jwks"}, id="keys over http"),
+        pytest.param({"jwks_uri": "https://evil.example.com/jwks"}, id="keys on another host"),
+        pytest.param({"jwks_uri": "https://auth.example.com:8443/jwks"}, id="keys on another port"),
+        pytest.param({"jwks_uri": "https://[broken/jwks"}, id="broken key address"),
+    ],
+)
+def test_does_not_trust_a_wrong_discovery_document(
+    issuer: FakeIssuer, key: SigningKey, changes: dict[str, Any]
+):
+    issuer.discovery |= changes
+
+    with pytest.raises(SigningKeysUnavailable):
+        verify(issuer.verifier(), sign(key))
+
+    assert issuer.requests == [DISCOVERY]
+
+
+@pytest.mark.parametrize("url", [DISCOVERY, JWKS])
+@pytest.mark.parametrize(
+    "location", ["https://evil.example.com/jwks", "https://auth.example.com/elsewhere"]
+)
+def test_never_follows_a_redirect(issuer: FakeIssuer, key: SigningKey, url: str, location: str):
+    issuer.answers[url] = httpx.Response(302, headers={"Location": location})
+
+    with pytest.raises(SigningKeysUnavailable):
+        verify(issuer.verifier(), sign(key))
+
+    assert location not in issuer.requests
+
+
+@pytest.mark.parametrize("url", [DISCOVERY, JWKS])
+def test_stops_reading_an_answer_that_is_too_large(issuer: FakeIssuer, key: SigningKey, url: str):
+    body = Body(*[b" " * 65_536] * 100)
+    issuer.answers[url] = httpx.Response(200, stream=body)
+
+    with pytest.raises(SigningKeysUnavailable):
+        verify(issuer.verifier(), sign(key))
+
+    assert body.sent < 10
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param([], id="not an object"),
+        pytest.param({}, id="no keys field"),
+        pytest.param({"keys": []}, id="no keys"),
+        pytest.param({"keys": [{"kty": "EC", "kid": "key-1"}]}, id="unusable key"),
+    ],
+)
+def test_a_key_set_without_a_usable_key_never_replaces_the_known_keys(
+    issuer: FakeIssuer, key: SigningKey, document: object
+):
+    verifier = issuer.verifier()
+    verify(verifier, sign(key))
+    issuer.answers[JWKS] = answer(document)
+    issuer.now += HOUR
+
+    assert verify(verifier, sign(key)).subject == "user-1"
+
+
+def test_gives_up_on_an_issuer_that_does_not_answer(
+    issuer: FakeIssuer, key: SigningKey, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("app.auth.tokens.DOWNLOAD_TIMEOUT_SECONDS", 0.01)
+    issuer.pause = lambda: asyncio.sleep(2)
+
+    with pytest.raises(SigningKeysUnavailable):
+        verify(issuer.verifier(), sign(key))
+
+
+# Keeping the keys
+
+
+def test_keys_are_downloaded_once_for_many_tokens(issuer: FakeIssuer, key: SigningKey):
+    verifier = issuer.verifier()
+    for _ in range(5):
+        verify(verifier, sign(key))
+        issuer.now += 50
+
+    assert issuer.requests == [DISCOVERY, JWKS]
+
+
+def test_a_withdrawn_key_stops_working_after_five_minutes(issuer: FakeIssuer, key: SigningKey):
+    verifier = issuer.verifier()
+    verify(verifier, sign(key))
+    issuer.keys = [public_jwk(new_key(), "key-2")]
+    issuer.now += 301
+
+    with pytest.raises(InvalidToken):
+        verify(verifier, sign(key))
+
+
+def test_a_new_key_is_picked_up_at_once(issuer: FakeIssuer, key: SigningKey):
+    verifier = issuer.verifier()
+    verify(verifier, sign(key))
+    added = new_key()
+    issuer.keys.append(public_jwk(added, "key-2"))
+    issuer.now += 11
+
+    assert verify(verifier, sign(added, key_id="key-2")).subject == "user-1"
+
+
+def test_random_key_ids_cannot_flood_the_issuer(issuer: FakeIssuer, key: SigningKey):
+    verifier = issuer.verifier()
+    for number in range(20):  # one second apart
+        with pytest.raises(InvalidToken):
+            verify(verifier, sign(key, key_id=f"made-up-{number}"))
+        issuer.now += 1
+
+    assert issuer.refreshes == 2
+
+
+def test_failed_downloads_cannot_flood_the_issuer(issuer: FakeIssuer, key: SigningKey):
+    issuer.up = False
+    verifier = issuer.verifier()
+    for _ in range(20):
+        with pytest.raises(SigningKeysUnavailable):
+            verify(verifier, sign(key))
+        issuer.now += 1
+
+    assert issuer.refreshes == 2
+
+
+def test_known_keys_work_for_a_day_while_the_issuer_is_down(
+    issuer: FakeIssuer, key: SigningKey, caplog: pytest.LogCaptureFixture
+):
+    verifier = issuer.verifier()
+    verify(verifier, sign(key))
+    issuer.up = False
+
+    issuer.now += 24 * HOUR - 1
+    assert verify(verifier, sign(key)).subject == "user-1"
+    assert "ConnectError" in caplog.text
+
+    issuer.now += 2
+    with pytest.raises(SigningKeysUnavailable) as unavailable:
+        verify(verifier, sign(key))
+    assert not isinstance(unavailable.value, InvalidToken)
+
+    issuer.up = True
+    issuer.now += 11
+    assert verify(verifier, sign(key)).subject == "user-1"
+
+
+def test_simultaneous_requests_share_one_download(issuer: FakeIssuer, key: SigningKey):
+    issuer.pause = lambda: asyncio.sleep(0.01)
+    verifier = issuer.verifier()
+
+    async def at_once() -> list[AccessToken]:
+        return await asyncio.gather(*(verifier.verify(sign(key)) for _ in range(10)))
+
+    assert len(asyncio.run(at_once())) == 10
+    assert issuer.requests == [DISCOVERY, JWKS]
+
+
+def test_a_slow_refresh_does_not_hold_up_tokens_with_a_known_key(
+    issuer: FakeIssuer, key: SigningKey
+):
+    verifier = issuer.verifier()
+
+    async def verify_during_a_refresh() -> AccessToken:
+        await verifier.verify(sign(key))
+        issuer.now += 301
+        asked, may_answer = asyncio.Event(), asyncio.Event()
+
+        async def pause() -> None:
+            asked.set()
+            await may_answer.wait()
+
+        issuer.pause = pause
+        refreshing = asyncio.create_task(verifier.verify(sign(key)))
+        await asyncio.wait_for(asked.wait(), timeout=1)
+        try:
+            return await asyncio.wait_for(verifier.verify(sign(key)), timeout=1)
+        finally:
+            may_answer.set()
+            await refreshing
+
+    assert asyncio.run(verify_during_a_refresh()).subject == "user-1"
+    assert issuer.refreshes == 2
