@@ -39,6 +39,7 @@ from app.running_checks import (
     claim_check,
     claimed_or_answered,
     end_check,
+    ending_if_it_breaks,
 )
 from app.web import Today, release_connection
 
@@ -118,13 +119,13 @@ def _store(
     roadmaps: Roadmaps,
     roadmap: Roadmap,
     today: date,
-    claimed: Claimed[NeedsBrief] | None,
+    claimed: Claimed[NeedsBrief] | Elsewhere | None,
     result: AIResult[tuple[Need, ...] | None],
 ) -> ProductNeedsCheckOut:
-    if claimed is not None:
+    if isinstance(claimed, Claimed):
         if result.value is not None:
             roadmaps.store_product_needs(roadmap, claimed.brief.description, result.value, today)
-        end_check(roadmaps.session, claimed.id, answered=result.value is not None)
+        end_check(roadmaps.session, claimed.id, result)
     return ProductNeedsCheckOut(
         **dict(_needs_out(roadmaps, roadmap)),
         ai_unavailable=ai_unavailable(result),
@@ -148,8 +149,12 @@ async def refresh_product_needs(
     claimed = await claimed_or_answered(
         partial(_claim, roadmaps, roadmap), planner.deadline_seconds, request.is_disconnected
     )
-    result = await rank_product_needs(claimed.brief, planner) if claimed else AIResult(None)
-    return await run_in_threadpool(_store, roadmaps, roadmap, today, claimed, result)
+    async with ending_if_it_breaks(roadmaps.session, claimed):
+        if isinstance(claimed, Claimed):
+            result = await rank_product_needs(claimed.brief, planner)
+        else:
+            result = claimed.result if claimed else AIResult(None)
+        return await run_in_threadpool(_store, roadmaps, roadmap, today, claimed, result)
 
 
 class ProjectDescription(RequestModel):

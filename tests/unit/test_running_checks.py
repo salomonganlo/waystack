@@ -16,13 +16,16 @@ from app.agent.product_needs import NeedsBrief
 from app.db import connect_args, migrate_to_head
 from app.domain.profile import GoalType
 from app.domain.target_companies import NamedCompany
+from app.llm.failures import AIResult
 from app.models import Developer, Roadmap
 from app.running_checks import (
+    RUNNING,
     Claimed,
     Elsewhere,
     claim_check,
     claimed_or_answered,
     end_check,
+    ending_if_it_breaks,
 )
 from tests.databases import needs_postgres
 
@@ -77,14 +80,14 @@ def claimed(engine: Engine, brief: MarketBrief | NeedsBrief = MARKET) -> Claimed
 
 def end(engine: Engine, check: Claimed[object], *, answered: bool) -> None:
     with Session(engine) as session:
-        end_check(session, check.id, answered=answered)
+        end_check(session, check.id, AIResult("found" if answered else None))
 
 
 def test_the_same_check_runs_once_at_a_time(engine: Engine) -> None:
     claimed(engine)
 
-    assert claim(engine) is Elsewhere.RUNNING
-    assert claim(engine, replace(MARKET, skill_names={1: "Git"})) is Elsewhere.RUNNING
+    assert claim(engine) is RUNNING
+    assert claim(engine, replace(MARKET, skill_names={1: "Git"})) is RUNNING
 
 
 @pytest.mark.parametrize(
@@ -111,7 +114,7 @@ def test_an_answer_counts_for_the_requests_that_came_before_it(engine: Engine) -
     before = now()
     end(engine, claimed(engine), answered=True)
 
-    assert claim(engine, since=before) is Elsewhere.ANSWERED
+    assert claim(engine, since=before) == Elsewhere(answered=True)
     assert isinstance(claim(engine), Claimed)  # a later click asks again
 
 
@@ -122,6 +125,27 @@ def test_a_failed_check_leaves_the_next_request_to_make_it(engine: Engine) -> No
     assert isinstance(claim(engine, since=before), Claimed)
 
 
+@pytest.mark.parametrize("answered", [False, True])
+def test_a_check_that_breaks_ends_its_claim_and_keeps_an_answer(
+    engine: Engine, answered: bool
+) -> None:
+    before = now()
+
+    async def run() -> None:
+        with Session(engine) as session:
+            check = claimed(engine)
+            async with ending_if_it_breaks(session, check):
+                if answered:
+                    end(engine, check, answered=True)
+                raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run())
+
+    after = claim(engine, since=before)
+    assert after == Elsewhere(answered=True) if answered else isinstance(after, Claimed)
+
+
 def test_the_claim_of_a_request_that_died_ends_by_itself(engine: Engine) -> None:
     dead = claim(engine, lease=timedelta(0))
     assert isinstance(dead, Claimed)
@@ -129,7 +153,7 @@ def test_the_claim_of_a_request_that_died_ends_by_itself(engine: Engine) -> None
     assert isinstance(claim(engine), Claimed)
 
     end(engine, dead, answered=True)  # it comes back too late: the other one still runs
-    assert claim(engine) is Elsewhere.RUNNING
+    assert claim(engine) is RUNNING
 
 
 @pytest.mark.parametrize(("wait_seconds", "disconnected"), [(0.0, False), (30.0, True)])
@@ -139,13 +163,11 @@ def test_a_request_stops_waiting_at_its_deadline_or_when_nobody_listens(
     async def is_disconnected() -> bool:
         return disconnected
 
-    async def run() -> Claimed[object] | None:
+    async def run() -> Claimed[object] | Elsewhere | None:
         async with asyncio.timeout(5):
-            return await claimed_or_answered(
-                lambda _: Elsewhere.RUNNING, wait_seconds, is_disconnected
-            )
+            return await claimed_or_answered(lambda _: RUNNING, wait_seconds, is_disconnected)
 
-    assert asyncio.run(run()) is None
+    assert asyncio.run(run()) is RUNNING
 
 
 @needs_postgres

@@ -71,6 +71,7 @@ from app.running_checks import (
     claim_check,
     claimed_or_answered,
     end_check,
+    ending_if_it_breaks,
 )
 from app.web import GoalTemplates, RowId, Today, release_connection
 
@@ -371,21 +372,21 @@ def _store(
     roadmaps: Roadmaps,
     roadmap: Roadmap,
     today: date,
-    claimed: Claimed[MarketBrief] | None,
+    claimed: Claimed[MarketBrief] | Elsewhere | None,
     result: AIResult[MarketCheck | None],
     *,
     search_on: bool,
 ) -> MarketCheckOut:
-    if claimed is not None:
+    if isinstance(claimed, Claimed):
         if result.value is not None:
             roadmaps.store_market(roadmap, claimed.brief, result.value, today)
-        end_check(roadmaps.session, claimed.id, answered=result.value is not None)
+        end_check(roadmaps.session, claimed.id, result)
     market = _market_out(
         roadmaps,
         roadmap,
         today,
         search_on=search_on,
-        companies_searched=not search_failed(result),
+        companies_searched=not (isinstance(claimed, Claimed) and search_failed(result)),
     )
     return MarketCheckOut(
         **dict(market), ai_unavailable=ai_unavailable(result), model_switch=model_switch()
@@ -412,11 +413,15 @@ async def refresh_market(
         marketer.deadline_seconds,
         request.is_disconnected,
     )
-    result = await check_market(claimed.brief, marketer, today) if claimed else AIResult(None)
-    search_on = marketer.search is not None
-    return await run_in_threadpool(
-        _store, roadmaps, roadmap, today, claimed, result, search_on=search_on
-    )
+    async with ending_if_it_breaks(roadmaps.session, claimed):
+        if isinstance(claimed, Claimed):
+            result = await check_market(claimed.brief, marketer, today)
+        else:
+            result = claimed.result if claimed else AIResult(None)
+        search_on = marketer.search is not None
+        return await run_in_threadpool(
+            _store, roadmaps, roadmap, today, claimed, result, search_on=search_on
+        )
 
 
 class MarketMinimum(RequestModel):

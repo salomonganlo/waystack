@@ -803,6 +803,8 @@ class RunningCheck(SQLModel, table=True):
     claim_id: UUID  # the request that makes it
     claimed_until: datetime  # in the past once it ended
     answered_at: datetime | None = None  # None while it runs, or when it failed
+    # What a part of the answer fell back for, in the words of the AI unavailable notice.
+    ai_unavailable_reason: str | None = None
 
 
 class LedgerEntry(SQLModel, table=True):
