@@ -223,6 +223,20 @@ def test_two_accounts_with_one_address_share_its_allowance(engine: Engine, email
         assert session.exec(select(Account.email)).all() == [email]
 
 
+def test_what_an_account_used_with_another_address_does_not_count_for_this_one(
+    engine: Engine,
+) -> None:
+    """Ada used Z, then X, and has lost X at the sign-in service to someone new."""
+    ada = enter(engine, person(1, Z))
+    call(engine, ada, cost=2 * CENT)
+    call(engine, ada, cost=2 * CENT)
+    enter(engine, person(1, X))
+    call(engine, ada)
+
+    assert counted(engine, enter(engine, person(2, X))) == 1
+    assert counted(engine, ada) == 5
+
+
 def test_the_fingerprint_needs_the_key_and_is_not_shown(engine: Engine) -> None:
     made = FINGERPRINTS.of("ada@example.com")
     assert made != hashlib.sha256(b"ada@example.com").hexdigest()
@@ -231,6 +245,10 @@ def test_the_fingerprint_needs_the_key_and_is_not_shown(engine: Engine) -> None:
 
     ada = enter(engine)
     call(engine, ada)
+    with Session(engine) as session:
+        account = session.get_one(Account, ada)
+        assert account.email_fingerprint == made
+        assert made not in repr(account)
     delete(engine, ada)
     (entry,) = calls(engine)
     assert entry.email_fingerprint == made

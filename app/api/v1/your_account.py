@@ -76,7 +76,7 @@ async def delete(
 ) -> DeletionOut:
     """Delete everything of the developer at once and for good, their account included. On the
     hosted site they must first have signed in again, at `/auth/login?prove=1`, and if they used
-    AI this month, a keyed fingerprint of each email address they used it with stays with the cost
+    AI this month, a coded fingerprint of each email address they used it with stays with the cost
     of those calls until the month ends (UTC), and up to 30 days more in backups: signing up
     again gives no new AI allowance."""
     if await run_in_threadpool(needs_new_proof, holder, now):

@@ -24,6 +24,7 @@ from tests.hosted import ADA
 from tests.unit.test_error_reporting import FAKE_DSN
 
 ALLOWANCE = "/api/v1/profile/ai-allowance"
+OF_THE_ADDRESS = "It belongs to your email address, so earlier use with it counts too."
 
 
 def shares(client: CsrfTestClient) -> dict[str, int]:
@@ -49,6 +50,7 @@ def test_each_developer_sees_only_their_own_use_in_percent(site: Site) -> None:
     assert "35% used today" in page
     assert "20% used" in page
     assert "AI can also pause for everyone when the site's budget is used up." in page
+    assert OF_THE_ADDRESS in page
     assert "Starts again on" in page
     assert not re.search(r"USD|\$|0\.\d", page)  # a percentage, not money
     assert "0% used" in (card(bo) or "")
@@ -82,6 +84,15 @@ def test_local_mode_without_an_allowance_shows_nothing(client: CsrfTestClient) -
 
     assert shares(client) == {}
     assert card(client) is None
+
+
+def test_a_local_allowance_belongs_to_the_profile_not_to_an_address(start: Start) -> None:
+    client = start(ai_allowance_day_usd="0.20").client
+    create_developer(client)
+
+    page = card(client)
+    assert page is not None and "0% used today" in page
+    assert OF_THE_ADDRESS not in page
 
 
 def test_the_owner_gets_one_event_that_says_nothing_about_the_request(

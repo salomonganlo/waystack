@@ -50,7 +50,8 @@ Logto, Postgres and the MCP server have not been measured.
       `SESSION_HTTPS_ONLY=true` and a `SESSION_SECRET` of at least 32 characters.
 - [ ] The operator knows what changing `SESSION_SECRET` does: everyone is signed out, and people who deleted
       their account this month and sign up again get a new AI allowance once, because the key of the email
-      fingerprints comes from it. Fingerprints already stored still go at the end of the month.
+      fingerprints comes from it. So does, once, a second account with the address of a living account
+      that has not signed in since the change. Fingerprints already stored still go at the end of the month.
 - [ ] `APP_MODE=hosted`, and `ALLOWED_HOSTS` lists the site's names; any other `Host` gets a 400. The
       proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1`, as nginx does by
       default for `proxy_pass http://127.0.0.1:...`, would get past local mode's

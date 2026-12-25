@@ -301,9 +301,10 @@ def test_the_page_says_before_the_deletion_what_is_kept(
     for outside in ("AI providers", "Tavily", "outside our server"):
         assert outside in page
     assert "up to ten weeks, backups included" in page
-    kept = page.index("keyed fingerprint of each email address")
+    kept = page.index("coded fingerprint of each email address you used it with")
     assert "until the end of January 2030 (UTC)" in page[kept:]
     assert "backups can hold it for up to 30 days more" in page[kept:]
+    assert "anonymous" not in page
     assert kept < page.index("Sign in again to delete")
 
 

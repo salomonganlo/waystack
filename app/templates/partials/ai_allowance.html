@@ -3,7 +3,7 @@
 {% if ai_allowance %}
 {% set fullest = ai_allowance | max(attribute="percent") %}
 {% call ui.settings_card("ai-allowance", "AI allowance", fullest.percent ~ "% used " ~ ("today" if fullest.period == "day" else "this " ~ fullest.period)) %}
-  <p class="{{ ui.muted }}">How much AI and search you can use. When it is used up, or too little is left for the next AI answer, you get standard results until it starts again. AI can also pause for everyone when the site's budget is used up.</p>
+  <p class="{{ ui.muted }}">How much AI and search you can use. When it is used up, or too little is left for the next AI answer, you get standard results until it starts again. {% if hosted %}It belongs to your email address, so earlier use with it counts too. {% endif %}AI can also pause for everyone when the site's budget is used up.</p>
   <dl class="flex flex-col gap-3 text-sm">
     {% for use in ai_allowance %}
     <div>

@@ -285,6 +285,7 @@ class AllowanceOut(BaseModel):
 
 @router.get("/ai-allowance", operation_id="get_ai_allowance")
 def get_ai_allowance(request: Request, roadmaps: ApiRoadmaps) -> AllowanceOut:
-    """How much of your AI allowance you have used, and when it starts again."""
+    """How much of your AI allowance you have used, and when it starts again. On the hosted
+    site it belongs to your email address, so earlier use with it counts too."""
     used = own_allowance_use(request, roadmaps.session, roadmaps.developer)
     return AllowanceOut(periods=[AllowanceUseOut.of(use) for use in used])
