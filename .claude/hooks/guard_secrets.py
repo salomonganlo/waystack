@@ -168,7 +168,7 @@ def in_trial_secrets(path: str, *, whole: bool = True) -> bool:
     may be a glob. A path that starts with `.*` counts only as a `whole` word: in a piece of a
     word it is far more often a regex."""
     before: list[str] = []
-    for part in path.lstrip("<>+ ").split("/"):
+    for part in path.lower().lstrip("<>+ ").split("/"):  # macOS ignores the case
         if part.startswith(".") and part not in {".", ".."} and fnmatch(".local", part):
             named = [name for name in before if name not in {".", ".."}]
             if not named:
@@ -193,9 +193,11 @@ def expand_braces(word: str) -> list[str]:
     ]
 
 
-def names_env(word: str, *, dotglob: bool = False) -> bool:
-    """Whether a word of a command names a real env file: a path, `HEAD:path`, `@path`,
-    `--file=path`, `-Tpath`, or `$(a command that lists one)`."""
+def may_be_protected(word: str, *, dotglob: bool = False) -> bool:
+    """Whether a word of a command may name a protected file, a real env file or a secret of the
+    Logto trial: a path, `HEAD:path`, `@path`, `--file=path`, `-Tpath`, or `$(a command that
+    lists one)`. It is wide on purpose, so a yes may only ever block: what a search leaves out
+    is for `leaves_out_env_files` and `leaves_out_trial_secrets`."""
     if re.match(r"https?://", word):
         return False
     text, inner = substitutions(word)
@@ -207,6 +209,25 @@ def names_env(word: str, *, dotglob: bool = False) -> bool:
         or in_trial_secrets(part, whole=part == word)
         for expanded in expand_braces(text)
         for part in (*re.split(r"[=@:,]", expanded), re.sub(r"^-\w", "", expanded))
+    )
+
+
+def leaves_out_env_files(exclusions: list[str]) -> bool:
+    """Whether the file globs a search excludes leave out every real env file, whatever its
+    name: `.env*`, or `.env` with `.env.*`. It is narrow on purpose, since a yes lets a search
+    of the whole project through: a glob for a folder, or for some of the files, is not enough."""
+    globs = [
+        glob.removeprefix("**/") for exclusion in exclusions for glob in expand_braces(exclusion)
+    ]
+    return all(any(fnmatch(name, glob) for glob in globs) for name in (*REAL_NAMES, ".env.x-1"))
+
+
+def leaves_out_trial_secrets(exclusions: list[str]) -> bool:
+    """Whether the folder globs a search excludes leave out the Logto trial's `.local`."""
+    return any(
+        fnmatch(".local", glob.removeprefix("**/").rstrip("/"))
+        for exclusion in exclusions
+        for glob in expand_braces(exclusion)
     )
 
 
@@ -229,7 +250,7 @@ def pipeline_lists_env(commands: list[list[str]]) -> bool:
         elif head == "find":
             listed |= find_names_env(words[1:])
         else:
-            listed |= any(names_env(word) for word in words[1:])
+            listed |= any(may_be_protected(word) for word in words[1:])
     return listed
 
 
@@ -318,9 +339,9 @@ class Search:
 
 def searches_env(head: str, args: list[str]) -> bool:
     search = Search(head, args)
-    if any(names_env(word) for word in search.files + search.pattern_files):
+    if any(may_be_protected(word) for word in search.files + search.pattern_files):
         return True
-    included = [glob for glob in search.included if names_env(glob, dotglob=True)]
+    included = [glob for glob in search.included if may_be_protected(glob, dotglob=True)]
     if any("env" in glob.lower() for glob in included):
         return True
     if not (search.recursive() or head == "rgrep") or not search.prints_lines():
@@ -328,21 +349,19 @@ def searches_env(head: str, args: list[str]) -> bool:
     keys = any(KEY_SEARCH.search(pattern) for pattern in search.patterns)
     # ripgrep has one option for both: `-g '!.local'`.
     folders = search.excluded if search.ripgrep else search.excluded_folders
-    without_local = any(fnmatch(".local", folder.rstrip("/")) for folder in folders)
-    if keys and not without_local and any(map(holds_trial, search.files)):
+    if keys and any(map(holds_trial, search.files)) and not leaves_out_trial_secrets(folders):
         return True
     if search.included and not included:
         return False
-    if any(names_env(glob, dotglob=True) for glob in search.excluded):
+    # With `-g '!.env*' -g '*'` the last glob wins and takes the env files in again.
+    if not included and leaves_out_env_files(search.excluded):
         return False
-    return keys and any(
-        holds_project(folder) for folder in search.files or ["."]
-    )
+    return keys and any(holds_project(folder) for folder in search.files or ["."])
 
 
 def holds_trial(folder: str) -> bool:
     """Whether a folder is `trials` or `trials/logto`, which hold the trial's secrets."""
-    return re.search(r"(?:^|/)trials(?:/logto)?/*$", folder) is not None
+    return re.search(r"(?:^|/)trials(?:/logto)?/*$", folder, re.IGNORECASE) is not None
 
 
 def holds_project(folder: str) -> bool:
@@ -359,10 +378,10 @@ def find_names_env(args: list[str]) -> bool:
     for i, arg in enumerate(args):
         if arg in {"-name", "-iname", "-path", "-ipath", "-wholename"} and i + 1 < len(args):
             negated = i > 0 and args[i - 1] in {"!", "-not"}
-            if not negated and names_env(args[i + 1], dotglob=True):
+            if not negated and may_be_protected(args[i + 1], dotglob=True):
                 return True
     starts = next((i for i, arg in enumerate(args) if arg.startswith("-")), len(args))
-    return any(names_env(arg) for arg in args[:starts])
+    return any(may_be_protected(arg) for arg in args[:starts])
 
 
 def find_commands(args: list[str]) -> list[list[str]]:
@@ -399,15 +418,15 @@ def git_reads_env(args: list[str]) -> bool:
     if not patch and (command == "log" or GIT_NAMES_ONLY & set(args)):
         return False
     return command in GIT_READERS | {"log"} and any(
-        names_env(word) for word in positional(args, GIT_VALUES)
+        may_be_protected(word) for word in positional(args, GIT_VALUES)
     )
 
 
 def option_reads_env(args: list[str], options: set[str]) -> bool:
     """Whether an option that takes a file (`-F x`, `--body-file=x`) is given an env file."""
     return any(
-        (arg in options and i + 1 < len(args) and names_env(args[i + 1]))
-        or (arg.partition("=")[0] in options and names_env(arg))
+        (arg in options and i + 1 < len(args) and may_be_protected(args[i + 1]))
+        or (arg.partition("=")[0] in options and may_be_protected(arg))
         for i, arg in enumerate(args)
     )
 
@@ -425,34 +444,34 @@ def files_of(head: str, args: list[str]) -> list[str]:
 def reads_env(words: list[str]) -> bool:
     """Whether a simple command, wrappers off, shows or copies a real env file."""
     head, args = basename(words[0]), words[1:]
-    if names_env(words[0]) or (head in {"cd", "pushd"} and any(map(in_trial_secrets, args))):
+    if may_be_protected(words[0]) or (head in {"cd", "pushd"} and any(map(in_trial_secrets, args))):
         return True
     if head in GREPS or head == "rg":
         return searches_env(head, args)
     if head in AWKS:
         files = script_operands(args, {"-F", "-v", "-f"}, re.compile("-f|--file"))
-        return any(map(names_env, files)) or option_reads_env(args, {"-f", "--file"})
+        return any(map(may_be_protected, files)) or option_reads_env(args, {"-f", "--file"})
     if head in SEDS:
         explicit = re.compile(r"-[A-Za-z]*[ef]|--expression|--file")
         files = script_operands(args, {"-e", "-f", "--expression", "--file"}, explicit)
         files += [match[1] for arg in args for match in SED_FILE.finditer(arg)]
-        return any(map(names_env, files)) or option_reads_env(args, {"-f", "--file"})
+        return any(map(may_be_protected, files)) or option_reads_env(args, {"-f", "--file"})
     if head in {"jq", "yq"}:  # `.env` is a filter there, unless it comes after one
-        return any(map(names_env, script_operands(args, {"-f"}, re.compile("-f|--from-file"))))
+        return any(map(may_be_protected, script_operands(args, {"-f"}, re.compile("-f|--from-file"))))
     if head == "git":
         return git_reads_env(args)
     if head == "gh":
         if args[:1] in (["gist"], ["secret"], ["variable"]):
-            return any(map(names_env, args))
+            return any(map(may_be_protected, args))
         return option_reads_env(args, FILE_VALUES)
     if head == "dotenv":
         return bool({"list", "get"} & set(args))
     if head in SHELL_NAMES or INTERPRETER.fullmatch(head):
         operands = positional(args, {"-o", "-O", "--env-file"})
         inline = any(CODE_FLAG.fullmatch(arg) for arg in args)
-        return any(map(names_env, operands if inline else operands[:1]))
+        return any(map(may_be_protected, operands if inline else operands[:1]))
     # An unknown command word (`$(echo cat)`) may be a reader.
-    return (head in READERS or "$" in words[0]) and any(map(names_env, files_of(head, args)))
+    return (head in READERS or "$" in words[0]) and any(map(may_be_protected, files_of(head, args)))
 
 
 # --- Inline code ----------------------------------------------------------------------------
@@ -471,7 +490,7 @@ def check_code(head: str, code: str, variables: dict[str, str]) -> None:
     strings = strings_of(code, "'\"`" if backticks else "'\"")
     # `".*"` is a regex far more often than a glob, so a glob must spell the name.
     if LOADS_ENV_FILE.search(code) or any(
-        SECRETS_MENTION.search(text) and names_env(text) for text in strings
+        SECRETS_MENTION.search(text) and may_be_protected(text) for text in strings
     ):
         block("this inline code opens a .env file or a secret of the Logto trial (or names one)")
     run = [text for call in RUN_CALL.findall(code) for text in strings_of(call, "'\"")]
@@ -624,7 +643,7 @@ def check_simple(
     """Check one simple command, given the ones piped into it; returns it without wrappers."""
     for operator, target in zip(masked, masked[1:]):
         if set(operator) & set("<>") and set(operator) <= set("<>&|") and operator != "<<<":
-            if names_env(unmask(target)):
+            if may_be_protected(unmask(target)):
                 block("this command redirects a .env file or a secret of the Logto trial")
     kept, fed, _ = standard_input(masked)
     words = [unmask(word) for word in kept]
@@ -645,11 +664,12 @@ def check_simple(
     if "xargs" in map(basename, words[: len(words) - len(rest)]):
         if option_reads_env(words, {"-a", "--arg-file"}):
             block("this command reads a .env file")
-        if pipeline_lists_env(pipeline) or any(map(names_env, (fed or "").split())):
+        if pipeline_lists_env(pipeline) or any(map(may_be_protected, (fed or "").split())):
             rest = [*rest, ".env"]
     if reads_env(rest):
-        block("this command reads a .env file or trials/logto/.local (a recursive search can leave "
-              "them out: --exclude='.env*' --exclude-dir=.local)")  # fmt: skip
+        block("this command reads a .env file or trials/logto/.local (a search of the "
+              "whole project needs --exclude='.env*', for ripgrep -g '!.env*'; one of trials/ "
+              "needs --exclude-dir=.local, for ripgrep -g '!.local')")  # fmt: skip
     piped = pipeline[-1] if pipeline else []
     for code in inline_code(rest, fed, piped):
         check_code(head, code, variables)
@@ -731,8 +751,8 @@ def check_grep(tool_input: dict[str, object]) -> None:
         is_env_name(basename(name)) or in_trial_secrets(name) for name in (path, rel(path))
     ):
         block(f"searching {rel(path)}")
-    if "env" in glob.lower() and not glob.startswith("!") and names_env(glob, dotglob=True):
-        block("this search's glob takes in .env files")
+    if re.search(r"env|\.local", glob, re.IGNORECASE) and not glob.startswith("!") and may_be_protected(glob, dotglob=True):
+        block("this search's glob takes in .env files or the Logto trial's secrets")
 
 
 def main() -> None:

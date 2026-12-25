@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from types import ModuleType
 
 import pytest
 
@@ -281,6 +282,9 @@ def test_a_recursive_search_that_would_print_keys_is_blocked(command: str) -> No
         "grep -rn API_KEY --include='*.py' .",
         "rg API_KEY",
         "rg --hidden API_KEY -g '!.env*'",
+        "grep -rn --exclude=.env --exclude='.env.*' API_KEY .",
+        "grep -rn --exclude={.env,.env.*} --exclude-dir=.local API_KEY .",
+        "rg -uu -g '!**/.env*' -g '!.local' API_KEY .",
         "git grep API_KEY",
     ],
 )
@@ -553,14 +557,57 @@ def test_a_command_the_parser_cannot_read_passes_only_without_an_env_file() -> N
     assert run_tool("Bash", command="cat .env; echo 'unbalanced").returncode == 2
 
 
-def test_a_crash_in_the_guard_blocks_the_command(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def load_guard() -> ModuleType:
     spec = importlib.util.spec_from_file_location("guard_secrets", HOOK)
     assert spec is not None and spec.loader is not None
     guard = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "guard_secrets", guard)
     spec.loader.exec_module(guard)
+    return guard
+
+
+# How each search tool leaves something out, and whether that can be a file.
+EXCLUSIONS = {
+    "grep -rn {} API_KEY .": [("--exclude={}", True), ("--exclude {}", True)],
+    "grep -rn API_KEY . {}": [("--exclude={}", True), ("--exclude-dir={}", False)],
+    "grep -Rin {} secret ..": [("--exclude={}", True), ("--exclude-dir {}", False)],
+    "egrep -r {} token": [("--exclude={}", True), ("--exclude-dir={}", False)],
+    "rgrep {} API_KEY .": [("--exclude={}", True), ("--exclude-dir={}", False)],
+    "rg -uu {} API_KEY .": [("-g '!{}'", True), ("--glob='!{}'", True), ("--iglob '!{}'", True)],
+    "rg --hidden --no-ignore {} -i secret": [("-g '!{}'", True), ("-g'!{}'", True)],
+}
+COVER_ENV_FILES = [".env*", "*.env*", ".*", ".e*", "*", "*env*", ".[a-z]*"]
+COVER_LESS = [
+    *(".local", ".l*", ".LOCAL", ".local*", ".local/", "trials", "trials/logto/.local", "logto"),
+    *(".env", ".env.local", ".env.example", ".env.*", ".envrc", "env*", "*.env", "*.local"),
+    *("frontend/.env*", "trials/*", ".env*/", "node_modules", ".venv", "*.py", ".git", "?env", ""),
+]
+
+
+def test_only_an_exclusion_of_every_env_file_opens_a_key_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guard = load_guard()
+
+    def passes(command: str) -> bool:
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        with pytest.raises(SystemExit) as exited:
+            guard.main()
+        return exited.value.code == 0
+
+    for search, options in EXCLUSIONS.items():
+        assert not passes(search.format("")), search
+        for option, files in options:
+            for value in (*COVER_ENV_FILES, *COVER_LESS):
+                quoted = value if "'" in option else f"'{value}'"
+                command = search.format(option.format(quoted))
+                assert passes(command) == (files and value in COVER_ENV_FILES), command
+
+
+def test_a_crash_in_the_guard_blocks_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    guard = load_guard()
 
     def crash(text: str) -> None:
         raise IndexError(text)
@@ -627,6 +674,16 @@ def test_the_hook_is_plain_python_that_needs_no_project_environment() -> None:
         "grep -rn API_KEY . --exclude-dir='.*'",
         "grep -rn --exclude-dir='.*' token",
         "grep -rn --exclude-dir '.*' --exclude-dir node_modules secret ..",
+        "grep -rn API_KEY . --exclude=.local",
+        "grep -rn API_KEY . --exclude='.l*'",
+        "grep -rn API_KEY . --exclude=trials/logto/.local",
+        "rg -uu -g '!.local' API_KEY .",
+        "rg -uu -g '!.local/' API_KEY .",
+        "rg -uu -g '!trials/logto/.local' API_KEY .",
+        "rg --hidden --no-ignore -g '!.local' -i secret",
+        # A later pattern takes the env files in again.
+        "rg -uu -g '!.env*' -g '*' API_KEY .",
+        "grep -rn --exclude='.env*' --include='.*' API_KEY .",
     ],
 )
 def test_leaving_out_folders_does_not_leave_out_env_files(command: str) -> None:
@@ -646,6 +703,8 @@ LOCAL = "trials/logto/.local"
         f"head -c 20 {LOCAL}/*",
         "cat trials/logto/.loc*/secrets.json",
         "cat trials/*/.local/*",
+        "cat trials/logto/.LOCAL/secrets.json",
+        "cat Trials/Logto/.Local/secrets.json",
         "cat trials/logto/.*/x",
         "cat t*/l*/.l*/x",
         "cat */logto/.local/x",
