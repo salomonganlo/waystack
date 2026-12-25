@@ -110,6 +110,7 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_secrets.py", BASH, {"command": "cat trials/logto/.local/secrets.json"}, 2),
     ("guard_secrets.py", "Read", {"file_path": str(ROOT / "trials/logto/.local/x")}, 2),
     ("guard_secrets.py", BASH, {"command": "cat trials/logto/README.md"}, 0),
+    ("guard_secrets.py", BASH, {"command": "grep -rn API_KEY . --exclude-dir='.*'"}, 2),
     # guard_git
     ("guard_git.py", BASH, {"command": "git rebase -i HEAD~2"}, 2),
     ("guard_git.py", BASH, {"command": "git -C . rebase main"}, 2),
@@ -141,6 +142,9 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_git.py", BASH, {"command": "gh release delete v0.0.4 --cleanup-tag"}, 2),
     ("guard_git.py", BASH, {"command": "gh repo delete o/r --yes"}, 2),
     ("guard_git.py", BASH, {"command": "git push --no-verify"}, 2),
+    ("guard_git.py", BASH, {"command": "gh pr close 3 --delete-branch"}, 2),
+    ("guard_git.py", BASH, {"command": "git config --unset core.hooksPath"}, 2),
+    ("guard_git.py", BASH, {"command": "git config core.hooksPath .githooks"}, 0),
     # guard_database (#258); tests/unit/test_guard_database.py has the variants.
     (
         "guard_database.py",
