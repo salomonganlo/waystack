@@ -1,6 +1,7 @@
 """The PreToolUse hook that keeps an agent's alembic, seed and app commands off the
 developer's `waystack-dev.db` (D34)."""
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -40,6 +41,7 @@ def run_hook(command: str, env_url: str | None = None) -> subprocess.CompletedPr
         "uv run python scripts/seed_demo.py --yes",
         "uv run python scripts/migrate.py",
         "uv run python scripts/ai_spending.py",
+        "uv run python scripts/deletion_records.py --save deletions.jsonl",
         "uv run fastapi dev app/main.py",
         "uv run fastapi run app/main.py",
         "uv run uvicorn app.main:app",
@@ -1498,3 +1500,35 @@ def test_pgcli_is_a_client() -> None:
     assert blocked(f"pgcli {LOCAL} -d waystack_dev")
     assert blocked("pgcli --dsn production")
     assert not blocked(f"pgcli {LOCAL} -d waystack_agent")
+
+
+READS_NAMES_ONLY = {"start_database": "looks at the address, and only starts the local server"}
+OPENS = {"app.seed", "app.main", "alembic", "sqlalchemy", "sqlmodel"}
+
+
+def test_every_script_that_opens_the_database_is_guarded() -> None:
+    """A new one belongs in `DATABASE_SCRIPTS` of the hook."""
+    opening = set[str]()
+    for folder in ("scripts", "evals"):
+        for path in (PROJECT_ROOT / folder).glob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            imported = {
+                name
+                for node in ast.walk(tree)
+                for name in (
+                    [node.module or ""]
+                    if isinstance(node, ast.ImportFrom)
+                    else [alias.name for alias in node.names]
+                    if isinstance(node, ast.Import)
+                    else []
+                )
+            }
+            if imported & {"app.db", *OPENS} or any(
+                name.startswith(("sqlalchemy.", "alembic.")) for name in imported
+            ):
+                opening.add(path.stem)
+    assert {"seed_demo", "migrate", "ai_spending", "deletion_records"} <= opening
+    unguarded = {
+        name for name in opening if run_hook(f"uv run python scripts/{name}.py").returncode != 2
+    }
+    assert unguarded == READS_NAMES_ONLY.keys()

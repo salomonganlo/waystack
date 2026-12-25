@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse guard on Bash: agent work never touches the developer's database (D34, #258).
 
-Blocks an alembic, seed, migrate, `ai_spending`, eval or app-run command, and python code given on
-the command line that imports the app, whose effective DATABASE_URL is unset (the default is the
-developer's `waystack_dev`) or names `waystack-dev.db` (or the old `waystack.db`). Of alembic,
+Blocks an alembic, seed, migrate, `ai_spending`, `deletion_records`, eval or app-run command, and
+python code given on the command line that imports the app, whose effective DATABASE_URL is unset
+(the default is the developer's `waystack_dev`) or names `waystack-dev.db` (or the old `waystack.db`). Of alembic,
 that is every command that connects, `current`, `check` and `history --indicate-current` too; `heads`,
 `history`, `branches` and `show <revision>` only read files. An import of `app.domain` alone
 passes: it is plain rules. The URL is the inline `VAR=x` / `env VAR=x` of the command, else an
@@ -137,7 +137,13 @@ ALEMBIC_READS = {"current", "check", "ensure_version"}  # they connect too
 ALEMBIC_MAY_READ = {"history", "show", "edit"}
 SHOWS_CURRENT = re.compile(r"--i.*|-(?![-r])\w*i\w*|(?:.*\W|-r)?current(?:\W.*)?")
 SERVERS = {"uvicorn", "gunicorn", "hypercorn", "granian", "daphne"}
-DATABASE_SCRIPTS = {"seed_demo", "migrate", "ai_spending", "goal_interpretation"}
+DATABASE_SCRIPTS = {
+    "seed_demo",
+    "migrate",
+    "ai_spending",
+    "deletion_records",
+    "goal_interpretation",
+}
 # Modules that can open the database of DATABASE_URL; `app.domain` is plain rules.
 OPENS_DATABASE = re.compile(r"(?:app(?!\.domain\b)|scripts|migrations|evals)(?:\..*)?")
 IMPORT = re.compile(r"\b(?:from|import|import_module\()[\s'\"]*(?:\w[\w.]*\s*,\s*)*([\w.]+)")
