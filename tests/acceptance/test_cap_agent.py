@@ -1635,6 +1635,27 @@ def test_without_an_llm_or_a_tavily_key_the_notice_names_only_the_missing_ai_pro
     assert "Reason: no AI provider is configured." in notice(client.get(roadmap).text)
 
 
+def test_without_a_tavily_key_a_stored_market_snapshot_still_shows_without_refresh(
+    client: TestClient, today: date
+) -> None:
+    path, _ = count_with_model(
+        client, FakePostReader(default=reading(Docker=REQUIRED, Cobol=REQUIRED))
+    )
+    client.post(f"{path}/market", headers=HTMX)  # snapshotted while a key was set
+    use_market_search(client, None)  # opened later without one (#209)
+
+    page = client.get(path).text
+
+    assert rows(page, "data-market-skill")[DOCKER]["required"] == "20"
+    assert len(rows_without_skill(page, "data-market-post")) == 20
+    assert "Cobol" in rows(page, "data-market-suggestion")
+    assert SEARCH_OFF in page
+    for control in ("data-refresh-market", "data-retry-market", "data-market-auto"):
+        assert control not in page
+    assert f'hx-post="{path}/market"' not in page
+    assert notice(page) == ""
+
+
 COMPANY_SEARCH_OFF = "Target company search is off: set TAVILY_API_KEY to turn it on."
 
 

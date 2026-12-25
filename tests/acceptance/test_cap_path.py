@@ -2004,6 +2004,21 @@ def test_a_snapshot_older_than_30_days_offers_a_refresh_and_a_fresh_one_does_not
     assert offer["market-offer"] == "31"
 
 
+def test_without_a_tavily_key_an_old_snapshot_offers_no_refresh(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+    use_market_search(client, None)  # the key is gone: nothing could refresh it (#209)
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY + timedelta(days=31)
+
+    page = client.get(path).text
+
+    assert 'data-market-search="' in page  # the snapshot still shows
+    assert rows_without_skill(page, "data-market-offer") == []
+
+
 def test_a_project_goal_is_not_searched(client: TestClient, today: date) -> None:
     create_developer(client)
     fake = search_posts(client)
