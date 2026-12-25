@@ -52,7 +52,7 @@ def seed_demo(settings: Settings) -> None:
     app.dependency_overrides[get_chat_models] = lambda: ChatModels((), outage=settings.ai_outage)
     app.dependency_overrides[get_link_reader] = lambda: None
     app.dependency_overrides[get_resource_search] = lambda: None
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         engine: Engine = app.state.engine
         _python_developer(client, engine, graph)
         _frontend_developer(client, graph)

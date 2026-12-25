@@ -70,6 +70,8 @@ def test_github_needs_no_token_and_an_optional_one_is_never_shown(
         "SESSION_HTTPS_ONLY",
         "MAX_PATH_STEPS",
         "MAX_ENRICHMENT_ATTEMPTS",
+        "APP_MODE",
+        "ALLOWED_HOSTS",
     ],
 )
 def test_every_setting_is_named_in_the_example_env_file_with_an_empty_value(name: str) -> None:
@@ -149,6 +151,14 @@ def test_per_call_timeouts_shorter_than_the_deadline_are_accepted() -> None:
 
 def test_the_env_example_names_the_overall_ai_deadline() -> None:
     assert "LLM_DEADLINE_SECONDS=\n" in ENV_EXAMPLE.read_text()
+
+
+def test_a_key_pasted_among_the_fallback_models_is_not_repeated() -> None:
+    with pytest.raises(ValidationError) as refused:
+        isolated_settings(llm_fallbacks="openai:gpt-test, test-key")
+
+    assert "LLM_FALLBACKS entry 2 is not provider:model" in str(refused.value)
+    assert "test-key" not in str(refused.value)
 
 
 def test_the_limits_on_paid_calls_have_defaults() -> None:
