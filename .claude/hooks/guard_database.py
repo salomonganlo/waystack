@@ -55,8 +55,9 @@ where the host and the port may be left out, on this machine's Docker, and in Co
 `docker compose down -v`, `docker volume rm` of a Waystack volume (or of a name the hook cannot
 read), `docker volume prune --all`, `docker system prune --volumes`, `docker run` with a
 Waystack volume and changes under /var/lib/postgresql or $PGDATA in a container are blocked:
-they could destroy the developer's Postgres data. So are `make seed-docker` and any docker command
-that runs `seed_demo` outside `app-test`: they reset the developer's Docker data.
+they could destroy the developer's Postgres data. So are `make seed-docker`, and `docker compose run` or an `exec` of
+`seed_demo` outside `app-test` (whatever the project's name): they reset the developer's Docker
+data. A plain `docker run` has a volume of its own.
 
 The developer's SQLite file, `waystack-dev.db`, may be read and copied, never changed, moved or
 deleted, also by a redirection, `git clean -x` or `git stash --all` (`_sqlite_file.py`).
@@ -430,7 +431,7 @@ def check_docker(words: list[str], piped: list[str], session: Session) -> None:
     """Check a docker command: the data it resets, the volumes it deletes and the Postgres client
     it runs."""
     if (
-        {"run", "exec"} & set(words)
+        ("exec" in words or ("run" in words and words[:2] != ["docker", "run"]))
         and SEEDS.search(spelled(words))
         and not any(map(TEST_SERVICE.fullmatch, words))
     ):

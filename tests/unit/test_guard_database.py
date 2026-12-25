@@ -1568,6 +1568,7 @@ def test_resetting_the_developers_docker_data_is_blocked(command: str) -> None:
         "make -n seed-docker",
         f"docker compose --profile test run --rm app-test {SEED_IN_DOCKER}",
         f"docker exec waystack-app-test-1 {SEED_IN_DOCKER}",
+        f"docker run --rm -v review:/data waystack-review {SEED_IN_DOCKER}",
         "docker compose run --rm app python --version",
         "git commit -m 'Block make seed-docker'",
     ],
@@ -1674,7 +1675,10 @@ def test_changing_the_developers_sqlite_file_is_blocked(command: str) -> None:
         "python3 -c \"import sqlite3; sqlite3.connect('waystack-dev.db').execute('select 1')\"",
         "python3 <<'E'\nt = open('README.md').read()\n"
         "open('README.md', 'w').write(t + 'waystack-dev.db is yours')\nE",
+        "python3 <<'E'\np = 'tests/conftest.py'\ns = open(p).read()\n"
+        "s = s.replace('NAME = 1', 'NAME = \"waystack-dev.db\"')\nopen(p, 'w').write(s)\nE",
         # An agent's own databases, and other files.
+        "rm -f /srv/scratch/waystack.db",
         "rm -f waystack-agent.db waystack-agent-255.db",
         "rm waystack-agent*.db",
         "mv waystack-agent.db waystack-agent-old.db",

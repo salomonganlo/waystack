@@ -1,7 +1,7 @@
 """Whether a command changes the developer's SQLite file, for guard_database (#255).
 
-`waystack-dev.db` (and the older `waystack.db`), with its `-wal`, `-shm` and `-journal` files, may
-be read and copied; nothing else. A command that names it passes only when it is known to read.
+`waystack-dev.db`, with its `-wal`, `-shm` and `-journal` files, may be read and copied; nothing
+else. A command that names it passes only when it is known to read.
 `git clean -x` and `git stash --all` take it too, since it is gitignored.
 
 Out of scope: the name in a variable, in a script file or built in code, and a whole folder that
@@ -10,6 +10,7 @@ holds the file (`rm -rf ..`).
 
 from __future__ import annotations
 
+import ast
 import re
 from fnmatch import fnmatch
 from pathlib import Path
@@ -17,8 +18,8 @@ from pathlib import Path
 from _docker import follow
 from _shell import basename, positional, printed, standard_input
 
-NAMES = ("waystack-dev.db", "waystack-dev.db-wal", "waystack-dev.db-shm", "waystack.db")
-FILE = re.compile(r"(?<![\w.-])waystack(?:-dev)?\.db(?:-(?:wal|shm|journal))?(?!\.?[\w-])")
+NAMES = ("waystack-dev.db", "waystack-dev.db-wal", "waystack-dev.db-shm")
+FILE = re.compile(r"(?<![\w.-])waystack-dev\.db(?:-(?:wal|shm|journal))?(?!\.?[\w-])")
 GLOB = re.compile(r"[*?\[]")
 READ_ONLY = re.compile(r"\bmode=ro\b|\bimmutable=1\b")
 
@@ -53,7 +54,7 @@ SQL_REACHES = re.compile(
 )
 
 # In inline code: a string that is only a path to the file, next to a call that changes files.
-CODE_PATH = re.compile(rf"['\"](?:[^'\"\s]*/|sqlite:/+|file:)?{FILE.pattern}[^'\"\s]*['\"]")
+CODE_PATH = re.compile(rf"(?:[^'\"\s]*/|file:)?{FILE.pattern}(?:\?\S*)?")
 CODE_CHANGES = re.compile(
     r"\b(?:remove|unlink\w*|rename\w*|rmtree|rm\w*|move|copy\w*|write\w*|touch|truncate)\s*\("
     r"|\bopen\([^()\n]*,\s*(?:mode=)?['\"][^'\"]*[wax+]"
@@ -142,11 +143,21 @@ def sqlite_problem(args: list[str], piped: list[str]) -> str | None:
     return "may change it" if named else None
 
 
+def strings_of(code: str) -> list[str]:
+    """The string literals of Python code, or what looks like one when it does not parse."""
+    try:
+        tree = ast.parse(code.strip())
+    except (SyntaxError, ValueError):
+        return re.findall(r"['\"]([^'\"\n]*)['\"]", code)
+    constants = (node.value for node in ast.walk(tree) if isinstance(node, ast.Constant))
+    return [value for value in constants if isinstance(value, str)]
+
+
 def code_changes(code: str) -> bool:
     """Whether inline code changes the file. Code that only mentions it in a text passes."""
     if CODE_RUNS.search(code) and ("sqlite3" not in code or SQL_CHANGES.search(code)):
         return True
-    if not CODE_PATH.search(code) or READ_ONLY.search(code):
+    if READ_ONLY.search(code) or not any(map(CODE_PATH.fullmatch, strings_of(code))):
         return False
     return bool(CODE_CHANGES.search(code) or SQL_CHANGES.search(code))
 
