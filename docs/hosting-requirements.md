@@ -48,6 +48,9 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Valid certificates that renew automatically; HTTP redirects to HTTPS.
 - [ ] Secure cookies on, and a fixed session secret. Hosted mode refuses to start without
       `SESSION_HTTPS_ONLY=true` and a `SESSION_SECRET` of at least 32 characters.
+- [ ] The operator knows what changing `SESSION_SECRET` does: everyone is signed out, and people who deleted
+      their account this month and sign up again get a new AI allowance once, because the key of the email
+      fingerprints comes from it. Fingerprints already stored still go at the end of the month.
 - [ ] `APP_MODE=hosted`, and `ALLOWED_HOSTS` lists the site's names; any other `Host` gets a 400. The
       proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1`, as nginx does by
       default for `proxy_pass http://127.0.0.1:...`, would get past local mode's
@@ -143,6 +146,11 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 - [x] Deletion is final and takes effect immediately in Waystack, after a download is offered. Logto comes
       right after. If it does not answer, Waystack tries again by itself with growing waits, up to 6 hours
       apart, and refuses that person's sign-in meanwhile.
+- [x] Signing up again after a deletion gives no new AI allowance. If the developer used AI this month,
+      those calls in the ledger keep a keyed fingerprint (HMAC-SHA256) of their verified email, which is
+      **still personal data**, until the calendar month ends (UTC). The app then removes it, at its next look
+      (every 30 seconds) or its next start. A sign-in with the same email takes the calls back. "Your account" says so before the
+      deletion, and the privacy notice says the same. A backup can hold it for 30 days more.
 - [ ] An alert on the log line "A deleted account is still at the sign-in service", at level `ERROR` from an
       hour after the deletion. `ManagementAccessRefused` in it means a wrong ID, secret or role.
 - [ ] Logto's audit log keeps the deleted user's ID, address and browser: rows older than 30 days are
@@ -173,7 +181,8 @@ their account since:
 
 1. Restore both databases, and keep the proxy closed.
 2. Start the app once, so that it brings the database up to date.
-3. `uv run python scripts/deletion_records.py --apply deletions.jsonl`, with the newest copy. It deletes
+3. `uv run python scripts/deletion_records.py --apply deletions.jsonl`, with the newest copy and the
+   site's own `APP_MODE` and `SESSION_SECRET`: it keeps the AI use of this month as the deletion did. It deletes
    these people from Waystack again; applying twice is fine. The running app then deletes them from Logto.
 4. Wait until no row of `account_deletion` has an empty `sign_in_removed_at`, then open the site.
 5. Deletions made after the newest copy are lost with it. If there may be any, say so publicly.

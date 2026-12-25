@@ -228,6 +228,10 @@ _Avoid_: Backup, dump, report
 What stays for some weeks after a developer deleted their account: which sign-in account it was and whether the sign-in service has removed it too. It holds no name and no email.
 _Avoid_: Tombstone, soft delete
 
+**Email fingerprint**:
+What the ledger keeps of a deleted account's email until the month ends, so that signing up again gives no new AI allowance. It is made with a secret key and is still personal data.
+_Avoid_: Anonymous ID, hash
+
 **Hosted site**:
 The public Waystack, where developers need an account and the site budget applies.
 _Avoid_: Production, cloud version
@@ -255,7 +259,7 @@ _Avoid_: Log, usage table
 ## Relationships
 
 - On the **Hosted site**, a **Developer** has one **Account**, an **AI allowance**, and any number of **Connected assistants**.
-- Deleting an **Account** deletes its **Developer** with all they own at once and leaves one **Deletion record**; the **Ledger** keeps the cost of their calls without saying whose they were.
+- Deleting an **Account** deletes its **Developer** with all they own at once and leaves one **Deletion record**; the **Ledger** keeps the cost of their calls, this month's with an **Email fingerprint**.
 - A **Developer** has one **Skill profile** and many **Roadmaps**; one **Roadmap** is active.
 - A **Developer** has at most one **Runway** and their **Domain experience**, both shared by all their **Roadmaps**.
 - A **Detected skill** comes from one or more **Import sources**, each with its **Clues**; it joins the **Skill profile** only once the developer confirms it.

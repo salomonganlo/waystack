@@ -4,7 +4,7 @@ Someone whose email Waystack refuses today opens this page and no other. On the 
 deletion needs a new proof of who they are at the sign-in service, a few minutes old at most.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, FastAPI, Form, Request, status
@@ -27,6 +27,7 @@ from app.web import (
     CurrentAccountHolder,
     CurrentTime,
     DbSession,
+    EmailFingerprints,
     Graph,
     Today,
     get_now,
@@ -72,6 +73,8 @@ def show_account(
             "developer": holder.developer,
             "account": signed_in.account if signed_in else None,
             "email_refusal": signed_in.web_session.email_refusal if signed_in else None,
+            # The kept fingerprint goes when the month ends, in UTC as in the ledger.
+            "month": f"{now.astimezone(UTC):%B %Y}",
             "proof_needed": needs_new_proof(holder, now),
             "proof_minutes": int(PROOF_LASTS.total_seconds() // 60),
             "prove_link": f"/auth/login?{PROVE}=1",
@@ -103,6 +106,7 @@ async def delete(
     session: DbSession,
     holder: CurrentAccountHolder,
     now: CurrentTime,
+    fingerprints: EmailFingerprints,
     confirmation: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     """Delete everything of the developer for good, once they have typed the confirmation."""
@@ -111,7 +115,7 @@ async def delete(
         return templates.TemplateResponse(
             request, "account_deletion_refused.html", {"error": error}, status_code=status_code
         )
-    person = await run_in_threadpool(delete_here, session, holder, now)
+    person = await run_in_threadpool(delete_here, session, holder, fingerprints, now)
     everywhere = person is None or await delete_at_sign_in(get_sign_in_removals(request), person)
     request.session.clear()
     return templates.TemplateResponse(request, "account_deleted.html", {"everywhere": everywhere})

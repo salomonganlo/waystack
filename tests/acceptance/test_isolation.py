@@ -898,7 +898,7 @@ def test_a_developer_deleted_while_the_ai_answers_leaves_nothing(world: World, r
 
     def delete() -> None:
         with Session(world.engine) as session:
-            delete_developer(session, second.id, now=datetime.now(UTC))
+            delete_developer(session, second.id, None, now=datetime.now(UTC))
 
     asked = Outside.naming(second.marker, second.custom_skill)
     # One hook for the three: whichever is asked first.

@@ -16,7 +16,7 @@ from app.api.v1.problems import (
 )
 from app.api.v1.schemas import RequestModel
 from app.data_export import DataExport, export_data
-from app.web import CurrentTime, DbSession, Graph
+from app.web import CurrentTime, DbSession, EmailFingerprints, Graph
 from app.your_account import (
     CONFIRMATION,
     PROOF_NEEDED,
@@ -71,15 +71,18 @@ async def delete(
     session: DbSession,
     holder: ApiAccountHolder,
     now: CurrentTime,
+    fingerprints: EmailFingerprints,
     deletion: Deletion,
 ) -> DeletionOut:
     """Delete everything of the developer at once and for good, their account included. On the
-    hosted site they must first have signed in again, at `/auth/login?prove=1`."""
+    hosted site they must first have signed in again, at `/auth/login?prove=1`, and if they used
+    AI this month, a keyed fingerprint of their email address stays with the cost of those calls
+    until the month ends (UTC): signing up again gives no new AI allowance."""
     if await run_in_threadpool(needs_new_proof, holder, now):
         raise ProblemError(RECENT_SIGN_IN_NEEDED, PROOF_NEEDED)
     if not is_confirmed(deletion.confirmation):
         raise invalid("body.confirmation", WRONG_CONFIRMATION)
-    person = await run_in_threadpool(delete_here, session, holder, now)
+    person = await run_in_threadpool(delete_here, session, holder, fingerprints, now)
     request.session.clear()
     if person is None:
         return DeletionOut(sign_in_account="none")

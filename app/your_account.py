@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
 from app.account_deletion import SignInRemovals, delete_developer
+from app.kept_usage import Fingerprints
 from app.web import AccountHolder
 
 CONFIRMATION = "delete everything"
@@ -29,13 +30,15 @@ type Person = tuple[str, str]
 """Someone's issuer and subject at the sign-in service."""
 
 
-def delete_here(session: Session, holder: AccountHolder, now: datetime) -> Person | None:
+def delete_here(
+    session: Session, holder: AccountHolder, fingerprints: Fingerprints | None, now: datetime
+) -> Person | None:
     """Delete everything of theirs in Waystack. Who is still to be deleted at the sign-in
     service; None in local mode."""
     account = holder.signed_in.account if holder.signed_in else None
     person = (account.issuer, account.subject) if account else None
     assert holder.developer.id is not None  # a stored developer
-    delete_developer(session, holder.developer.id, now=now)
+    delete_developer(session, holder.developer.id, fingerprints, now=now)
     return person
 
 

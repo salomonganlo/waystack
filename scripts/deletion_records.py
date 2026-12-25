@@ -6,7 +6,8 @@
 It prints one line for each deletion of the last weeks: the person's ID at the sign-in service,
 which is personal data, and when. `--apply` deletes those people again where the backup brought
 them back; the running app then deletes them at the sign-in service. Applying twice is fine.
-It works on the configured database (`DATABASE_URL`).
+It works on the configured database (`DATABASE_URL`). `--apply` also needs the site's `APP_MODE` and
+`SESSION_SECRET`: what these people used of their AI allowance stays with a fingerprint.
 """
 
 import argparse
@@ -17,15 +18,16 @@ from pathlib import Path
 # `app` is not an installed package, and a script's own folder is what lands on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pydantic import AwareDatetime, BaseModel, ValidationError
-from sqlalchemy.exc import OperationalError, ProgrammingError
-from sqlmodel import Session, col, select
+from pydantic import AwareDatetime, BaseModel, ValidationError  # noqa: E402
+from sqlalchemy.exc import OperationalError, ProgrammingError  # noqa: E402
+from sqlmodel import Session, col, select  # noqa: E402
 
-from app.account_deletion import delete_again
-from app.config import Settings
-from app.db import connect_args, new_engine
-from app.models import AccountDeletion
-from app.utc import UtcDatetime
+from app.account_deletion import delete_again  # noqa: E402
+from app.config import AppMode, Settings  # noqa: E402
+from app.db import connect_args, new_engine  # noqa: E402
+from app.kept_usage import Fingerprints  # noqa: E402
+from app.models import AccountDeletion  # noqa: E402
+from app.utc import UtcDatetime  # noqa: E402
 
 
 class Line(BaseModel):
@@ -68,6 +70,14 @@ def main() -> int:
         print(f"Nothing was deleted: {error}", file=sys.stderr)
         return 1
     settings = Settings()
+    if lines and not (settings.app_mode is AppMode.HOSTED and settings.session_secret):
+        print(
+            "Nothing was deleted: --apply needs the site's own settings, with APP_MODE=hosted and"
+            " its SESSION_SECRET, or signing up again would give these people a new AI allowance.",
+            file=sys.stderr,
+        )
+        return 1
+    secret = settings.session_secret.get_secret_value() if settings.session_secret else ""
     args = connect_args(settings.database_url, settings.database_busy_timeout_seconds)
     engine = new_engine(settings.database_url, connect_args=args)
     try:
@@ -80,6 +90,7 @@ def main() -> int:
                     session,
                     line.issuer,
                     line.subject,
+                    Fingerprints.from_secret(secret),
                     requested_at=line.requested_at,
                     now=datetime.now(UTC),
                 )

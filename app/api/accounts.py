@@ -27,6 +27,7 @@ from app.web import (
     WEB_SESSION_KEY,
     CurrentTime,
     DbSession,
+    EmailFingerprints,
     Graph,
     SessionDeveloper,
     WebSignedIn,
@@ -95,7 +96,7 @@ ACCOUNT_DELETED = Problem(
     "This account was deleted",
     "Its data is gone from Waystack for good. If you can still sign in with it at the sign-in"
     " service, that service is still removing it, which can take a few hours. After that you can"
-    " sign up again, with the same email address too, and start from nothing.",
+    " sign up again, with the same email address too, and start with an empty profile.",
     other_account=True,
 )
 STILL_SIGNED_IN_THERE = Problem(
@@ -164,7 +165,11 @@ async def login(request: Request, service: Service) -> Response:
 
 @router.get(CALLBACK_PATH)
 async def callback(
-    request: Request, session: DbSession, service: Service, now: CurrentTime
+    request: Request,
+    session: DbSession,
+    service: Service,
+    fingerprints: EmailFingerprints,
+    now: CurrentTime,
 ) -> Response:
     """Where the sign-in service sends the browser back. Only the sign-in this very browser
     started counts, and the sign-in service takes its code once. A refusal leaves the cookie as it
@@ -179,10 +184,12 @@ async def callback(
         return _refused(request, CANCELLED)
     try:
         person = await service.finish(answer.get("code", ""), pending)
+        assert fingerprints is not None  # this router is the hosted site's
         raw = await run_in_threadpool(
             accounts.sign_in,
             session,
             person,
+            fingerprints,
             now=now,
             previous=request.session.get(WEB_SESSION_KEY),
         )

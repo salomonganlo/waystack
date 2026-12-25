@@ -282,6 +282,19 @@ def test_other_sites_cannot_delete(site: CsrfTestClient, service: FakeSignInServ
     assert rows(site, Account)
 
 
+def test_the_page_says_before_the_deletion_what_is_kept(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    app_of(site).dependency_overrides[get_now] = lambda: datetime(2030, 1, 31, 23, tzinfo=UTC)
+    sign_in(site, service)
+
+    page = site.get("/account").text
+
+    kept = page.index("keyed fingerprint of your email address")
+    assert "until the end of January 2030 (UTC)" in page[kept:]
+    assert kept < page.index("Sign in again to delete")
+
+
 # --- Someone whose email is refused today ----------------------------------------------------
 
 
@@ -332,6 +345,7 @@ def test_a_local_profile_is_deleted_after_the_typed_words(local: CsrfTestClient)
     page = local.get("/account").text
     assert "Delete this profile" in page
     assert "sign-in service" not in page
+    assert "fingerprint" not in page
     assert local.post("/account/deletion", data={"confirmation": "no"}).status_code == 422
 
     gone = local.post("/account/deletion", data=CONFIRMED)

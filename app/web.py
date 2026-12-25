@@ -26,6 +26,7 @@ from app.domain.limits import Limits
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
 from app.htmx import is_htmx
+from app.kept_usage import Fingerprints
 from app.llm.asking import ask_for
 from app.llm.factory import ChatModels
 from app.llm.failures import model_switch_notice
@@ -140,6 +141,14 @@ def get_today() -> date:
 def get_now() -> datetime:
     """The current time: a dependency, so tests can move it."""
     return datetime.now(UTC)
+
+
+def get_email_fingerprints(request: Request) -> Fingerprints | None:
+    """What a deleted account's AI use of this month is kept under; None in local mode."""
+    return request.app.state.email_fingerprints
+
+
+EmailFingerprints = Annotated[Fingerprints | None, Depends(get_email_fingerprints)]
 
 
 # A row id in a URL: one a Postgres INTEGER can hold, so a huge one is refused (422), not a 500.

@@ -12,6 +12,7 @@
   {% else %}
   <p class="max-w-2xl text-slate-700">Everything you had in Waystack is gone. <strong class="font-semibold text-slate-900">Your sign-in account is still being removed:</strong> the sign-in service does not answer as it should right now. Waystack goes on trying by itself, and you don't have to do anything. Until it is done, that account opens nothing here.</p>
   {% endif %}
+  {% if hosted %}<p class="max-w-2xl text-sm text-slate-700">If you used AI this month, the fingerprint of your email address that “Your account” told you about stays until the month ends (UTC).</p>{% endif %}
   <p><a href="/" class="inline-block {{ ui.button_secondary }}">{{ "To the start page" if hosted else "Choose another profile" }}</a></p>
 </section>
 {% endblock %}

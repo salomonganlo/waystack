@@ -1,6 +1,6 @@
 """Accounts and web sessions of the hosted site (#260, ADR 0006): who a browser is signed in as.
 
-    raw = sign_in(session, person, now=now)  # AccountRefused: no account for this person
+    raw = sign_in(session, person, fingerprints, now=now)  # AccountRefused: none for them
     developer = signed_in_developer(session, raw, now=now)  # None: not signed in
     sign_out(session, raw)
 
@@ -21,6 +21,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from app.domain.email_domains import is_temporary_email
 from app.domain.profile import MAX_DISPLAY_NAME
+from app.kept_usage import Fingerprints, take_back
 from app.models import Account, AccountDeletion, Developer, EmailRefusal, WebSession
 
 IDLE_LIFETIME = timedelta(days=14)
@@ -85,7 +86,14 @@ class SignedIn:
         return proved_at is not None and now - proved_at < PROOF_LASTS
 
 
-def sign_in(session: Session, person: Person, *, now: datetime, previous: str | None = None) -> str:
+def sign_in(
+    session: Session,
+    person: Person,
+    fingerprints: Fingerprints,
+    *,
+    now: datetime,
+    previous: str | None = None,
+) -> str:
     """Open a new session for the person and return its random value. Their first sign-in makes
     the developer and the account, together or not at all. `previous`, the session this browser
     had before, ends.
@@ -113,6 +121,8 @@ def sign_in(session: Session, person: Person, *, now: datetime, previous: str | 
     session.add(account)
     session.flush()
     developer_id = account.developer_id
+    # What a deleted account with this email used this month still counts (D61).
+    take_back(session, developer_id, account.email, fingerprints, now=now)
     _end(session, col(WebSession.token_hash).in_(_ended(now)))
     if previous is not None:
         _end(session, col(WebSession.token_hash) == _hash(previous))

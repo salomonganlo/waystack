@@ -30,6 +30,7 @@ from app.db import create_db_engine
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph, load_skill_graph
+from app.kept_usage import Fingerprints
 from app.ledger import Ledger
 from app.llm.asking import AIRequest
 from app.llm.paid_calls import PaidCall
@@ -52,6 +53,8 @@ from tests.databases import first_writes_together, needs_postgres, stored_rows
 
 NOW = datetime(2026, 12, 25, 12, tzinfo=UTC)
 TODAY = date(2026, 12, 25)
+SECRET = "test-key-" * 4
+FINGERPRINTS = Fingerprints.from_secret(SECRET)
 ISSUER = "https://auth.example.com/oidc"
 ADA = Person(ISSUER, "ada", "ada@example.com", email_verified=True, name="Ada Example")
 BO = replace(ADA, subject="bo", email="bo@example.com", name="Bo Example")
@@ -98,7 +101,7 @@ def removals(engine: Engine, users: FakeUsers, clock: Clock) -> SignInRemovals:
 
 def enter(engine: Engine, person: Person = ADA, now: datetime = NOW) -> int:
     with Session(engine) as session:
-        raw = sign_in(session, person, now=now)
+        raw = sign_in(session, person, FINGERPRINTS, now=now)
         found = signed_in(session, raw, now=now)
         assert found is not None and found.developer.id is not None
         return found.developer.id
@@ -142,7 +145,7 @@ def a_call() -> PaidCall:
 
 def delete(engine: Engine, developer_id: int, now: datetime = NOW) -> None:
     with Session(engine) as session:
-        delete_developer(session, developer_id, now=now)
+        delete_developer(session, developer_id, FINGERPRINTS, now=now)
 
 
 def records(engine: Engine) -> list[AccountDeletion]:
@@ -489,13 +492,15 @@ def test_two_deletions_and_a_sign_in_at_once_leave_no_account(engine: Engine) ->
 # --- After a restored backup -----------------------------------------------------------------
 
 
-def command(database_url: str, folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def command(
+    database_url: str, folder: Path, *args: str, **env: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(PROJECT_ROOT / "scripts" / "deletion_records.py"), *args],
         capture_output=True,
         text=True,
         cwd=folder,  # no .env there
-        env={"DATABASE_URL": database_url},
+        env={"DATABASE_URL": database_url, "APP_MODE": "hosted", "SESSION_SECRET": SECRET} | env,
         check=False,
     )
 
@@ -522,6 +527,32 @@ def test_deletions_are_carried_over_a_restored_backup(
         assert session.exec(select(Developer.id)).all() == [bo]
     assert record(engine).sign_in_removed_at is None  # the app asks the service again
     assert record(engine).requested_at == NOW
+
+
+def test_applying_again_keeps_the_same_of_the_ai_use(
+    engine: Engine, graph: SkillGraph, database_url: str, tmp_path: Path
+) -> None:
+    """The backup is from before the deletion: the calls are the developer's again."""
+    now = datetime.now(UTC)
+    with_roadmap(engine, graph)
+    line = {"issuer": ISSUER, "subject": "ada", "requested_at": now.isoformat()}
+    (tmp_path / "deletions.jsonl").write_text(json.dumps(line))
+    apply = ("--apply", str(tmp_path / "deletions.jsonl"))
+
+    for wrong in ({"APP_MODE": "local"}, {"SESSION_SECRET": ""}):
+        refused = command(database_url, tmp_path, *apply, **wrong)
+        assert refused.returncode == 1
+        assert "SESSION_SECRET" in refused.stderr
+        assert not records(engine)
+
+    for _ in range(2):
+        assert command(database_url, tmp_path, *apply).returncode == 0
+        with Session(engine) as session:
+            (call,) = session.exec(select(LedgerEntry))
+        assert (call.developer_id, call.email_fingerprint) == (
+            None,
+            FINGERPRINTS.of("ada@example.com"),
+        )
 
 
 def test_a_damaged_file_deletes_nobody(engine: Engine, database_url: str, tmp_path: Path) -> None:

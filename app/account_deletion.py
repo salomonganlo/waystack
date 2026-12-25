@@ -1,6 +1,6 @@
 """Deleting a developer at once and for good (#262, D61): first here, then at the sign-in service.
 
-    delete_developer(session, developer_id, now=now)  # one transaction, in either mode
+    delete_developer(session, developer_id, fingerprints, now=now)  # one transaction
     gone = await removals.attempt(issuer, subject)  # hosted: False, it is tried again later
 
 The transaction that deletes a developer with an account leaves an `AccountDeletion`: it refuses
@@ -22,6 +22,7 @@ from sqlmodel import Session, SQLModel, col, select
 
 from app.auth.logto import LogtoUsers, RemovalFailed
 from app.db import insert_into
+from app.kept_usage import Fingerprints, forget_ended_months, lock_email, release
 from app.models import (
     Account,
     AccountDeletion,
@@ -30,7 +31,6 @@ from app.models import (
     DomainExperience,
     EvidenceSubmission,
     GapAdjustment,
-    LedgerEntry,
     MarketSnapshot,
     PathChange,
     PathVersion,
@@ -69,13 +69,17 @@ _OF_ROADMAP = (
 _OF_DEVELOPER = (ProfileSkill, DomainExperience, CustomSkill, WebSession, Account)
 
 
-def delete_developer(session: Session, developer_id: int, *, now: datetime) -> None:
+def delete_developer(
+    session: Session, developer_id: int, fingerprints: Fingerprints | None, *, now: datetime
+) -> None:
     """Delete the developer and all they own, together or not at all. With an account it also
-    leaves the deletion record. Nothing happens when they are gone already."""
+    leaves the deletion record, and what they used of this month's AI allowance under a
+    fingerprint of their email; `fingerprints` is None in local mode, which keeps nothing. Nothing
+    happens when they are gone already."""
     for left in reversed(range(TRIES)):
         session.rollback()  # what this request read may have changed since
         try:
-            _delete(session, developer_id, now)
+            _delete(session, developer_id, fingerprints, now)
             session.commit()
         except OperationalError as error:
             # A request of theirs held one of the rows and waited for another: once more.
@@ -86,7 +90,13 @@ def delete_developer(session: Session, developer_id: int, *, now: datetime) -> N
 
 
 def delete_again(
-    session: Session, issuer: str, subject: str, *, requested_at: datetime, now: datetime
+    session: Session,
+    issuer: str,
+    subject: str,
+    fingerprints: Fingerprints,
+    *,
+    requested_at: datetime,
+    now: datetime,
 ) -> None:
     """Repeat a deletion after a restored backup may have brought the person back, here and
     at the sign-in service."""
@@ -94,15 +104,17 @@ def delete_again(
         select(Account.developer_id).where(Account.issuer == issuer, Account.subject == subject)
     ).first()
     if developer_id is not None:
-        delete_developer(session, developer_id, now=now)
+        delete_developer(session, developer_id, fingerprints, now=now)
     _record(session, issuer, subject, requested_at=requested_at, now=now)
     session.commit()
 
 
-def _delete(session: Session, developer_id: int, now: datetime) -> None:
+def _delete(
+    session: Session, developer_id: int, fingerprints: Fingerprints | None, now: datetime
+) -> None:
     """Requests of the developer may be writing. On Postgres the locks make this wait for
     those that have begun, and those that come later find their developer gone (a foreign key
-    refuses the row). In the order of a sign-in (account, developer) and of the other writers
+    refuses the row). In the order of a sign-in (account, email, developer) and of the other writers
     (developer, roadmap, path version). On SQLite the first statement, which changes nothing,
     locks out every other writer."""
     session.exec(
@@ -116,13 +128,11 @@ def _delete(session: Session, developer_id: int, now: datetime) -> None:
     ).first()
     if account is not None:
         _record(session, account.issuer, account.subject, requested_at=now, now=now)
+        if fingerprints is not None:
+            lock_email(session, account.email, fingerprints)
     session.exec(select(Developer.id).where(Developer.id == developer_id).with_for_update()).all()
-    session.exec(
-        sa.update(LedgerEntry)  # the row stays, or the site would seem to have spent less
-        .where(col(LedgerEntry.developer_id) == developer_id)
-        .values(developer_id=None)
-        .execution_options(synchronize_session=False)
-    )
+    # After the lock above, so that a call that has just begun counts too.
+    release(session, developer_id, account.email if account else None, fingerprints, now=now)
     roadmaps = session.exec(
         select(Roadmap.id)
         .where(Roadmap.developer_id == developer_id)
@@ -179,7 +189,8 @@ def _utc_now() -> datetime:
 
 
 class SignInRemovals:
-    """Finishes the deletions at the sign-in service."""
+    """Finishes the deletions: at the sign-in service, and once a month ends, with what was kept
+    of it for the AI allowance."""
 
     def __init__(
         self, engine: Engine, users: LogtoUsers, clock: Callable[[], datetime] = _utc_now
@@ -201,13 +212,22 @@ class SignInRemovals:
         return True
 
     async def run(self) -> None:
-        """Try again whatever is due, for as long as the app runs, whatever goes wrong once."""
+        """Do whatever is due, for as long as the app runs, whatever goes wrong once."""
         while True:
-            try:
-                await self.attempt_due()
-            except Exception as error:
-                logger.error("The deletions could not be worked off (%s)", type(error).__name__)
+            for work in (self.forget_ended_months, self.attempt_due):
+                try:
+                    await work()
+                except Exception as error:
+                    logger.error("Deletions: %s failed (%s)", work.__name__, type(error).__name__)
             await asyncio.sleep(LOOK_EVERY_SECONDS)
+
+    async def forget_ended_months(self) -> None:
+        """Remove the email fingerprints of the months that are over."""
+        await run_in_threadpool(self._forget)
+
+    def _forget(self) -> None:
+        with Session(self._engine) as session:
+            forget_ended_months(session, now=self._clock())
 
     async def attempt_due(self) -> None:
         """One try for each deletion whose turn it is."""

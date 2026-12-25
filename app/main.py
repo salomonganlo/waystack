@@ -48,6 +48,7 @@ from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
 from app.hosting import NeverStoredMiddleware, UnsafeConfiguration, check_startup, served_hosts
+from app.kept_usage import Fingerprints
 from app.ledger import Ledger, LedgerMeter
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
@@ -172,11 +173,13 @@ def create_app(
         # Without a schema there is no /docs or /redoc either: they are not public.
         openapi_url=None if hosted else "/openapi.json",
     )
+    session_key = _session_key(settings)
+    app.state.email_fingerprints = Fingerprints.from_secret(session_key) if hosted else None
     app.state.app_mode = settings.app_mode
     app.add_middleware(SwitchScopeMiddleware)
     app.add_middleware(
         SessionMiddleware,
-        secret_key=_session_key(settings),
+        secret_key=session_key,
         # `__Host-`: browsers take it only when Secure, for `/` and this very host, so no other
         # address of the domain can set it.
         session_cookie=HOSTED_COOKIE if hosted else "session",

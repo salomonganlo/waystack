@@ -919,11 +919,19 @@ class LedgerEntry(SQLModel, table=True):
             sqlite_where=text("status = 'RESERVED'"),
             postgresql_where=text("status = 'RESERVED'"),
         ),
+        Index(
+            "ix_paid_call_email_fingerprint",
+            "email_fingerprint",
+            sqlite_where=text("email_fingerprint IS NOT NULL"),
+            postgresql_where=text("email_fingerprint IS NOT NULL"),
+        ),
     )
 
     id: UUID = Field(primary_key=True)
     # None for a call that no developer asked for, and once their data is deleted.
     developer_id: int | None = Field(default=None, foreign_key="developer.id", ondelete="SET NULL")
+    # Of a deleted account, until its month ends (`app/kept_usage.py`). Personal data.
+    email_fingerprint: str | None = Field(default=None, repr=False)
     request_id: UUID | None = None  # the developer's request that made it, with other calls
     kind: str  # the graph node, or which Tavily call
     provider: str
