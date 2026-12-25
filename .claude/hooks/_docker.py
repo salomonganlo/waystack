@@ -18,6 +18,11 @@ from _shell import positional, standard_input
 DOCKER_VARIABLES = ("DOCKER_HOST", "DOCKER_CONTEXT")
 COMPOSE_VARIABLES = ("COMPOSE_PROJECT_NAME", "COMPOSE_FILE")
 OURS = re.compile(r"waystack(?:[-_][A-Za-z0-9_.-]+)?")  # a container or project name
+# A named volume of this project in `-v name:/path` or `--mount source=name`; a path has a `/`.
+WAYSTACK_VOLUME = re.compile(
+    r"(?:-\w*v=?|--volume=)?[\w.-]*waystack[\w.-]*:/.*"
+    r"|.*\b(?:src|source)=[\w.-]*waystack[\w.-]*(?:,.*)?"
+)
 UNRESOLVED = re.compile(r"[$`*?\[{]")  # the shell would change this path
 
 DOCKER_OPTIONS = (
@@ -31,9 +36,10 @@ COMPOSE_OPTIONS = (
 )
 EXEC_OPTIONS = (
     "de:itTu:w:",
-    "detach detach-keys= env= env-file= index= interactive no-tty privileged tty user= workdir=",
+    "detach detach-keys= env= env-file= index= interactive no-tty no-TTY privileged tty "
+    "user= workdir=",
 )
-DOWN_OPTIONS = ("vt:", "volumes remove-orphans rmi= timeout= help")
+DOWN_OPTIONS = ("vt:", "volumes remove-orphans rmi= timeout= wait help")
 PRUNE_OPTIONS = ("af", "all force filter= help")
 
 Options = list[tuple[str, str]]
@@ -51,14 +57,17 @@ class ContainerCommand:
     command: list[str]
     env: dict[str, str]  # only what `-e` gives: the session's variables stay outside
     ours: bool
+    directory: Path | None  # the container's, when `-w` gives it
 
 
 def follow(directory: Path | None, target: str) -> Path | None:
     """The folder or file `target` names from `directory`, or None when the guard cannot tell."""
-    if directory is None or target in {"", "-"} or UNRESOLVED.search(target):
+    if target in {"", "-"} or UNRESOLVED.search(target):
+        return None
+    if directory is None and not target.startswith("/"):
         return None
     try:
-        return (directory / Path(target).expanduser()).resolve()
+        return (Path(directory or "/") / Path(target).expanduser()).resolve()
     except RuntimeError:  # `~someone`
         return None
 
@@ -122,16 +131,19 @@ def container_command(call: DockerCall, env: dict[str, str]) -> ContainerCommand
     if call.verb == "exec":
         ours = ours and bool(words) and OURS.fullmatch(words[0]) is not None
     inside: dict[str, str] = {}
+    directory = None
     for option, value in found:
         if option in {"-e", "--env"}:
             name, given, text = value.partition("=")
             inside[name] = text if given else env.get(name, "")
+        if option in {"-w", "--workdir"}:
+            directory = Path(value)
         ours = ours and option != "--env-file"  # the hook does not see what it sets
-    return ContainerCommand(words[1:], inside, ours)
+    return ContainerCommand(words[1:], inside, ours, directory)
 
 
 def volume_problem(call: DockerCall) -> str | None:
-    """Why the command could delete the volume that holds the developer's Postgres data."""
+    """Why the command could change the volume that holds the developer's Postgres data."""
     args, _, _ = standard_input(call.args)
     if call.verb == "compose down":
         found, _ = options(args, DOWN_OPTIONS, anywhere=True)
@@ -146,4 +158,9 @@ def volume_problem(call: DockerCall) -> str | None:
             return "deletes every unused named volume"
     if call.verb == "system prune" and any(arg.startswith("--vol") for arg in args):
         return "deletes unused volumes"
+    if call.verb in {"run", "create", "compose run"} and (
+        any(map(WAYSTACK_VOLUME.fullmatch, args))
+        or ("--volumes-from" in " ".join(args) and "waystack" in " ".join(args))
+    ):
+        return "opens a Waystack volume in another container"
     return None

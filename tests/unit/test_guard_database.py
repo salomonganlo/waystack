@@ -1149,3 +1149,162 @@ def test_the_tests_run_only_on_a_test_database(tests: str) -> None:
 def test_a_make_variable_for_the_tests_is_checked() -> None:
     assert blocked(f"make test {TEST_PG}/waystack_dev")
     assert not blocked(f"make test {TEST_PG}/waystack_test")
+
+
+# Second review of #258: a client mentioned by an unknown command is blocked everywhere.
+D = f"{LOCAL} waystack_dev"
+S = f"psql {LOCAL} -d waystack_scratch"
+DROP = "drop database waystack_dev;"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"< dump.sql psql {D}",
+        f"2>/dev/null psql {D}",
+        f">out.sql pg_dump {D}",
+        ">log docker compose down -v",
+        "2>&1 docker volume prune -a",
+        "docker compose 2>/dev/null down -v",
+        ">log make dev",
+        "uv run alembic -c '' upgrade head",
+        "timeout 5 >log make dev",
+        "true;>log make dev",
+        "true\n>log make dev",
+        "true &&>log make dev",
+        "bash 2>log -c 'make dev'",
+    ],
+)
+def test_a_redirection_anywhere_does_not_hide_a_command(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "podman exec other-pg-1 psql",
+        "kubectl exec pg -- psql",
+        "ssh example.com psql -l",
+        f"$(which psql) {D}",
+        f"PSQL=psql; $PSQL {D}",
+        f"find . -exec psql {D} -f {{}} \\;",
+        f"parallel psql {D}",
+        f"arch -arm64 psql {D}",
+        f"mise exec -- psql {D}",
+        f"uv -q run psql {D}",
+        f"setsid psql {D}",
+        f"flock /tmp/l psql {D}",
+        f"script -q /dev/null psql {D}",
+        f"noglob psql {D}",
+        f"builtin command psql {D}",
+        f"doas psql {D}",
+        f"ksh -c 'psql {D}'",
+        f"fish -c 'psql {D}'",
+        f"function f {{ dropdb {D}; }}; f",
+        f"f() {{ dropdb {D}; }}; f",
+        "python3 -c \"import os; os.system('dropdb x')\"",
+        "sudo -iu postgres psql",
+        "sudo -Hu postgres dropdb x",
+        f"sudo -nu postgres psql {D}",
+        "sudo -nu www make dev",
+        "echo make dev | sudo -iu www",
+        f"{{ echo ls; echo 'psql {D}'; }} | bash",
+        "echo make dev |\nbash",
+        # A command that prints, used to run something.
+        f"sed 's/x/psql {D}/e' f",
+        f"sed '1e psql {D}' f",
+        f"awk 'BEGIN {{ system(\"psql {D}\") }}'",
+        f"git bisect run psql {D}",
+        f"git -c alias.x='!psql {D}' x",
+        f"grep x $(psql {D})",
+        f"cat <<EOF\n$(psql {D})\nEOF",
+    ],
+)
+def test_a_client_behind_an_unknown_command_is_blocked(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"echo '-- reset\n{DROP}' | {S}",
+        f"{{ echo 'drop database waystack_dev'; }} | {S}",
+        f"( echo 'drop database waystack_dev' ) | {S}",
+        f"(echo 'drop database waystack_dev')|{S}",
+        f"{{ echo 'drop database'; echo 'waystack_dev'; }} | {S}",
+        f"echo '{DROP}' | tee x.sql | {S}",
+        f"echo '{DROP}' | cat | {S}",
+        f"echo '{DROP}' | sed 's/a/b/' | {S}",
+        f"cat - <<'EOF' | {S}\n{DROP}\nEOF",
+        f"if true; then echo '{DROP}'; fi | {S}",
+        f"echo '{DROP}' | {{ {S}; }}",
+        f"{{ {S}; }} <<< '{DROP}'",
+        f"echo '{DROP}' | bash -c '{S}'",
+        f"echo '{DROP}' | docker compose exec -T db psql -d waystack_scratch",
+        f"{S} -c '\\! dropdb waystack_dev'",
+        f"{S} -c '\\!ls'",
+    ],
+)
+def test_all_the_sql_of_a_pipeline_is_checked(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"{DEV_PG} uv run alembic current",
+        f"{DEV_PG} uv run alembic check",
+        f"{TEST_PG}/waystack_dev uv run coverage run -m pytest",
+        "docker run -v waystack_waystack-postgres:/data alpine ls",
+        "docker run --rm --volume=waystack-postgres:/data alpine rm -rf /data",
+        "docker run --mount type=volume,source=waystack-postgres,target=/data alpine ls",
+        "docker container run --volumes-from waystack-postgres-1 alpine ls",
+        "docker compose exec db rm -rf /var/lib/postgresql/data",
+        "docker compose exec db sh -c 'cd /var/lib/postgresql && rm -rf data'",
+        "docker compose exec -w /var/lib/postgresql db rm -rf data",
+        "docker exec waystack-postgres-1 find /var/lib/postgresql -delete",
+    ],
+)
+def test_other_ways_to_the_developers_data_are_blocked(command: str) -> None:
+    assert blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker compose down --wait",
+        "docker compose exec --no-TTY db psql -d waystack_scratch",
+        "docker compose exec db which psql",
+        "docker compose exec db ls /var/lib/postgresql",
+        "docker run --rm -v $PWD:/app alpine ls",
+        "docker run --rm -v /srv/waystack:/app alpine ls",
+        "(cd /tmp && ls); docker compose exec db psql -d waystack_scratch",
+        f"{AGENT_PG} uv run alembic current",
+        "uv run alembic current",
+        f"2>/dev/null {S} -c 'select 1' >out.txt",
+        f"{S} -At -c 'select 1' | wc -l",
+        f"git commit -m 'Block {DROP} through psql'; echo 'select 1' | {S}",
+        f"echo 'drop database waystack_scratch_1' | {S}",
+        f"test \"$({S} -c 'select 1')\" = 1",
+        f'n=$({S} -c "select 1")',
+        "grep -rn 'psql\\|dropdb' docs | head -5",
+        "rg psql | sort | uniq -c",
+        "sed -n '/psql/p' README.md",
+        "sed 's/psql/pg/g' README.md",
+        "sed -i '' 's/a/psql/' notes.md",  # an empty argument does not end the command
+        "awk '/psql/ {print $1}' README.md",
+        "find . -name psql",
+        "brew info psql",
+        "type psql",
+        "uv run pytest -k psql",
+        "uv run python -m pytest -k psql",
+        "npx ctx7@latest docs /postgres/postgres 'psql options'",
+        "cat > notes.md <<'EOF'\nRun psql and dropdb waystack_dev\nEOF",
+        "gh pr create --body \"$(cat <<'EOF'\nBlocks `sudo -iu postgres psql`,\n"
+        '{ dropdb x; } and find -exec psql\nEOF\n)"',
+        "git commit -F - <<'MSG'\nBlock $PSQL and docker compose down -v\n\ndropdb x\nMSG",
+        "$EDITOR notes.md",
+    ],
+)
+def test_commands_that_only_read_print_or_install_pass(command: str) -> None:
+    assert not blocked(command)

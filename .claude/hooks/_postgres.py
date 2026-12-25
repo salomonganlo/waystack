@@ -12,7 +12,7 @@ import getopt
 import re
 from dataclasses import dataclass
 
-from _shell import printed, standard_input
+from _shell import standard_input
 
 PORT = "54329"
 CONTAINER_PORT = "5432"  # the same server, seen from inside its container
@@ -139,6 +139,8 @@ def mentions_client(text: str) -> bool:
 
 def sql_problem(sql: str) -> str | None:
     """Why SQL given on the command line leaves the database the client was given."""
+    if "\\!" in sql:
+        return "runs a shell command with \\!"
     if CONNECT.search(sql):
         return "changes database with \\connect"
     # With and without the comments: a `--` inside a string is none.
@@ -151,12 +153,13 @@ def sql_problem(sql: str) -> str | None:
 
 
 def client_problem(
-    tool: str, args: list[str], piped: list[str], env: dict[str, str], *, container: bool
+    tool: str, args: list[str], text: str, env: dict[str, str], *, container: bool
 ) -> str | None:
-    """Why an agent may not run this Postgres client, given what is piped into it and the
-    variables it sees. Every host, port and database it names must be allowed, not only the
-    one that wins. In Waystack's own `container` the server is the local one by default."""
-    args, fed, _ = standard_input(args)
+    """Why an agent may not run this Postgres client, given the literal `text` of its whole
+    pipeline (its own SQL and what is piped into it) and the variables it sees. Every host,
+    port and database it names must be allowed, not only the one that wins. In Waystack's own
+    `container` the server is the local one by default."""
+    args, _, _ = standard_input(args)
     if len(args) == 1 and args[0] in INFORMATION:
         return None
     if tool in WHOLE_SERVER:
@@ -200,9 +203,4 @@ def client_problem(
         others = given("-T", "--template", "--maintenance-db")
         if not all(name in SYSTEM_DATABASES or NAME.fullmatch(name) for name in others):
             return "uses another database as its template or maintenance database"
-    if tool == "psql":
-        for sql in [*given("-c", "--command"), fed or "", printed(piped) or ""]:
-            problem = sql_problem(sql)
-            if problem:
-                return problem
-    return redirect_problem(env)
+    return (sql_problem(text) if tool == "psql" else None) or redirect_problem(env)
