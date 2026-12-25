@@ -5,6 +5,8 @@ from urllib.parse import unquote, urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import AppMode, Settings
 
@@ -38,6 +40,27 @@ class UnsafeConfiguration(Exception):
         super().__init__(
             "\n- ".join(["Waystack refuses to start with this configuration:", *problems])
         )
+
+
+class NeverStoredMiddleware:
+    """On the hosted site, tell browsers and proxies to keep no page or API answer: after a
+    sign-out, the Back button must not show the developer's pages again. Plain ASGI; the
+    stylesheets and scripts under /static may be kept."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"].startswith("/static/"):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_unstored(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        await self.app(scope, receive, send_unstored)
 
 
 def startup_problems(settings: Settings) -> list[str]:

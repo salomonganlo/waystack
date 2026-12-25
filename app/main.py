@@ -42,7 +42,7 @@ from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
 from app.github import PublicGitHubClient
-from app.hosting import UnsafeConfiguration, check_startup, served_hosts
+from app.hosting import NeverStoredMiddleware, UnsafeConfiguration, check_startup, served_hosts
 from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
@@ -152,6 +152,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         same_site="lax",
         https_only=hosted or settings.session_https_only,
     )
+    if hosted:
+        app.add_middleware(NeverStoredMiddleware)
     # Added last, so it runs first: a request under another name reaches nothing else.
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=served_hosts(settings), www_redirect=False

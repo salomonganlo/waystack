@@ -93,20 +93,14 @@ STILL_SIGNED_IN_THERE = Problem(
 )
 
 
-def _never_stored(response: Response) -> Response:
-    response.headers["Cache-Control"] = "no-store"
-    return response
-
-
 def _problem(request: Request, problem: Problem) -> Response:
-    page = templates.TemplateResponse(
+    return templates.TemplateResponse(
         request, "sign_in_problem.html", {"problem": problem}, status_code=problem.status
     )
-    return _never_stored(page)
 
 
 def _redirect(address: str) -> Response:
-    return _never_stored(RedirectResponse(address, status.HTTP_303_SEE_OTHER))
+    return RedirectResponse(address, status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/", response_class=HTMLResponse)

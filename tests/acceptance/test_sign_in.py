@@ -313,6 +313,16 @@ def test_a_stolen_cookie_is_worth_nothing_after_the_sign_out(
     assert_signed_out(thief)
 
 
+def test_no_page_is_kept_for_the_back_button(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    sign_in(site, service)
+
+    for path in ("/", "/profile", "/api/v1/profile", "/auth/login", "/not-found"):
+        assert site.get(path, follow_redirects=False).headers["Cache-Control"] == "no-store"
+    assert "no-store" not in site.get("/static/css/app.css").headers.get("Cache-Control", "")
+
+
 def test_signing_out_ends_one_browser_only(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
