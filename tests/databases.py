@@ -10,6 +10,7 @@ starts with the name in `TEST_DATABASE_URL`, and no other name is ever opened.
 import os
 import re
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from itertools import count
@@ -171,7 +172,8 @@ def stored_rows(
 @contextmanager
 def first_writes_together(engine: Engine, threads: int = 2) -> Iterator[None]:
     """Hold each thread at its first write (or row lock, on Postgres) until all `threads` are
-    at theirs: every one has then read what it needs before any has written."""
+    at theirs: every one has then read what it needs before any has written. Each then waits a
+    moment before it commits, so that the others write meanwhile unless a lock stops them."""
     together = threading.Barrier(threads, timeout=5)
     met = threading.local()
 
@@ -183,8 +185,14 @@ def first_writes_together(engine: Engine, threads: int = 2) -> Iterator[None]:
             met.yes = True
             together.wait()
 
+    def at_a_commit(_conn: object) -> None:
+        if getattr(met, "yes", False):
+            time.sleep(0.2)
+
     event.listen(engine, "before_cursor_execute", at_a_write)
+    event.listen(engine, "commit", at_a_commit)
     try:
         yield
     finally:
+        event.remove(engine, "commit", at_a_commit)
         event.remove(engine, "before_cursor_execute", at_a_write)

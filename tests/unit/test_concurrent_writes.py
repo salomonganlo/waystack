@@ -17,6 +17,7 @@ from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
 from app.domain.skill_graph import SkillGraph, load_skill_graph
+from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES
 from app.models import (
     CustomSkill,
     Developer,
@@ -207,20 +208,44 @@ def test_the_same_company_added_twice_at_once_is_stored_once(
         assert len(session.exec(select(TargetCompany)).all()) == 1
 
 
+def test_companies_added_at_once_never_pass_the_limit(
+    engine: Engine, graph: SkillGraph, roadmap_id: int
+) -> None:
+    def adding(name: str) -> Callable[[Roadmaps], str | None]:
+        return lambda roadmaps: roadmaps.add_target_company(
+            roadmaps.session.get_one(Roadmap, roadmap_id), name, None
+        )
+
+    with Session(engine) as session:
+        roadmaps = Roadmaps(session, graph, session.get_one(Developer, 1))
+        for number in range(MAX_TARGET_COMPANIES - 1):
+            assert adding(f"Company {number}")(roadmaps) is None
+
+    answers = at_once(engine, graph, adding("CareLink"), adding("Medora"))
+
+    assert sorted(answers, key=str) == [None, TOO_MANY_COMPANIES]
+    with Session(engine) as session:
+        assert len(session.exec(select(TargetCompany)).all()) == MAX_TARGET_COMPANIES
+
+
 def check_naming(company: str) -> MarketCheck:
     post = Post(company, "Engineer", "lever.co", None, "https://jobs.lever.co/x/1")
     group = CompanyPosts(company, (post,))
     return MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,), (group,))
 
 
+@pytest.mark.parametrize("checked_before", [True, False])
 def test_a_company_removed_while_a_market_check_is_stored_leaves_no_posts(
-    engine: Engine, graph: SkillGraph, roadmap_id: int
+    engine: Engine, graph: SkillGraph, roadmap_id: int, checked_before: bool
 ) -> None:
+    """Without an earlier check the removal finds no posts to drop: only the lock makes the
+    one storing them see that the company is gone."""
     with Session(engine) as session:
         roadmaps = Roadmaps(session, graph, session.get_one(Developer, 1))
         roadmap = session.get_one(Roadmap, roadmap_id)
         roadmaps.add_target_company(roadmap, "CareLink", None)
-        roadmaps.store_market(roadmap, check_naming("CareLink"), TODAY)
+        if checked_before:
+            roadmaps.store_market(roadmap, check_naming("CareLink"), TODAY)
         (company,) = roadmaps.target_companies(roadmap)
         assert company.id is not None
         company_id = company.id
