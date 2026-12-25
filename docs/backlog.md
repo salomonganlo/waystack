@@ -1,6 +1,6 @@
 # Extensions backlog
 
-Only after `/capability-check` passes for all 5 core capabilities. Each extension built goes into the worklog "About your build" table and is shown in the demo video.
+Only while `/capability-check` passes for all 5 core capabilities. Each extension starts as a GitHub issue and is listed in the README once built.
 
 - [ ] Skill IQ / LevelSets-style level check: LLM-generated 3–5 multiple-choice questions to verify a claimed level; fixed question bank as fallback.
 - [ ] OpenClassrooms-style capstone: each roadmap ends with one project brief combining its step skills.

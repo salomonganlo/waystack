@@ -49,7 +49,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-# Agent tooling (hooks, submission scripts) is standalone stdlib code, not part of the app.
+# Agent tooling (hooks, check scripts) is standalone stdlib code, not part of the app.
 extend-exclude = [".claude", ".agents", "scripts"]
 
 [tool.ruff.lint]

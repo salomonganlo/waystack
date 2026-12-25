@@ -11,7 +11,7 @@ How to read it:
 
 ## Contents
 
-- [Demo recording path (≤3 min)](#demo-recording-path-3-min)
+- [Quick tour (3 minutes)](#quick-tour-3-minutes)
 - [0. Setup](#0-setup)
 - [1. Skill profile](#1-skill-profile)
 - [2. Gap analysis](#2-gap-analysis)
@@ -26,9 +26,9 @@ How to read it:
 - [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
 - [Issue → scenario table](#issue--scenario-table)
 
-## Demo recording path (≤3 min)
+## Quick tour (3 minutes)
 
-The shortest run that shows all five capabilities, the AI failure and the two strongest extensions on screen. Reset the demo data first (0.1), with an LLM key and `TAVILY_API_KEY` set. Keep a second terminal ready to restart with `AI_OUTAGE=true` (0.4), or record the failure part last.
+The shortest run that shows all five capabilities, the AI failure and the two strongest extensions on screen. Reset the demo data first (0.1), with an LLM key and `TAVILY_API_KEY` set. Keep a second terminal ready to restart with `AI_OUTAGE=true` (0.4), or show the failure part last.
 
 | Time | Show | Steps in this guide |
 | --- | --- | --- |

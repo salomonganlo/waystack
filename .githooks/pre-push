@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Reject non-fast-forward pushes (history must not be rewritten), two Alembic heads,
-# and leaks in any commit being pushed, not only in the final files.
-# Unfinished submission items only warn here; /submission-check runs --final.
+# Reject non-fast-forward pushes (history is never rewritten), deletions, two Alembic
+# heads, Node files outside frontend/, and leaks in any commit being pushed, not only in
+# the final files. Unfinished submission items only warn; /submission-check runs --final.
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
 pushes=$(cat)
@@ -18,6 +18,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 done <<<"$pushes"
 python3 "$root/scripts/check_leaks.py" --push "$1" <<<"$pushes" || {
   echo "pre-push: a commit being pushed holds a leak, or the check could not run." >&2; exit 1; }
+# A branch cut before #256 has no such script; CI checks it once develop is merged in.
+if [[ -f "$root/scripts/check_node_files.py" ]]; then
+  python3 "$root/scripts/check_node_files.py" || {
+    echo "pre-push: Node files belong in frontend/." >&2; exit 1; }
+fi
 python3 "$root/scripts/check_submission.py" --skip-leaks || {
   echo "pre-push: a hard rule fails (see ❌ above)." >&2; exit 1; }
 exit 0

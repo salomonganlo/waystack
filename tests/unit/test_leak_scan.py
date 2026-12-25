@@ -178,3 +178,16 @@ def test_only_four_other_characters_match_an_ascii_letter() -> None:
 
     assert set(re.findall(r"(?i)[a-z]", others)) == set(leaks.ASCII_LOOKALIKES)
     assert {c for c in others if len(c.lower()) != 1} <= set(leaks.ASCII_LOOKALIKES)
+
+
+def test_an_escaped_line_break_before_a_local_folder_is_not_a_hostname() -> None:
+    assert leaks.find_leaks("ignore:\\n" + ".local/\\n.venv/") == []
+    assert leaks.find_leaks("size\\t" + ".local 2932") == []
+
+
+@pytest.mark.parametrize("before", ["", "\\n", "\\\\", "\n"])
+def test_a_hostname_after_a_break_or_a_backslash_is_still_found(before: str) -> None:
+    line = before.count("\n") + 1
+    host = "Demo-MacBook-Pro" + ".local"
+
+    assert leaks.find_leaks(before + host) == [f"machine hostname (line {line})"]

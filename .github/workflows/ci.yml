@@ -1,5 +1,5 @@
 # The project's checks on every pull request and push to develop and main (#172).
-# Python only (uv; the Tailwind CLI is the standalone binary from pytailwindcss). No secrets:
+# Python (uv; the Tailwind CLI is the standalone binary from pytailwindcss). No secrets:
 # the suite runs on fakes and no step reads an API key.
 name: CI
 
@@ -24,7 +24,7 @@ jobs:
       # Actions are pinned to a full commit SHA (a tag can be moved), the release in a comment.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the worklog checks read the Decision trailers in the history
+          fetch-depth: 0 # the skill ID check compares with the base branch, the submission check reads the log
 
       # Every tracked file, session logs of any size included (#255). It needs no install.
       - name: No secrets or personal details
@@ -64,12 +64,16 @@ jobs:
           uv run alembic upgrade head
           uv run alembic check
 
-      - name: Worklog and rules
-        run: |
-          python3 scripts/check_submission.py --skip-leaks
-          # Strict (#249): a branch must end with a commit after its last Decision commit,
-          # which records that commit's hash; else the base's Commits fields go stale on merge.
-          python3 scripts/sync_decision_commits.py --check
+      - name: Skill IDs keep their skill
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: python3 scripts/check_skill_ids.py --base "$BASE"
+
+      - name: Node files stay in frontend/
+        run: python3 scripts/check_node_files.py
+
+      - name: Submission rules
+        run: python3 scripts/check_submission.py --skip-leaks
 
       - name: Committed stylesheet is up to date
         run: |

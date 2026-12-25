@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import ModuleType
 
@@ -85,6 +86,23 @@ def test_the_catch_up_leaves_room_in_the_hook_timeout(exporter: ModuleType) -> N
     (hook,) = settings["hooks"]["SessionStart"][0]["hooks"]
 
     assert hook["timeout"] / 2 >= exporter.CATCH_UP_SECONDS
+
+
+def test_the_session_start_message_recalls_the_rules_and_scans_nothing(tmp_path: Path) -> None:
+    (tmp_path / ".claude" / "hooks").mkdir(parents=True)  # no export script: nothing is exported
+
+    done = subprocess.run(
+        [HOOKS / "session_start.sh"],
+        input="{}",
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert done.returncode == 0
+    assert "/decision" in done.stdout
+    assert done.stderr == ""
 
 
 def test_the_session_status_does_not_scan_for_leaks(

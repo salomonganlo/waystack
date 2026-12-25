@@ -2,35 +2,16 @@
 # Enabled with: git config core.hooksPath .githooks
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
-# Keep each decision's "Commits" field in sync with history (a commit can't
-# hold its own hash, so each commit records the earlier ones). Auto-stage only
-# when the worklog has no unstaged edits of the user's own.
-if ! python3 "$root/scripts/sync_decision_commits.py" --check 2>/dev/null; then
-  if git diff --quiet -- .worklog/README.md; then
-    python3 "$root/scripts/sync_decision_commits.py"
-    git add .worklog/README.md
-  else
-    echo "pre-commit: .worklog/README.md has unstaged edits and its Commits fields are out of date." >&2
-    echo "Run: python3 scripts/sync_decision_commits.py && git add .worklog/README.md" >&2
-    exit 1
-  fi
-fi
 python3 "$root/scripts/scan_staged.py"
 # Merge leftovers: conflict markers, and a second Alembic head from a parallel branch.
-# Like the worklog sync above, these run only when a commit goes through this hook.
-# git skips it for a merge it commits on its own, so pre-merge-commit stops those
-# merges and the `git commit` that finishes them runs this hook. Only
-# `git merge --no-verify` gets past: post-merge then warns, and pre-push rechecks
-# the Alembic heads.
+# These run only when a commit goes through this hook. git skips it for a merge it
+# commits on its own, so pre-merge-commit stops those merges and the `git commit` that
+# finishes them runs this hook. Only `git merge --no-verify` gets past: post-merge then
+# warns, and pre-push rechecks the Alembic heads.
 python3 "$root/scripts/check_conflict_markers.py"
 python3 "$root/scripts/check_alembic_heads.py" --staged
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks protect --staged --redact --no-banner
-fi
-# Worklog size limit (hard rule: under 200 lines).
-if git diff --cached --name-only | grep -qx ".worklog/README.md"; then
-  n=$(git show :.worklog/README.md | wc -l | tr -d ' ')
-  if (( n >= 200 )); then echo "pre-commit: .worklog/README.md has $n lines (limit 200)" >&2; exit 1; fi
 fi
 # Python lint on staged files, once the project exists.
 py=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py' || true)
