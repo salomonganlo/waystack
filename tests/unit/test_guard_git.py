@@ -175,3 +175,8 @@ def test_ordinary_commands_pass(command: str) -> None:
 )
 def test_text_that_only_mentions_a_command_passes(command: str) -> None:
     assert verdict(command) == ALLOWED
+
+
+def test_a_quoted_heredoc_mark_does_not_hide_the_next_lines() -> None:
+    assert verdict("grep -n '<<EOF' x\ngit rebase main\nEOF") == BLOCKED
+    assert verdict("cat <<'EOF'\ngit rebase main\nEOF") == ALLOWED

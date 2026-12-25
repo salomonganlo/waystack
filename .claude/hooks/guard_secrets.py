@@ -48,6 +48,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(PROJECT / "scripts")]
 from _leaks import SECRET_PATTERNS
 from _shell import (
     HEREDOC_WORD,
+    PIPE,
     WRAPPERS,
     Prefix,
     basename,
@@ -567,7 +568,7 @@ def check(cmd: str, variables: dict[str, str]) -> None:
         commands = segments(mask(text))
     pipeline: list[list[str]] = []
     for operator, tokens in commands:
-        if operator not in {"|", "|&"}:
+        if not PIPE.search(operator):
             pipeline = []
         if any(SECRET_VARIABLE.search(token) for token in tokens):
             block("this command expands a secret variable")
