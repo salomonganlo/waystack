@@ -287,21 +287,34 @@ def test_a_completion_checked_against_a_replaced_version_is_refused(
     assert 'data-level="Beginner"' in git
 
 
+# A completion of Git raises its row in the profile. SQLite locks the whole database for any
+# write, Postgres only the rows written: these are the ones the completion needs.
+LOCK_THE_PROFILE = text("UPDATE profileskill SET years = years")
+
+
 def test_a_completion_waits_for_a_simultaneous_write_instead_of_failing(
     client: TestClient,
 ) -> None:
     page = client.get(open_python_backend(client)).text
     engine = cast(FastAPI, client.app).state.engine
 
+    released = threading.Event()
+
+    def release(other: Connection) -> None:
+        released.set()  # before the commit: the completion can only follow it
+        other.commit()
+
     with engine.connect() as other:  # another request is writing, and holds the lock
-        other.execute(text("UPDATE roadmap SET hours_per_week = hours_per_week"))
-        finish = threading.Timer(0.3, other.commit)
+        other.execute(LOCK_THE_PROFILE)
+        finish = threading.Timer(0.3, release, args=(other,))
         finish.start()
         try:
             response = complete(client, page, 1)
+            waited = released.is_set()
         finally:
             finish.join()
 
+    assert waited
     assert response.status_code == 200
     assert rows(response.text, "data-step")[GIT]["status"] == "done_self_reported"
 
@@ -319,7 +332,7 @@ def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
     served, released = threading.Event(), threading.Event()
     token_header = {HEADER_NAME: client.page_token()}  # this request skips the test client
 
-    async def complete_and_meanwhile_open_the_picker() -> tuple[bool, int, httpx2.Response]:
+    async def complete_and_meanwhile_open_the_picker() -> tuple[bool, int, bool, httpx2.Response]:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(
             transport=transport, base_url="http://testserver", cookies=dict(client.cookies)
@@ -330,8 +343,9 @@ def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
             await asyncio.sleep(0.2)  # the completion is now waiting for the lock
             picker = await http.get("/")
             released_first = released.is_set()  # read before the release can start
+            still_waiting = not completion.done()
             served.set()
-            return released_first, picker.status_code, await completion
+            return released_first, picker.status_code, still_waiting, await completion
 
     def release(other: Connection) -> None:
         served.wait(HELD)  # a picker stuck behind the completion is never served
@@ -339,18 +353,19 @@ def test_a_request_waiting_for_the_write_lock_does_not_hold_up_the_others(
         released.set()
 
     with app.state.engine.connect() as other:  # another request is writing, and holds the lock
-        other.execute(text("UPDATE roadmap SET hours_per_week = hours_per_week"))
+        other.execute(LOCK_THE_PROFILE)
         finish = threading.Thread(target=release, args=(other,))
         finish.start()
         try:
-            released_first, picker_status, completion = asyncio.run(
+            released_first, picker_status, still_waiting, completion = asyncio.run(
                 complete_and_meanwhile_open_the_picker()
             )
         finally:
             finish.join()
 
     assert picker_status == 303  # served (to the profile) …
-    assert not released_first  # … while the completion still waited for the lock
+    assert not released_first  # … before the lock was released …
+    assert still_waiting  # … while the completion still waited for it
     assert completion.status_code == 200
     assert rows(completion.text, "data-step")[GIT]["status"] == "done_self_reported"
 

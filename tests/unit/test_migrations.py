@@ -163,7 +163,8 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
             )
         )
         connection.execute(
-            text("INSERT INTO custom_skills VALUES (1, 'Ärlang'), (2, 'Rust'), (3, 'ärlang')")
+            # No ids given: on Postgres, an explicit one leaves the sequence behind.
+            text("INSERT INTO custom_skills (name) VALUES ('Ärlang'), ('Rust'), ('ärlang')")
         )
         connection.execute(
             text(
@@ -175,16 +176,17 @@ def test_upgrading_to_the_name_key_backfills_it_and_merges_unicode_duplicates(
         )
         command.upgrade(_config(connection), "head")
 
-        skills = connection.execute(text("SELECT id, name, name_key FROM custom_skills")).all()
+        skills = connection.execute(
+            text("SELECT id, name, name_key FROM custom_skills ORDER BY id")
+        ).all()
         profile = connection.execute(
             text("SELECT id, developer_id, custom_skill_id FROM profileskill ORDER BY id")
         ).all()
 
-    assert sorted(skills) == [
-        (1, "Ärlang", "ärlang"),
-        (2, "Rust", "rust"),
-        (3, "AI-assisted coding", "ai-assisted coding"),  # the seeded baseline skill
-    ]
+    *kept, baseline = skills
+    assert kept == [(1, "Ärlang", "ärlang"), (2, "Rust", "rust")]
+    # The seeded baseline skill: its id is 3 on SQLite, which reuses the merged row's, else 4.
+    assert tuple(baseline)[1:] == ("AI-assisted coding", "ai-assisted coding")
     assert profile == [(1, 1, 1), (3, 2, 1)]
 
 

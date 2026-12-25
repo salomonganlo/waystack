@@ -7,7 +7,7 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, update
+from sqlalchemy import Engine, text, update
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, create_engine, select
 
@@ -68,9 +68,10 @@ def new_roadmap(graph: SkillGraph, *names: str, active: bool = True) -> Roadmap:
 def roadmap_id(engine: Engine, graph: SkillGraph) -> int:
     """The active roadmap of developer 1, planned as path version 1."""
     with Session(engine) as session:
-        developer = Developer(id=1, display_name="Dev", email="dev@example.com")
+        developer = Developer(display_name="Dev", email="dev@example.com")
         session.add(developer)
         session.commit()
+        assert developer.id == 1  # the first row of a new database
         roadmap = new_roadmap(graph, "Git", "Docker")
         session.add(roadmap)
         session.commit()
@@ -251,6 +252,17 @@ def test_the_same_new_custom_skill_stored_twice_at_once_is_one_row(
     assert first == second
     with Session(engine) as session:
         assert len(session.exec(select(CustomSkill).where(CustomSkill.name == "Rust")).all()) == 1
+
+
+def test_a_custom_skill_whose_id_is_taken_is_an_error_not_a_silent_skip(
+    engine: Engine, graph: SkillGraph
+) -> None:
+    """A sequence left behind the rows (a careless copy of data) must not go unseen."""
+    with Session(engine) as session:
+        session.connection().execute(text("ALTER SEQUENCE custom_skills_id_seq RESTART WITH 1"))
+
+        with pytest.raises(RuntimeError, match="sequence"):
+            custom_skill_named(session, graph, "Rust")
 
 
 def test_the_same_domain_stored_twice_at_once_is_one_row(

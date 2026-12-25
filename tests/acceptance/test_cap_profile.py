@@ -31,7 +31,7 @@ from tests.conftest import (
     busy_text,
     use_chat_models,
 )
-from tests.databases import another_connection, stored_rows, write_at_once
+from tests.databases import SERVER, another_connection, stored_rows, write_at_once
 
 
 def test_without_a_session_the_root_page_shows_the_profile_picker(client: TestClient) -> None:
@@ -367,6 +367,22 @@ def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
             BASELINE_SKILL_NAME,
             "RUST",
         ]
+
+
+@pytest.mark.skipif(SERVER is not None, reason="the trigger is SQLite's")
+def test_a_custom_skill_that_was_skipped_without_a_twin_is_an_error(client: TestClient) -> None:
+    """ON CONFLICT DO NOTHING also skips a clash on the id; a trigger stands in for one."""
+    create_developer(client)
+    with cast(FastAPI, client.app).state.engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TRIGGER skipped BEFORE INSERT ON custom_skills"
+                " BEGIN SELECT RAISE(IGNORE); END"
+            )
+        )
+
+    with pytest.raises(RuntimeError, match="not stored"):
+        add_custom_skill(client, "Rust")
 
 
 @pytest.mark.parametrize("name", ["Next.js", "next.js", "  PYTHON ", FULL_WIDTH_PYTHON])

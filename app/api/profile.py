@@ -198,10 +198,14 @@ def custom_skill_named(session: Session, graph: SkillGraph, name: str) -> Custom
     key = skill_name_key(name)
     # ON CONFLICT DO NOTHING: when another request stored the key first, theirs is reused. It
     # names no index: on Postgres, two inserts at once can clash on the unique name instead.
+    # A clash on the id is skipped too, and then no row has the key.
     session.exec(
         insert_into(session, CustomSkill).values(name=name, name_key=key).on_conflict_do_nothing()
     )
-    return session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one()
+    stored = session.exec(select(CustomSkill).where(CustomSkill.name_key == key)).one_or_none()
+    if stored is None:
+        raise RuntimeError("a custom skill was not stored: is its id sequence behind the table?")
+    return stored
 
 
 def profile_skill_of(
