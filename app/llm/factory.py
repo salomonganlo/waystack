@@ -345,10 +345,10 @@ def _has_nul(value: object) -> bool:
 
 
 def build_chat_models(
-    settings: Settings, init: InitChatModel = init_chat_model, meter: CallMeter | None = None
+    settings: Settings, *, meter: CallMeter, init: InitChatModel = init_chat_model
 ) -> ChatModels:
     """The chat models of `settings`; `init` builds one model (a seam for tests), and `meter`
-    hears of every attempt at a call."""
+    hears of every attempt at a call: the app's ledger, so it has no default to forget."""
     models: list[BaseChatModel] = []
     built: list[ModelChoice] = []
     for choice in settings.model_choices:
@@ -380,7 +380,7 @@ def build_chat_models(
         outage=settings.ai_outage,
         max_retries=settings.llm_max_retries,
         max_output_tokens=settings.llm_max_output_tokens,
-        meter=meter or LogMeter(),
+        meter=meter,
     )
 
 

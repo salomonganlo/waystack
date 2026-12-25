@@ -114,11 +114,15 @@ def _store(version: PathVersion, enrichment: Enrichment, search_on: bool) -> Non
             version.summary, version.summary_source = enrichment.summary, TextSource.AI
         elif summary_failure and summary_failure.final:
             version.summary_source = TextSource.FALLBACK
-    reasons = (
-        _step_text_reason(version.steps, enrichment.text_reasons),
-        enrichment.search_failure,
+    # A reason already given for the step text is not said again for the other parts.
+    others = (
+        *enrichment.search_reasons,
         summary_failure and summary_failure.reason,
         *_kept_fallbacks(version, search_on),
+    )
+    reasons = (
+        _step_text_reason(version.steps, enrichment.text_reasons),
+        *(reason for reason in others if reason not in enrichment.text_reasons),
     )
     version.ai_unavailable_reason = "; ".join(dict.fromkeys(filter(None, reasons))) or None
 

@@ -16,6 +16,7 @@ from pydantic import SecretStr, ValidationError
 
 from app.config import Settings
 from app.llm.factory import ChatModels, build_chat_models
+from app.llm.paid_calls import LogMeter
 from evals.goal_interpretation import ExpectedOutputs
 
 
@@ -36,7 +37,9 @@ def settings(**values: Any) -> Settings:
 
 def test_the_default_is_a_haiku_class_claude_model_with_a_4s_timeout_and_2_retries() -> None:
     """The retries are the app's: the client makes one attempt, so that each is metered."""
-    chat_models = build_chat_models(settings(anthropic_api_key=SecretStr("test-key")))
+    chat_models = build_chat_models(
+        settings(anthropic_api_key=SecretStr("test-key")), meter=LogMeter()
+    )
 
     [model] = chat_models.models
     assert isinstance(model, ChatAnthropic)
@@ -57,6 +60,7 @@ def test_the_provider_model_timeout_and_retries_come_from_settings() -> None:
             llm_max_retries=1,
             openai_api_key=SecretStr("test-key"),
         ),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -78,6 +82,7 @@ def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
             openrouter_api_key=SecretStr("test-key"),
             llm_fallbacks="ollama:llama3.1, openrouter:some/model",
         ),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -100,7 +105,7 @@ def test_a_provider_without_its_key_is_left_out_of_the_chain() -> None:
     init = RecordingInit()
 
     chat_models = build_chat_models(
-        settings(llm_fallbacks="openai:gpt-test,ollama:llama3.1"), init=init
+        settings(llm_fallbacks="openai:gpt-test,ollama:llama3.1"), meter=LogMeter(), init=init
     )
 
     assert [c["model_provider"] for c in init.calls] == ["ollama"]
@@ -145,14 +150,20 @@ def test_provider_keys_are_secret_settings_never_shown(monkeypatch: pytest.Monke
 
 
 def test_langsmith_tracing_is_off_unless_configured() -> None:
-    assert build_chat_models(settings(anthropic_api_key=SecretStr("test-key"))).tracing is None
+    assert (
+        build_chat_models(
+            settings(anthropic_api_key=SecretStr("test-key")), meter=LogMeter()
+        ).tracing
+        is None
+    )
 
     traced = build_chat_models(
         settings(
             anthropic_api_key=SecretStr("test-key"),
             langsmith_tracing=True,
             langsmith_api_key=SecretStr("test-key"),
-        )
+        ),
+        meter=LogMeter(),
     )
 
     assert traced.tracing is not None
@@ -168,7 +179,7 @@ def test_the_trace_project_comes_from_langsmith_project(monkeypatch: pytest.Monk
         langsmith_api_key=SecretStr("test-key"),
     )
 
-    tracing = build_chat_models(configured).tracing
+    tracing = build_chat_models(configured, meter=LogMeter()).tracing
 
     assert tracing is not None
     assert tracing.project == "demo-project"
@@ -176,7 +187,7 @@ def test_the_trace_project_comes_from_langsmith_project(monkeypatch: pytest.Monk
 
 def test_langsmith_tracing_without_a_key_stays_off() -> None:
     chat_models = build_chat_models(
-        settings(anthropic_api_key=SecretStr("test-key"), langsmith_tracing=True)
+        settings(anthropic_api_key=SecretStr("test-key"), langsmith_tracing=True), meter=LogMeter()
     )
 
     assert chat_models.tracing is None
@@ -192,6 +203,7 @@ def test_a_provider_whose_integration_is_not_installed_is_left_out_with_a_warnin
 
     chat_models = build_chat_models(
         settings(anthropic_api_key=SecretStr("test-key"), llm_fallbacks="ollama:llama3.1"),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -213,6 +225,7 @@ def test_any_error_building_a_provider_leaves_it_out_with_a_warning_naming_only_
 
     chat_models = build_chat_models(
         settings(anthropic_api_key=SecretStr("test-key"), llm_fallbacks="ollama:llama3.1"),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -226,7 +239,9 @@ def test_any_error_building_a_provider_leaves_it_out_with_a_warning_naming_only_
 def test_ollama_gets_its_timeout_through_the_http_client_and_no_unsupported_retries() -> None:
     init = RecordingInit()
 
-    build_chat_models(settings(llm_provider="ollama", llm_model="llama3.1"), init=init)
+    build_chat_models(
+        settings(llm_provider="ollama", llm_model="llama3.1"), meter=LogMeter(), init=init
+    )
 
     [call] = init.calls
     assert call["client_kwargs"] == {"timeout": 4}
@@ -248,7 +263,8 @@ def real_chain() -> dict[str, BaseChatModel]:
             openrouter_api_key=key,
             google_api_key=key,
             anthropic_api_key=key,
-        )
+        ),
+        meter=LogMeter(),
     )
     return {type(model).__name__ + str(i): model for i, model in enumerate(chat_models.models)}
 
@@ -291,7 +307,8 @@ def test_gemini_with_no_retries_makes_one_attempt_not_the_sdk_default() -> None:
             llm_model="gemini-test",
             llm_max_retries=0,
             google_api_key=SecretStr("test-key"),
-        )
+        ),
+        meter=LogMeter(),
     )
 
     [gemini] = chat_models.models
@@ -334,7 +351,7 @@ def test_a_shell_exported_switch_and_key_turn_the_app_setting_on(
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
 
-    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+    chat_models = build_chat_models(Settings(_env_file=None), meter=LogMeter())  # pyright: ignore[reportCallIssue]
 
     assert chat_models.tracing is not None
 
@@ -355,6 +372,6 @@ def test_other_shell_variables_leave_the_app_setting_off(
         monkeypatch.setenv(variable, value)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
 
-    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+    chat_models = build_chat_models(Settings(_env_file=None), meter=LogMeter())  # pyright: ignore[reportCallIssue]
 
     assert chat_models.tracing is None
