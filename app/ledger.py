@@ -129,12 +129,18 @@ class Ledger:
 
     def settle(self, call: PaidCall, outcome: Outcome, cost: Decimal | None) -> bool:
         """Replace the reservation by the real cost, once: False when it is settled already,
-        or was never written. The call stays in the periods it was reserved in."""
+        or was never written. The call stays in the periods it was reserved in. A cost that makes
+        no sense never gives budget back: the highest one is spent."""
+        known = cost is None or (cost.is_finite() and cost >= FREE)
         with Session(self.engine) as session:
             settled = session.exec(
                 update(LedgerEntry)
                 .where(col(LedgerEntry.id) == call.id, _IS_OPEN)
-                .values(status=CallStatus(outcome.value), cost=cost, settled_at=self.clock())
+                .values(
+                    status=CallStatus(outcome.value),
+                    cost=cost if known else LedgerEntry.reserved,
+                    settled_at=self.clock(),
+                )
             )
             session.commit()
             return settled.rowcount == 1
@@ -213,14 +219,20 @@ class LedgerMeter:
 
     async def _write(self, call: PaidCall, request: AIRequest | None) -> None:
         """Reserve in a thread. Cancelled meanwhile, the call is not made, but the thread goes
-        on: wait for it, and take back what it reserved."""
+        on: wait for it, and take back what it reserved. If that fails, the reservation counts
+        until it is closed as lost; the cancellation goes on either way."""
         writing = asyncio.ensure_future(run_in_threadpool(self._ledger.reserve, call, request))
         try:
             await asyncio.shield(writing)
         except asyncio.CancelledError:
             await asyncio.wait({writing})
             if writing.exception() is None:
-                await run_in_threadpool(self._ledger.settle, call, Outcome.REJECTED, FREE)
+                try:
+                    await run_in_threadpool(self._ledger.settle, call, Outcome.REJECTED, FREE)
+                except SQLAlchemyError as error:
+                    logger.error(
+                        "Cancelled call %s not given back (%s)", call.kind, type(error).__name__
+                    )
             raise
 
     async def after(self, call: PaidCall, outcome: Outcome, cost: Decimal | None) -> None:

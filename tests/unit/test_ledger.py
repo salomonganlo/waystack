@@ -11,6 +11,7 @@ from uuid import UUID
 
 import pytest
 from sqlalchemy import Engine, delete, text
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, create_engine, select
 
 from app.db import connect_args, migrate_to_head
@@ -106,6 +107,20 @@ def test_a_call_is_settled_once(engine: Engine) -> None:
 
     [entry] = entries(engine)
     assert (entry.status, entry.cost) == (CallStatus.REJECTED, 0)
+
+
+@pytest.mark.parametrize("cost", ["-1", "NaN", "Infinity", "-Infinity"])
+def test_a_cost_that_makes_no_sense_leaves_the_highest_one_spent(
+    engine: Engine, clock: Clock, cost: str
+) -> None:
+    ledger = Ledger(engine, Budget(site_day=CENT), clock)
+    ledger.reserve(call := paid(), None)
+
+    assert ledger.settle(call, Outcome.ANSWERED, Decimal(cost))
+
+    [entry] = entries(engine)
+    assert (entry.status, entry.cost) == (CallStatus.ANSWERED, CENT)
+    refusal(ledger, paid())
 
 
 def test_amounts_are_exact_and_a_finer_one_is_rounded_up(engine: Engine, clock: Clock) -> None:
@@ -357,6 +372,50 @@ def test_a_call_cancelled_while_it_is_reserved_is_given_back(
 
     [entry] = entries(engine)
     assert (entry.status, entry.cost) == (CallStatus.REJECTED, 0)
+
+
+@pytest.mark.parametrize("budget", [Budget(), Budget(site_day=CENT)])
+def test_a_cancelled_call_stays_cancelled_when_giving_it_back_fails(
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    budget: Budget,
+) -> None:
+    ledger = Ledger(engine, budget)
+    started, go_on = threading.Event(), threading.Event()
+    reserve = Ledger.reserve
+    made: list[bool] = []
+
+    def slow_reserve(self: Ledger, call: PaidCall, request: AIRequest | None) -> None:
+        started.set()
+        assert go_on.wait(5)
+        reserve(self, call, request)
+
+    def no_settle(*_: object) -> bool:
+        raise OperationalError("UPDATE paid_call", {}, Exception("private words"))
+
+    monkeypatch.setattr(Ledger, "reserve", slow_reserve)
+    monkeypatch.setattr(Ledger, "settle", no_settle)
+
+    async def call_provider() -> None:
+        async with metered(LedgerMeter(ledger), paid()):
+            made.append(True)
+
+    async def run() -> None:
+        calling = asyncio.create_task(call_provider())
+        await asyncio.to_thread(started.wait, 5)
+        calling.cancel()
+        await asyncio.sleep(0)
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await calling
+
+    asyncio.run(run())
+
+    assert made == []
+    assert "OperationalError" in caplog.text and "private words" not in caplog.text
+    [entry] = entries(engine)
+    assert entry.status is CallStatus.RESERVED  # it counts, and is closed as lost later
 
 
 def test_the_parallel_calls_of_a_request_hold_one_connection_at_a_time(engine: Engine) -> None:
