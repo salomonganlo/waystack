@@ -2,7 +2,8 @@
 `TEST_DATABASE_URL` names one, a Postgres database per test (#258).
 
 On Postgres the migrations run once, into a template database; each test gets its own copy
-of it, dropped afterwards. The server's role needs CREATEDB. Every database the suite makes
+of it, dropped afterwards. The server's role needs CREATEDB. Several processes can run at once
+(`pytest -n 4`), each with its own template. Every database the suite makes
 starts with the name in `TEST_DATABASE_URL`, and no other name is ever opened.
 """
 
@@ -11,10 +12,12 @@ import re
 import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from itertools import count
+from typing import Self
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import URL, Engine, NullPool, event, inspect, text
+from sqlalchemy import URL, Connection, Engine, NullPool, event, inspect, text
 from sqlalchemy.engine import make_url
 from sqlmodel import create_engine
 
@@ -60,23 +63,64 @@ needs_postgres = pytest.mark.skipif(
 )
 
 
-def _on_server(server: URL, statement: str) -> None:
-    """Run a statement that Postgres refuses inside a transaction (CREATE, DROP DATABASE)."""
-    engine = create_engine(server, poolclass=NullPool, isolation_level="AUTOCOMMIT")
-    with engine.connect() as connection:
-        connection.execute(text(statement))
+class TestRun:
+    """One pytest process on the server: every database it makes, `<base>_<run>_<n>`.
 
+    It holds an advisory lock on its run for as long as it lives. A killed run loses its lock
+    with its connection, and the next run drops what it left behind.
+    """
 
-@contextmanager
-def postgres_database(server: URL, template: str = "template1") -> Iterator[URL]:
-    """A new database copied from `template`, dropped at the end with any open connection."""
-    name = f"{server.database}_{uuid4().hex[:12]}"
-    assert is_test_database(name)
-    _on_server(server, f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
-    try:
-        yield server.set(database=name)
-    finally:
-        _on_server(server, f'DROP DATABASE "{name}" WITH (FORCE)')
+    __test__ = False  # not a test class, whatever its name
+
+    def __init__(self, server: URL, lock: Connection, run: str) -> None:
+        self._server, self._lock, self._run = server, lock, run
+        self._numbers = count(1)
+
+    @classmethod
+    @contextmanager
+    def on(cls, server: URL) -> Iterator[Self]:
+        engine = create_engine(server, poolclass=NullPool, isolation_level="AUTOCOMMIT")
+        with engine.connect() as lock:
+            run = cls(server, lock, uuid4().hex[:8])
+            assert run.is_free(run._run)  # and now taken
+            run.drop_left_behind()
+            yield run
+
+    def is_free(self, run: str) -> bool:
+        """Take the lock of `run`, unless a live process holds it."""
+        taken = self._lock.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": int(run, 16)})
+        return bool(taken.scalar_one())
+
+    def drop_left_behind(self) -> None:
+        """Drop the databases of runs that no longer live."""
+        name = re.compile(rf"{self._server.database}_([0-9a-f]{{8}})_\d+")
+        for database in self._lock.execute(text("SELECT datname FROM pg_database")).scalars().all():
+            match = name.fullmatch(database)
+            if match and match[1] != self._run and self.is_free(match[1]):
+                self._drop(database)
+
+    @contextmanager
+    def database(self, template: str = "template1") -> Iterator[URL]:
+        """A new database copied from `template`, dropped at the end with any open connection."""
+        name = f"{self._server.database}_{self._run}_{next(self._numbers)}"
+        assert is_test_database(name)
+        self._lock.execute(text(f'CREATE DATABASE "{name}" TEMPLATE "{template}"'))
+        try:
+            yield self._server.set(database=name)
+        finally:
+            self._drop(name)
+
+    def _drop(self, name: str) -> None:
+        # Not WITH (FORCE): it fails when the server's own autovacuum is in the database, which a
+        # plain DROP waits out.
+        self._lock.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                " WHERE datname = :name AND usename = current_user"
+            ),
+            {"name": name},
+        )
+        self._lock.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
 
 
 def as_text(url: URL) -> str:

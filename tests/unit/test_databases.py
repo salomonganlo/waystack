@@ -156,7 +156,7 @@ def test_one_command_starts_postgres_and_one_runs_the_tests_on_it() -> None:
     (tests,) = run_make("test-postgres")
     # The address in the one form the database hook accepts.
     address = r"postgresql\+psycopg://waystack_agent:[\w.~!*+=:-]+@127\.0\.0\.1:54329/waystack_test"
-    assert re.fullmatch(rf"TEST_DATABASE_URL={address} uv run pytest", tests)
+    assert re.fullmatch(rf"TEST_DATABASE_URL={address} uv run pytest -n 4", tests)
 
 
 def test_ci_runs_the_suite_on_the_local_postgres_with_its_roles() -> None:

@@ -49,7 +49,7 @@ from app.web import (
     get_resource_search,
     get_today,
 )
-from tests.databases import SERVER, as_text, opens_a_test_database, postgres_database
+from tests.databases import SERVER, TestRun, as_text, opens_a_test_database
 
 FAKE_SESSION_KEY = "test-key"
 
@@ -367,34 +367,46 @@ def isolated_settings(**values: Any) -> Settings:
 
 
 @pytest.fixture(scope="session")
-def migrated_template() -> Iterator[str | None]:
-    """On Postgres, the name of a database at the latest revision that tests copy."""
+def postgres_run() -> Iterator[TestRun | None]:
+    """This process's own databases on the Postgres server; None on SQLite."""
     if SERVER is None:
         yield None
         return
-    with postgres_database(SERVER) as url:
+    with TestRun.on(SERVER) as run:
+        yield run
+
+
+@pytest.fixture(scope="session")
+def migrated_template(postgres_run: TestRun | None) -> Iterator[str | None]:
+    """On Postgres, the name of a database at the latest revision that tests copy."""
+    if postgres_run is None:
+        yield None
+        return
+    with postgres_run.database() as url:
         migrate_to_head(create_engine(url, poolclass=NullPool))
         assert url.database is not None
         yield url.database
 
 
 @pytest.fixture
-def empty_database_url(tmp_path: Path) -> Iterator[str]:
+def empty_database_url(tmp_path: Path, postgres_run: TestRun | None) -> Iterator[str]:
     """A database of the test's own with no tables: a SQLite file, or one on Postgres."""
-    if SERVER is None:
+    if postgres_run is None:
         yield f"sqlite:///{tmp_path / 'test.db'}"
         return
-    with postgres_database(SERVER) as url:
+    with postgres_run.database() as url:
         yield as_text(url)
 
 
 @pytest.fixture
-def database_url(tmp_path: Path, migrated_template: str | None) -> Iterator[str]:
+def database_url(
+    tmp_path: Path, postgres_run: TestRun | None, migrated_template: str | None
+) -> Iterator[str]:
     """A database of the test's own to migrate to head: on Postgres it is there already."""
-    if SERVER is None or migrated_template is None:
+    if postgres_run is None or migrated_template is None:
         yield f"sqlite:///{tmp_path / 'test.db'}"
         return
-    with postgres_database(SERVER, migrated_template) as url:
+    with postgres_run.database(migrated_template) as url:
         yield as_text(url)
 
 

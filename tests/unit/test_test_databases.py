@@ -3,12 +3,13 @@
 import os
 import subprocess
 import sys
+import time
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import URL, NullPool, create_engine, text
 
 from app.config import PROJECT_ROOT
-from tests.databases import postgres_test_server
+from tests.databases import SERVER, TestRun, needs_postgres, postgres_test_server
 
 HOST = "postgresql+psycopg://127.0.0.1:1"  # nothing listens there
 
@@ -87,3 +88,46 @@ def test_a_sqlite_address_is_refused() -> None:
 def test_a_test_that_opens_another_postgres_database_fails_before_connecting(name: str) -> None:
     with pytest.raises(AssertionError, match=name):
         create_engine(f"{HOST}/{name}").connect()
+
+
+def databases(server: URL) -> set[str]:
+    with create_engine(server, poolclass=NullPool).connect() as connection:
+        return set(connection.execute(text("SELECT datname FROM pg_database")).scalars())
+
+
+@needs_postgres
+def test_the_databases_of_a_killed_run_are_dropped_by_the_next_and_those_of_a_live_one_kept() -> (
+    None
+):
+    assert SERVER is not None
+    keep = """
+import time
+from tests.databases import SERVER, TestRun
+with TestRun.on(SERVER) as run, run.database() as url:
+    print(url.database, flush=True)
+    time.sleep(60)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", keep], cwd=PROJECT_ROOT, stdout=subprocess.PIPE, text=True
+    ) as other:
+        assert other.stdout is not None
+        name = other.stdout.readline().strip()
+        with TestRun.on(SERVER):
+            assert name in databases(SERVER)
+        other.kill()
+    for _ in range(50):  # until the server has noticed that the connection is gone
+        with TestRun.on(SERVER):
+            if name not in databases(SERVER):
+                return
+        time.sleep(0.1)
+    pytest.fail(f"{name} is still there")
+
+
+@needs_postgres
+def test_a_database_is_dropped_while_a_test_left_a_connection_open() -> None:
+    assert SERVER is not None
+    with TestRun.on(SERVER) as run:
+        with run.database() as url:
+            left_open = create_engine(url).connect()
+        assert url.database not in databases(SERVER)
+    left_open.invalidate()

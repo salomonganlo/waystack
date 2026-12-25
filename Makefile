@@ -33,8 +33,8 @@ seed: ## Reset your dev database (waystack-dev.db, or waystack_dev when DATABASE
 test: ## Run the tests
 	uv run pytest
 
-test-postgres: ## Run the tests on the Postgres of `make db` (one waystack_test_* database per test)
-	TEST_DATABASE_URL=$(TEST_POSTGRES) uv run pytest
+test-postgres: ## Run the tests on the Postgres of `make db`, in 4 processes (one waystack_test_* database per test)
+	TEST_DATABASE_URL=$(TEST_POSTGRES) uv run pytest -n 4
 
 lint: ## Run ruff and pyright
 	uv run ruff check
