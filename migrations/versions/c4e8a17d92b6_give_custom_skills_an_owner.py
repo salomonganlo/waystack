@@ -9,7 +9,8 @@ A custom skill was one row for every developer who used it; now it belongs to on
   stored, so every copy starts with the one spelling there was;
 - every developer gets their own baseline skill, under Waystack's own spelling: the app no
   longer has one to share;
-- a row nobody refers to is dropped: it has no owner, and no page showed it.
+- a row nobody refers to is dropped: it has no owner, and no page showed it;
+- a JSON token whose skill no longer exists is dropped: its ID could be the next copy's.
 
 The downgrade merges the rows of one name into the oldest. The old table has room for one
 spelling only, so it refuses, before any change, when developers spell a name differently.
@@ -83,13 +84,19 @@ REFERENCES = [
 ]
 """Each table with a `custom_skill_id`, its column that leads to a developer, and how."""
 
-type Tokens = Callable[[str], str]
-"""What a skill token stored in JSON becomes: `12` is a graph skill, `c3` a custom skill."""
+type Tokens = Callable[[str], str | None]
+"""What a skill token stored in JSON becomes: `12` is a graph skill, `c3` a custom skill. None:
+its skill is gone, and so is the token."""
 
 
 def _posts(posts: Iterable[dict[str, Any]], tokens: Tokens) -> list[dict[str, Any]]:
     return [
-        post | {key: [tokens(t) for t in post[key]] for key in ("skills", "nice") if key in post}
+        post
+        | {
+            key: [new for token in post[key] if (new := tokens(token))]
+            for key in ("skills", "nice")
+            if key in post
+        }
         for post in posts
     ]
 
@@ -99,7 +106,13 @@ def _company_posts(groups: Iterable[dict[str, Any]], tokens: Tokens) -> list[dic
 
 
 def _needs(needs: Iterable[dict[str, str]], tokens: Tokens) -> list[dict[str, str]]:
-    return [need | {"skill": tokens(need["skill"])} if "skill" in need else need for need in needs]
+    rewritten: list[dict[str, str]] = []
+    for need in needs:
+        if "skill" not in need:  # a name that no skill had
+            rewritten.append(need)
+        elif token := tokens(need["skill"]):
+            rewritten.append(need | {"skill": token})
+    return rewritten
 
 
 JSON_REFERENCES: list[tuple[sa.TableClause, dict[str, Callable[..., Any]]]] = [
@@ -112,8 +125,9 @@ JSON_REFERENCES: list[tuple[sa.TableClause, dict[str, Callable[..., Any]]]] = [
 """Each table with skill tokens in JSON, and how to rewrite each of its columns."""
 
 
-def _rewrite_json(connection: sa.Connection, new_id: Callable[[int, int], int]) -> None:
-    """Give every custom skill token the ID `new_id(developer, old ID)`."""
+def _rewrite_json(connection: sa.Connection, new_id: Callable[[int, int], int | None]) -> None:
+    """Give every custom skill token the ID `new_id(developer, old ID)`; None drops it. A row
+    whose roadmap is gone (SQLite does not refuse one) is nobody's, and stays as it is."""
     for table, columns in JSON_REFERENCES:
         row_ids = connection.execute(sa.select(table.c.id).order_by(table.c.id)).scalars().all()
         for row_id in row_ids:  # one at a time: a snapshot can be large
@@ -121,10 +135,15 @@ def _rewrite_json(connection: sa.Connection, new_id: Callable[[int, int], int]) 
                 sa.select(owner_of_roadmap.c.developer_id, *(table.c[name] for name in columns))
                 .join_from(table, owner_of_roadmap, table.c.roadmap_id == owner_of_roadmap.c.id)
                 .where(table.c.id == row_id)
-            ).one()
+            ).one_or_none()
+            if row is None:
+                continue
 
-            def tokens(token: str, developer: int = row.developer_id) -> str:
-                return f"c{new_id(developer, int(token[1:]))}" if token.startswith("c") else token
+            def tokens(token: str, developer: int = row.developer_id) -> str | None:
+                if not token.startswith("c"):
+                    return token
+                skill_id = new_id(developer, int(token[1:]))
+                return None if skill_id is None else f"c{skill_id}"
 
             stored = {name: row._mapping[name] for name in columns}
             changed = {
@@ -199,7 +218,8 @@ def _give_owners(connection: sa.Connection) -> None:
                 )
                 .values(custom_skill_id=own_id)
             )
-    _rewrite_json(connection, lambda developer, old: copies.get((developer, old), old))
+    own_ids = {skill_id: skill_id for skill_id, _, _ in shared}
+    _rewrite_json(connection, lambda developer, old: copies.get((developer, old), own_ids.get(old)))
     for skill_id in unused:
         connection.execute(custom_skills.delete().where(custom_skills.c.id == skill_id))
 
@@ -255,23 +275,23 @@ def _merge_owners(connection: sa.Connection) -> None:
     ).all()
     spellings: dict[str, set[str]] = defaultdict(set)
     kept: dict[str, int] = {}
-    merged: dict[int, int] = {}  # a later row -> the one kept
+    kept_ids: dict[int, int] = {}  # each row -> the one kept
     for skill_id, name, key in rows:
         spellings[key].add(name)
-        if (kept_id := kept.setdefault(key, skill_id)) != skill_id:
-            merged[skill_id] = kept_id
+        kept_ids[skill_id] = kept.setdefault(key, skill_id)
     if differ := sum(len(names) > 1 for names in spellings.values()):
         raise RuntimeError(
             f"Cannot downgrade: developers spell {differ} custom skill name(s) differently, and"
             " the older schema keeps one spelling for everyone. Nothing was changed. Restore a"
             " backup from before the upgrade, or give those rows of custom_skills the same name."
         )
+    merged = {old: kept_id for old, kept_id in kept_ids.items() if old != kept_id}
     for table, _, _ in REFERENCES:
         for old, kept_id in merged.items():
             connection.execute(
                 table.update().where(table.c.custom_skill_id == old).values(custom_skill_id=kept_id)
             )
-    _rewrite_json(connection, lambda _, old: merged.get(old, old))
+    _rewrite_json(connection, lambda _, old: kept_ids.get(old))
     for old in merged:
         connection.execute(custom_skills.delete().where(custom_skills.c.id == old))
 

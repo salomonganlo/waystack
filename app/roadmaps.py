@@ -1,7 +1,8 @@
 """The roadmap module: one developer's roadmaps, planned, completed and activated.
 
 `Roadmaps(session, graph, developer)` is bound to one developer. Its reads never write,
-except `current_path`, which re-plans a stale path first (D5: others on their next view).
+except `current_path`, which re-plans a stale path first (D5: others on their next view), and
+the gap of a developer without the baseline skill, which adds it.
 Its write methods (`current_path` when it re-plans, `replan_active`, `activate`,
 `complete`) each commit their own transaction. `current_path`, `replan_active` and
 `complete` roll it back on a lost race (D15); `activate` does not: its caller handles the
@@ -672,13 +673,20 @@ class Roadmaps:
         return known | {*gap.excluded, *self.profile_levels()}
 
     def _baseline_skill(self) -> CustomSkillRef:
-        """The developer's baseline custom skill, stored with the developer (D59)."""
-        baseline_id = self.session.exec(
-            select(CustomSkill.id).where(
-                CustomSkill.developer_id == self.developer.id,
-                CustomSkill.name_key == skill_name_key(BASELINE_SKILL_NAME),
+        """The developer's baseline custom skill, stored with the developer (D59). One who was
+        stored without it gets it here; it stays once the caller commits."""
+        key = skill_name_key(BASELINE_SKILL_NAME)
+        stored = select(CustomSkill.id).where(
+            CustomSkill.developer_id == self.developer.id, CustomSkill.name_key == key
+        )
+        baseline_id = self.session.exec(stored).one_or_none()
+        if baseline_id is None:
+            self.session.exec(
+                insert_into(self.session, CustomSkill)
+                .values(developer_id=self.developer.id, name=BASELINE_SKILL_NAME, name_key=key)
+                .on_conflict_do_nothing()  # another request may be making it too
             )
-        ).one()
+            baseline_id = self.session.exec(stored).one()
         assert baseline_id is not None  # a stored row
         return CustomSkillRef(baseline_id)
 

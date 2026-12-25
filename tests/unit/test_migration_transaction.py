@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, NullPool
+from sqlalchemy import Engine, NullPool, event
 from sqlalchemy.exc import OperationalError
 from sqlmodel import create_engine
 
@@ -76,11 +76,11 @@ def _failing_at(statement: str, error: BaseException) -> Iterator[None]:
         if statement in sql:
             raise error
 
-    sa.event.listen(Engine, "before_cursor_execute", fail)
+    event.listen(Engine, "before_cursor_execute", fail)
     try:
         yield
     finally:
-        sa.event.remove(Engine, "before_cursor_execute", fail)
+        event.remove(Engine, "before_cursor_execute", fail)
 
 
 def _add_developer(url: str) -> None:
@@ -128,7 +128,10 @@ def test_a_downgrade_that_stops_midway_changes_nothing_and_can_run_again(
     assert "developer_id" not in _state(url)["custom_skills"][0]
 
 
-def test_the_app_starts_on_a_database_whose_upgrade_was_interrupted(settings: Settings) -> None:
+def test_the_app_starts_on_a_database_whose_upgrade_was_interrupted(
+    settings: Settings, url: str
+) -> None:
+    settings = settings.model_copy(update={"database_url": url})
     with (
         _failing_at(LAST_CHANGE["upgrade"], KeyboardInterrupt()),
         pytest.raises(KeyboardInterrupt),

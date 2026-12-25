@@ -13,6 +13,7 @@ from sqlalchemy import Connection, Engine
 from sqlmodel import create_engine
 
 from app.config import PROJECT_ROOT
+from tests.databases import SERVER
 
 BEFORE, OWNED = "7275257c78e0", "c4e8a17d92b6"
 ADA, BO, CY = 1, 2, 3  # Cy has no data at all
@@ -257,3 +258,43 @@ def test_a_deleted_developer_takes_their_custom_skills_along(connection: Connect
     (key,) = sa.inspect(connection).get_foreign_keys("custom_skills")
 
     assert (key["referred_table"], key.get("options")) == ("developer", {"ondelete": "CASCADE"})
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_a_token_whose_skill_is_gone_is_dropped_and_never_names_a_new_copy(
+    connection: Connection, down: bool
+) -> None:
+    """Its ID could be the one that the next copy gets, for anybody."""
+    _fill(connection)
+    if down:
+        _migrate(connection, OWNED)
+    last = max(_names(connection))
+    gone = [f"c{last + n}" for n in range(1, 9)]
+    connection.execute(sa.text("DELETE FROM product_needs WHERE roadmap_id = 10"))
+    connection.execute(sa.text("DELETE FROM market_snapshot WHERE roadmap_id = 10"))
+    posts = [_post("75", *gone, nice=gone)]
+    companies = [{"company": "Acme", "failed": False, "posts": posts}]
+    _insert(connection, "market_snapshot", roadmap_id=10, posts=posts, company_posts=companies)
+    needs = [{"skill": gone[0]}, {"name": gone[1]}, {"skill": "75"}]
+    _insert(connection, "product_needs", roadmap_id=10, needs=needs)
+
+    _migrate(connection, BEFORE if down else OWNED, down=down)
+
+    kept = [_post("75", nice=[])]
+    assert _json(connection, "market_snapshot", "posts")[10] == kept
+    assert _json(connection, "market_snapshot", "company_posts")[10][0]["posts"] == kept
+    assert _json(connection, "product_needs", "needs")[10] == [{"name": gone[1]}, {"skill": "75"}]
+
+
+@pytest.mark.skipif(SERVER is not None, reason="Postgres refuses such a row")
+def test_stored_data_of_a_roadmap_that_is_gone_is_left_alone(connection: Connection) -> None:
+    _fill(connection)
+    posts = [_post("c1")]
+    _insert(connection, "market_snapshot", roadmap_id=99, posts=posts)
+    _insert(connection, "product_needs", roadmap_id=99, needs=[{"skill": "c1"}])
+
+    _migrate(connection, OWNED)
+    _migrate(connection, BEFORE, down=True)
+
+    assert _json(connection, "market_snapshot", "posts")[99] == posts
+    assert _json(connection, "product_needs", "needs")[99] == [{"skill": "c1"}]
