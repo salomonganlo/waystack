@@ -132,15 +132,23 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     (
         "guard_readonly.py",
         "Edit",
-        {"file_path": str(ROOT / "skills.json"), "new_string": "x"},
+        {"file_path": str(ROOT / "docs/CHALLENGE.md"), "new_string": "x"},
         2,
     ),
-    ("guard_readonly.py", BASH, {"command": "sed -i '' 's/a/b/' skills.json"}, 2),
-    ("guard_readonly.py", BASH, {"command": "echo '[]' > skills.json"}, 2),
     (
         "guard_readonly.py",
-        BASH,
-        {"command": "python3 -c 'import json; json.load(open(\"skills.json\"))'"},
+        "Edit",
+        {"file_path": str(ROOT / ".worklog/README.md"), "new_string": "x"},
+        2,
+    ),
+    ("guard_readonly.py", BASH, {"command": "sed -i '' 's/a/b/' STACK_TIERS.md"}, 2),
+    ("guard_readonly.py", BASH, {"command": "echo x >> .worklog/README.md"}, 2),
+    ("guard_readonly.py", BASH, {"command": "cat docs/CHALLENGE.md"}, 0),
+    # The skill graph changes on a branch; scripts/check_skill_ids.py checks its IDs.
+    (
+        "guard_readonly.py",
+        "Edit",
+        {"file_path": str(ROOT / "skills.json"), "new_string": "x"},
         0,
     ),
     (
