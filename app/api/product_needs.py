@@ -20,14 +20,12 @@ from fastapi.responses import HTMLResponse
 from app.agent.product_needs import NeedsBrief, rank_product_needs
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.product_needs import Need, PrioritySource
-from app.domain.profile import MAX_GOAL_TEXT
 from app.llm.failures import AIResult
+from app.roadmap_settings import set_project_description as save_description
 from app.roadmaps import Roadmaps
 from app.web import CurrentRoadmaps, Planner, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
-
-DESCRIPTION_ERROR = f"Describe your project in 1 to {MAX_GOAL_TEXT} characters."
 
 
 @router.post("/product-needs", response_class=HTMLResponse)
@@ -85,12 +83,10 @@ def set_project_description(
     """Change what a building roadmap's project is (1 to `MAX_GOAL_TEXT` characters). Its product
     needs no longer match it, so the answer asks for a new ranking by itself."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    text = " ".join(description.split())
     if roadmap.priority_source is not PrioritySource.PRODUCT_NEEDS:
         return render_gap_view(request, roadmaps, roadmap, today)
-    if not text or len(text) > MAX_GOAL_TEXT:
-        return render_gap_view(request, roadmaps, roadmap, today, error=DESCRIPTION_ERROR)
-    roadmap.project_description = None if text == roadmap.goal_text else text
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
+    try:
+        save_description(roadmaps, roadmap, description)
+    except ValueError as exc:
+        return render_gap_view(request, roadmaps, roadmap, today, error=str(exc))
     return render_gap_view(request, roadmaps, roadmap, today, auto_needs=True)

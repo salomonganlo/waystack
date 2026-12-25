@@ -37,6 +37,19 @@ class AIOutage(RuntimeError):
     job posts, the step resources) still run; only the linked-page read is skipped."""
 
 
+class CallRefused(RuntimeError):
+    """The app itself did not make a paid call (a limit is reached). `reason` completes the
+    AI unavailable notice, so it is written for the developer."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class CutOffAnswer(UnusableAnswer):
+    """The answer reached the call's output limit before its end."""
+
+
 @dataclass(frozen=True, slots=True)
 class AIFailure:
     """Why an AI call gave its fallback."""
@@ -102,6 +115,8 @@ def failure_reason(error: Exception) -> str:
             return SWITCHED_OFF
         case NoChatModel():
             return NOT_CONFIGURED
+        case CallRefused():
+            return error.reason
         case TimeoutError():
             return TIMED_OUT
         case OutputParserException() | ValidationError() | UnusableAnswer():
@@ -114,6 +129,23 @@ def failure_reason(error: Exception) -> str:
             return REFUSED_KEY
         case _:
             return FAILED
+
+
+def why_search_failed(error: BaseException) -> str:
+    """Why a search failed: the app's own reason when it refused the call."""
+    return error.reason if isinstance(error, CallRefused) else SEARCH_UNAVAILABLE
+
+
+def http_status(error: BaseException) -> int | None:
+    """The HTTP status a provider SDK's error carries, as `status_code` or (Google) `code`,
+    on itself or on the error it wraps; None without one."""
+    seen: BaseException | None = error
+    while seen is not None:
+        for name in ("status_code", "code"):
+            if isinstance(status := getattr(seen, name, None), int):
+                return status
+        seen = seen.__cause__
+    return None
 
 
 def is_final(error: Exception) -> bool:

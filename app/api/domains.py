@@ -10,14 +10,19 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
-from sqlmodel import col
 
-from app.api.profile import SettingsCard, domain_rows, render_profile
-from app.db import insert_into
-from app.domain.domains import checked_domain, domain_key
+from app.api.profile import SettingsCard, render_profile
+from app.domain.domains import checked_domain
 from app.domain.profile import YEARS_ERROR, parse_years
 from app.htmx import is_htmx
 from app.models import DomainExperience
+from app.profile_settings import (
+    domain_rows,
+    find_domain,
+    rate_domain,
+    remove_domain_experience,
+    store_domain,
+)
 from app.roadmaps import Roadmaps
 from app.web import ConfiguredModels, CurrentRoadmaps, RowId, Today, templates
 
@@ -38,7 +43,7 @@ def _answer(
             request,
             "partials/domain_list.html",
             {
-                "domain_rows": domain_rows(roadmaps.session, roadmaps.developer),
+                "domain_rows": domain_rows(roadmaps),
                 "domain_error": error,
                 "open_card": SettingsCard.DOMAINS,
             },
@@ -74,31 +79,20 @@ def add_domain(
         whole_years = parse_years(years)
     except ValueError:
         return _answer(request, roadmaps, models, today, YEARS_ERROR)
-    session = roadmaps.session
-    # ON CONFLICT DO UPDATE: when another request stored the domain first, the last years win.
-    session.exec(
-        insert_into(session, DomainExperience)
-        .values(
-            developer_id=roadmaps.developer.id,
-            domain=name,
-            domain_key=domain_key(name),
-            years=whole_years,
-        )
-        .on_conflict_do_update(
-            index_elements=[col(DomainExperience.developer_id), col(DomainExperience.domain_key)],
-            set_={"years": whole_years},
-        )
-    )
-    session.commit()
+    store_domain(roadmaps, name, whole_years)
     return _answer(request, roadmaps, models, today)
 
 
 def _owned(roadmaps: Roadmaps, row_id: int) -> DomainExperience:
     """A row of this developer's domain experience; any other id is "not found"."""
-    experience = roadmaps.session.get(DomainExperience, row_id)
-    if experience is None or experience.developer_id != roadmaps.developer.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such domain in your profile.")
+    experience = find_domain(roadmaps, row_id)
+    if experience is None:
+        raise _no_such_domain()
     return experience
+
+
+def _no_such_domain() -> HTTPException:
+    return HTTPException(status.HTTP_404_NOT_FOUND, "No such domain in your profile.")
 
 
 @router.post("/{row_id}")
@@ -113,11 +107,11 @@ def edit_domain(
     """Change the years of one domain."""
     experience = _owned(roadmaps, row_id)
     try:
-        experience.years = parse_years(years)
+        whole_years = parse_years(years)
     except ValueError:
         return _answer(request, roadmaps, models, today, YEARS_ERROR)
-    roadmaps.session.add(experience)
-    roadmaps.session.commit()
+    if not rate_domain(roadmaps, experience, whole_years):
+        raise _no_such_domain()
     return _answer(request, roadmaps, models, today)
 
 
@@ -130,6 +124,5 @@ def remove_domain(
     row_id: RowId,
 ) -> Response:
     """Remove one domain from the profile (a POST, so a plain form can send it)."""
-    roadmaps.session.delete(_owned(roadmaps, row_id))
-    roadmaps.session.commit()
+    remove_domain_experience(roadmaps, _owned(roadmaps, row_id))
     return _answer(request, roadmaps, models, today)

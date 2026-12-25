@@ -1,5 +1,6 @@
 """JSON API: who may call it, and its one documented error shape (#259)."""
 
+import re
 from typing import Any, cast
 
 import pytest
@@ -31,8 +32,7 @@ def test_every_operation_refuses_a_caller_without_a_developer(client: TestClient
     operations = api_operations(client)
     assert operations
     for method, path in operations:
-        for name in ("{profile_skill_id}", "{roadmap_id}", "{step_id}", "{number}"):
-            path = path.replace(name, "1")
+        path = re.sub(r"\{\w+\}", "1", path)
 
         response = client.request(method, path, json={}, follow_redirects=False)
 

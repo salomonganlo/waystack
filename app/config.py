@@ -124,6 +124,9 @@ class Settings(BaseSettings):
     ] = ()
     llm_timeout_seconds: float = Field(default=4.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=2)
+    # Only for a model that can write less than the app asks for (up to 12,288 tokens, its
+    # thinking included) and answers 400: the most it can write.
+    llm_max_output_tokens: int | None = Field(default=None, ge=1)
     # The most one AI-backed request waits for all its AI calls together (model and
     # Tavily, retries and fallback models included), whatever the per-call timeouts add up to.
     llm_deadline_seconds: float = Field(default=DEFAULT_DEADLINE_SECONDS, gt=0, le=120)
@@ -176,7 +179,7 @@ class Settings(BaseSettings):
     def _per_call_timeouts_fit_the_deadline(self) -> Self:
         """The calls of one model, retries included, and a Tavily call must each end before
         the overall deadline; otherwise the first slow call uses the whole budget and a
-        fallback model never gets a turn (the provider SDKs retry a timeout)."""
+        fallback model never gets a turn (a timeout is retried)."""
         tries = self.llm_max_retries + 1
         if tries * self.llm_timeout_seconds >= self.llm_deadline_seconds:
             raise ValueError(

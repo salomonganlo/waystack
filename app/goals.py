@@ -1,5 +1,5 @@
-"""Goals: the answers a roadmap is made with, roadmaps made from goal templates, and the
-list of a developer's roadmaps.
+"""Goals: the answers a roadmap is made with, roadmaps made from goal templates and from
+free-text goals, and the list of a developer's roadmaps.
 
 The application logic that the pages and the JSON API share.
 """
@@ -12,15 +12,19 @@ from typing import Annotated, cast
 from pydantic import BaseModel, BeforeValidator, Field, ValidationInfo, field_validator
 from sqlmodel import Session, col, select
 
+from app.agent.graph import GoalPlan
 from app.domain.domains import DOMAIN_ERROR, optional_domain
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.goal_templates import GoalTemplate
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.product_needs import Purpose
-from app.domain.profile import GoalSource, LearningFormat
+from app.domain.profile import MAX_GOAL_TEXT, GoalSource, GoalType, LearningFormat
 from app.domain.progress import Progress
+from app.domain.skill_graph import SkillGraph, skill_name_key
+from app.llm.failures import AIResult
 from app.models import Developer, PathVersion, Roadmap, RoadmapFollowUp, RoadmapTarget
 from app.roadmaps import Roadmaps
+from app.skill_profile import custom_skill_named
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +70,30 @@ ANSWER_ERRORS = {
 }
 
 
+GOAL_TEXT_ERROR = f"Describe your goal in 1 to {MAX_GOAL_TEXT} characters."
+GOAL_TYPE_ERROR = "Choose a goal type: role, project or new stack."
+PICK_A_TEMPLATE = "We could not turn your goal into skills: pick one of the goal templates."
+
+
+def goal_error(text: str, goal_type: str) -> str | None:
+    """Why a free-text goal (its whitespace collapsed) is refused, or None."""
+    if not text or len(text) > MAX_GOAL_TEXT or "\x00" in text:  # Postgres stores no NUL
+        return GOAL_TEXT_ERROR
+    if goal_type not in GoalType:
+        return GOAL_TYPE_ERROR
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class FreeTextGoal:
+    """A valid free-text goal with its answers, ready for the planner."""
+
+    text: str
+    kind: GoalType
+    answers: RoadmapAnswers
+    follow_ups: tuple[FollowUpAnswer, ...] = ()
+
+
 def template_roadmap(session: Session, developer: Developer, template_id: str) -> Roadmap | None:
     """The developer's roadmap made from this goal template, if any: choosing the template
     again reopens it, with its own answers, instead of making a duplicate."""
@@ -96,6 +124,51 @@ def new_template_roadmap(
         targets=[RoadmapTarget(**asdict(target)) for target in template.targets],
         follow_ups=RoadmapFollowUp.storing(follow_ups),
     )
+
+
+def new_free_text_roadmap(
+    roadmaps: Roadmaps, goal: FreeTextGoal, result: AIResult[GoalPlan | None]
+) -> Roadmap | None:
+    """A roadmap for the planned free-text goal, not stored yet: `Roadmaps.activate` stores
+    it. None when nothing matched the goal: the developer must pick a goal template
+    (`PICK_A_TEMPLATE`)."""
+    plan, developer = result.value, roadmaps.developer
+    if plan is None:
+        return None
+    assert developer.id is not None  # a stored developer
+    answers = goal.answers
+    if goal.kind is not GoalType.NEW_STACK:  # only a new stack asks "for a job, or to build?"
+        answers = answers.model_copy(update={"purpose": None})
+    return Roadmap(
+        developer_id=developer.id,
+        goal_type=goal.kind,
+        goal_text=goal.text,
+        template_id=plan.template.id if plan.template else None,
+        goal_source=GoalSource.AI if result.ai_available else GoalSource.FALLBACK,
+        ai_unavailable_reason=result.reason,
+        **answers.model_dump(),
+        targets=_roadmap_targets(roadmaps.session, roadmaps.graph, plan),
+        follow_ups=RoadmapFollowUp.storing(goal.follow_ups),
+    )
+
+
+def _roadmap_targets(session: Session, graph: SkillGraph, plan: GoalPlan) -> list[RoadmapTarget]:
+    """A graph skill target as is; a custom skill by its stored row, created if new. New rows
+    are made in one order, by name: on Postgres, two goals naming the same new skills in
+    opposite orders would each wait for the other."""
+    names = {target.skill for target in plan.targets if isinstance(target.skill, str)}
+    custom_ids = {
+        name: custom_skill_named(session, graph, name).id
+        for name in sorted(names, key=skill_name_key)
+    }
+    return [
+        RoadmapTarget(skill_id=target.skill, level=target.level, priority=target.priority)
+        if isinstance(target.skill, int)
+        else RoadmapTarget(
+            custom_skill_id=custom_ids[target.skill], level=target.level, priority=target.priority
+        )
+        for target in plan.targets
+    ]
 
 
 def roadmap_rows(roadmaps: Roadmaps) -> list[RoadmapRow]:
