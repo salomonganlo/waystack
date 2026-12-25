@@ -188,6 +188,30 @@ def test_a_repo_that_cannot_be_read_is_left_out_with_its_cause(
     assert result.failures == (cause,)
 
 
+def corrupt_gzip() -> httpx.Response:
+    """An answer whose body cannot be decompressed: httpx fails while reading it."""
+    return httpx.Response(
+        200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"not gzip")
+    )
+
+
+def test_a_corrupt_compressed_listing_is_an_unexpected_answer() -> None:
+    with pytest.raises(GitHubError) as raised:
+        scan(failing(corrupt_gzip()))
+
+    assert raised.value.cause is FailureCause.OTHER
+
+
+def test_a_corrupt_compressed_repo_answer_leaves_only_that_repo_out() -> None:
+    http = FakeGitHubHttp([repo_meta("readable"), repo_meta("corrupt")])
+    http.failures["/repos/dev-example/corrupt/"] = corrupt_gzip()
+
+    result = scan(http)
+
+    assert [repo.name for repo in result.repos] == ["readable"]
+    assert result.failures == (FailureCause.OTHER,)
+
+
 def test_each_unread_repo_keeps_its_own_cause() -> None:
     http = FakeGitHubHttp([repo_meta("limited"), repo_meta("gone"), repo_meta("readable")])
     http.failures["/repos/dev-example/limited/"] = httpx.Response(429)

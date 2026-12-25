@@ -213,7 +213,7 @@ class PublicGitHubClient:
             )
         except httpx.TimeoutException as exc:
             raise GitHubError(FailureCause.TIMEOUT) from exc
-        except httpx.TransportError as exc:
+        except httpx.RequestError as exc:
             raise GitHubError from exc
         match response.status_code:
             case 200:
