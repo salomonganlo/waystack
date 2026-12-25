@@ -51,12 +51,12 @@ from app.domain.evidence import (
     PATH_CHANGES,
     PATH_STEPS,
     PROFILE,
+    profile_block,
     untrusted,
     untrusted_note,
-    untrusted_or,
 )
 from app.domain.follow_ups import FollowUpAnswer, answers_block
-from app.domain.profile import GoalType, LearningFormat, Level
+from app.domain.profile import GoalType, LearningFormat, Level, RatedSkill
 from app.domain.resources import Resource
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
 from app.llm.factory import ChatModels
@@ -96,7 +96,7 @@ class PathBrief:
     goal_text: str
     goal_type: GoalType
     preferred_format: LearningFormat
-    profile: tuple[tuple[str, Level], ...] = ()  # (skill, level) of the skill profile
+    profile: tuple[RatedSkill, ...] = ()
     follow_up_answers: tuple[FollowUpAnswer, ...] = ()
     to_write: tuple[StepBrief, ...] = ()
     to_search: tuple[StepBrief, ...] = ()
@@ -210,9 +210,7 @@ def step_text_input(path: PathBrief, step: StepBrief) -> dict[str, str]:
         "goal_type": path.goal_type.value,
         "goal_text": untrusted(GOAL, path.goal_text),
         "preferred_format": path.preferred_format.value,
-        "profile": untrusted_or(
-            PROFILE, "\n".join(f"- {skill}: {level.value}" for skill, level in path.profile)
-        ),
+        "profile": profile_block(path.profile),
         "follow_up_answers": answers,
         "step": untrusted(
             PATH_STEPS,

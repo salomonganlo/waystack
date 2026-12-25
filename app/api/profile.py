@@ -21,6 +21,7 @@ from app.domain.profile import (
     MAX_YEARS,
     YEARS_ERROR,
     Level,
+    RatedSkill,
     SkillSource,
     years_input,
 )
@@ -107,6 +108,14 @@ def profile_rows(session: Session, graph: SkillGraph, developer: Developer) -> l
         for profile_skill in profile_skills
     ]
     return sorted(rows, key=lambda row: row.label.casefold())
+
+
+def rated_profile(roadmaps: Roadmaps) -> tuple[RatedSkill, ...]:
+    """The developer's skill profile as the prompts read it, by name."""
+    return tuple(
+        RatedSkill(row.label, row.level, row.years)
+        for row in profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer)
+    )
 
 
 def domain_rows(session: Session, developer: Developer) -> list[DomainExperience]:

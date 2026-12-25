@@ -1342,10 +1342,14 @@ def test_without_follow_up_answers_step_text_is_asked_without_an_answers_block(
     assert "Follow-up answers" not in prompt
     assert prompt.startswith(
         "Goal type: role\nGoal: <<<DEVELOPER_GOAL\nPython backend\nDEVELOPER_GOAL>>>\n"
-        "Preferred format: reading\nCurrent skills:\n<<<CURRENT_SKILLS\n- Python: Advanced\n"
+        "Preferred format: reading\nCurrent skills:\n"
     )
     skills, step = prompt.split("Step (id: skill, current level → target level):\n")
-    assert skills.endswith("- Rust: Expert\nCURRENT_SKILLS>>>\n")  # the skills, then the step
+    assert skills.endswith(  # the profile in the follow-up questions' format, then the step
+        "Current skills:\n<<<CURRENT_SKILLS\n- Git: Beginner, 1 year\n"
+        "- Python: Advanced, 4 years\n- Rust: Expert, 3 years\n"
+        "- SQL: Intermediate, 2 years\nCURRENT_SKILLS>>>\n"
+    )
     assert step == "<<<PATH_STEPS\n1: Git, Beginner → Intermediate\nPATH_STEPS>>>"
 
 

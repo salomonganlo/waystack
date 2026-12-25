@@ -20,6 +20,7 @@ from sqlalchemy import update
 from sqlmodel import col
 
 from app.agent.path_enrichment import Enrichment, PathBrief, StepBrief, enrich_path
+from app.api.profile import rated_profile
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpAnswer
@@ -75,9 +76,8 @@ def _pending_enrichment(roadmaps: Roadmaps, roadmap_id: int, number: int) -> _Pe
     version_id, attempts = version.id, version.enrichment_attempts  # expire on release
     if not version.needs_enrichment:
         return _PendingEnrichment(roadmap, version_id, attempts, None)
-    levels = roadmaps.profile_levels()
     steps, changes = version.steps, version.changes
-    label = roadmaps.labeller([*levels, *(s.skill for s in steps), *(c.skill for c in changes)])
+    label = roadmaps.labeller([*(s.skill for s in steps), *(c.skill for c in changes)])
     to_write = [step for step in steps if step.text_source is TextSource.PENDING]
     to_search = [step for step in steps if step.resources_source is TextSource.PENDING]
 
@@ -88,7 +88,7 @@ def _pending_enrichment(roadmaps: Roadmaps, roadmap_id: int, number: int) -> _Pe
         goal_text=roadmap.goal_text,
         goal_type=roadmap.goal_type,
         preferred_format=roadmap.preferred_format,
-        profile=tuple((label(skill), level) for skill, level in levels.items()),
+        profile=rated_profile(roadmaps),
         follow_up_answers=tuple(FollowUpAnswer(f.question, f.answer) for f in roadmap.follow_ups),
         to_write=tuple(map(brief, to_write)),
         to_search=tuple(map(brief, to_search)),

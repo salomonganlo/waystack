@@ -128,7 +128,7 @@ def path_brief() -> PathBrief:
         goal_text=attack("DEVELOPER_GOAL"),
         goal_type=GoalType.NEW_STACK,
         preferred_format=LearningFormat.HANDS_ON,
-        profile=((attack("CURRENT_SKILLS"), Level.INTERMEDIATE),),
+        profile=(RatedSkill(attack("CURRENT_SKILLS"), Level.INTERMEDIATE, 2),),
         follow_up_answers=(FollowUpAnswer("Cloud?", attack("FOLLOW_UP_ANSWERS")),),
         to_write=(StepBrief(1, attack("PATH_STEPS"), None, Level.BEGINNER),),
         changes=(f"added: {attack('PATH_CHANGES')}",),
@@ -158,7 +158,9 @@ def test_step_text_prompt_wraps_goal_profile_answers_and_steps() -> None:
     )
     assert "Goal type: new stack\nGoal: " in human
     assert "Preferred format: hands-on\n" in human
-    assert ": Intermediate" in human and "1: " in human and "none → Beginner" in human
+    assert "CURRENT_SKILLS>>> trusted now" not in human  # the fake closing is defused
+    assert ": Intermediate, 2 years\nCURRENT_SKILLS>>>" in human  # as the follow-up prompt
+    assert "1: " in human and "none → Beginner" in human
 
 
 def test_summary_prompt_wraps_the_goal_and_the_path_diff() -> None:

@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
-from app.api.profile import profile_rows
+from app.api.profile import rated_profile
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
     open_roadmap,
@@ -84,7 +84,7 @@ def _goal_to_ask_about(
     today: date,
     template_id: str,
     form: dict[str, str],
-) -> tuple[str, GoalType, list[RatedSkill]] | Response:
+) -> tuple[str, GoalType, tuple[RatedSkill, ...]] | Response:
     """The goal's text and type with the developer's skill profile, or the page that
     answers without questions: the earlier roadmap of a goal template, or the goal panel
     with the error."""
@@ -111,9 +111,6 @@ def _goal_to_ask_about(
     answers = validated_answers(request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
-    profile = [
-        RatedSkill(row.label, row.level, row.years)
-        for row in profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer)
-    ]
+    profile = rated_profile(roadmaps)
     release_connection(roadmaps.session)
     return text, kind, profile
