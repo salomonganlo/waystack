@@ -81,7 +81,7 @@ def _pending_review(
 ) -> _PendingReview | HTMLResponse:
     """The submission to review, or the page that answers it without a review."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    step = roadmap_step(roadmaps.session, roadmap, step_id)
+    step = roadmap_step(roadmaps, roadmap, step_id)
     assert step.id is not None  # a stored step
     # Only a pending step of the latest version is reviewed: no AI call for the others.
     if refusal := roadmaps.can_complete(step):

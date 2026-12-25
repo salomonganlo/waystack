@@ -27,6 +27,7 @@ from app.api import (
     skill_map,
     target_companies,
 )
+from app.api.v1 import install_api
 from app.config import PROJECT_ROOT, Settings
 from app.csrf import verify_csrf
 from app.db import create_db_engine
@@ -109,6 +110,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(product_needs.router)
     app.include_router(target_companies.router)
     app.include_router(skill_map.router)
+    install_api(app)
     return app
 
 

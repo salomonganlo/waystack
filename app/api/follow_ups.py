@@ -15,7 +15,6 @@ from fastapi.responses import HTMLResponse, Response
 
 from app.agent.follow_ups import ask_follow_ups
 from app.api.free_text_goals import goal_error
-from app.api.profile import rated_profile
 from app.api.roadmaps import (
     DEFAULT_ANSWERS,
     open_roadmap,
@@ -27,6 +26,7 @@ from app.api.roadmaps import (
 from app.domain.goal_templates import GoalTemplate
 from app.domain.profile import GoalType, RatedSkill
 from app.roadmaps import Roadmaps
+from app.skill_profile import rated_profile
 from app.web import CurrentRoadmaps, GoalTemplates, Planner, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps")

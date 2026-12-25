@@ -133,7 +133,9 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Today:** Python with FastAPI, SQLModel on SQLite with Alembic migrations, LangChain + LangGraph (LangSmith tracing optional), and Jinja2 + HTMX templates styled with Tailwind CSS (compiled by the standalone Tailwind CLI, no Node).
 
-**Planned, not built yet:** self-hosted accounts, a JSON API, a React + TypeScript website in `frontend/`, an MCP server and Postgres ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
+**Being built:** a JSON API under `/api/v1/`, documented at `/docs`. It covers the skill profile, the gap (read only), goal templates, learning paths and progress so far; see [JSON API](#json-api).
+
+**Planned, not built yet:** self-hosted accounts, a React + TypeScript website in `frontend/`, an MCP server and Postgres ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
 
 ## Run it locally
 
@@ -167,6 +169,10 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 **See the AI fail on purpose.** Start with `AI_OUTAGE=true uv run fastapi dev app/main.py`: every AI call fails at once and each AI-backed screen shows the "AI is unavailable" notice with its standard result.
 
 **Local only.** By design there are no accounts: anyone who can reach the app can open any profile. Keep it on `127.0.0.1`, as `fastapi dev` and `compose.yaml` do.
+
+## JSON API
+
+Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. No other website may call the API from a browser.
 
 ## Tests and checks
 

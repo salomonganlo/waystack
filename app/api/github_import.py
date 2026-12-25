@@ -14,20 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlmodel import Session, select
 
-from app.api.profile import (
-    ProfileError,
-    ProfileRow,
-    SkillRating,
-    checked_custom_name,
-    custom_skill_named,
-    graph_skill_id,
-    parse_rating,
-    profile_rows,
-    profile_skill_of,
-    render_profile,
-    render_skill_list,
-    upsert_profile_skill,
-)
+from app.api.profile import custom_skill_named, render_profile, render_skill_list
 from app.domain.github_import import (
     DetectedSkill,
     Repo,
@@ -44,6 +31,17 @@ from app.llm.factory import ChatModels
 from app.models import CustomSkill, Developer, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
+from app.skill_profile import (
+    ProfileError,
+    ProfileRow,
+    SkillRating,
+    checked_custom_name,
+    graph_skill_id,
+    parse_rating,
+    profile_rows,
+    profile_skill_of,
+    upsert_profile_skill,
+)
 from app.web import (
     ConfiguredModels,
     CurrentDeveloper,
