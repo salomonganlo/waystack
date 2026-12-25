@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import Engine, event
 from sqlmodel import Session, create_engine, select
 
+from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import migrate_to_head
 from app.domain import gap
@@ -335,6 +336,10 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
     assert label(CustomSkillRef(rust.id)) == "Rust"
 
 
+def a_brief(target_domain: str | None = None) -> MarketBrief:
+    return MarketBrief("Python backend", target_domain, None, 20, {})
+
+
 def a_check(query: str, *companies: str) -> MarketCheck:
     posts = tuple(
         Post(company, "Backend Engineer", "lever.co", None, f"https://jobs.lever.co/{company}/1")
@@ -352,7 +357,7 @@ def test_a_refresh_that_loses_a_race_with_another_refresh_still_stores_without_a
     engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     roadmaps, roadmap = planned(session, graph, "Git", "Docker")
-    roadmaps.store_market(roadmap, a_check("first", "ana"), date(2026, 12, 7))
+    roadmaps.store_market(roadmap, a_brief(), a_check("first", "ana"), date(2026, 12, 7))
     with Session(engine) as other_session:
         other = Roadmaps(other_session, graph, roadmaps.developer)
         other_roadmap = other_session.get_one(Roadmap, roadmap.id)
@@ -364,15 +369,72 @@ def test_a_refresh_that_loses_a_race_with_another_refresh_still_stores_without_a
             snapshot = read_snapshot(target)  # both refreshes have read the same snapshot
             if not raced:
                 raced = True
-                other.store_market(other_roadmap, a_check("second", "ben"), date(2026, 12, 8))
+                other.store_market(
+                    other_roadmap, a_brief(), a_check("second", "ben"), date(2026, 12, 8)
+                )
             return snapshot
 
         monkeypatch.setattr(roadmaps, "market_snapshot", read_then_race)
 
-        roadmaps.store_market(roadmap, a_check("third", "cy"), date(2026, 12, 9))
+        roadmaps.store_market(roadmap, a_brief(), a_check("third", "cy"), date(2026, 12, 9))
 
     (stored,) = snapshot_rows(session)  # one row per roadmap: the last store wins
     assert stored.query == "third"
+
+
+@pytest.mark.parametrize("question", ["market", "product needs"])
+def test_an_answer_is_dropped_when_the_question_changes_right_before_it_is_stored(
+    engine: Engine, session: Session, graph: SkillGraph, question: str
+) -> None:
+    """The last moment another request can change it: the write has not begun (#289)."""
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    roadmaps.store_market(roadmap, a_brief(), a_check("first", "ana"), date(2026, 12, 7))
+    roadmap_id, path = roadmap.id, roadmaps.current_path(roadmap).number
+    changed = False
+
+    def change_first(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        nonlocal changed
+        if statement.startswith("INSERT INTO") and not changed:
+            changed = True
+            with Session(engine) as other:
+                stored = other.get_one(Roadmap, roadmap_id)
+                stored.target_domain = "healthtech"
+                stored.project_description = "A shop"
+                other.add(stored)
+                other.commit()
+
+    event.listen(engine, "before_cursor_execute", change_first)
+    if question == "market":
+        roadmaps.store_market(roadmap, a_brief(), a_check("late", "ben"), date(2026, 12, 8))
+    else:
+        roadmaps.store_product_needs(
+            roadmap, "Goal", [skill_id(graph, "Docker")], date(2026, 12, 8)
+        )
+    event.remove(engine, "before_cursor_execute", change_first)
+
+    assert changed
+    assert [row.query for row in snapshot_rows(session)] == ["first"]
+    assert roadmaps.product_needs(roadmap) is None
+    assert roadmaps.current_path(roadmap).number == path
+
+
+def test_storing_an_answer_locks_the_roadmap_before_it_writes(
+    engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Postgres only the lock keeps a change of the roadmap out until the commit; SQLite
+    leaves the clause out, so the order of the two is what a test here can show."""
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    order: list[str] = []
+    monkeypatch.setattr(roadmaps, "_lock", lambda table, row_id: order.append(table.__name__))
+
+    def writes(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith("INSERT INTO"):
+            order.append("insert")
+
+    event.listen(engine, "before_cursor_execute", writes)
+    roadmaps.store_market(roadmap, a_brief(), a_check("q", "ana"), date(2026, 12, 7))
+
+    assert order[:2] == ["Roadmap", "insert"]
 
 
 def test_a_snapshot_keeps_nice_to_have_skills_and_candidates_of_each_post(
@@ -392,7 +454,7 @@ def test_a_snapshot_keeps_nice_to_have_skills_and_candidates_of_each_post(
     )
     check = MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,))
 
-    roadmaps.store_market(roadmap, check, date(2026, 12, 7))
+    roadmaps.store_market(roadmap, a_brief(), check, date(2026, 12, 7))
 
     (stored,) = snapshot_rows(session)[0].kept_posts()
     assert (stored.skills, stored.nice) == (post.skills, post.nice)
@@ -406,6 +468,7 @@ def test_a_snapshot_stored_before_nice_candidates_reads_its_candidates_as_requir
     post = Post("ana", "Backend", "lever.co", None, "https://jobs.lever.co/ana/1")
     roadmaps.store_market(
         roadmap,
+        a_brief(),
         MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,)),
         date(2026, 12, 7),
     )

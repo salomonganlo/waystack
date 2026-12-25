@@ -39,7 +39,9 @@ async def refresh_market(
     gap view. Any other goal is not searched (its path is not ordered by the market)."""
     brief = await run_in_threadpool(_market_brief, roadmaps, templates, roadmap_id)
     result = await check_market(brief, market, today) if brief else None
-    return await run_in_threadpool(_store_market, request, roadmaps, today, roadmap_id, result)
+    return await run_in_threadpool(
+        _store_market, request, roadmaps, today, roadmap_id, brief, result
+    )
 
 
 def _market_brief(
@@ -55,11 +57,12 @@ def _store_market(
     roadmaps: Roadmaps,
     today: date,
     roadmap_id: int,
+    brief: MarketBrief | None,
     result: AIResult[MarketCheck | None] | None,
 ) -> HTMLResponse:
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    if result is not None and result.value is not None:
-        roadmaps.store_market(roadmap, result.value, today)
+    if brief is not None and result is not None and result.value is not None:
+        roadmaps.store_market(roadmap, brief, result.value, today)
     return render_gap_view(
         request,
         roadmaps,
