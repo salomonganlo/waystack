@@ -1,10 +1,13 @@
-"""Check an access token without asking the issuer: who issued it, for whom, until when.
+"""Check a token without asking the issuer: who issued it, for whom, until when.
 
     keys = IssuerKeys(issuer, http)  # one per issuer; `await keys.aclose()` at shutdown
     verifier = TokenVerifier(keys, audience=api_url)
 
     token = await verifier.verify(bearer)  # InvalidToken -> 401, SigningKeysUnavailable -> 503
     token.require("waystack:write")  # MissingScope -> 403
+
+An ID token, which the website's own sign-in gets (`app/auth/sign_in.py`), goes through the same
+checks with `verified_id_claims`.
 
 No error message or log line here repeats a token or its claims.
 """
@@ -14,6 +17,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from hmac import compare_digest
 from ipaddress import ip_address
 from typing import Any
 
@@ -40,7 +44,7 @@ class TokenError(Exception):
 
 
 class InvalidToken(TokenError):
-    """Not a valid access token for this API (401)."""
+    """Not a valid token for whom it was checked (401)."""
 
 
 class SigningKeysUnavailable(TokenError):
@@ -71,16 +75,31 @@ class AccessToken:
             raise MissingScope(required)
 
 
-class _Discovery(BaseModel):
+class Discovery(BaseModel):
+    """What the issuer says about itself; every address is on its own origin."""
+
     issuer: str
     jwks_uri: str
+    authorization_endpoint: str | None = None
+    token_endpoint: str | None = None
+    end_session_endpoint: str | None = None
+
+    @property
+    def addresses(self) -> list[str]:
+        found = (
+            self.jwks_uri,
+            self.authorization_endpoint,
+            self.token_endpoint,
+            self.end_session_endpoint,
+        )
+        return [address for address in found if address is not None]
 
 
 class _KeySet(BaseModel):
     keys: list[Any]  # read one by one: an odd key must not spoil the others
 
 
-class _UntrustedAnswer(Exception):
+class UntrustedAnswer(Exception):
     """The issuer answered with something we must not use."""
 
 
@@ -112,6 +131,7 @@ class IssuerKeys:
         self._http = http
         self._clock = clock
         self._keys: dict[str, jwt.PyJWK] = {}
+        self._discovery: Discovery | None = None
         self._downloaded_at = float("-inf")
         self._tried_at = float("-inf")
         self._refreshing: asyncio.Task[bool] | None = None
@@ -130,6 +150,15 @@ class IssuerKeys:
         if not refreshed:
             raise SigningKeysUnavailable("Access tokens cannot be checked right now")
         return None
+
+    async def discovery(self) -> Discovery:
+        """The issuer's discovery document, at most `MAX_AGE_SECONDS` old: for sending someone
+        there, an issuer that is down is no use, so older ones raise `SigningKeysUnavailable`."""
+        if self._is_old():
+            await self._refreshed(start=self._may_try())
+        if self._discovery is None or self._is_old():
+            raise SigningKeysUnavailable("The issuer does not answer right now")
+        return self._discovery
 
     async def aclose(self) -> None:
         """Stop a running download; requests that wait for it get `SigningKeysUnavailable`."""
@@ -156,49 +185,61 @@ class IssuerKeys:
         return self._keys if age <= MAX_OUTAGE_SECONDS else {}
 
     def _refresh_is_due(self, key_id: str) -> bool:
-        now = self._clock()
-        wanted = key_id not in self._keys or now - self._downloaded_at > MAX_AGE_SECONDS
-        return wanted and now - self._tried_at >= MIN_INTERVAL_SECONDS
+        return (key_id not in self._keys or self._is_old()) and self._may_try()
+
+    def _is_old(self) -> bool:
+        return self._clock() - self._downloaded_at > MAX_AGE_SECONDS
+
+    def _may_try(self) -> bool:
+        return self._clock() - self._tried_at >= MIN_INTERVAL_SECONDS
 
     async def _refresh(self) -> bool:
         self._tried_at = started_at = self._clock()
         try:
             async with asyncio.timeout(DOWNLOAD_TIMEOUT_SECONDS):
-                self._keys = await self._download()
+                self._discovery, self._keys = await self._download()
         except Exception as error:  # whatever went wrong, the known keys must stay in use
             logger.warning("Signing keys not refreshed: %s", type(error).__name__)
             return False
         self._downloaded_at = started_at
         return True
 
-    async def _download(self) -> dict[str, jwt.PyJWK]:
+    async def _download(self) -> tuple[Discovery, dict[str, jwt.PyJWK]]:
         url = f"{self.issuer.rstrip('/')}/.well-known/openid-configuration"
-        discovery = _Discovery.model_validate_json(await self._get(url))
+        discovery = Discovery.model_validate_json(await self._get(url))
         if discovery.issuer != self.issuer:
-            raise _UntrustedAnswer("the discovery document is for another issuer")
-        # The issuer's own origin is https (or this machine), so the keys' address is too.
-        if _origin(httpx.URL(discovery.jwks_uri)) != self._origin:
-            raise _UntrustedAnswer("the keys are not on the issuer's origin")
+            raise UntrustedAnswer("the discovery document is for another issuer")
+        # The issuer's own origin is https (or this machine), so these addresses are too.
+        if any(_origin(httpx.URL(address)) != self._origin for address in discovery.addresses):
+            raise UntrustedAnswer("an address is not on the issuer's origin")
         key_set = _KeySet.model_validate_json(await self._get(discovery.jwks_uri))
         signing_keys = [key for data in key_set.keys if (key := _signing_key(data))]
         keys = {key.key_id: key for key in signing_keys if isinstance(key.key_id, str)}
         if not keys:
-            raise _UntrustedAnswer("no key can be used")
-        return keys
+            raise UntrustedAnswer("no key can be used")
+        return discovery, keys
 
     async def _get(self, url: str) -> bytes:
-        # Uncompressed, so that a small answer cannot unpack into a huge one.
-        headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
-        body = bytearray()
-        async with self._http.stream(
-            "GET", url, headers=headers, follow_redirects=False
-        ) as response:
-            response.raise_for_status()  # a redirect is an error too
-            async for chunk in response.aiter_raw():
-                body += chunk
-                if len(body) > MAX_DOCUMENT_BYTES:
-                    raise _UntrustedAnswer("the answer is too large")
-        return bytes(body)
+        return await read_document(self._http, self._http.build_request("GET", url))
+
+
+async def read_document(http: httpx.AsyncClient, request: httpx.Request) -> bytes:
+    """The body of the issuer's answer. A redirect or an error status raises `httpx.HTTPStatusError`
+    and a body that is too long `UntrustedAnswer`."""
+    request.headers["Accept"] = "application/json"
+    # Uncompressed, so that a small answer cannot unpack into a huge one.
+    request.headers["Accept-Encoding"] = "identity"
+    body = bytearray()
+    response = await http.send(request, stream=True, follow_redirects=False)
+    try:
+        response.raise_for_status()  # a redirect is an error too
+        async for chunk in response.aiter_raw():
+            body += chunk
+            if len(body) > MAX_DOCUMENT_BYTES:
+                raise UntrustedAnswer("the answer is too large")
+    finally:
+        await response.aclose()
+    return bytes(body)
 
 
 def _signing_key(data: Any) -> jwt.PyJWK | None:
@@ -231,6 +272,62 @@ def _is_loopback(host: str) -> bool:
         return host == "localhost"
 
 
+async def _verified_claims(
+    keys: IssuerKeys, token: str, *, audience: str, types: frozenset[str]
+) -> dict[str, Any]:
+    """The claims of an unexpired token of one of these `typ`s ("" for none), which the issuer of
+    `keys` signed for `audience` alone; else `InvalidToken` or `SigningKeysUnavailable`."""
+    try:
+        if len(token) > MAX_TOKEN_LENGTH:
+            raise InvalidToken("Token too long")
+        header = jwt.get_unverified_header(token)
+        if str(header.get("typ") or "").lower().removeprefix("application/") not in types:
+            raise InvalidToken("Not the expected type of token")
+        if not (key_id := header.get("kid")):
+            raise InvalidToken("Token without a key ID")
+        key = await keys.find(key_id)
+        if key is None:
+            raise InvalidToken("Token signed with an unknown key")
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=[key.algorithm_name],  # the key's own algorithm, not the token's choice
+            issuer=keys.issuer,
+            audience=audience,
+            leeway=CLOCK_SKEW_SECONDS,
+            options={
+                "require": ["exp", "iat", "iss", "aud", "sub"],
+                "enforce_minimum_key_length": True,
+            },
+        )
+    except (jwt.PyJWTError, ValueError) as error:  # ValueError: text that is not UTF-8
+        # The kind of error only: PyJWT's own messages can quote the token.
+        raise InvalidToken(f"Token refused: {type(error).__name__}") from None
+    # PyJWT accepts a token for several audiences if ours is one of them; we do not.
+    if claims["aud"] not in (audience, [audience]):
+        raise InvalidToken("Token also issued for someone else")
+    if not claims["sub"].strip():
+        raise InvalidToken("Token without a subject")
+    return claims
+
+
+async def verified_id_claims(
+    keys: IssuerKeys, id_token: str, *, client_id: str, nonce: str
+) -> dict[str, Any]:
+    """The claims of an ID token issued to this client for the sign-in that sent `nonce` (OpenID
+    Connect Core 3.1.3.7); else `InvalidToken` or `SigningKeysUnavailable`."""
+    # An access token says `at+jwt`: it must never pass for a sign-in.
+    claims = await _verified_claims(
+        keys, id_token, audience=client_id, types=frozenset({"", "jwt"})
+    )
+    if claims.get("azp", client_id) != client_id:
+        raise InvalidToken("ID token issued to another client")
+    sent = claims.get("nonce")
+    if not isinstance(sent, str) or not compare_digest(sent.encode(), nonce.encode()):
+        raise InvalidToken("ID token of another sign-in")
+    return claims
+
+
 class TokenVerifier:
     """Accepts only unexpired tokens that the issuer of `keys` signed for `audience` alone."""
 
@@ -242,44 +339,12 @@ class TokenVerifier:
 
     async def verify(self, token: str) -> AccessToken:
         """Return what the token says, or raise `InvalidToken` or `SigningKeysUnavailable`."""
-        try:
-            claims = await self._claims(token)
-        except (jwt.PyJWTError, ValueError) as error:  # ValueError: text that is not UTF-8
-            # The kind of error only: PyJWT's own messages can quote the token.
-            raise InvalidToken(f"Access token refused: {type(error).__name__}") from None
+        # RFC 9068: the type tells an access token apart from an ID token.
+        claims = await _verified_claims(
+            self._keys, token, audience=self._audience, types=frozenset({"at+jwt"})
+        )
         scope = claims.get("scope")
         return AccessToken(
             subject=claims["sub"],
             scopes=frozenset(scope.split()) if isinstance(scope, str) else frozenset(),
         )
-
-    async def _claims(self, token: str) -> dict[str, Any]:
-        if len(token) > MAX_TOKEN_LENGTH:
-            raise InvalidToken("Access token too long")
-        header = jwt.get_unverified_header(token)
-        # RFC 9068: tells an access token apart from an ID token.
-        if str(header.get("typ")).lower().removeprefix("application/") != "at+jwt":
-            raise InvalidToken("Not an access token")
-        if not (key_id := header.get("kid")):
-            raise InvalidToken("Access token without a key ID")
-        key = await self._keys.find(key_id)
-        if key is None:
-            raise InvalidToken("Access token signed with an unknown key")
-        claims = jwt.decode(
-            token,
-            key,
-            algorithms=[key.algorithm_name],  # the key's own algorithm, not the token's choice
-            issuer=self._keys.issuer,
-            audience=self._audience,
-            leeway=CLOCK_SKEW_SECONDS,
-            options={
-                "require": ["exp", "iat", "iss", "aud", "sub"],
-                "enforce_minimum_key_length": True,
-            },
-        )
-        # PyJWT accepts a token for several audiences if ours is one of them; we do not.
-        if claims["aud"] not in (self._audience, [self._audience]):
-            raise InvalidToken("Access token also issued for another API")
-        if not claims["sub"].strip():
-            raise InvalidToken("Access token without a subject")
-        return claims
