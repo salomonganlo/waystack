@@ -330,6 +330,7 @@ def system_python_is_before_3_10() -> bool:
     [
         ["sync_decision_commits.py", "--check"],
         ["scan_staged.py"],
+        ["check_leaks.py"],
         ["check_conflict_markers.py"],
         ["check_alembic_heads.py", "--staged"],
         ["check_submission.py", "--brief"],

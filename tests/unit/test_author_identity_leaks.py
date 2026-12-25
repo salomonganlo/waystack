@@ -55,6 +55,7 @@ def scripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Scripts
     monkeypatch.chdir(repo)
     # Loaded after the environment is set, so their caches hold only the fake identity.
     leaks = load_script("_leaks")
+    load_script("check_leaks")  # the two scripts below import it, with these `_leaks`
     yield Scripts(repo, leaks, load_script("scan_staged"), load_script("redact_logs"))
     leaks.personal_tokens.cache_clear()
     leaks._personal_re.cache_clear()

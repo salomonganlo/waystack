@@ -36,6 +36,7 @@ Priority: the 5 capabilities → idiomatic code → LLM failure handling → ext
 - Schema (D10, D11): the app upgrades its DB to `head` at startup. After changing a model: `uv run alembic revision --autogenerate -m "<change>"`, review it, then `uv run alembic upgrade head` (or restart the app); `uv run alembic check` must report no changes.
 - `uv run python scripts/build_css.py [--watch]` — rebuild the committed Tailwind CSS after template class changes
 - `python3 scripts/check_submission.py [--brief|--final]` — rule status
+- `python3 scripts/check_leaks.py` — secrets and personal details in every file, logs of any size included; pre-commit checks staged content, pre-push every commit sent, CI everything
 - Fresh clone: `git config core.hooksPath .githooks && git config pull.rebase false && git config pull.ff only`
 
 ## Workflow

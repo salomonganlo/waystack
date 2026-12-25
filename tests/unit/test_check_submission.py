@@ -55,7 +55,7 @@ def test_a_nearly_full_worklog_is_a_warning_even_in_the_final_check(
     monkeypatch.setattr(check, "ROOT", tmp_path)
     monkeypatch.setattr(check, "WORKLOG", tmp_path / "README.md")
 
-    check.run("final")
+    check.run("final", leaks=False)
 
     assert "⚠️  Worklog has room for new decisions (190 lines, 10 left before 200)" in (
         capsys.readouterr().out

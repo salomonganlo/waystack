@@ -4,6 +4,7 @@
     --brief    one-screen status for the SessionStart hook (never fails)
     (default)  fails only on hard rules: leaks, secrets, worklog > 200 lines, wrong stack
     --final    every submission-checklist item must pass (run via /submission-check)
+    --skip-leaks  leave out the leak check, where check_leaks.py runs on its own
 
 Used by: SessionStart hook, .githooks/pre-push, /submission-check, submission-auditor.
 Standard library only, so it runs before the app's environment exists.
@@ -20,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from _leaks import find_leaks  # noqa: E402
+import check_leaks as leak_check  # noqa: E402
 from _worklog import FIELDS, HEADING, heading_ids, is_compact  # noqa: E402
 
 DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)  # Wed 9 Dec 09:00 CET
@@ -72,22 +73,7 @@ def repo_files() -> list[Path]:
 
 
 def check_leaks() -> Result:
-    problems: list[str] = []
-    for path in repo_files():
-        rel = path.relative_to(ROOT).as_posix()
-        if (
-            path.suffix in {".png", ".jpg", ".gif", ".ico", ".db", ".sqlite"}
-            or path.stat().st_size > 5_000_000
-        ):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        personal = rel.startswith(("agent-logs/", ".worklog/")) or rel.endswith(".md")
-        leaks = find_leaks(text, personal=personal)
-        if rel.startswith("agent-logs/") and re.search(
-            r'"(accountUuid|organizationUuid|sessionId)"', text
-        ):
-            leaks.append("account/session id field")
-        problems += [f"{rel}: {leak}" for leak in leaks]
+    problems = leak_check.problems(ROOT, leak_check.tree_items(ROOT))
     return Result(
         "No secrets, emails, paths or account IDs in repo or logs",
         not problems,
@@ -240,10 +226,10 @@ def check_remote() -> Result:
     return Result("Public GitHub remote 'origin' set", "github.com" in url, url or "no origin")
 
 
-def run(mode: str) -> int:
+def run(mode: str, *, leaks: bool = True) -> int:
     final = mode == "final"
     results = [
-        check_leaks(),
+        *([check_leaks()] if leaks else []),
         check_stack(),
         *check_readme(),
         *check_worklog(final),
@@ -257,6 +243,8 @@ def run(mode: str) -> int:
         hours = max(left, timedelta(0)).total_seconds() / 3600
         print(f"Deadline Wed 9 Dec 09:00 CET: {hours:.0f}h left (aim to submit Tue 8 Dec).")
         print(f"Submission checks: {len(results) - len(bad)}/{len(results)} passing.")
+        if not leaks:
+            print("Leaks are checked at commit, at push and in CI (scripts/check_leaks.py).")
         for r in bad:
             print(f"  {'❌' if r.hard else '·'} {r.name}" + (f" — {r.detail}" if r.detail else ""))
         return 0
@@ -275,6 +263,11 @@ def run(mode: str) -> int:
     return 1 if failed else 0
 
 
+def main(args: list[str]) -> int:
+    mode = "brief" if "--brief" in args else "final" if "--final" in args else "default"
+    # The session-start status must stay quick, whatever the size of the logs.
+    return run(mode, leaks=mode != "brief" and "--skip-leaks" not in args)
+
+
 if __name__ == "__main__":
-    arg = sys.argv[1] if len(sys.argv) > 1 else ""
-    raise SystemExit(run({"--brief": "brief", "--final": "final"}.get(arg, "default")))
+    raise SystemExit(main(sys.argv[1:]))

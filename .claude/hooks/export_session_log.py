@@ -4,7 +4,8 @@
 Hook usage (JSON on stdin):
   SessionEnd   -> exports the session that just ended
   SessionStart -> --catch-up: exports every session of this project that
-                  changed since its last export (covers crashes and kills)
+                  changed since its last export (covers crashes and kills),
+                  for at most CATCH_UP_SECONDS; the next start does the rest
 Manual:
   python3 .claude/hooks/export_session_log.py --all
 
@@ -19,6 +20,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 PROJECT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2])
@@ -27,6 +29,7 @@ from redact_logs import redact_file  # noqa: E402
 
 OUT = PROJECT / "agent-logs"
 STATE = PROJECT / ".claude" / "tmp" / "exported.json"
+CATCH_UP_SECONDS = 25  # well within the SessionStart hook's timeout (.claude/settings.json)
 
 
 def _project_log_dir() -> Path:
@@ -48,6 +51,11 @@ def _load_state() -> dict[str, dict[str, float | str]]:
         return json.loads(STATE.read_text())
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def _save_state(state: dict[str, dict[str, float | str]]) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state, indent=2))
 
 
 def _next_name(state: dict[str, dict[str, float | str]], date: str) -> str:
@@ -82,9 +90,13 @@ def main() -> int:
     done: list[str] = []
     if "--all" in args or "--catch-up" in args:
         log_dir = _project_log_dir()
+        started = time.monotonic()
         for t in sorted(log_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime):
             if (name := export(t, state, force="--force" in args)) is not None:
                 done.append(name)
+                _save_state(state)  # a killed run keeps what it did
+                if "--catch-up" in args and time.monotonic() - started >= CATCH_UP_SECONDS:
+                    break
     else:
         try:
             payload = json.load(sys.stdin)
@@ -93,8 +105,7 @@ def main() -> int:
         tp = payload.get("transcript_path")
         if tp and (name := export(Path(tp).expanduser(), state)) is not None:
             done.append(name)
-    STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps(state, indent=2))
+    _save_state(state)
     if done and "--quiet" not in args:
         print(f"Exported redacted session logs: {', '.join(done)} (agent-logs/). Commit them with your next commit.")
     return 0
