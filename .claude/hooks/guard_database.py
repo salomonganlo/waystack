@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """PreToolUse guard on Bash: agent work never touches the developer's database (D34, #258).
 
-Blocks an alembic (upgrade, downgrade, stamp, revision, merge), seed, migrate or app-run
-command whose effective DATABASE_URL is unset or names `waystack-dev.db` (or the old
-`waystack.db`). The URL is the inline `VAR=x` / `env VAR=x` of the command, else an
+Blocks an alembic, seed, migrate or app-run command, and python code given on the command line
+that imports the app, whose effective DATABASE_URL is unset (the default is the developer's
+`waystack_dev`) or names `waystack-dev.db` (or the old `waystack.db`). Of alembic, that is every
+command that connects, `current`, `check` and `history --indicate-current` too; `heads`,
+`history`, `branches` and `show <revision>` only read files. An import of `app.domain` alone
+passes: it is plain rules. The URL is the inline `VAR=x` / `env VAR=x` of the command, else an
 earlier `export` in the same command, else the session's environment; `uv run --env-file`
 counts as unset unless the URL is inline, and `env -i` and `sudo` (without `-E`,
 `--preserve-env`, or a `--preserve-env=LIST` naming it) drop the session's. Only real
@@ -36,7 +39,6 @@ options, an address or PGHOST, PGPORT and PGDATABASE (`psql -l` needs no databas
 `createuser`, `dropuser` and `pg_dumpall` act on the whole server, so they are always blocked,
 and so are `\\connect` and a CREATE, DROP or ALTER DATABASE that names another database in SQL
 the hook can see: every literal text of the pipeline a client is in. `\\!` is always blocked.
-`alembic current` and `check` connect, so they need an allowed address when it is Postgres.
 
 Any other command with a client's name as a word is blocked, since it may run it (`find -exec`,
 `parallel`, `podman`, `su -c`, `$PSQL` when the line names a client…). The exceptions are the
@@ -55,6 +57,11 @@ read), `docker volume prune --all`, `docker system prune --volumes`, `docker run
 Waystack volume and changes under /var/lib/postgresql or $PGDATA in a container are blocked:
 they could destroy the developer's Postgres data.
 
+With no DATABASE_URL, these still reach the developer's database unseen: a script file that
+imports the app (`python x.py`, `python < x.py`), code in a shell variable, code that hides its
+import (`exec`, `runpy`) or starts another command (`subprocess`), and python under another
+tool (`python -m pdb`, `ipython`).
+
 Out of scope, since the hook reads only the command and runs nothing: SQL and commands in files
 (`psql -f x.sql`, `bash x.sh`) or built at run time (a client's name in a glob, a variable set
 elsewhere, or an alias; SQL that `sed` or a program writes), role changes in SQL, clients not
@@ -67,6 +74,7 @@ changed by `env -C`, and what `uv run --env-file` sets for the tests.
 
 from __future__ import annotations
 
+import ast
 import getopt
 import json
 import os
@@ -124,7 +132,15 @@ ALEMBIC_WRITES = {"upgrade", "downgrade", "stamp", "revision", "merge"}
 ALEMBIC_VALUE_OPTIONS = {"-c", "--config", "-n", "--name", "-x"}
 MAKE_TARGETS = {"dev", "run", "seed", "setup", "migrate"}
 DRY_RUN = {"--dry-run", "--just-print", "--recon"}
-ALEMBIC_READS = {"current", "check"}  # they connect too
+ALEMBIC_READS = {"current", "check", "ensure_version"}  # they connect too
+# So do these when they are asked about the current revision.
+ALEMBIC_MAY_READ = {"history", "show", "edit"}
+SHOWS_CURRENT = re.compile(r"--i.*|-(?![-r])\w*i\w*|(?:.*\W|-r)?current(?:\W.*)?")
+SERVERS = {"uvicorn", "gunicorn", "hypercorn", "granian", "daphne"}
+DATABASE_SCRIPTS = {"seed_demo", "migrate"}
+# Modules that can open the database of DATABASE_URL; `app.domain` is plain rules.
+OPENS_DATABASE = re.compile(r"(?:app(?!\.domain\b)|scripts|migrations)(?:\..*)?")
+IMPORT = re.compile(r"\b(?:from|import|import_module\()[\s'\"]*(?:\w[\w.]*\s*,\s*)*([\w.]+)")
 # They only read or print text, or install things: a client's name is data to them.
 READERS = set(
     "grep egrep fgrep rg git gh echo printf cat bat sed awk gawk head tail less more man tldr "
@@ -213,6 +229,57 @@ def python_target(args: list[str]) -> tuple[str, list[str], bool] | None:
     return (args[i], args[i + 1 :], False) if i < len(args) else None
 
 
+@dataclass(frozen=True)
+class PythonCall:
+    """What a python command runs: `code` (`-c`), else a `module` (`-m`) or a `script`, with
+    the `args` after it; nothing of these when it reads its standard input."""
+
+    code: str = ""
+    module: str = ""
+    script: str = ""
+    args: tuple[str, ...] = ()
+
+
+def python_call(args: list[str]) -> PythonCall:
+    """`args` read as python does, with its bundled flags (`-Bc "..."`) and glued values."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        flags = "" if args[i].startswith("--") else args[i][1:]
+        for at, flag in enumerate(flags, start=2):
+            if flag not in "cmWX":
+                continue
+            glued = args[i][at:]
+            value, after = (glued, i + 1) if glued else ("".join(args[i + 1 : i + 2]), i + 2)
+            if flag == "c":
+                return PythonCall(code=value)
+            if flag == "m":
+                return PythonCall(module=value, args=tuple(args[after:]))
+            i = after - 1
+            break
+        i += 1
+    script = args[i] if i < len(args) and args[i] != "-" else ""
+    return PythonCall(script=script, args=tuple(args[i + 1 :]))
+
+
+def imports_app(code: str) -> bool:
+    """Whether the Python `code` imports a module that can open the database. Text that is not
+    Python yet (the shell fills in a variable, or `echo` is in front) is searched instead."""
+    try:
+        tree = ast.parse(code.strip())
+    except (SyntaxError, ValueError):
+        return any(map(OPENS_DATABASE.fullmatch, IMPORT.findall(code)))
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            package = [f"{node.module}.{alias.name}" for alias in node.names]
+            names += package if node.module == "app" else [node.module]
+        elif isinstance(node, ast.Call) and "import" in ast.dump(node.func):
+            names += [str(arg.value) for arg in node.args if isinstance(arg, ast.Constant)]
+    return any(map(OPENS_DATABASE.fullmatch, names))
+
+
 def dry_run(make_args: list[str]) -> bool:
     """Whether make only prints: `-n` alone or bundled (`-nB`), or a long dry-run option."""
     for arg in make_args:
@@ -230,30 +297,36 @@ def dry_run(make_args: list[str]) -> bool:
 @dataclass(frozen=True)
 class DatabaseUse:
     what: str
-    writes: bool = True
+    opens: bool = True  # False when it only prints its help
 
 
-def database_use(words: list[str]) -> DatabaseUse | None:
-    """What the command does to the database its DATABASE_URL names."""
+def database_use(words: list[str], text: str = "") -> DatabaseUse | None:
+    """What the command does to the database its DATABASE_URL names; `text` may be piped into
+    it."""
     head, rest = basename(words[0]), words[1:]
     if head.startswith("python"):
-        target = python_target(rest)
-        if target is None:
-            return None
-        name = basename(target[0]).rsplit(".", 1)
-        stem = name[-1] if target[2] else name[0]
-        if stem in {"seed_demo", "migrate"}:
-            return DatabaseUse(stem)
-        head, rest = stem, target[1]
+        arguments, fed, _ = standard_input(rest)
+        call = python_call(arguments)
+        code = call.code or ("" if call.module or call.script else fed or text)
+        if imports_app(code) or OPENS_DATABASE.fullmatch(call.module):
+            return DatabaseUse(f"{head} with an import of the app")
+        head = call.module.rsplit(".", 1)[-1] or basename(call.script).rsplit(".", 1)[0]
+        rest = list(call.args)
+    script = head.removesuffix(".py").rsplit(".", 1)[-1]  # `uv run x.py`, `uv run -m a.x`
+    if script in DATABASE_SCRIPTS:
+        return DatabaseUse(script)
     if head == "alembic":
         action = (positional(rest, ALEMBIC_VALUE_OPTIONS) or [""])[0]
-        if action in ALEMBIC_WRITES | ALEMBIC_READS:
-            return DatabaseUse(f"alembic {action}", writes=action in ALEMBIC_WRITES)
+        if action in ALEMBIC_WRITES:
+            return DatabaseUse(f"alembic {action}")
+        shown = action in ALEMBIC_MAY_READ and any(map(SHOWS_CURRENT.fullmatch, rest))
+        if action in ALEMBIC_READS or shown:
+            return DatabaseUse(f"alembic {action}", opens={"-h", "--help"}.isdisjoint(rest))
     if head == "fastapi":
         action = (positional(rest, set()) or [""])[0]
         return DatabaseUse(f"fastapi {action}") if action in {"dev", "run"} else None
-    if head == "uvicorn":
-        return DatabaseUse("uvicorn")
+    if head in SERVERS:
+        return DatabaseUse(head)
     if head == "make" and not dry_run(rest):
         hit = [word for word in positional(rest, set()) if word in MAKE_TARGETS]
         return DatabaseUse(f"make {hit[0]}") if hit else None
@@ -464,13 +537,13 @@ def check_command(command: list[str], piped: list[str], session: Session) -> Non
         return  # the app in a container is out of scope
     if runs_tests(words):
         check_tests(words, seen)
-    use = database_use(words)
+    use = database_use(words, session.text)
     if use is None:
         return
     effective = prefix.value(VAR, "") if env_file else seen[VAR]
-    if use.writes and not effective:
+    if use.opens and not effective:
         block(f"`{use.what}` with {VAR} unset would use the developer's database")
-    if use.writes and any(name in effective for name in FORBIDDEN):
+    if use.opens and any(name in effective for name in FORBIDDEN):
         block(f"`{use.what}` is aimed at the developer's database")
     for url in (effective, make_override(words)):
         problem = url_problem(url, seen) if url and not is_sqlite(url) else None
