@@ -15,7 +15,7 @@ the whole session.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 
 import sqlalchemy as sa
@@ -26,6 +26,8 @@ from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
+from app.domain import gap as gap_rules
+from app.domain.enrichment import EnrichmentState
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.gap import (
     BASELINE_SKILL_NAME,
@@ -37,6 +39,7 @@ from app.domain.gap import (
     with_baseline,
 )
 from app.domain.goal_templates import GoalTemplate
+from app.domain.limits import Limits, too_many_steps
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
@@ -64,7 +67,7 @@ from app.domain.product_needs import (
 )
 from app.domain.profile import Level, SkillSource
 from app.domain.progress import completed, raised_level
-from app.domain.replan import ChangeReason, Shift, Shifts, replan
+from app.domain.replan import ChangeReason, Shift, Shifts, path_length, replan
 from app.domain.runway import refreshed_runway_end
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.domain.target_companies import (
@@ -88,6 +91,8 @@ from app.models import (
     TargetCompany,
 )
 
+DEFAULT_LIMITS = Limits()
+
 
 class Refusal(StrEnum):
     """Why a step cannot be completed now. The words shown for it belong to the routes."""
@@ -99,10 +104,17 @@ class Refusal(StrEnum):
 class Roadmaps:
     """The roadmap module for one developer."""
 
-    def __init__(self, session: Session, graph: SkillGraph, developer: Developer) -> None:
+    def __init__(
+        self,
+        session: Session,
+        graph: SkillGraph,
+        developer: Developer,
+        limits: Limits = DEFAULT_LIMITS,
+    ) -> None:
         self.session = session
         self.graph = graph
         self.developer = developer
+        self.limits = limits
 
     def active(self) -> Roadmap | None:
         """The developer's one active roadmap, if any."""
@@ -197,6 +209,55 @@ class Roadmaps:
             .order_by(col(PathVersion.number).desc())
         ).first()
 
+    def enrichment_state(self, version: PathVersion) -> EnrichmentState:
+        """Where the version's enrichment stands now."""
+        return version.enrichment_state(datetime.now(UTC), self.limits.enrichment_attempts)
+
+    def claim_enrichment(self, version: PathVersion, *, counted: bool = True) -> int | None:
+        """May the paid calls of the version's next enrichment attempt run? This is the one
+        check before them: the attempt's number, or None when the attempts are used up or
+        another request holds the version.
+
+        One conditional UPDATE counts the attempt and claims the version, so of requests at
+        the same time one gets it. The claim ends with `end_enrichment_claim`, or by itself
+        after the lease: a request that died blocks nothing for longer. An attempt that can
+        reach no paid service is claimed but not `counted`: without any key, page loads
+        leave the attempts for when one is set."""
+        self._expect_no_pending()
+        now, read = datetime.now(UTC), version.enrichment_attempts
+        attempt = read + 1 if counted else read
+        claimed_until = col(PathVersion.enrichment_claimed_until)
+        claimed = self.session.exec(
+            update(PathVersion)
+            .where(
+                col(PathVersion.id) == version.id,
+                col(PathVersion.enrichment_attempts) == read,
+                col(PathVersion.enrichment_attempts) < self.limits.enrichment_attempts,
+                sa.or_(claimed_until.is_(None), claimed_until <= now),
+            )
+            .values(
+                enrichment_attempts=attempt,
+                enrichment_claimed_until=now + self.limits.enrichment_lease,
+            )
+            .execution_options(synchronize_session=False)  # the commit expires the row
+        )
+        self.session.commit()
+        return attempt if claimed.rowcount == 1 else None
+
+    def end_enrichment_claim(self, version_id: int, attempt: int) -> bool:
+        """End the claim of `attempt`, in the transaction that stores its answer (the caller
+        commits). False when a later attempt has taken the version: that one's answer counts."""
+        ended = self.session.exec(
+            update(PathVersion)
+            .where(
+                col(PathVersion.id) == version_id,
+                col(PathVersion.enrichment_attempts) == attempt,
+            )
+            .values(enrichment_claimed_until=None)
+            .execution_options(synchronize_session=False)  # the row is expired already
+        )
+        return ended.rowcount == 1
+
     def adjustments(self, roadmap: Roadmap) -> list[GapAdjustment]:
         """The roadmap's gap adjustments in creation order."""
         return list(
@@ -206,6 +267,35 @@ class Roadmaps:
                 .order_by(col(GapAdjustment.created_at), col(GapAdjustment.id))
             ).all()
         )
+
+    def add_adjustment(self, roadmap: Roadmap, adjustment: gap_rules.GapAdjustment) -> str | None:
+        """Store a gap adjustment of the roadmap, or say why not (nothing is then stored,
+        a custom skill just made for it included): it would grow the path past its limit."""
+        assert roadmap.id is not None  # a stored roadmap
+        row = GapAdjustment.storing(roadmap.id, adjustment)
+        return self._change_gap(roadmap, lambda: self.session.add(row))
+
+    def undo_adjustment(self, roadmap: Roadmap, adjustment: GapAdjustment) -> str | None:
+        """Undo one of the roadmap's gap adjustments, or say why not: undoing an exclusion
+        brings its steps back, which may be past the path's limit."""
+        return self._change_gap(roadmap, lambda: self.session.delete(adjustment))
+
+    def _change_gap(self, roadmap: Roadmap, change: Callable[[], None]) -> str | None:
+        """Make the `change` unless the path would grow past the limit: a change that adds no
+        step is fine even above it. Counted after the change, with the roadmap's row locked
+        (SQLite has one writer at a time anyway), so two changes at once cannot both pass."""
+        self.session.refresh(roadmap, with_for_update=True)
+        latest = self.latest_version(roadmap)
+        previous = [step.as_version_step() for step in latest.steps] if latest else []
+        before = path_length(previous, self.gap(roadmap))
+        change()
+        self.session.flush()
+        after = path_length(previous, self.gap(roadmap))
+        if after > max(before, self.limits.path_steps):
+            self.session.rollback()
+            return too_many_steps(self.limits.path_steps)
+        self.session.commit()
+        return None
 
     def profile_levels(self) -> dict[SkillKey, Level]:
         profile_skills = self.session.exec(

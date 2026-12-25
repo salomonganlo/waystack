@@ -16,6 +16,7 @@ from app.config import PROJECT_ROOT
 from app.db import migrate_to_head
 from app.domain import gap
 from app.domain.gap import CustomSkillRef
+from app.domain.limits import Limits
 from app.domain.market import MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
@@ -25,6 +26,7 @@ from app.models import (
     Developer,
     GapAdjustment,
     MarketSnapshot,
+    PathVersion,
     ProfileSkill,
     Roadmap,
     RoadmapTarget,
@@ -484,3 +486,59 @@ def test_two_simultaneous_removals_of_one_company_remove_it_once(
     session.expire_all()
     assert roadmaps.target_companies(roadmap) == []
     assert sorted(answers) == [False, True]
+
+
+def test_of_two_additions_at_once_only_the_one_that_fits_the_path_limit_is_stored(
+    engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git")
+    version = roadmaps.latest_version(roadmap)
+    assert version is not None
+    room_for_one = Limits(path_steps=len(version.steps) + 1)
+    developer_id, roadmap_id = roadmaps.developer.id, roadmap.id
+    session.commit()  # end the read before the others write
+    both_counted = Barrier(2)
+
+    def add(name: str) -> str | None:
+        with Session(engine) as own:
+            theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id), room_for_one)
+            read_latest = theirs.latest_version
+
+            def read_together(target: Roadmap) -> PathVersion | None:
+                both_counted.wait(timeout=10)  # neither has written yet
+                return read_latest(target)
+
+            monkeypatch.setattr(theirs, "latest_version", read_together)
+            addition = gap.GapAdjustment.add(skill_id(graph, name), Level.BEGINNER)
+            return theirs.add_adjustment(own.get_one(Roadmap, roadmap_id), addition)
+
+    with ThreadPoolExecutor(2) as pool:
+        refusals = list(pool.map(add, ["Docker", "Python"]))
+
+    assert sorted(refusal is None for refusal in refusals) == [False, True]
+    assert len(session.exec(select(GapAdjustment)).all()) == 1
+
+
+def test_of_many_claims_at_once_one_gets_the_version_and_one_attempt_is_counted(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git")
+    version = roadmaps.latest_version(roadmap)
+    assert version is not None
+    version_id, developer_id = version.id, roadmaps.developer.id
+    session.commit()  # end the read before the others write
+    all_read = Barrier(4)
+
+    def claim(_: int) -> int | None:
+        with Session(engine) as own:
+            theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
+            same_version = own.get_one(PathVersion, version_id)
+            all_read.wait(timeout=10)
+            return theirs.claim_enrichment(same_version)
+
+    with ThreadPoolExecutor(4) as pool:
+        claims = list(pool.map(claim, range(4)))
+
+    assert sorted(claims, key=lambda attempt: attempt or 0) == [None, None, None, 1]
+    session.expire_all()
+    assert session.get_one(PathVersion, version_id).enrichment_attempts == 1

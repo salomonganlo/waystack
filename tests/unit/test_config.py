@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,8 @@ def test_github_needs_no_token_and_an_optional_one_is_never_shown(
         "LANGSMITH_API_KEY",
         "LANGSMITH_PROJECT",
         "SESSION_HTTPS_ONLY",
+        "MAX_PATH_STEPS",
+        "MAX_ENRICHMENT_ATTEMPTS",
         "APP_MODE",
         "ALLOWED_HOSTS",
     ],
@@ -156,3 +159,21 @@ def test_a_key_pasted_among_the_fallback_models_is_not_repeated() -> None:
 
     assert "LLM_FALLBACKS entry 2 is not provider:model" in str(refused.value)
     assert "test-key" not in str(refused.value)
+
+
+def test_the_limits_on_paid_calls_have_defaults() -> None:
+    limits = isolated_settings().limits
+
+    assert (limits.path_steps, limits.enrichment_attempts) == (40, 5)
+
+
+def test_an_enrichment_claim_outlives_the_ai_deadline() -> None:
+    limits = isolated_settings(llm_deadline_seconds=100).limits
+
+    assert limits.enrichment_lease > timedelta(seconds=100)
+
+
+@pytest.mark.parametrize("name", ["max_path_steps", "max_enrichment_attempts"])
+def test_a_limit_is_at_least_one(name: str) -> None:
+    with pytest.raises(ValidationError):
+        isolated_settings(**{name: 0})

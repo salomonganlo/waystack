@@ -12,7 +12,7 @@ from fastapi.security import APIKeyCookie
 from app.api.v1.problems import NOT_FOUND, NOT_SIGNED_IN, ProblemError
 from app.models import Developer, Roadmap
 from app.roadmaps import Roadmaps
-from app.web import DbSession, Graph, RowId, SessionDeveloper
+from app.web import ConfiguredLimits, DbSession, Graph, RowId, SessionDeveloper
 
 session_cookie = APIKeyCookie(
     name="session",
@@ -41,9 +41,11 @@ def api_developer(
 ApiDeveloper = Annotated[Developer, Depends(api_developer)]
 
 
-def api_roadmaps(session: DbSession, graph: Graph, developer: ApiDeveloper) -> Roadmaps:
+def api_roadmaps(
+    session: DbSession, graph: Graph, developer: ApiDeveloper, limits: ConfiguredLimits
+) -> Roadmaps:
     """The roadmap module bound to the API's developer, on the request's session."""
-    return Roadmaps(session, graph, developer)
+    return Roadmaps(session, graph, developer, limits)
 
 
 ApiRoadmaps = Annotated[Roadmaps, Depends(api_roadmaps)]

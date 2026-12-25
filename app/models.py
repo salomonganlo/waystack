@@ -11,7 +11,13 @@ from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
-from app.domain.enrichment import MAX_STEP_TEXT, MAX_SUMMARY, TextSource, WrittenText
+from app.domain.enrichment import (
+    MAX_STEP_TEXT,
+    MAX_SUMMARY,
+    EnrichmentState,
+    TextSource,
+    WrittenText,
+)
 from app.domain.evidence import MAX_AI_USE, MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.market import (
@@ -414,9 +420,11 @@ class PathVersion(SQLModel, table=True):
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
     number: int
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    # Enrichment requests that stored their outcome: each claims the next number, so of
-    # two concurrent ones only the first stores. The path view asks by itself while 0.
+    # Enrichment attempts started that could reach a paid service, each counted before its
+    # calls (D47).
     enrichment_attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    # Until when the last attempt's request holds the version; None once it ended.
+    enrichment_claimed_until: datetime | None = None
     summary: str | None = Field(default=None, max_length=MAX_SUMMARY)  # the AI's "what changed"
     summary_source: TextSource = Field(
         default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
@@ -443,6 +451,21 @@ class PathVersion(SQLModel, table=True):
         return any(
             TextSource.PENDING in (s.text_source, s.resources_source) for s in self.steps
         ) or (bool(self.changes) and self.summary_source is TextSource.PENDING)
+
+    @property
+    def enrichment_tried(self) -> bool:
+        """An attempt was made: counted, or not (no key is set) but with its failure kept."""
+        return self.enrichment_attempts > 0 or self.ai_unavailable_reason is not None
+
+    def enrichment_state(self, now: datetime, max_attempts: int) -> EnrichmentState:
+        """Where the enrichment stands at `now`."""
+        if not self.needs_enrichment:
+            return EnrichmentState.DONE
+        if self.enrichment_claimed_until is not None and self.enrichment_claimed_until > now:
+            return EnrichmentState.RUNNING
+        if self.enrichment_attempts >= max_attempts:
+            return EnrichmentState.USED_UP
+        return EnrichmentState.OPEN
 
 
 class Step(SQLModel, table=True):
