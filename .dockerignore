@@ -18,6 +18,12 @@ docs/
 tests/
 evals/
 trials/
+frontend/node_modules/
+frontend/dist/
+frontend/src/api/generated/
+frontend/e2e/
+frontend/test-results/
+frontend/playwright-report/
 __pycache__/
 *.pyc
 .pytest_cache/

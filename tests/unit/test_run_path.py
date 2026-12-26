@@ -11,7 +11,8 @@ from tests.makefile import make
 ROOT = Path(__file__).parents[2]
 TARGETS = [
     "help", "dev", "run", "check-env", "seed", "test", "test-postgres", "lint", "css",
-    "db", "db-down", "up", "down", "seed-docker", "seed-docker-test",
+    "db", "db-down", "up", "down", "website", "openapi", "test-website",
+    "seed-docker", "seed-docker-test",
 ]  # fmt: skip
 
 needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
@@ -32,7 +33,7 @@ def test_dev_checks_the_env_then_seeds_then_serves() -> None:
 
     steps = [
         next(i for i, line in enumerate(lines) if marker in line)
-        for marker in ("check_env.py", "seed_demo.py --yes", "fastapi dev app/main.py")
+        for marker in ("check_env.py", "seed_demo.py --yes", "bin/vite", "fastapi dev app/main.py")
     ]
     assert steps == sorted(steps)
 
@@ -52,14 +53,24 @@ def test_the_docker_context_leaves_out_secrets_and_local_state() -> None:
     ignored = (ROOT / ".dockerignore").read_text().splitlines()
 
     assert {".env", ".venv/", "agent-logs/", "trials/", "*.db"} <= set(ignored)
+    assert {"frontend/node_modules/", "frontend/dist/"} <= set(ignored)
 
 
 def test_the_image_runs_as_a_non_root_user_with_no_node_and_no_env_file() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text()
+    image = dockerfile[dockerfile.rindex("\nFROM ") :]  # the last stage is the image
 
-    assert re.search(r"^USER (?!root)\S+", dockerfile, re.MULTILINE)
+    assert re.search(r"^USER (?!root)\S+", image, re.MULTILINE)
     assert "uv sync --frozen --no-dev" in dockerfile
-    assert not re.search(r"\b(npm|node|\.env\b)", dockerfile.replace("# Python only: no Node.", ""))
+    assert not re.search(r"\b(npm|node)\b", image)
+    assert not re.search(r"\.env\b", dockerfile)
+
+
+def test_the_image_has_the_built_website_and_not_its_source() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text()
+
+    assert "COPY --chown=waystack --exclude=frontend . /app" in dockerfile
+    assert "--from=website /website/dist /app/frontend/dist" in dockerfile
 
 
 def test_compose_reads_the_env_file_and_keeps_the_database_on_a_named_volume() -> None:

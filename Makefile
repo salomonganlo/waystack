@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help prepare setup start-database migrate dev run check-env seed test test-postgres lint css db db-down up down seed-docker seed-docker-test
+.PHONY: help prepare setup start-database migrate dev run check-env seed test test-postgres lint css db db-down up down website openapi test-website seed-docker seed-docker-test
 
 # Without DATABASE_URL, `dev`, `setup`, `migrate` and `seed` use the developer's waystack_dev on the
 # local Postgres. `dev` and `seed` reset only the developer's own database, so agents run the
@@ -26,8 +26,19 @@ start-database: ## Start the local Postgres, unless DATABASE_URL names another d
 migrate: ## Upgrade the database of DATABASE_URL (default: waystack_dev on the local Postgres) to the latest revision
 	uv run python scripts/migrate.py
 
-dev: prepare start-database ## prepare, start the database, reset it to the demo data (an existing waystack-dev.db is kept), start the dev server
+# npm writes this file at each install, so a changed lockfile makes it old.
+WEBSITE_PACKAGES := frontend/node_modules/.package-lock.json
+
+$(WEBSITE_PACKAGES): frontend/package-lock.json
+	npm --prefix frontend ci
+	@touch $@
+
+dev: prepare start-database $(WEBSITE_PACKAGES) ## prepare, start the database, reset it to the demo data (an existing waystack-dev.db is kept), start the app and the new website's dev server (needs Node 24)
 	uv run python scripts/seed_demo.py --yes --keep-sqlite-file
+	npm --prefix frontend run generate
+	@echo "The new website, reloading as you edit it: http://127.0.0.1:5173/app/"
+	@trap 'kill $$website' EXIT; trap 'exit 130' INT TERM; \
+	(cd frontend && exec node_modules/.bin/vite --logLevel warn) & website=$$!; \
 	uv run fastapi dev app/main.py
 
 run: dev ## Alias of dev
@@ -43,6 +54,18 @@ test: ## Run the tests
 
 test-postgres: ## Run the tests on the Postgres of `make db`, in 4 processes (one waystack_test_* database per test)
 	TEST_DATABASE_URL=$(TEST_POSTGRES) uv run pytest -n 4
+
+website: $(WEBSITE_PACKAGES) ## Build the new website: the app then serves it at /app (needs Node 24)
+	npm --prefix frontend run build
+
+openapi: ## Write the API description the website is made from, after a change to app/api/v1/
+	uv run python scripts/export_openapi.py
+
+test-website: $(WEBSITE_PACKAGES) ## Check, test and build the new website, then test it in Chrome (needs Node 24)
+	npm --prefix frontend run check
+	npm --prefix frontend run test
+	npm --prefix frontend run build
+	npm --prefix frontend run e2e
 
 lint: ## Run ruff and pyright
 	uv run ruff check

@@ -88,7 +88,7 @@ Built solo with Claude Code as the coding agent. The practice is written down an
 Waystack is moving from a local app to a public one, in this order:
 
 - **v0.0.5, safe foundation:** accounts with private profiles, Postgres, a JSON API, a capped AI budget, and data download and deletion.
-- **v0.0.6, new ways in:** a React + TypeScript website, and an MCP server so you can use Waystack from an assistant you already have.
+- **v0.0.6, new ways in:** a React + TypeScript website (started), and an MCP server so you can use Waystack from an assistant you already have.
 - **v0.0.7, public launch:** hosting, backups, monitoring, a k6 load test and a security review ([requirements](docs/hosting-requirements.md)).
 - **v0.0.8, CV import** beside GitHub: pasted text, LLM extraction with verbatim clues, and PDF upload.
 
@@ -138,21 +138,24 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Hosted mode, not public yet:** accounts, with sign-in through a self-hosted Logto (GitHub, Google, or email and password).
 
-**Planned, not built yet:** a React + TypeScript website in `frontend/` and an MCP server ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
+**Started:** a React + TypeScript website in [`frontend/`](frontend/README.md), which the app serves at `/app`. It has the profile picker and the header so far; its other pages lead to the HTMX pages, which stay the main ones until the website covers all five capabilities.
+
+**Planned, not built yet:** an MCP server ([decision records](docs/adr/)).
 
 ## Run it locally
 
-You need [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ and the dependencies), `make`, and [Docker](https://docs.docker.com/get-started/get-docker/) running, for the Postgres database.
+You need [uv](https://docs.astral.sh/uv/) (it installs Python 3.12+ and the dependencies), `make`, [Node.js](https://nodejs.org/) 24 for the new website, and [Docker](https://docs.docker.com/get-started/get-docker/) running, for the Postgres database.
 
 ```sh
 make dev
 ```
 
-This installs the dependencies, sets the repo's git hooks (local config only), checks your environment, builds the CSS, starts a local Postgres in Docker, **resets** its database `waystack_dev` to the demo data, and starts the app on <http://127.0.0.1:8000>. Pick one of the three invented demo developers (`@example.com`) and go.
+This installs the dependencies, sets the repo's git hooks (local config only), checks your environment, builds the CSS, starts a local Postgres in Docker, **resets** its database `waystack_dev` to the demo data, and starts the app on <http://127.0.0.1:8000>, and the new website, still incomplete, on <http://127.0.0.1:5173/app/>. Pick one of the three invented demo developers (`@example.com`) and go.
 
 - Next time, to keep your data: `make db`, then `uv run fastapi dev app/main.py` (the app migrates its database at startup). `make seed` resets the demo data again; `make db-down` stops Postgres and keeps its data.
 - **No Docker?** For one more release, a SQLite file works too: `DATABASE_URL=sqlite:///waystack-dev.db make dev`, or put that setting in your `.env`. `make dev` fills a new file with the demo data and leaves an existing one as it is.
 - **You ran Waystack before?** Your earlier data is still in `waystack-dev.db`; the app never touches that file unless you ask it to. To keep using it, set `DATABASE_URL=sqlite:///waystack-dev.db` in your `.env` and start the app with `uv run fastapi dev app/main.py` (`make dev` keeps that file's data too; only `make seed` resets it). Its data is not copied to Postgres.
+- **No Node?** Everything but the new website works without it: `make setup`, `make seed`, then `uv run fastapi dev app/main.py`. With Node, `make website` builds the website, and the app serves it at <http://127.0.0.1:8000/app>.
 - `make help` lists every target.
 - The app in Docker too: `make up` serves it, on a SQLite volume of its own, on <http://127.0.0.1:8000>; `make seed-docker` loads the demo data into it.
 
@@ -180,7 +183,7 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 
 ## JSON API
 
-Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. The one exception: a request under a host name the app does not answer to gets a plain-text 400. No other website may call the API from a browser.
+Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first (or with `PUT /api/v1/session/developer`), or every other route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; `GET /api/v1/session` gives it. To try a write in `/docs`, copy its `csrf_token` into **Authorize** › *csrf-token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. The one exception: a request under a host name the app does not answer to gets a plain-text 400. No other website may call the API from a browser.
 
 When an AI or search call fails, the answer is still a success with the standard result, and `ai_unavailable` says why. The one exception: a free-text goal that no goal template is close to cannot be replaced by a standard result, so it gets a 422, `goal-template-needed`, that asks to choose a template. `model_switch` says when another model than your preferred one answered.
 
@@ -191,6 +194,7 @@ No network and no keys needed: the tests use fakes for the LLM, Tavily and GitHu
 ```sh
 make test                         # the whole pytest suite
 make lint                         # ruff and pyright
+make test-website                 # the new website: checks, unit and browser tests (Node 24, Chrome)
 uv run pytest tests/acceptance    # acceptance tests, one file per capability and more
 ```
 
@@ -202,8 +206,9 @@ uv run pytest tests/acceptance    # acceptance tests, one file per capability an
 - **Schema:** change `app/models.py`, then `uv run alembic revision --autogenerate -m "<change>"`, review the file, and `uv run alembic check`. Without a `DATABASE_URL`, these commands use your `waystack_dev`. Agents must always name their own database: the file `waystack-agent.db`, or `waystack_agent` on the local Postgres; a hook blocks the commands that would open yours.
 - **Two databases for now** ([ADR 0004](docs/adr/0004-postgres-on-a-shared-server.md)): every change must work on Postgres and SQLite. `make test` uses SQLite files; `make test-postgres` runs the same suite on the Postgres of `make db`, in four processes.
 - **Styles:** the compiled `app/static/css/app.css` is committed; after changing classes in `app/templates/`, run `make css` (or `uv run python scripts/build_css.py --watch`).
-- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite on SQLite and on Postgres (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the leak, skill ID and Node file checks, the guard hooks' self-test, and a CSS rebuild that must leave `app/static/css/app.css` unchanged.
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and push to `develop` and `main`: ruff, ruff format, pyright, the full pytest suite on SQLite and on Postgres (slow tests too; no network, no keys), one Alembic head with `upgrade head` and `check` on a throwaway SQLite file, the leak, skill ID and Node file checks, the guard hooks' self-test, and a CSS rebuild that must leave `app/static/css/app.css` unchanged. A job of its own checks, builds and tests the website, and fails when `frontend/openapi.json` is old.
 - **Skill graph:** `skills.json` can change through a pull request, but an ID is never removed or given to another skill (`python3 scripts/check_skill_ids.py`).
+- **API description:** after a change to `app/api/v1/`, run `make openapi` and commit `frontend/openapi.json`; the website's client is generated from it.
 - **Node files** live in `frontend/` only (`python3 scripts/check_node_files.py`).
 - **Agent setup:** the Claude Code configuration lives in `CLAUDE.md`, `.claude/` (rules, hooks, skills, and the `spec-reviewer`, `python-idiom-reviewer` and `submission-auditor` subagents), `.githooks/` and `scripts/`; redacted session logs are in [`agent-logs/`](agent-logs/).
 - **Further reading:** [decision records](docs/adr/), the [decision log](.worklog/README.md), [scenarios](docs/scenarios.md), [backlog](docs/backlog.md).

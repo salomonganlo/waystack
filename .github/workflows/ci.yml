@@ -80,6 +80,50 @@ jobs:
           uv run python scripts/build_css.py
           git diff --exit-code -- app/static/css/app.css
 
+  # The React website: its own checks, then the built one on the real app in a browser (#298). No
+  # secrets here either: the app it starts runs with every AI, search and GitHub call cut off.
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/package.json
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install (exact lockfiles)
+        run: |
+          uv sync --frozen
+          npm ci
+
+      # The website's API client is generated from this file.
+      - name: The committed API description is up to date
+        run: uv run python ../scripts/export_openapi.py --check
+
+      - name: Biome and TypeScript
+        run: npm run check
+
+      - name: Unit tests
+        run: npm run test
+
+      - name: Build
+        run: npm run build
+
+      - name: Browser tests
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e
+
   # The same suite on Postgres (#258): the migrations once into a template database, then a copy
   # of it per test. `alembic check` against the models is one of the tests.
   postgres:
