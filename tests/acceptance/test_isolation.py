@@ -200,6 +200,12 @@ ROUTES: dict[str, Public | OwnData] = {
     "POST /roadmaps/{roadmap_id}/steps/{step_id}/completion": OwnedId(),
     "POST /roadmaps/{roadmap_id}/steps/{step_id}/evidence": OwnedId(form=EVIDENCE, asks=True),
     # JSON API: the skill profile
+    "GET /api/v1/session": Public("it names only the developer of the caller's own session"),
+    "PUT /api/v1/session/developer": Public(PICKER, AppMode.LOCAL),
+    "DELETE /api/v1/session/developer": Public(PICKER, AppMode.LOCAL),
+    "GET /api/v1/developers": Public(PICKER, AppMode.LOCAL),
+    "POST /api/v1/developers": Public(PICKER, AppMode.LOCAL),
+    "GET /api/v1/header": OwnData(),
     "GET /api/v1/profile": OwnData(),
     "GET /api/v1/skills": OwnData(query={"q": "a"}),
     "POST /api/v1/profile/skills": OwnData(json={"skill_id": PYTHON, **RATING}),

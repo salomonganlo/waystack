@@ -28,8 +28,18 @@ def api_operations(client: TestClient) -> dict[tuple[str, str], dict[str, Any]]:
     }
 
 
+# They say who is signed in, or choose it: they answer before there is a developer.
+SIGNED_OUT_TOO = {
+    ("GET", "/api/v1/session"),
+    ("PUT", "/api/v1/session/developer"),
+    ("DELETE", "/api/v1/session/developer"),
+    ("GET", "/api/v1/developers"),
+    ("POST", "/api/v1/developers"),
+}
+
+
 def test_every_operation_refuses_a_caller_without_a_developer(client: TestClient) -> None:
-    operations = api_operations(client)
+    operations = api_operations(client).keys() - SIGNED_OUT_TOO
     assert operations
     for method, path in operations:
         path = re.sub(r"\{\w+\}", "1", path)
@@ -251,7 +261,7 @@ def test_every_operation_is_documented_with_its_id_and_problems(client: TestClie
     operations = api_operations(client)
 
     assert "Problem" in schema["components"]["schemas"]
-    token = schema["components"]["securitySchemes"]["CSRF token"]
+    token = schema["components"]["securitySchemes"]["csrf-token"]
     assert (token["type"], token["in"], token["name"]) == ("apiKey", "header", HEADER_NAME)
     ids = [operation["operationId"] for operation in operations.values()]
     assert len(set(ids)) == len(ids)
@@ -261,7 +271,7 @@ def test_every_operation_is_documented_with_its_id_and_problems(client: TestClie
         assert operation["summary"], where
         write = method != "GET"
         # One requirement naming both: a write needs the cookie and the token together.
-        needs = {"Session cookie": [], "CSRF token": []} if write else {"Session cookie": []}
+        needs = {"session-cookie": [], "csrf-token": []} if write else {"session-cookie": []}
         assert operation["security"] == [needs], where
         expected = {"401"} | ({"400", "403"} if write else set())
         assert expected <= operation["responses"].keys(), where

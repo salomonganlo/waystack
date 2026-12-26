@@ -218,7 +218,7 @@ def create_app(
     ):
         # Every other page needs a signed-in developer: no route can forget it.
         app.include_router(pages.router, dependencies=[Depends(require_developer)])
-    install_api(app)
+    install_api(app, picker=not hosted)
     your_account.answer_deleted_developers(app)
     return app
 
