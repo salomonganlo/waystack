@@ -49,8 +49,12 @@ def test_files_named_by_their_content_are_kept_by_the_browser(site: TestClient) 
     assert "immutable" in script.headers["Cache-Control"]
 
 
-def test_a_missing_file_is_not_the_website(site: TestClient) -> None:
-    missing = site.get("/app/assets/index-old.js")
+@pytest.mark.parametrize("headers", [{}, BROWSER])
+@pytest.mark.parametrize("name", ["index-old.js", "", "no/such/page"])
+def test_a_missing_file_is_not_the_website(
+    site: TestClient, name: str, headers: dict[str, str]
+) -> None:
+    missing = site.get(f"/app/assets/{name}", headers=headers)
 
     assert missing.status_code == 404
     assert "immutable" not in missing.headers.get("Cache-Control", "")

@@ -6,12 +6,12 @@ The website finds its own page for any address under `/app`, so a browser that o
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from app.config import PROJECT_ROOT
 
 WEBSITE_PATH = "/app"
-ASSETS_PATH = f"{WEBSITE_PATH}/assets/"
+ASSETS_PATH = f"{WEBSITE_PATH}/assets"
 """Files named by a hash of their content: a new build gives a changed file another name."""
 WEBSITE_BUILD = PROJECT_ROOT / "frontend" / "dist"
 
@@ -28,13 +28,19 @@ def website(build: Path) -> APIRouter:
         if not (build / "index.html").is_file():
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, NOT_BUILT)
 
-    def set_caching(request: Request, response: Response) -> None:
-        forever = request.url.path.startswith(ASSETS_PATH)
-        response.headers["Cache-Control"] = (
-            "public, max-age=31536000, immutable" if forever else "no-cache"
-        )
+    def check_each_time(response: Response) -> None:
+        response.headers["Cache-Control"] = "no-cache"
 
-    router = APIRouter(dependencies=[Depends(require_build), Depends(set_caching)])
+    def keep(response: Response) -> None:  # not on a 404: an error drops these headers
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+
+    router = APIRouter(dependencies=[Depends(require_build)])
+    pages = APIRouter(dependencies=[Depends(check_each_time)])
+    assets = APIRouter(dependencies=[Depends(keep)])
     # `require_build` checks the folder at each request instead: it can be built meanwhile.
-    router.frontend(WEBSITE_PATH, directory=build, fallback="index.html", check_dir=False)
+    pages.frontend(WEBSITE_PATH, directory=build, fallback="index.html", check_dir=False)
+    # The longer path wins. A missing file is a 404 here, never the website in its place.
+    assets.frontend(ASSETS_PATH, directory=build / "assets", fallback=None, check_dir=False)
+    router.include_router(pages)
+    router.include_router(assets)
     return router

@@ -57,7 +57,7 @@ class NeverStoredMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"].startswith(("/static/", ASSETS_PATH)):
+        if scope["type"] != "http" or scope["path"].startswith(("/static/", f"{ASSETS_PATH}/")):
             await self.app(scope, receive, send)
             return
 
