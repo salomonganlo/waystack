@@ -3,6 +3,7 @@
     raw = sign_in(session, person, fingerprints, now=now)  # AccountRefused: none for them
     developer = signed_in_developer(session, raw, now=now)  # None: not signed in
     sign_out(session, raw)
+    developer = connected_developer(session, issuer, subject, now=now)  # of an access token
 
 `raw` is the random value of one session. Only the browser's cookie has it: the database keeps
 its SHA-256, and neither is ever logged.
@@ -122,6 +123,7 @@ def sign_in(
     # Each time: a changed SESSION_SECRET makes other ones.
     account.email_fingerprint = fingerprints.of(account.email)
     account.last_sign_in_at = account.last_active_at = now
+    account.email_refusal = refusal  # for assistants, which have no web session
     session.add(account)
     session.flush()
     developer_id = account.developer_id
@@ -169,14 +171,7 @@ def signed_in(session: Session, raw: str, *, now: datetime) -> SignedIn | None:
     if web_session.last_used_at <= long_ago or account.last_active_at <= long_ago:
         # Conditions of their own: another request may have been quicker. The account first, as
         # in `sign_in`: the other order could make the two wait for each other.
-        session.exec(
-            update(Account)
-            .where(
-                col(Account.developer_id) == account.developer_id,
-                col(Account.last_active_at) <= long_ago,
-            )
-            .values(last_active_at=now)
-        )
+        _note_activity(session, account_id, now)
         session.exec(
             update(WebSession)
             .where(
@@ -194,6 +189,41 @@ def signed_in(session: Session, raw: str, *, now: datetime) -> SignedIn | None:
         if None in stored:
             return None  # deleted meanwhile
     return SignedIn(developer, account, web_session)
+
+
+def connected_developer(
+    session: Session, issuer: str, subject: str, *, now: datetime
+) -> Developer | None:
+    """The developer an assistant acts for, by whom its verified access token names. None without
+    an account (one that was deleted, or was never opened on the website), and when the last
+    sign-in brought an email that Waystack refuses: an assistant has no "Your account" page."""
+    found = session.exec(
+        select(Account, Developer)
+        .join(Developer, col(Developer.id) == col(Account.developer_id))
+        .where(Account.issuer == issuer, Account.subject == subject)
+    ).first()
+    if found is None or found[0].email_refusal is not None:
+        return None
+    account, developer = found
+    if account.last_active_at <= now - TOUCH_EVERY:
+        developer_id = account.developer_id
+        _note_activity(session, developer_id, now)
+        session.commit()
+        # None: deleted meanwhile.
+        return session.get(Developer, developer_id, populate_existing=True)
+    return developer
+
+
+def _note_activity(session: Session, developer_id: int, now: datetime) -> None:
+    """Move `last_active_at` on, unless another request was quicker. The caller commits."""
+    session.exec(
+        update(Account)
+        .where(
+            col(Account.developer_id) == developer_id,
+            col(Account.last_active_at) <= now - TOUCH_EVERY,
+        )
+        .values(last_active_at=now)
+    )
 
 
 def sign_out(session: Session, raw: str) -> None:

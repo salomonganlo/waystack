@@ -138,7 +138,9 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Hosted mode, not public yet:** accounts, with sign-in through a self-hosted Logto (GitHub, Google, or email and password).
 
-**Planned, not built yet:** a React + TypeScript website in `frontend/` and an MCP server ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
+**MCP server:** Waystack from an assistant such as Claude Code, on your own machine; see [Use it from an assistant](#use-it-from-an-assistant-mcp). The hosted one, with sign-in, is built but not public yet.
+
+**Planned, not built yet:** a React + TypeScript website in `frontend/` ([decision records](docs/adr/)). The HTMX pages stay until the website covers all five capabilities.
 
 ## Run it locally
 
@@ -183,6 +185,22 @@ This installs the dependencies, sets the repo's git hooks (local config only), c
 Start the app and open <http://127.0.0.1:8000/docs>. The API uses the pages' session: choose a developer on the home page first, or every route answers 401. A write also needs the session's token in the `X-CSRF-Token` header; each page holds it in `<meta name="csrf-token">`. To try a write in `/docs`, copy that value from the page's source into **Authorize** › *CSRF token*. Every error is an `application/problem+json` document ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)): tell them apart by `type`. The one exception: a request under a host name the app does not answer to gets a plain-text 400. No other website may call the API from a browser.
 
 When an AI or search call fails, the answer is still a success with the standard result, and `ai_unavailable` says why. The one exception: a free-text goal that no goal template is close to cannot be replaced by a standard result, so it gets a 422, `goal-template-needed`, that asks to choose a template. `model_switch` says when another model than your preferred one answered.
+
+## Use it from an assistant (MCP)
+
+An assistant on your machine can read your roadmaps, skill profile, gap, learning path and next step, and record a step as done. For Claude Code, with the full path of your clone:
+
+```sh
+claude mcp add --transport stdio waystack -- uv run --directory /full/path/to/waystack python -m app.mcp
+```
+
+Run it in the project where you want Waystack, or add `--scope user` before `waystack` to have it in all of them. Then `/mcp` in Claude Code shows it as connected; ask "What is my next step in Waystack?".
+
+- It uses the same database as the app (`make db` first, or your `DATABASE_URL`), whether or not the app runs. Starting it upgrades the database's schema, as starting the app does.
+- **Several profiles?** Add `--profile "Maya Python"`, or the number of the profile, at the end of the command. Without it, the assistant answers with the list of profiles to choose from.
+- A step completed this way is always recorded as self-reported, never as reviewed.
+- The MCP server never calls the AI or a search, whatever keys you have set: your assistant does the thinking.
+- To take it away: `claude mcp remove waystack`.
 
 ## Tests and checks
 

@@ -24,6 +24,7 @@ How to read it:
 - [9. Target companies](#9-target-companies)
 - [10. Product needs and "job or build?"](#10-product-needs-and-job-or-build)
 - [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
+- [12. From an assistant (MCP)](#12-from-an-assistant-mcp)
 - [Issue → scenario table](#issue--scenario-table)
 
 ## Quick tour (3 minutes)
@@ -557,6 +558,22 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 
 - [ ] 11.4 passes · checks #187
 
+## 12. From an assistant (MCP)
+
+Needs Claude Code, and the demo data in the database of your env file (0.1, option B). No key is needed.
+
+1. In a terminal, with the full path of your clone: `claude mcp add --transport stdio waystack -- uv run --directory /full/path/to/waystack python -m app.mcp`. Start `claude` in the same folder and type `/mcp`. Expected: `waystack` is connected, with six tools.
+2. Ask "Show my Waystack skill profile". Expected: the demo data has several profiles, so the answer lists them with their numbers and says to add `--profile`.
+3. `claude mcp remove waystack`, then the command of step 1 with `--profile "Maya Python"` at its end, and start `claude` again. Ask for the skill profile, the roadmaps, the gap, the learning path and the next step. Expected: the same skills, levels and steps as on Maya's pages.
+4. Ask "Mark this step as done in Waystack". Expected: Claude Code asks before it calls `complete_step`; then the answer names the step after it. Reload the roadmap page: the step is "Done · self-reported", the skill's level is raised, and "What changed" has the new version.
+5. Ask it to complete the same step again. Expected: nothing changes, and it says so.
+6. **AI off** changes nothing here: the server never calls the AI. With keys set, `uv run python scripts/ai_spending.py` prints the same amounts before and after.
+7. `claude mcp remove waystack`.
+
+If it does not connect, run the part after `--` by itself: it says what is wrong (for example, that Postgres did not answer) and stops. If it waits in silence, it works; stop it with Ctrl+C.
+
+- [ ] 12 passes · checks #302 (the hosted server: `tests/acceptance/test_mcp_hosted.py`)
+
 ## Issue → scenario table
 
 Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has none assigned).
@@ -656,3 +673,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
 | #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |
+| #302 | MCP server | 12 (the hosted one: `tests/acceptance/test_mcp_hosted.py`) |

@@ -121,6 +121,11 @@ class GraphSkill(BaseModel):
 @router.get("/profile", operation_id="get_profile")
 def get_profile(roadmaps: ApiRoadmaps) -> ProfileOut:
     """The skill profile, its skills by label."""
+    return profile_out(roadmaps)
+
+
+def profile_out(roadmaps: Roadmaps) -> ProfileOut:
+    """The developer's skill profile, as the API answers it."""
     active = roadmaps.active()
     rows = profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer)
     return ProfileOut(

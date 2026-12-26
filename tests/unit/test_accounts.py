@@ -16,6 +16,7 @@ from app.accounts import (
     LONGEST_LIFETIME,
     Person,
     TemporaryEmail,
+    connected_developer,
     sign_in,
     sign_out,
     signed_in_developer,
@@ -195,3 +196,41 @@ def test_two_sign_ins_delete_the_same_ended_sessions_at_once(engine: Engine) -> 
         list(threads.map(lambda p: enter(engine, p, NOW + LONGEST_LIFETIME), people[:2]))
 
     assert len(rows(engine, WebSession)) == 2
+
+
+def assistant_of(engine: Engine, subject: str = "ada", now: datetime = NOW) -> int | None:
+    with Session(engine) as session:
+        developer = connected_developer(session, ADA.issuer, subject, now=now)
+        return developer.id if developer else None
+
+
+def test_an_assistant_acts_for_the_account_of_its_token(engine: Engine) -> None:
+    raw = enter(engine)
+
+    assert assistant_of(engine) == developer_id(engine, raw)
+    assert assistant_of(engine, "bo") is None
+    with Session(engine) as session:
+        assert connected_developer(session, "https://other.example.com", "ada", now=NOW) is None
+
+
+def test_the_use_of_an_assistant_counts_as_activity(engine: Engine) -> None:
+    enter(engine)
+
+    assistant_of(engine, now=NOW + timedelta(hours=23))  # few calls write
+    assert rows(engine, Account)[0].last_active_at == NOW
+    later = NOW + timedelta(days=40)  # no web session lives as long
+    assert assistant_of(engine, now=later) is not None
+    assert rows(engine, Account)[0].last_active_at == later
+
+
+def test_an_account_whose_email_is_refused_opens_no_assistant(engine: Engine) -> None:
+    enter(engine)
+    raw = enter(engine, replace(ADA, email_verified=False))
+    assert assistant_of(engine) is None
+
+    with Session(engine) as session:
+        sign_out(session, raw)  # the refusal is the account's, and outlives the session
+    assert assistant_of(engine) is None
+
+    enter(engine)
+    assert assistant_of(engine) is not None
