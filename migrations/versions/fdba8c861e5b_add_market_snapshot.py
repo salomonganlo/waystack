@@ -28,7 +28,13 @@ def upgrade() -> None:
         sa.Column("taken_on", sa.Date(), nullable=False),
         sa.Column(
             "scope",
-            sa.Enum("TARGET_DOMAIN", "DOMAIN_EXPERIENCE", "ROLE_ALONE", name="searchscope"),
+            sa.Enum(
+                "TARGET_DOMAIN",
+                "DOMAIN_EXPERIENCE",
+                "ROLE_ALONE",
+                name="searchscope",
+                native_enum=False,
+            ),
             nullable=False,
         ),
         sa.Column("domain", sqlmodel.sql.sqltypes.AutoString(), nullable=True),

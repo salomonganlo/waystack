@@ -14,7 +14,7 @@ Participants used throughout:
 | Tavily | `app/llm/tavily.py` (Search and Extract through `langchain-tavily`) and the market post search |
 | SQLite | SQLModel tables, migrated by Alembic at startup |
 
-Decisions (Dn) are in the [decision log](../.worklog/README.md). The [manual test guide](testing/manual-test-guide.md) has the click-by-click checks.
+Decisions (Dn) are in the [decision log](../.worklog/README.md); the ones that are hard to reverse are [ADRs](adr/). The [manual test guide](testing/manual-test-guide.md) has the click-by-click checks.
 
 ## Contents
 
@@ -44,7 +44,7 @@ sequenceDiagram
     Dev->>B: type a GitHub username, click Import
     B->>R: POST /profile/github-import
     R->>G: list public repos, languages, file tree, manifests (GitHubClient)
-    G-->>R: repos (some may be unreadable or rate limited)
+    G-->>R: repos, plus the cause for each one that could not be read
     R->>D: detect_skills(repos, skill graph)
     D-->>R: detected skills with clues, suggested level and years
     R->>DB: read the profile (to mark "already in profile")
@@ -178,6 +178,8 @@ sequenceDiagram
 
 The page never waits for the AI. The plain path version is stored first, then the page asks for the AI part in its own request: step text written for this goal (one call per step, side by side), resources found by Tavily Search, and a summary of what changed (D6, D16, D17, D21).
 
+A re-plan can make a new version while the AI still writes the old one, as the job market check of a first visit does. The new version's request then waits for that, takes over what was written, and asks only for the rest (D57).
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -209,7 +211,7 @@ sequenceDiagram
 
 ## 6. LLM failure: fallback and notice
 
-The agent feature is scored on how it behaves when the LLM fails. Every AI call goes through one function, `ChatModels.ask`, which owns the outage switch, the model walk and the fallback. A failure returns a standard result with a reason, and the page shows the visible notice. Nothing breaks and nothing loops (D6, D7, D17, D21).
+The agent feature must keep working when the LLM fails. Every AI call goes through one function, `ChatModels.ask`, which owns the outage switch, the model walk and the fallback. A failure returns a standard result with a reason, and the page shows the visible notice. Nothing breaks and nothing loops (D6, D7, D17, D21).
 
 ```mermaid
 sequenceDiagram
@@ -238,7 +240,7 @@ sequenceDiagram
     R-->>B: page or partial with the standard result
     Note over B: "AI is unavailable right now — showing a standard result. Reason: ..."
     opt path enrichment only
-        B->>R: Retry AI (no automatic retry, so a failure never loops)
+        B->>R: Retry AI (no automatic retry, so a failure never loops;<br/>none after MAX_ENRICHMENT_ATTEMPTS)
     end
 ```
 

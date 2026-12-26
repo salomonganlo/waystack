@@ -12,8 +12,7 @@
        closed, and opens on a click (#192); the step an evidence answer is about comes back
        open. Its fields stay in the page: hx-preserve keeps their typed text through a
        market answer (#152). Every heading keeps its `step-N` anchor (the skill map links to
-       it, #190); following such a link opens the folded step, as browsers reveal a closed
-       <details> that holds the target. #}
+       it, #190); js/linked-step.js opens the folded step such a link lands on (#219). #}
     {% set folded = not row.is_next %}
     {% if folded %}<details class="group"{% if feedback and feedback.step_id == step.id %} open{% endif %}><summary class="flex cursor-pointer list-none flex-wrap items-baseline justify-between gap-2 [&::-webkit-details-marker]:hidden">{% else %}
     <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">{% endif %}

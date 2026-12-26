@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # PostToolUse on Write|Edit|MultiEdit: keep Python idiomatic and type-clean.
-# Judges score "how idiomatic your code is in the stack you built in".
 # Exit 2 sends remaining problems back to Claude so it fixes them right away.
 set -uo pipefail
 input=$(cat)

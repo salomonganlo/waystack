@@ -1,9 +1,12 @@
 """Follow-up questions: the LLM's questions checked before they reach the form, and the
 answers turned into context for later LLM calls. Pure functions, no LLM."""
 
+from collections.abc import Callable, Sequence
+
 import pytest
 
 from app.agent.follow_ups import follow_up_input
+from app.agent.path_enrichment import PathBrief, StepBrief, step_text_input
 from app.domain.follow_ups import (
     MAX_QUESTION_LENGTH,
     FollowUp,
@@ -16,7 +19,7 @@ from app.domain.follow_ups import (
     answers_context,
     validated_questions,
 )
-from app.domain.profile import GoalType, Level, RatedSkill
+from app.domain.profile import GoalType, LearningFormat, Level, RatedSkill
 
 CHOICE, TEXT = QuestionKind.SINGLE_CHOICE, QuestionKind.SHORT_TEXT
 
@@ -132,6 +135,12 @@ def test_only_answered_questions_are_kept_tidied_and_at_most_three() -> None:
     )
 
 
+def test_a_nul_only_a_tampered_form_sends_is_left_out() -> None:
+    assert answered(["Which\x00 one?"], ["This\x00 one"]) == (
+        FollowUpAnswer("Which one?", "This one"),
+    )
+
+
 def test_answers_are_cut_to_the_maximum_length() -> None:
     long_text = "x" * (MAX_QUESTION_LENGTH + 50)
 
@@ -147,15 +156,37 @@ def test_answers_become_context_lines_for_later_llm_calls() -> None:
     assert answers_context(()) == "none"
 
 
-def test_the_question_prompt_gets_the_profile_as_an_untrusted_block() -> None:
+def question_variables(profile: Sequence[RatedSkill]) -> dict[str, str]:
+    return follow_up_input("Python backend", GoalType.ROLE, profile)
+
+
+def step_text_variables(profile: Sequence[RatedSkill]) -> dict[str, str]:
+    path = PathBrief("Python backend", GoalType.ROLE, LearningFormat.READING, tuple(profile))
+    return step_text_input(path, StepBrief(1, "Git", None, Level.BEGINNER))
+
+
+PROMPT_VARIABLES = pytest.mark.parametrize(
+    "variables", [question_variables, step_text_variables], ids=["questions", "step text"]
+)
+
+
+@PROMPT_VARIABLES
+def test_the_prompts_get_the_profile_as_one_untrusted_block_with_levels_and_years(
+    variables: Callable[[Sequence[RatedSkill]], dict[str, str]],
+) -> None:
     profile = (
         RatedSkill("Python", Level.INTERMEDIATE, 2),
         RatedSkill("Rust", Level.BEGINNER, 1),
     )
 
-    variables = follow_up_input("Python backend", GoalType.ROLE, profile)
-
-    assert variables["profile"] == (
+    assert variables(profile)["profile"] == (
         "<<<CURRENT_SKILLS\n- Python: Intermediate, 2 years\n- Rust: Beginner, 1 year\n"
         "CURRENT_SKILLS>>>"
     )
+
+
+@PROMPT_VARIABLES
+def test_the_prompts_say_none_for_an_empty_profile(
+    variables: Callable[[Sequence[RatedSkill]], dict[str, str]],
+) -> None:
+    assert variables(())["profile"] == "none"

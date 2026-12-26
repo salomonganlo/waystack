@@ -8,6 +8,7 @@ agent-logs/
 *.db-*
 *.sqlite
 *.sqlite3
+**/deletions-*.jsonl
 # not needed to run
 .git/
 .githooks/
@@ -17,6 +18,7 @@ agent-logs/
 docs/
 tests/
 evals/
+trials/
 __pycache__/
 *.pyc
 .pytest_cache/

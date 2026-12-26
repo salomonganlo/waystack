@@ -9,10 +9,16 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+# frontend (Node lives there only)
+frontend/node_modules/
+frontend/dist/
+frontend/build/
 # app data
 *.db
 *.sqlite
 *.sqlite3
+# saved deletion records (scripts/deletion_records.py)
+deletions-*.jsonl
 # claude code: local only
 .claude/settings.local.json
 .claude/tmp/

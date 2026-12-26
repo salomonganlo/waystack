@@ -16,6 +16,7 @@ from pydantic import SecretStr, ValidationError
 
 from app.config import Settings
 from app.llm.factory import ChatModels, build_chat_models
+from app.llm.paid_calls import LogMeter
 from evals.goal_interpretation import ExpectedOutputs
 
 
@@ -35,19 +36,23 @@ def settings(**values: Any) -> Settings:
 
 
 def test_the_default_is_a_haiku_class_claude_model_with_a_4s_timeout_and_2_retries() -> None:
-    chat_models = build_chat_models(settings(anthropic_api_key=SecretStr("test-key")))
+    """The retries are the app's: the client makes one attempt, so that each is metered."""
+    chat_models = build_chat_models(
+        settings(anthropic_api_key=SecretStr("test-key")), meter=LogMeter()
+    )
 
     [model] = chat_models.models
     assert isinstance(model, ChatAnthropic)
     assert model.model == "claude-haiku-5-5"  # the current Haiku-class model
     assert model.default_request_timeout == 4
-    assert model.max_retries == 2
+    assert model.max_retries == 0
+    assert chat_models.max_retries == 2
 
 
 def test_the_provider_model_timeout_and_retries_come_from_settings() -> None:
     init = RecordingInit()
 
-    build_chat_models(
+    chat_models = build_chat_models(
         settings(
             llm_provider="openai",
             llm_model="gpt-test",
@@ -55,6 +60,7 @@ def test_the_provider_model_timeout_and_retries_come_from_settings() -> None:
             llm_max_retries=1,
             openai_api_key=SecretStr("test-key"),
         ),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -62,7 +68,8 @@ def test_the_provider_model_timeout_and_retries_come_from_settings() -> None:
     assert call["model"] == "gpt-test"
     assert call["model_provider"] == "openai"
     assert call["timeout"] == 7
-    assert call["max_retries"] == 1
+    assert call["max_retries"] == 0
+    assert chat_models.max_retries == 1
     assert call["api_key"].get_secret_value() == "test-key"
 
 
@@ -75,6 +82,7 @@ def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
             openrouter_api_key=SecretStr("test-key"),
             llm_fallbacks="ollama:llama3.1, openrouter:some/model",
         ),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -85,7 +93,7 @@ def test_the_fallback_chain_is_built_in_the_order_of_the_settings() -> None:
     ]
     assert len(chat_models.models) == 3
     assert all(
-        c["timeout"] == 4 and c["max_retries"] == 2
+        c["timeout"] == 4 and c["max_retries"] == 0
         for c in init.calls
         if c["model_provider"] != "ollama"
     )
@@ -97,7 +105,7 @@ def test_a_provider_without_its_key_is_left_out_of_the_chain() -> None:
     init = RecordingInit()
 
     chat_models = build_chat_models(
-        settings(llm_fallbacks="openai:gpt-test,ollama:llama3.1"), init=init
+        settings(llm_fallbacks="openai:gpt-test,ollama:llama3.1"), meter=LogMeter(), init=init
     )
 
     assert [c["model_provider"] for c in init.calls] == ["ollama"]
@@ -142,14 +150,20 @@ def test_provider_keys_are_secret_settings_never_shown(monkeypatch: pytest.Monke
 
 
 def test_langsmith_tracing_is_off_unless_configured() -> None:
-    assert build_chat_models(settings(anthropic_api_key=SecretStr("test-key"))).tracing is None
+    assert (
+        build_chat_models(
+            settings(anthropic_api_key=SecretStr("test-key")), meter=LogMeter()
+        ).tracing
+        is None
+    )
 
     traced = build_chat_models(
         settings(
             anthropic_api_key=SecretStr("test-key"),
             langsmith_tracing=True,
             langsmith_api_key=SecretStr("test-key"),
-        )
+        ),
+        meter=LogMeter(),
     )
 
     assert traced.tracing is not None
@@ -165,7 +179,7 @@ def test_the_trace_project_comes_from_langsmith_project(monkeypatch: pytest.Monk
         langsmith_api_key=SecretStr("test-key"),
     )
 
-    tracing = build_chat_models(configured).tracing
+    tracing = build_chat_models(configured, meter=LogMeter()).tracing
 
     assert tracing is not None
     assert tracing.project == "demo-project"
@@ -173,7 +187,7 @@ def test_the_trace_project_comes_from_langsmith_project(monkeypatch: pytest.Monk
 
 def test_langsmith_tracing_without_a_key_stays_off() -> None:
     chat_models = build_chat_models(
-        settings(anthropic_api_key=SecretStr("test-key"), langsmith_tracing=True)
+        settings(anthropic_api_key=SecretStr("test-key"), langsmith_tracing=True), meter=LogMeter()
     )
 
     assert chat_models.tracing is None
@@ -189,6 +203,7 @@ def test_a_provider_whose_integration_is_not_installed_is_left_out_with_a_warnin
 
     chat_models = build_chat_models(
         settings(anthropic_api_key=SecretStr("test-key"), llm_fallbacks="ollama:llama3.1"),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -210,6 +225,7 @@ def test_any_error_building_a_provider_leaves_it_out_with_a_warning_naming_only_
 
     chat_models = build_chat_models(
         settings(anthropic_api_key=SecretStr("test-key"), llm_fallbacks="ollama:llama3.1"),
+        meter=LogMeter(),
         init=init,
     )
 
@@ -223,7 +239,9 @@ def test_any_error_building_a_provider_leaves_it_out_with_a_warning_naming_only_
 def test_ollama_gets_its_timeout_through_the_http_client_and_no_unsupported_retries() -> None:
     init = RecordingInit()
 
-    build_chat_models(settings(llm_provider="ollama", llm_model="llama3.1"), init=init)
+    build_chat_models(
+        settings(llm_provider="ollama", llm_model="llama3.1"), meter=LogMeter(), init=init
+    )
 
     [call] = init.calls
     assert call["client_kwargs"] == {"timeout": 4}
@@ -245,7 +263,8 @@ def real_chain() -> dict[str, BaseChatModel]:
             openrouter_api_key=key,
             google_api_key=key,
             anthropic_api_key=key,
-        )
+        ),
+        meter=LogMeter(),
     )
     return {type(model).__name__ + str(i): model for i, model in enumerate(chat_models.models)}
 
@@ -264,21 +283,21 @@ def test_the_real_ollama_client_receives_the_timeout() -> None:
     assert real._async_client._client.timeout.read == 3.0  # pyright: ignore[reportPrivateUsage]
 
 
-def test_the_real_openai_and_openrouter_models_get_timeout_retries_and_base_url() -> None:
+def test_the_real_openai_and_openrouter_models_get_timeout_and_base_url_without_retries() -> None:
     openai_model, openrouter = [m for m in real_chain().values() if isinstance(m, ChatOpenAI)]
 
     for model in (openai_model, openrouter):
         assert model.request_timeout == 3
-        assert model.max_retries == 1
+        assert model.max_retries == 0
     assert str(openrouter.openai_api_base) == "https://openrouter.ai/api/v1"
     assert openai_model.openai_api_base is None
 
 
-def test_the_real_gemini_model_gets_its_timeout_and_total_attempts() -> None:
+def test_the_real_gemini_model_gets_its_timeout_and_a_single_attempt() -> None:
     [gemini] = [m for m in real_chain().values() if isinstance(m, ChatGoogleGenerativeAI)]
 
     assert gemini.timeout == 3
-    assert gemini.max_retries == 2  # attempts in all: the first call and one retry
+    assert gemini.max_retries == 1  # attempts in all: the app retries, not the client
 
 
 def test_gemini_with_no_retries_makes_one_attempt_not_the_sdk_default() -> None:
@@ -288,7 +307,8 @@ def test_gemini_with_no_retries_makes_one_attempt_not_the_sdk_default() -> None:
             llm_model="gemini-test",
             llm_max_retries=0,
             google_api_key=SecretStr("test-key"),
-        )
+        ),
+        meter=LogMeter(),
     )
 
     [gemini] = chat_models.models
@@ -331,7 +351,7 @@ def test_a_shell_exported_switch_and_key_turn_the_app_setting_on(
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
 
-    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+    chat_models = build_chat_models(Settings(_env_file=None), meter=LogMeter())  # pyright: ignore[reportCallIssue]
 
     assert chat_models.tracing is not None
 
@@ -352,6 +372,6 @@ def test_other_shell_variables_leave_the_app_setting_off(
         monkeypatch.setenv(variable, value)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
 
-    chat_models = build_chat_models(Settings(_env_file=None))  # pyright: ignore[reportCallIssue]
+    chat_models = build_chat_models(Settings(_env_file=None), meter=LogMeter())  # pyright: ignore[reportCallIssue]
 
     assert chat_models.tracing is None

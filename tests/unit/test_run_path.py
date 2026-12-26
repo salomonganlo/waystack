@@ -2,24 +2,19 @@
 
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.makefile import make
+
 ROOT = Path(__file__).parents[2]
 TARGETS = [
-    "help", "dev", "run", "check-env", "seed", "test", "lint", "css",
-    "up", "down", "seed-docker", "seed-docker-test",
+    "help", "dev", "run", "check-env", "seed", "test", "test-postgres", "lint", "css",
+    "db", "db-down", "up", "down", "seed-docker", "seed-docker-test",
 ]  # fmt: skip
 
 needs_make = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
-
-
-def make(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["make", "-C", str(ROOT), *args], capture_output=True, text=True, check=False
-    )
 
 
 @needs_make
@@ -43,6 +38,12 @@ def test_dev_checks_the_env_then_seeds_then_serves() -> None:
 
 
 @needs_make
+def test_only_seed_resets_an_earlier_sqlite_file() -> None:
+    assert "--keep-sqlite-file" in make("-n", "dev").stdout
+    assert "--keep-sqlite-file" not in make("-n", "seed").stdout
+
+
+@needs_make
 def test_run_is_an_alias_of_dev() -> None:
     assert make("-n", "run").stdout == make("-n", "dev").stdout
 
@@ -50,7 +51,8 @@ def test_run_is_an_alias_of_dev() -> None:
 def test_the_docker_context_leaves_out_secrets_and_local_state() -> None:
     ignored = (ROOT / ".dockerignore").read_text().splitlines()
 
-    assert {".env", ".venv/", "agent-logs/", "*.db"} <= set(ignored)
+    assert {".env", ".venv/", "agent-logs/", "trials/", "*.db"} <= set(ignored)
+    assert "**/deletions-*.jsonl" in ignored
 
 
 def test_the_image_runs_as_a_non_root_user_with_no_node_and_no_env_file() -> None:

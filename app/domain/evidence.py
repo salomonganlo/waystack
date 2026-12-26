@@ -3,6 +3,7 @@ how the LLM's verdict is checked before it counts. Pure: no I/O."""
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated
@@ -18,6 +19,7 @@ from pydantic import (
     ValidationError,
 )
 
+from app.domain.profile import RatedSkill
 from app.domain.unusable_answer import UnusableAnswer
 
 MIN_TEXT, MAX_TEXT = 20, 10_000
@@ -27,6 +29,13 @@ MAX_AI_USE = 2_000  # characters of "how did you use AI"
 TEXT_ERROR = f"Write {MIN_TEXT} to {MAX_TEXT:,} characters about your checkpoint."
 LINK_ERROR = "The link must start with http:// or https:// and name a public page."
 AI_USE_ERROR = f"Write at most {MAX_AI_USE:,} characters about how you used AI."
+
+
+def _storable(text: str | None) -> str | None:
+    """`text` without a NUL character, which Postgres does not store."""
+    if text and "\x00" in text:
+        raise ValueError("a NUL character")
+    return text
 
 
 _HTTP_URL = TypeAdapter(HttpUrl)
@@ -48,14 +57,20 @@ class Evidence(BaseModel):
     account of how the developer used AI."""
 
     text: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=MIN_TEXT, max_length=MAX_TEXT)
+        str,
+        StringConstraints(strip_whitespace=True, min_length=MIN_TEXT, max_length=MAX_TEXT),
+        AfterValidator(_storable),
     ]
     link: Annotated[
-        str | None, BeforeValidator(lambda raw: raw.strip() or None), AfterValidator(_http_url)
+        str | None,
+        BeforeValidator(lambda raw: raw.strip() or None),
+        AfterValidator(_storable),
+        AfterValidator(_http_url),
     ] = None
     ai_use: Annotated[
         Annotated[str, StringConstraints(max_length=MAX_AI_USE)] | None,
         BeforeValidator(lambda raw: (raw or "").strip() or None),
+        AfterValidator(_storable),
     ] = None  # "How did you use AI, and what did you change?", optional
 
 
@@ -175,6 +190,12 @@ def untrusted_note(*labels: str) -> str:
 def untrusted_or(label: str, text: str, empty: str = "none") -> str:
     """`text` as an untrusted block; the plain `empty` marker when there is no text."""
     return untrusted(label, text) if text else empty
+
+
+def profile_block(profile: Iterable[RatedSkill]) -> str:
+    """The developer's skill profile as every prompt reads it: one "- name: level, years"
+    line per skill in its untrusted block; an empty profile is the plain "none"."""
+    return untrusted_or(PROFILE, "\n".join(f"- {skill}" for skill in profile))
 
 
 def untrusted_page(text: str) -> str:

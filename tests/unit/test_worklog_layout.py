@@ -1,4 +1,4 @@
-"""Decisions are written in the compact layout (#130, #133), and the worklog scripts read it."""
+"""Decisions are written in the compact layout (#130, #133)."""
 
 import re
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from app.config import PROJECT_ROOT
-from tests.scratch_repo import commit, init_repo, load_script
+from tests.scratch_repo import load_script
 
 COMPACT = (
     "## Decisions\n"
@@ -62,35 +62,22 @@ def test_the_submission_check_names_a_field_missing_from_a_compact_entry(
     assert verdicts["Every decision has all template fields"] == (False, "D1: Why")
 
 
-def test_the_sync_fills_and_checks_the_commits_line_of_a_compact_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = init_repo(tmp_path / "repo")
-    first = commit(repo, "Pick the stack\n\nDecision: D1")
-    (repo / ".worklog").mkdir()
-    worklog = repo / ".worklog" / "README.md"
-    worklog.write_text(COMPACT, encoding="utf-8")
-    sync = load_script("sync_decision_commits")
-    monkeypatch.setattr(sync, "ROOT", repo)
-    monkeypatch.setattr(sync, "WORKLOG", worklog)
-
-    assert sync.main(["--check"]) == 1
-    assert sync.main([]) == 0
-    assert sync.main(["--check"]) == 0
-    assert worklog.read_text(encoding="utf-8") == COMPACT.replace(
-        "filled in the next commit", f"`{first}`"
-    )
-
-
 @pytest.mark.parametrize(
     ("text", "verdict"),
     [
         (COMPACT, (True, "")),
+        (COMPACT.replace("- **Commits:** filled in the next commit\n", ""), (True, "")),
         (ONE_BULLET_PER_FIELD, (False, "D1")),
         (COMPACT.replace(" · **Why:**", "\n- **Why:**"), (False, "D1")),
         (COMPACT.replace("**Looking back:** — · ", ""), (False, "D1")),
     ],
-    ids=["compact", "one-bullet-per-field", "why-on-its-own-line", "field-missing"],
+    ids=[
+        "compact",
+        "no-commits-line",
+        "one-bullet-per-field",
+        "why-on-its-own-line",
+        "field-missing",
+    ],
 )
 def test_the_submission_check_names_the_entries_not_in_the_compact_layout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, verdict: tuple[bool, str]
@@ -118,12 +105,3 @@ def test_the_decision_skill_writes_a_compact_entry() -> None:
 
     assert heading.startswith("### Dn. ")
     assert worklog.is_compact("\n".join(line.strip() for line in body.splitlines()))
-
-
-def test_the_worklog_rule_lists_the_fields_in_layout_order() -> None:
-    rule = (PROJECT_ROOT / ".claude" / "rules" / "worklog.md").read_text("utf-8")
-    listed = re.search(r"(?m)^- Compact layout.*?: (When, .*?)\.?$", rule)
-    assert listed, "no compact-layout line in the worklog rule"
-    worklog = load_script("_worklog")
-
-    assert [re.sub(r" \(.*\)", "", f) for f in listed.group(1).split(", ")] == list(worklog.FIELDS)

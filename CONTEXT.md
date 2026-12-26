@@ -8,7 +8,11 @@ Waystack turns a developer's current skills and a goal into a personal learning 
 
 **Developer**:
 The person who owns a skill profile and one or more roadmaps.
-_Avoid_: User, learner, student, account
+_Avoid_: User, learner, student
+
+**Account**:
+What a developer signs in with on the hosted site. It opens exactly one developer's data and nobody else's. The developer is the person; the account is their way in.
+_Avoid_: Login, profile (that is the skill profile), user record
 
 **Skill graph**:
 The fixed tree of known skills, where each skill may have one parent skill (e.g. JavaScript > Node.js > Next.js).
@@ -23,7 +27,7 @@ The skill graph shown by where one developer stands on each skill: known, to lea
 _Avoid_: Skill tree view, graph view
 
 **Custom skill**:
-A skill a developer has or wants that is not in the skill graph (e.g. Rust). It has no parent.
+A skill a developer has or wants that is not in the skill graph (e.g. Rust). It has no parent. It belongs to the developer who added it, and only they see it: another developer who types the same name has a custom skill of their own.
 _Avoid_: Unlisted skill, extra skill, free-text skill
 
 **Level**:
@@ -89,7 +93,7 @@ A developer's own change to a roadmap's gap: a skill added with a target level, 
 _Avoid_: Override, gap edit
 
 **Baseline skill**:
-A skill Waystack adds to every goal's target skills, whatever the goal (e.g. AI-assisted coding at Beginner). It is mandatory: the developer cannot exclude it (a stored exclusion is ignored), and nothing raises its level above Beginner, a developer's own add included.
+A skill Waystack adds to every goal's target skills, whatever the goal (e.g. AI-assisted coding at Beginner). Each developer has it from the start, as a custom skill of their own. It is mandatory: the developer cannot exclude it (a stored exclusion is ignored), and nothing raises its level above Beginner, a developer's own add included.
 _Avoid_: Default skill, core skill
 
 **Runway**:
@@ -191,7 +195,7 @@ What a re-plan changed: steps kept, added and dropped, each with its reason.
 _Avoid_: Changelog, delta
 
 **AI unavailable notice**:
-The visible message shown whenever an answer came from the fixed fallback because an AI or search call was tried and failed (timeout, refused key, outage), or no AI provider is configured at all. It is never shown for an optional service that is not configured, such as search without a Tavily key: that is a quiet line where the service matters.
+The visible message shown whenever an answer came from the fixed fallback because an AI or search call was tried and failed (timeout, refused key, outage), was not made because the **AI allowance** or the **Site budget** is used up or too many requests came at once, or no AI provider is configured at all. For a limit it says which one, and when it resets. It is never shown for an optional service that is not configured, such as search without a Tavily key: that is a quiet line where the service matters.
 _Avoid_: Error banner, degraded mode
 
 **Market data notice**:
@@ -206,8 +210,56 @@ _Avoid_: Default model, favourite model
 The info message shown with a response when the first model in the order failed and another model answered. It names both models and the reason; it is per response and never stored. The AI unavailable notice wins when the fixed fallback answered.
 _Avoid_: Fallback warning, provider error
 
+### Using Waystack
+
+**Web session**:
+One browser's signed-in time on the hosted site. It ends when the developer signs out there, after 14 days without use, or after 30 days.
+_Avoid_: Login, token
+
+**Your account**:
+The page where a developer downloads their data export or deletes everything they have, in either mode.
+_Avoid_: Settings, account settings
+
+**Data export**:
+One file with everything Waystack holds of one developer, made when they ask for it and kept nowhere.
+_Avoid_: Backup, dump, report
+
+**Deletion record**:
+What stays for some weeks after a developer deleted their account: which sign-in account it was and whether the sign-in service has removed it too. It holds no name and no email.
+_Avoid_: Tombstone, soft delete
+
+**Email fingerprint**:
+What the ledger keeps, until the month ends, of the email that calls were made with, once the account has another email or is deleted, so that neither gives a new AI allowance. It is made with a secret key and is still personal data.
+_Avoid_: Anonymous ID, hash
+
+**Hosted site**:
+The public Waystack, where developers need an account and the site budget applies.
+_Avoid_: Production, cloud version
+
+**Local mode**:
+Waystack run from a clone by one person, without accounts and with their own AI keys.
+_Avoid_: Demo mode, offline mode
+
+**Connected assistant**:
+An AI assistant a developer already has (e.g. Claude, ChatGPT) that they allow to use their Waystack data. It does its own reasoning, so it does not use the AI allowance.
+_Avoid_: Plugin, bot, integration
+
+**AI allowance**:
+How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over. It belongs to the email address: whoever has the address next starts with what was used. The developer sees the percentage they have used, never the money.
+_Avoid_: Credits, tokens, quota
+
+**Site budget**:
+The most the hosted site may spend on AI and search for everyone together in a calendar day, month and year (UTC). Once it is used up, the fixed fallbacks answer until the next period. The owner is warned at 50, 80 and 100%.
+_Avoid_: Credits, global quota
+
+**Ledger**:
+The list of every paid AI and search call, with its highest cost before it is made and its real cost after. It holds no text: no prompt, answer, search or link.
+_Avoid_: Log, usage table
+
 ## Relationships
 
+- On the **Hosted site**, a **Developer** has one **Account**, an **AI allowance**, and any number of **Connected assistants**.
+- Deleting an **Account** deletes its **Developer** with all they own at once and leaves one **Deletion record**; the **Ledger** keeps the cost of their calls, this month's with an **Email fingerprint**.
 - A **Developer** has one **Skill profile** and many **Roadmaps**; one **Roadmap** is active.
 - A **Developer** has at most one **Runway** and their **Domain experience**, both shared by all their **Roadmaps**.
 - A **Detected skill** comes from one or more **Import sources**, each with its **Clues**; it joins the **Skill profile** only once the developer confirms it.

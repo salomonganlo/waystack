@@ -10,9 +10,9 @@ How the engineering skills should consume this repo's domain documentation when 
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
 
-## Decisions: worklog first, ADR only when it earns one
+## Decisions: an ADR or a worklog entry, never both
 
-The scored decision record is `.worklog/README.md` (`D1`, `D2`, … logged with `/decision`, linked to commits with `Decision: Dn` trailers). Every real decision goes there. Write an ADR in `docs/adr/` only when a decision is also hard to reverse and surprising without context, and link it from the matching `Dn` entry. Never let the two disagree.
+A decision that is hard to reverse, surprising without context and the result of a real trade-off is an ADR in `docs/adr/`. Any other real choice is an entry (`D1`, `D2`, …) in `.worklog/README.md`. Record either with `/decision`. Read the entries that touch your area. Where an ADR reverses a D-number, the ADR wins.
 
 ## File structure
 

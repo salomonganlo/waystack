@@ -1,6 +1,6 @@
 ---
 name: capability-check
-description: Verify the 5 core capabilities (skill profile, gap analysis, learning path, progress check, agent feature incl. LLM failure) actually work. Use before starting extensions, before recording the demo, and before submitting.
+description: Verify the 5 core capabilities (skill profile, gap analysis, learning path, progress check, agent feature incl. LLM failure) still work. A regression check of the product: use before a release, after a change that touches several capabilities, and before starting an extension.
 ---
 
 # Capability check
@@ -13,4 +13,4 @@ description: Verify the 5 core capabilities (skill profile, gap analysis, learni
    - progress: step done → what's next → path changes (goal or skills change) and what changed
    - agent: LLM on changes the output; timeout / 500 / bad key / malformed output / all down → deterministic result + `ai_available=False`
 3. Manual pass: start the app (`run` skill or the README command) and click through each capability once; with `LLM_PROVIDER` pointed at a dead endpoint, confirm the "AI unavailable" notice and that gap + path still render.
-4. Report a table: capability → tests ✅/❌ → manual ✅/❌ → gaps. Don't start extensions until all are ✅.
+4. Report a table: capability → tests ✅/❌ → manual ✅/❌ → gaps. Don't release or start an extension until all are ✅.

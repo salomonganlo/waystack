@@ -108,7 +108,7 @@ class FollowUpAnswer:
 def answered(questions: Sequence[str], answers: Sequence[str]) -> tuple[FollowUpAnswer, ...]:
     """The answered ones of the form's (at most `MAX_QUESTIONS`) questions, paired by
     position and tidied. A blank answer is a skipped question; text past
-    `MAX_QUESTION_LENGTH` is cut, since only a tampered form sends it."""
+    `MAX_QUESTION_LENGTH` is cut and a NUL left out, since only a tampered form sends them."""
     pairs = zip(questions[:MAX_QUESTIONS], answers, strict=False)
     tidied = ((_cut(question), _cut(answer)) for question, answer in pairs)
     return tuple(FollowUpAnswer(q, a) for q, a in tidied if q and a)
@@ -125,4 +125,4 @@ def answers_block(answers: Sequence[FollowUpAnswer]) -> str:
 
 
 def _cut(text: str) -> str:
-    return " ".join(text.split())[:MAX_QUESTION_LENGTH]
+    return " ".join(text.replace("\x00", "").split())[:MAX_QUESTION_LENGTH]

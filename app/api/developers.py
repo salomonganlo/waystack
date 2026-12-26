@@ -1,4 +1,5 @@
-"""The profile picker: choose or create a developer."""
+"""The profile picker: choose or create a developer. Local mode only: on the hosted site people
+sign in (`app/api/accounts.py`)."""
 
 from typing import Annotated
 
@@ -6,17 +7,18 @@ from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.domain.profile import MAX_DISPLAY_NAME
 from app.models import Developer
-from app.roadmaps import Roadmaps
 from app.web import (
     SESSION_KEY,
     DbSession,
     Graph,
     RowId,
+    forget_developer,
     get_current_developer_id,
+    open_home,
     templates,
 )
 
@@ -55,7 +57,9 @@ def _render_picker(
     form: dict[str, str] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    developers = session.exec(select(Developer).order_by(Developer.display_name)).all()
+    developers = session.exec(
+        select(Developer).order_by(col(Developer.display_name), col(Developer.id))
+    ).all()
     return templates.TemplateResponse(
         request,
         "picker.html",
@@ -65,6 +69,7 @@ def _render_picker(
 
 
 def _open_profile(request: Request, developer: Developer) -> RedirectResponse:
+    forget_developer(request)  # another one may still be signed in
     request.session[SESSION_KEY] = developer.id
     return RedirectResponse("/profile", status_code=status.HTTP_303_SEE_OTHER)
 
@@ -77,9 +82,7 @@ def profile_picker(request: Request, session: DbSession, graph: Graph) -> Respon
     developer = session.get(Developer, developer_id) if developer_id is not None else None
     if developer is None:
         return _render_picker(request, session)
-    active = Roadmaps(session, graph, developer).active()
-    home = "/profile" if active is None else f"/roadmaps/{active.id}"
-    return RedirectResponse(home, status_code=status.HTTP_303_SEE_OTHER)
+    return open_home(session, graph, developer)
 
 
 @router.post("/developers")
@@ -123,9 +126,9 @@ def create_developer(
 
 @router.post("/developers/switch")
 def switch_developer(request: Request) -> RedirectResponse:
-    """Sign the developer out (the session forgets them; its CSRF token stays) and go back
-    to the picker: a plain form post, so it works without JavaScript."""
-    request.session.pop(SESSION_KEY, None)
+    """Sign the developer out (the session forgets them and their pending notices; its CSRF
+    token stays) and go back to the picker: a plain form post, so it works without JavaScript."""
+    forget_developer(request)
     return RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
 
 

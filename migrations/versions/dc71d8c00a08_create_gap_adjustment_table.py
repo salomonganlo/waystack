@@ -25,12 +25,18 @@ def upgrade() -> None:
         "gapadjustment",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("roadmap_id", sa.Integer(), nullable=False),
-        sa.Column("kind", sa.Enum("ADD", "EXCLUDE", name="adjustmentkind"), nullable=False),
+        sa.Column(
+            "kind",
+            sa.Enum("ADD", "EXCLUDE", name="adjustmentkind", native_enum=False),
+            nullable=False,
+        ),
         sa.Column("skill_id", sa.Integer(), nullable=True),
         sa.Column("custom_skill_id", sa.Integer(), nullable=True),
         sa.Column(
             "level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=True,
         ),
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),

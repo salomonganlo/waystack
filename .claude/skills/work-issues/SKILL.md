@@ -30,10 +30,10 @@ Always pick the **ready issue you judge most important now**, not the lowest num
 **Milestone first.** Work the earliest open milestone, ordered by version (v0.0.2 before v0.0.3). Issues with no milestone come after every milestone, except those that rule 1 below covers: they keep top priority. A ready issue in a later milestone waits while the earlier milestone still has a ready issue. When the earlier milestone has only waiting issues left, say so and ask the user before moving to the next milestone.
 
 Within the milestone, weigh, in this order:
-1. **What the score and the demo need most:** a gap in one of the five capabilities or the LLM-failure fallback; security, data loss or races; anything that blocks commits or the worklog (e.g. no room for a decision).
+1. **What the product needs most:** a gap in one of the five capabilities or the LLM-failure fallback; security, data loss or races; anything that blocks commits or CI.
 2. **How much it unblocks:** an issue that other open issues are `Blocked by` goes before one nothing waits on.
 3. **The `priority:` label** (high > medium > low > none). The label is an input, not the rule: overrule it when 1 or 2 say so, and say why.
-4. **Cost against the deadline:** with similar value, the smaller issue goes first.
+4. **Cost:** with similar value, the smaller issue goes first.
 5. Tie: the lower number.
 
 Before each pick, tell the user which issue you picked and why in one line, plus the next two in line, so they can reorder.
@@ -52,7 +52,7 @@ A merge into `develop` makes every other open PR of the run **stale**. Before th
 
 ## Up to date with develop
 
-Parallel branches merge without a git conflict yet still collide: two migrations on the same parent, a stale generated stylesheet, worklog lines. On the feature branch:
+Parallel branches merge without a git conflict yet still collide: two migrations on the same parent, a stale generated stylesheet. On the feature branch:
 
 1. `git fetch origin && git merge --no-commit --no-ff origin/develop` (a plain merge that stops before its commit, so the pre-commit guards run). Follow the Skill tool "merge-develop", even with no conflicts.
 2. `uv run python scripts/build_css.py`: the rebuilt `app/static/css/app.css` replaces both sides.
@@ -75,9 +75,9 @@ Then **claim** the issue, so no other session or agent picks it. If the label is
 
 ### 2b. Implement (subagent)
 
-Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits Opus 5.5) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack-dev.db`).
+Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits Opus 5.5) with this prompt, filled in. Every subagent brief (implementer, fix round, up-to-date merge, chore or worktree agent) omits `git push` (only you push) and carries the `DATABASE_URL` sentence below (D34; `guard_database.py` blocks alembic, seed and app commands aimed at the developer's `waystack_dev`, the default without a `DATABASE_URL`, or `waystack-dev.db`).
 
-> Implement GitHub issue #N on the already checked-out branch `feature/N-slug`, in /path/to/repo. Read it with `gh issue view N --comments`, then `CONTEXT.md` and the relevant `.worklog/README.md` decisions.
+> Implement GitHub issue #N on the already checked-out branch `feature/N-slug`, in /path/to/repo. Read it with `gh issue view N --comments`, then `CONTEXT.md`, the relevant ADRs in `docs/adr/` and the earlier decisions in `.worklog/README.md`.
 >
 > Work in **red-green-refactor** vertical slices, following the `tdd` skill (call the Skill tool with "tdd"). There is no human to confirm seams with: choose the seams from the issue's acceptance criteria and the five capability seams, and list them in your report. For each slice: write one failing test and watch it go **red**; write the least code that turns it **green**; then **refactor** with the suite green. Acceptance tests for a core capability go in `tests/acceptance/test_cap_<profile|gap|path|progress|agent>.py`. Look up FastAPI / LangChain / LangGraph / Pydantic APIs with the `find-docs` skill before writing code against them.
 >
@@ -85,9 +85,9 @@ Dispatch a `general-purpose` agent (foreground, no `model` override: it inherits
 >
 > Done means: every acceptance criterion of the issue has a test that asserts it, and `uv run pytest`, `uv run ruff check` and `uv run pyright` all pass.
 >
-> Run every alembic, seed or app command with `DATABASE_URL=sqlite:///<the checkout you work in>/waystack-agent.db` (the main checkout or your worktree: a path inside it, never another checkout's file) or a scratch file; seeding it needs `--configured-database`. pytest needs none. Commit through the Skill tool "commit" only (small commits per slice are fine). If the work carries out a real choice between options that is not logged, call the Skill tool "decision" first. Pick its ID above the highest one anywhere: `git fetch origin`, then the highest `Decision: Dn` in `git log --all --format=%B` and the highest `### Dn` heading in `.worklog/README.md` on every remote branch (`git show origin/<branch>:.worklog/README.md`). Commit through the commit skill; never push. Stay on this branch: the orchestrator handles push, PR and branch changes. If the issue is ambiguous or blocked, stop and report BLOCKED with the question.
+> Run every alembic, seed or app command with `DATABASE_URL=sqlite:///<the checkout you work in>/waystack-agent.db` (the main checkout or your worktree: a path inside it, never another checkout's file) or a scratch file; seeding it needs `--configured-database`. pytest needs none. Commit through the Skill tool "commit" only (small commits per slice are fine). If the work carries out a choice that earns an ADR and has none, record it first through the Skill tool "domain-modeling", numbered above the highest ADR on every remote branch (`git fetch origin`, then `git ls-tree --name-only origin/<branch> docs/adr/`). Commit through the commit skill; never push. Stay on this branch: the orchestrator handles push, PR and branch changes. If the issue is ambiguous or blocked, stop and report BLOCKED with the question.
 >
-> Report: seams tested, tests added, commits (short hashes), decisions logged, rules you chose where the issue was silent, review items you did not apply, and anything left open.
+> Report: seams tested, tests added, commits (short hashes), ADRs added, rules you chose where the issue was silent, review items you did not apply, and anything left open.
 
 Fill in `<head>` from `uv run alembic heads` on `develop`. Keep the agent's ID: fixes go back to it via SendMessage, so it keeps its context.
 
@@ -108,11 +108,11 @@ A FAIL never reaches a PR.
 
 The tests use fakes, so a green suite can still ship a feature that fails in the browser (#181: every Tavily call sent the masked key). After the spec review passes and before you push, **you** check every acceptance criterion in the running app with Claude in Chrome. Call the Skill tool "anthropic-skills:chrome-browser" before the first browser step.
 
-1. Start the branch's app from the checkout it lives in (the main checkout or the implementer's worktree), in the background, on its own port and database. A worktree gets the env file from `.worktreeinclude` when Claude Code creates it; one made before that has none, so copy nothing by hand: run from the main checkout after `git switch --detach <branch head>`, and `git switch develop` when done. Always give `DATABASE_URL` inline: the copied env file may name the developer's database. Never use port 8000 or the developer's `waystack-dev.db`:
+1. Start the branch's app from the checkout it lives in (the main checkout or the implementer's worktree), in the background, on its own port and database. A worktree gets the env file from `.worktreeinclude` when Claude Code creates it; one made before that has none, so copy nothing by hand: run from the main checkout after `git switch --detach <branch head>`, and `git switch develop` when done. Always give `DATABASE_URL` inline: the copied env file may name the developer's database. Never use port 8000 or the developer's `waystack_dev` (the default) or `waystack-dev.db`:
    `DATABASE_URL=sqlite:///<checkout>/waystack-agent.db uv run fastapi run app/main.py --host 127.0.0.1 --port 8002`
    The app reads the developer's keys from the env file by itself: never read, print or pass them. Seed only that database (`--configured-database`) if the check needs demo data.
 2. Open `http://127.0.0.1:8002` in a new tab of your own. Use `127.0.0.1`, not `localhost`, so the session cookie stays apart from the developer's app. For each acceptance criterion with an effect on screen, follow the matching scenario of `docs/testing/manual-test-guide.md` if there is one. Record **PASS** or **FAIL** with the evidence: the text seen, or the request and its status from `read_network_requests`.
-3. When the issue touches an AI or search path, check both runs: with the keys, then restarted with `AI_OUTAGE=true` inline before the command. Keep live AI calls to the few the criteria need.
+3. When the issue touches an AI or search path, check both runs: with the keys, then restarted with `AI_OUTAGE=true TAVILY_API_KEY=off` inline before the command. The outage switch does not stop Tavily's paid searches; `off` is no key, so they fail unpaid (an empty value is ignored, and the env file's key is used). Keep live AI calls to the few the criteria need.
 4. A criterion with nothing to see (tooling, refactor, a guard) is "not visible: covered by `<test name>`".
 5. Stop the server, and close your tabs.
 
@@ -127,8 +127,7 @@ The tests use fakes, so a green suite can still ship a feature that fails in the
    - `git status` is clean, apart from `agent-logs/` and `.claude/worktrees/`;
    - `git log origin/develop..HEAD` shows only this issue's commits;
    - `git merge-base --is-ancestor origin/develop HEAD` succeeds;
-   - `uv run alembic heads` shows one head;
-   - `python3 scripts/sync_decision_commits.py --check` exits 0.
+   - `uv run alembic heads` shows one head.
 
    Any failure goes to the implementer to fix first (the pre-push hook also rejects two Alembic heads).
 2. Write the body with the Skill tool "pr". Add `Closes #N` on its own line, a short **Review** section carrying the spec-reviewer's RISKS FOR HUMAN REVIEWER, and the **Live check** table (criterion, PASS or not visible, evidence).
@@ -142,12 +141,12 @@ Report the PR to the user, run 2e, then `git switch develop` and take the next i
 
 Turn this issue's feedback into **proposed follow-up tickets** for the user. Runs after 2d, and after a review FAIL or BLOCKED (their findings are the best material). Proposals never delay or block a PR.
 
-**Sources:** the implementer's report (left open, rules it chose, review items not applied); the spec-reviewer's RISKS FOR HUMAN REVIEWER and non-blocking findings; what you noticed yourself (merge conflicts, decision-ID clashes, worklog near 200 lines).
+**Sources:** the implementer's report (left open, rules it chose, review items not applied); the spec-reviewer's RISKS FOR HUMAN REVIEWER and non-blocking findings; what you noticed yourself (merge conflicts, ADR-number clashes).
 
-**Filter.** Keep an item only if it is concrete, actionable and inside the project's scope: spec #1, `docs/CHALLENGE.md`, the five capabilities, `docs/backlog.md` extensions. Drop style nits and anything this PR already fixed. Before proposing, search for an owner: `gh issue list --state open --search "<keywords>"`. When an open issue already covers the item, or the risk lands in its scope before it starts (e.g. a race in a page that issue builds), propose a comment or extra acceptance criteria on that issue instead of a new ticket.
+**Filter.** Keep an item only if it is concrete, actionable and inside the project's scope: spec #1, the ADRs, the five capabilities, `docs/backlog.md` extensions. Drop style nits and anything this PR already fixed. Before proposing, search for an owner: `gh issue list --state open --search "<keywords>"`. When an open issue already covers the item, or the risk lands in its scope before it starts (e.g. a race in a page that issue builds), propose a comment or extra acceptance criteria on that issue instead of a new ticket.
 
 **Priority**, each with a one-line reason:
-- **high**: central to the five capabilities or the demo; security, data loss, races, performance.
+- **high**: central to the five capabilities; security, data loss, races, performance.
 - **medium**: between high and low.
 - **low**: a nice add-on or polish.
 

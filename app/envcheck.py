@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from app.config import LLMProvider, Settings
+from app.hosting import startup_problems
 from app.llm.factory import provider_has_credentials
 
 KEY_VARIABLES: dict[LLMProvider, str] = {
@@ -65,6 +66,9 @@ def main() -> int:
         settings = Settings()
     except ValidationError as error:
         print(*_problems(error), sep="\n", file=sys.stderr)
+        return 1
+    if problems := startup_problems(settings):
+        print(*problems, sep="\n", file=sys.stderr)
         return 1
     if problem := _chosen_provider_lacks_its_key(settings):
         print(problem, file=sys.stderr)

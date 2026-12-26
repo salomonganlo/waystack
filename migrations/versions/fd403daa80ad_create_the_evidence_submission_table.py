@@ -30,7 +30,9 @@ def upgrade() -> None:
         sa.Column("text", sqlmodel.sql.sqltypes.AutoString(length=10000), nullable=False),
         sa.Column("link", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
         sa.Column("link_read", sa.Boolean(), nullable=True),
-        sa.Column("verdict", sa.Enum("DONE", "NOT_YET", name="verdict"), nullable=True),
+        sa.Column(
+            "verdict", sa.Enum("DONE", "NOT_YET", name="verdict", native_enum=False), nullable=True
+        ),
         sa.Column("hint", sqlmodel.sql.sqltypes.AutoString(length=300), nullable=True),
         sa.Column("ai_available", sa.Boolean(), nullable=False),
         sa.Column("created_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=False),

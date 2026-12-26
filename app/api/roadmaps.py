@@ -1,39 +1,33 @@
 """Goals and roadmaps: choose a goal template, then see the roadmap's gap."""
 
-from dataclasses import asdict, dataclass
-from datetime import date, datetime
-from typing import Annotated, Any, cast
+from datetime import date
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import (
-    BaseModel,
-    BeforeValidator,
-    Field,
     ValidationError,
-    ValidationInfo,
-    field_validator,
 )
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, col, select
+from sqlmodel import select
 
-from app.domain.domains import DOMAIN_ERROR, domain_key, optional_domain
+from app.domain.domains import DOMAIN_ERROR, domain_key
 from app.domain.follow_ups import MAX_QUESTIONS, FollowUp, QuestionKind, answered
 from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
-from app.domain.path import MAX_HOURS_PER_WEEK
-from app.domain.product_needs import Purpose
-from app.domain.profile import GoalSource, GoalType, LearningFormat
-from app.domain.progress import Progress
+from app.domain.profile import GoalType, LearningFormat
 from app.domain.runway import MAX_BUFFER_WEEKS
+from app.goals import (
+    ANSWER_ERRORS,
+    RoadmapAnswers,
+    new_template_roadmap,
+    roadmap_rows,
+    template_roadmap,
+)
 from app.htmx import is_htmx
 from app.models import (
     DEFAULT_HOURS_PER_WEEK,
-    Developer,
-    PathVersion,
     ProfileSkill,
     Roadmap,
-    RoadmapFollowUp,
-    RoadmapTarget,
 )
 from app.roadmap_page import (
     EvidenceFeedback,
@@ -41,6 +35,9 @@ from app.roadmap_page import (
     change_rows,
     roadmap_page_context,
 )
+from app.roadmap_settings import set_buffer as save_buffer
+from app.roadmap_settings import set_market_minimum as save_market_minimum
+from app.roadmap_settings import set_target_domain as save_target_domain
 from app.roadmaps import Roadmaps
 from app.site_header import NavItem, site_header
 from app.web import (
@@ -55,48 +52,6 @@ from app.web import (
 
 router = APIRouter(prefix="/roadmaps")
 
-
-@dataclass(frozen=True, slots=True)
-class RoadmapRow:
-    """A roadmap as the "My roadmaps" list shows it: its latest version's progress, and
-    when that version was made (None before the roadmap is first viewed)."""
-
-    roadmap: Roadmap
-    progress: Progress
-    updated: datetime | None
-
-
-class RoadmapAnswers(BaseModel):
-    """The fixed questions asked when a roadmap is made; validate with `{"today": date}`
-    as context, since a target date must lie in the future."""
-
-    hours_per_week: Annotated[int, Field(ge=1, le=MAX_HOURS_PER_WEEK)]
-    target_date: Annotated[date | None, BeforeValidator(lambda raw: raw or None)]
-    preferred_format: LearningFormat
-    target_domain: str | None = None
-    purpose: Annotated[Purpose | None, BeforeValidator(lambda raw: raw or None)] = None
-
-    @field_validator("target_domain", mode="before")
-    @classmethod
-    def a_domain_or_none(cls, raw: object) -> str | None:
-        return optional_domain(str(raw or ""))
-
-    @field_validator("target_date")
-    @classmethod
-    def in_the_future(cls, target_date: date | None, info: ValidationInfo) -> date | None:
-        today = cast(dict[str, date], info.context)["today"]
-        if target_date is not None and target_date <= today:
-            raise ValueError("not in the future")
-        return target_date
-
-
-ANSWER_ERRORS = {
-    "hours_per_week": f"Hours per week must be a whole number from 1 to {MAX_HOURS_PER_WEEK}.",
-    "target_date": "The target date must be a date in the future.",
-    "preferred_format": "Choose a preferred format: video, reading or hands-on.",
-    "target_domain": DOMAIN_ERROR,
-    "purpose": "Choose whether this new stack is for a job or to build something.",
-}
 
 ROADMAPS_CHANGED = "Your roadmaps changed meanwhile. Choose your goal again."
 
@@ -231,6 +186,21 @@ def render_goal_panel(
     )
 
 
+def render_roadmaps_changed(
+    request: Request, roadmaps: Roadmaps, today: date, form: dict[str, str]
+) -> HTMLResponse:
+    """The goal panel, still filled in, after opening a roadmap clashed with a concurrent
+    request and was rolled back."""
+    return render_goal_panel(
+        request,
+        roadmaps,
+        today,
+        answers=form,
+        error=ROADMAPS_CHANGED,
+        status_code=status.HTTP_409_CONFLICT,
+    )
+
+
 def open_roadmap(request: Request, roadmaps: Roadmaps, roadmap: Roadmap) -> Response:
     """Make `roadmap` (new or stored) the developer's one active roadmap and go to it: a
     redirect, as HTMX or a browser wants. The others stay as they are, only inactive."""
@@ -239,18 +209,6 @@ def open_roadmap(request: Request, roadmaps: Roadmaps, roadmap: Roadmap) -> Resp
     if is_htmx(request):
         return Response(headers={"HX-Redirect": location})
     return RedirectResponse(location, status_code=status.HTTP_303_SEE_OTHER)
-
-
-def template_roadmap(session: Session, developer: Developer, template_id: str) -> Roadmap | None:
-    """The developer's roadmap made from this goal template, if any: choosing the template
-    again reopens it, with its own answers, instead of making a duplicate."""
-    return session.exec(
-        select(Roadmap).where(
-            col(Roadmap.developer_id) == developer.id,
-            col(Roadmap.template_id) == template_id,
-            col(Roadmap.goal_source) == GoalSource.TEMPLATE,
-        )
-    ).first()
 
 
 @router.post("")
@@ -291,32 +249,15 @@ def choose_goal_template(
     answers = validated_answers(request, roadmaps, today, form, goal)
     if isinstance(answers, HTMLResponse):
         return answers
-    assert developer.id is not None  # a stored developer
-    roadmap = Roadmap(
-        developer_id=developer.id,
-        goal_type=template.goal_type,
-        goal_text=template.name,
-        template_id=template.id,
-        **answers.model_dump(),
-        targets=[RoadmapTarget(**asdict(target)) for target in template.targets],
-        follow_ups=RoadmapFollowUp.storing(
-            answered(follow_up_question or [], follow_up_answer or [])
-        ),
-    )
+    follow_ups = answered(follow_up_question or [], follow_up_answer or [])
+    roadmap = new_template_roadmap(developer, template, answers, follow_ups)
     try:
         return open_roadmap(request, roadmaps, roadmap)
     except IntegrityError:  # a concurrent request made this template's roadmap first
         session.rollback()
         earlier = template_roadmap(session, developer, template_id)
         if earlier is None:  # some other clash: nothing was stored
-            return render_goal_panel(
-                request,
-                roadmaps,
-                today,
-                answers=form,
-                error=ROADMAPS_CHANGED,
-                status_code=status.HTTP_409_CONFLICT,
-            )
+            return render_roadmaps_changed(request, roadmaps, today, form)
         return open_roadmap(request, roadmaps, earlier)
 
 
@@ -325,32 +266,10 @@ BUFFER_ERROR = f"The buffer must be a whole number of weeks from 0 to {MAX_BUFFE
 
 def owned_roadmap(roadmaps: Roadmaps, roadmap_id: int) -> Roadmap:
     """A roadmap of this developer; any other id is "not found", even if it exists."""
-    roadmap = roadmaps.session.get(Roadmap, roadmap_id)
-    if roadmap is None or roadmap.developer_id != roadmaps.developer.id:
+    roadmap = roadmaps.find(roadmap_id)
+    if roadmap is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such roadmap.")
     return roadmap
-
-
-def roadmap_rows(roadmaps: Roadmaps) -> list[RoadmapRow]:
-    """The developer's roadmaps, the latest updated first, as they were last planned: the
-    list re-plans nothing. Path version ids grow with time, so the latest version with the
-    highest id is the latest update; a roadmap never planned counts as its creation."""
-    stored = roadmaps.session.exec(
-        select(Roadmap).where(Roadmap.developer_id == roadmaps.developer.id)
-    ).all()
-    planned = [(roadmap, roadmaps.latest_version(roadmap)) for roadmap in stored]
-
-    def updated_order(pair: tuple[Roadmap, PathVersion | None]) -> tuple[int, int]:
-        roadmap, latest = pair
-        return (latest.id or 0) if latest else 0, roadmap.id or 0
-
-    return [_roadmap_row(*pair) for pair in sorted(planned, key=updated_order, reverse=True)]
-
-
-def _roadmap_row(roadmap: Roadmap, latest: PathVersion | None) -> RoadmapRow:
-    if latest is None:
-        return RoadmapRow(roadmap, Progress.of(()), None)
-    return RoadmapRow(roadmap, Progress.of(latest.steps), latest.created_at)
 
 
 def render_gap_view(
@@ -363,9 +282,12 @@ def render_gap_view(
     error: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
-    enrichment_notice: bool = False,
+    review_incomplete: bool = False,
+    enriched_version: int | None = None,
     out_of_band: bool = False,
     gap_change: bool = False,
+    error_at_click: bool = False,
+    refused_suggestion: str | None = None,
     market_only: bool = False,
     needs_only: bool = False,
     auto_needs: bool = False,
@@ -378,11 +300,15 @@ def render_gap_view(
 
     With an `error`, the view shows it and answers `error_status`; a step's evidence
     `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
-    unavailable notice is swapped out of band into the page's notice slot; with
-    `enrichment_notice`, the notice of the goal and the path version is, even if empty.
+    unavailable notice is swapped out of band into the page's notice slot (with
+    `review_incomplete` it says that the AI did review, without a part of the evidence); with
+    `enriched_version` (this answers the enrichment request of that version number), the
+    notice of the goal and the path version is, even if empty.
     With `out_of_band`, the gap view replaces the page's by id, wherever it now is (the
     enrichment answer, #184). With `gap_change`, an HTMX answer shows "What changed" under
-    the gap form, where the click was, rather than at the top (#192).
+    the gap form, where the click was, rather than at the top (#192). With
+    `error_at_click` (a refused gap change), the `error` shows there too, or in the row of
+    the `refused_suggestion`, by its name.
 
     With `market_only`, the answer holds just the market panel and the step list, swapped
     out of band (the market check changes nothing else, #141); with `needs_only`, the
@@ -394,7 +320,8 @@ def render_gap_view(
     it could not be searched.
 
     A version with enrichment still to do asks for it by itself on a full page, or
-    before its first attempt; otherwise it offers a retry, so a failure never loops.
+    before its first attempt; otherwise it offers a retry, so a failure never loops. Once
+    its attempts are used up it does neither, and says that the standard text stays.
     """
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
@@ -434,9 +361,12 @@ def render_gap_view(
         today=today,
         page=page,
         error=error,
+        refused_suggestion=refused_suggestion,
         feedback=feedback,
         ai_unavailable_reason=ai_unavailable_reason,
-        enrichment_notice=enrichment_notice,
+        review_incomplete=review_incomplete,
+        enriched_version=enriched_version,
+        enrichment_state=roadmaps.enrichment_state(version),
         market_snapshot=snapshot,
         market_posts=roadmaps.market_posts(snapshot) if snapshot else (),
         market_minimum=roadmaps.market_minimum(roadmap),
@@ -463,6 +393,7 @@ def render_gap_view(
             **context,
             "gap_view_oob": out_of_band,
             "changed_under_gap": gap_change and not page,
+            "error_at_click": error_at_click,
             **site_header(roadmaps, today, NavItem.ROADMAP if roadmap.is_active else None),
         },
         status_code=error_status
@@ -519,9 +450,7 @@ def set_buffer(
         and int(buffer_weeks) <= MAX_BUFFER_WEEKS
     ):
         return render_gap_view(request, roadmaps, roadmap, today, error=BUFFER_ERROR)
-    roadmap.buffer_weeks = int(buffer_weeks)
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
+    save_buffer(roadmaps, roadmap, int(buffer_weeks))
     return render_gap_view(request, roadmaps, roadmap, today)
 
 
@@ -554,9 +483,7 @@ def set_market_minimum(
         and MIN_MINIMUM_SAMPLE <= int(minimum) <= MAX_MINIMUM_SAMPLE
     ):
         return render_gap_view(request, roadmaps, roadmap, today, error=MINIMUM_ERROR)
-    roadmap.market_min_posts = int(minimum)
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
+    save_market_minimum(roadmaps, roadmap, int(minimum))
     return render_gap_view(request, roadmaps, roadmap, today)
 
 
@@ -593,13 +520,11 @@ def set_target_domain(
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     htmx = is_htmx(request)
     try:
-        roadmap.target_domain = optional_domain(domain)
+        save_target_domain(roadmaps, roadmap, domain)
     except ValueError:
         if htmx:
             return render_target_domain(request, roadmap, DOMAIN_ERROR)
         return render_gap_view(request, roadmaps, roadmap, today, page=True, error=DOMAIN_ERROR)
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
     if htmx:
         snapshot = roadmaps.market_snapshot(roadmap)
         return render_target_domain(

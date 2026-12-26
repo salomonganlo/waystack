@@ -2,11 +2,13 @@
 was not, why — in words fit for the developer, never raw provider text."""
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from langchain_core.exceptions import OutputParserException
 from pydantic import ValidationError
 
 from app.config import ModelChoice
+from app.domain.budget import SpendingLimit
 from app.domain.unusable_answer import UnusableAnswer
 
 SWITCHED_OFF = "AI switched off"  # the one phrase for the outage switch, wherever it shows
@@ -23,6 +25,10 @@ class NoChatModel(LookupError):
     """No chat model is configured: no provider has its key and its package."""
 
 
+class UnstorableAnswer(UnusableAnswer):
+    """A NUL character in the answer's text: Postgres stores none, and no real text has one."""
+
+
 class NoStructuredAnswer(OutputParserException):
     """A model gave no structured answer (it skipped the tool call): unlike a malformed
     answer, a later attempt may well succeed. Its reason is the same: an unusable answer."""
@@ -33,12 +39,35 @@ class AIOutage(RuntimeError):
     job posts, the step resources) still run; only the linked-page read is skipped."""
 
 
+class CallRefused(RuntimeError):
+    """The app itself did not make a paid call (a limit is reached). `reason` completes the
+    AI unavailable notice, so it is written for the developer."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class BudgetUsedUp(CallRefused):
+    """The call would pass `limit`, in the period that started at `since`."""
+
+    def __init__(self, limit: SpendingLimit, now: datetime) -> None:
+        super().__init__(limit.used_up(now))
+        self.limit = limit
+        self.since = limit.period.start(now)
+
+
+class CutOffAnswer(UnusableAnswer):
+    """The answer reached the call's output limit before its end."""
+
+
 @dataclass(frozen=True, slots=True)
 class AIFailure:
     """Why an AI call gave its fallback."""
 
     reason: str  # developer-facing, as in the notice
     final: bool  # kept for good (a malformed answer) rather than retried later
+    refused: bool = False  # the app did not make the call: a limit is reached
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +127,8 @@ def failure_reason(error: Exception) -> str:
             return SWITCHED_OFF
         case NoChatModel():
             return NOT_CONFIGURED
+        case CallRefused():
+            return error.reason
         case TimeoutError():
             return TIMED_OUT
         case OutputParserException() | ValidationError() | UnusableAnswer():
@@ -110,6 +141,23 @@ def failure_reason(error: Exception) -> str:
             return REFUSED_KEY
         case _:
             return FAILED
+
+
+def why_search_failed(error: BaseException) -> str:
+    """Why a search failed: the app's own reason when it refused the call."""
+    return error.reason if isinstance(error, CallRefused) else SEARCH_UNAVAILABLE
+
+
+def http_status(error: BaseException) -> int | None:
+    """The HTTP status a provider SDK's error carries, as `status_code` or (Google) `code`,
+    on itself or on the error it wraps; None without one."""
+    seen: BaseException | None = error
+    while seen is not None:
+        for name in ("status_code", "code"):
+            if isinstance(status := getattr(seen, name, None), int):
+                return status
+        seen = seen.__cause__
+    return None
 
 
 def is_final(error: Exception) -> bool:

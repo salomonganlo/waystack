@@ -13,7 +13,7 @@ Issues and PRDs for this repo live as GitHub issues. Use the `gh` CLI for all op
 
 Infer the repo from `git remote -v` — `gh` does this automatically when run inside a clone.
 
-> **The repo is public.** Every issue, comment and label is visible to anyone and stays there. Before any `gh issue create`, `gh issue comment` or `gh label create`, show the user the text and get their OK. Never put names, emails, home paths, account IDs, secrets or client data in it. A spec's real choices between options are also logged with `/decision` in `.worklog/README.md`.
+> **The repo is public.** Every issue, comment and label is visible to anyone and stays there. Before any `gh issue create`, `gh issue comment` or `gh label create`, show the user the text and get their OK. Never put names, emails, home paths, account IDs, secrets or client data in it. A spec's choices that earn an ADR also go in `docs/adr/`.
 
 ## Pull requests as a triage surface
 

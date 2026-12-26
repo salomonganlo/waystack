@@ -18,6 +18,8 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -32,7 +34,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import update
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, create_engine, select
 
 from app.agent.graph import PlannerContext
 from app.agent.market import MarketBrief, MarketContext, check_market
@@ -49,8 +51,9 @@ from app.domain.profile import GoalType
 from app.domain.skill_graph import load_skill_graph
 from app.domain.target_companies import NamedCompany
 from app.llm.factory import ChatModels, build_chat_models
+from app.llm.paid_calls import LogMeter
 from app.main import create_app
-from app.models import Developer, EvidenceSubmission, PathVersion, Roadmap
+from app.models import Developer, EvidenceSubmission, LedgerEntry, PathVersion, Roadmap
 from app.web import get_chat_models, get_github_client
 from evals.goal_interpretation import (
     Dataset,
@@ -80,6 +83,7 @@ from tests.acceptance.test_cap_progress import (
     submit_evidence,
 )
 from tests.conftest import (
+    LOCAL_URL,
     CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
@@ -103,8 +107,8 @@ from tests.conftest import (
     use_link_reader,
     use_market_search,
     use_resource_search,
-    write_at_once,
 )
+from tests.databases import write_at_once
 
 HTMX = {"HX-Request": "true"}
 NOTICE = "AI is unavailable right now — showing a standard result"
@@ -335,12 +339,15 @@ def test_a_failed_goal_with_no_plan_shows_the_notice_once_with_or_without_htmx(
     assert ('hx-swap-oob="true"' in response.text) is bool(headers)
 
 
-def test_an_empty_free_text_goal_is_refused_before_any_ai_call(client: TestClient) -> None:
+@pytest.mark.parametrize("goal", ["   ", "Build an API\x00"])  # Postgres stores no NUL
+def test_an_unusable_free_text_goal_is_refused_before_any_ai_call(
+    client: TestClient, goal: str
+) -> None:
     create_developer(client)
     model = FakeChatModel(answer=INTERPRETATION)
     use_chat_models(client, model)
 
-    response = post_goal(client, "   ")
+    response = post_goal(client, goal)
 
     assert response.status_code == 422
     assert "Describe your goal" in response.text
@@ -585,12 +592,26 @@ def test_an_unknown_goal_template_gets_no_questions(client: TestClient) -> None:
     assert ask_questions(client, {"template_id": "no-such-template"}).status_code == 404
 
 
-def test_an_empty_free_text_goal_is_refused_before_asking_the_ai(client: TestClient) -> None:
+def test_a_nul_in_the_target_domain_is_refused_before_any_ai_call(client: TestClient) -> None:
+    create_developer(client)
+    model = FakeChatModel(answers=[QUESTIONS])
+    use_chat_models(client, model)
+    goal = {"goal_text": "Build an API", "goal_type": "project", "target_domain": "fin\x00tech"}
+
+    assert ask_questions(client, goal).status_code == 422
+    assert client.post("/roadmaps/free-text", data=goal).status_code == 422
+    assert model.received == []
+
+
+@pytest.mark.parametrize("goal", ["  ", "Build an API\x00"])
+def test_an_unusable_free_text_goal_is_refused_before_asking_the_ai(
+    client: TestClient, goal: str
+) -> None:
     create_developer(client)
     model = FakeChatModel(answers=[QUESTIONS])
     use_chat_models(client, model)
 
-    response = ask_questions(client, {"goal_text": "  ", "goal_type": "project"})
+    response = ask_questions(client, {"goal_text": goal, "goal_type": "project"})
 
     assert response.status_code == 422
     assert "Describe your goal" in response.text
@@ -954,6 +975,9 @@ UNUSABLE = "the AI gave an unusable answer"
 FINAL_TEXT_FAILURES = {
     "blank text": FakeChatModel(
         answer=StepText(objective=" ", checkpoint="c", why_now="w", ai_tip="t")
+    ),
+    "a NUL character": FakeChatModel(
+        answer=StepText(objective="o\x00", checkpoint="c", why_now="w", ai_tip="t")
     ),
     "malformed output": FakeChatModel(error=malformed_output()),
 }
@@ -1342,10 +1366,14 @@ def test_without_follow_up_answers_step_text_is_asked_without_an_answers_block(
     assert "Follow-up answers" not in prompt
     assert prompt.startswith(
         "Goal type: role\nGoal: <<<DEVELOPER_GOAL\nPython backend\nDEVELOPER_GOAL>>>\n"
-        "Preferred format: reading\nCurrent skills:\n<<<CURRENT_SKILLS\n- Python: Advanced\n"
+        "Preferred format: reading\nCurrent skills:\n"
     )
     skills, step = prompt.split("Step (id: skill, current level → target level):\n")
-    assert skills.endswith("- Rust: Expert\nCURRENT_SKILLS>>>\n")  # the skills, then the step
+    assert skills.endswith(  # the profile in the follow-up questions' format, then the step
+        "Current skills:\n<<<CURRENT_SKILLS\n- Git: Beginner, 1 year\n"
+        "- Python: Advanced, 4 years\n- Rust: Expert, 3 years\n"
+        "- SQL: Intermediate, 2 years\nCURRENT_SKILLS>>>\n"
+    )
     assert step == "<<<PATH_STEPS\n1: Git, Beginner → Intermediate\nPATH_STEPS>>>"
 
 
@@ -1498,6 +1526,7 @@ def other_session(client: TestClient) -> Session:
 def test_an_enrichment_that_loses_its_claim_to_another_writes_nothing(
     client: TestClient,
 ) -> None:
+    """Its claim expired, and another request claimed the version and ended without an answer."""
     roadmap = open_python_backend(client)
     page = client.get(roadmap).text
 
@@ -1508,7 +1537,10 @@ def test_an_enrichment_that_loses_its_claim_to_another_writes_nothing(
             return
         with other_session(client) as other:
             other.exec(
-                update(PathVersion).values(enrichment_attempts=PathVersion.enrichment_attempts + 1)
+                update(PathVersion).values(
+                    enrichment_attempts=PathVersion.enrichment_attempts + 1,
+                    enrichment_claimed_until=None,
+                )
             )
             other.commit()
 
@@ -1522,7 +1554,7 @@ def test_an_enrichment_that_loses_its_claim_to_another_writes_nothing(
     assert AUTO_ENRICHMENT.search(response) is None
     with other_session(client) as other:
         (version,) = other.exec(select(PathVersion)).all()
-        assert version.enrichment_attempts == 1  # the other request's claim only
+        assert version.enrichment_attempts == 2  # both are counted
         assert version.ai_unavailable_reason is None
 
 
@@ -1629,6 +1661,27 @@ def test_without_an_llm_or_a_tavily_key_the_notice_names_only_the_missing_ai_pro
     assert "Reason: no AI provider is configured." in notice(response)
     assert "search unavailable" not in response
     assert "Reason: no AI provider is configured." in notice(client.get(roadmap).text)
+
+
+def test_without_a_tavily_key_a_stored_market_snapshot_still_shows_without_refresh(
+    client: TestClient, today: date
+) -> None:
+    path, _ = count_with_model(
+        client, FakePostReader(default=reading(Docker=REQUIRED, Cobol=REQUIRED))
+    )
+    client.post(f"{path}/market", headers=HTMX)  # snapshotted while a key was set
+    use_market_search(client, None)  # opened later without one (#209)
+
+    page = client.get(path).text
+
+    assert rows(page, "data-market-skill")[DOCKER]["required"] == "20"
+    assert len(rows_without_skill(page, "data-market-post")) == 20
+    assert "Cobol" in rows(page, "data-market-suggestion")
+    assert SEARCH_OFF in page
+    for control in ("data-refresh-market", "data-retry-market", "data-market-auto"):
+        assert control not in page
+    assert f'hx-post="{path}/market"' not in page
+    assert notice(page) == ""
 
 
 COMPANY_SEARCH_OFF = "Target company search is off: set TAVILY_API_KEY to turn it on."
@@ -2210,7 +2263,7 @@ def test_no_trace_input_output_tag_or_metadata_holds_an_api_key(client: TestClie
         langsmith_tracing=True,
     )
     built = build_chat_models(
-        settings, init=lambda *args, **kwargs: FakeChatModel(error=auth_error())
+        settings, meter=LogMeter(), init=lambda *args, **kwargs: FakeChatModel(error=auth_error())
     )
     recorder = RecordingCallback()
     use_chat_models(client, *built.models, callbacks=(recorder,), choices=built.choices)
@@ -2235,7 +2288,9 @@ def test_a_switched_on_tracer_sends_the_runs_of_the_ai_call(
         langsmith_project="demo-project",
     )
     built = build_chat_models(
-        settings, init=lambda *args, **kwargs: FakeChatModel(answer=INTERPRETATION)
+        settings,
+        meter=LogMeter(),
+        init=lambda *args, **kwargs: FakeChatModel(answer=INTERPRETATION),
     )
     use_chat_models(client, *built.models, tracing=built.tracing, choices=built.choices)
     create_developer(client)
@@ -2375,20 +2430,26 @@ def langsmith_stub(monkeypatch: pytest.MonkeyPatch) -> list[StubLangSmith]:
 
 
 def test_the_eval_command_scores_offline_and_never_calls_langsmith_when_tracing_is_off(
-    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str]
+    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str], database_url: str
 ) -> None:
-    main(isolated_settings(langsmith_tracing=False))
+    main(isolated_settings(langsmith_tracing=False, database_url=database_url))
 
     assert langsmith_stub == []
     assert "score:" in capsys.readouterr().out
 
 
 def test_with_langsmith_configured_the_eval_uploads_the_dataset_and_runs_an_experiment(
-    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str]
+    langsmith_stub: list[StubLangSmith], capsys: pytest.CaptureFixture[str], database_url: str
 ) -> None:
     dataset = load_dataset()
 
-    main(isolated_settings(langsmith_tracing=True, langsmith_api_key=SecretStr("test-key")))
+    main(
+        isolated_settings(
+            langsmith_tracing=True,
+            langsmith_api_key=SecretStr("test-key"),
+            database_url=database_url,
+        )
+    )
 
     [client] = langsmith_stub
     assert client.api_key == "test-key"
@@ -2403,6 +2464,27 @@ def test_with_langsmith_configured_the_eval_uploads_the_dataset_and_runs_an_expe
         "skill_recall",
     ]
     assert "score:" in capsys.readouterr().out
+
+
+def test_the_eval_writes_its_calls_in_the_ledger_and_stays_within_the_budget(
+    monkeypatch: pytest.MonkeyPatch, database_url: str
+) -> None:
+    model = FakeChatModel(answer=INTERPRETATION)
+    fakes = partial(build_chat_models, init=lambda *args, **kwargs: model)
+    monkeypatch.setattr("evals.goal_interpretation.build_chat_models", fakes)
+    settings = isolated_settings(anthropic_api_key=SecretStr("test-key"), database_url=database_url)
+
+    main(settings)
+    made = len(model.received)
+    main(settings.model_copy(update={"site_budget_day_usd": Decimal("0.000001")}))
+
+    assert len(model.received) == made > 0
+    engine = create_engine(database_url)
+    with Session(engine) as session:
+        entries = session.exec(select(LedgerEntry)).all()
+    engine.dispose()
+    assert len(entries) == len(load_dataset().examples)
+    assert {(entry.kind, entry.developer_id) for entry in entries} == {("interpret_goal", None)}
 
 
 # --- The preferred model and the model switch notice (#89) -------------------------------
@@ -2594,7 +2676,7 @@ def test_a_model_switch_notice_shows_only_on_the_response_of_the_request_that_sw
     async def both() -> tuple[str, str]:
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(
-            transport=transport, base_url="http://testserver", cookies=dict(client.cookies)
+            transport=transport, base_url=LOCAL_URL, cookies=dict(client.cookies)
         ) as http:
             first, second = await asyncio.gather(
                 *(
@@ -2683,6 +2765,30 @@ def test_a_free_text_goal_whose_every_model_fails_shows_only_the_ai_unavailable_
     assert NOTICE in notice(page)
     assert SWITCH not in page
     assert SWITCH not in client.get("/profile").text  # nothing is left to show later
+
+
+@pytest.mark.parametrize("way", [["switch", "1/select"], ["1/select"]], ids=["switch", "pick"])
+def test_the_next_developer_never_sees_the_previous_ones_model_switch_notice(
+    client: CsrfTestClient, way: list[str]
+) -> None:
+    """Through "Switch developer", or a picker still open in another tab (#207)."""
+    create_developer(client, "Leo Example", "leo@example.com")
+    create_developer(client, "Maya Example", "maya@example.com")
+    use_chat_models(
+        client,
+        FakeChatModel(error=timeout_error()),
+        FakeChatModel(answer=INTERPRETATION),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    token = {HEADER_NAME: client.page_token()}  # sent by hand: reading it again shows a page
+    assert "HX-Redirect" in post_goal(client).headers  # not followed: the notice waits
+
+    pages = [client.post(f"/developers/{step}", headers=token) for step in way]
+
+    assert {page.status_code for page in pages} == {200}  # the session kept its CSRF token
+    assert not [page.url for page in pages if SWITCH in page.text]
+    assert "Leo Example" in pages[-1].text
+    assert client.page_token() == token[HEADER_NAME]
 
 
 # --- Market snapshot: job post search, its fallback and the runway's privacy (D30) ---------
@@ -3067,6 +3173,7 @@ def test_the_market_answer_swaps_only_the_market_panel_and_the_step_list(
     assert swapped_out_of_band(response, "what-changed-slot")
     assert swapped_out_of_band(response, "roadmap-summary")  # progress and next step (#192)
     assert swapped_out_of_band(response, "history-slot")  # the new version, last on the page
+    assert swapped_out_of_band(response, "site-header")  # its deadline chip (#208)
     assert 'id="gap-view"' not in response and 'id="gap"' not in response
     for gap_form in ("/additions", "/exclusions", "/adjustments"):
         assert gap_form not in response
@@ -3137,6 +3244,49 @@ def test_the_ai_enrichment_after_the_market_answer_keeps_the_market_order_and_pa
     assert [skill for skill, *_ in levels(page)] == MARKET_ORDER
     assert 'data-market-search="' in page and "data-market-post" in page
     assert "AI objective 1" in page
+
+
+@pytest.mark.parametrize("panel", ["market", "product-needs"])
+def test_an_answer_that_arrives_after_its_panel_was_redrawn_can_still_land(
+    client: TestClient, today: date, panel: str
+) -> None:
+    """The AI text can redraw the page while a slower search runs (#285). The swap itself is
+    checked live, in both orders; this holds the markup and the script that make it work."""
+    if panel == "market":
+        path = ai_enriched_role_page(client)
+    else:
+        path = open_clinic_project(client)
+        use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["Docker"])))
+    page = client.get(path).text
+
+    redrawn = enrich(client, page).text  # the AI text first: the panel that asked is replaced
+    answer = client.post(f"{path}/{panel}", headers=HTMX).text
+
+    assert swapped_out_of_band(redrawn, "gap-view")
+    for element in (panel, "path", "what-changed-slot", "roadmap-summary", "history-slot"):
+        assert f'id="{element}"' in redrawn, element  # the answer finds each by its id
+        assert swapped_out_of_band(answer, element), element
+    assert swapped_out_of_band(answer, "site-header")
+    linked = re.search(r'<script src="([^"]*/static/js/late-answers\.js)" defer></script>', page)
+    assert linked
+    script = client.get(linked[1])
+    assert script.status_code == 200
+    assert '"htmx:beforeRequest"' in script.text and '"htmx:beforeOnLoad"' in script.text
+
+
+def test_a_new_target_domains_market_request_removes_only_its_own_line(
+    client: TestClient, today: date
+) -> None:
+    """The market answer holds out-of-band parts only: swapped in place of the gap view, as
+    this request once asked, it left the page without one (#285)."""
+    path = open_python_backend(client)
+    use_demand_search(client)
+
+    saved = client.post(f"{path}/target-domain", data={"domain": "fintech"}, headers=HTMX).text
+
+    (asking,) = opening_tags(saved, "data-market-auto")
+    assert f'hx-post="{path}/market"' in asking and 'hx-trigger="load"' in asking
+    assert 'hx-target="this"' in asking and 'hx-swap="delete"' in asking
 
 
 def test_the_full_page_without_javascript_shows_the_market_panel_and_step_list_in_place(
@@ -3773,6 +3923,7 @@ def test_the_product_needs_answer_swaps_only_its_panel_and_the_step_list(
     assert swapped_out_of_band(response, "what-changed-slot")
     assert swapped_out_of_band(response, "roadmap-summary")  # progress and next step (#192)
     assert swapped_out_of_band(response, "history-slot")  # the new version, last on the page
+    assert swapped_out_of_band(response, "site-header")  # its deadline chip (#208)
     assert 'id="gap-view"' not in response and 'id="gap"' not in response
     assert 'id="ai-notice"' not in response
     assert "data-needs-auto" not in response  # never asks again by itself: no loop

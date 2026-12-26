@@ -1,17 +1,16 @@
 """The demo seed command: three invented developers, idempotent, local database only."""
 
 import socket
-import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import Engine
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, create_engine, select
 
 from app import seed
@@ -31,6 +30,7 @@ from app.models import (
 )
 from app.roadmaps import Roadmaps
 from tests.conftest import isolated_settings
+from tests.databases import stored_rows
 
 PYTHON_DEV = "python.dev@example.com"
 FRONTEND_DEV = "frontend.dev@example.com"
@@ -54,12 +54,11 @@ def connect_attempts(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
 @pytest.fixture
 def seeded_url(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connect_attempts: list[object]
+    empty_database_url: str, monkeypatch: pytest.MonkeyPatch, connect_attempts: list[object]
 ) -> str:
-    """A temporary database that stands in for the local default."""
-    url = f"sqlite:///{tmp_path / 'demo.db'}"
-    monkeypatch.setattr(seed, "LOCAL_DATABASE_URL", url)
-    return url
+    """A temporary database that stands in for the developer's own."""
+    monkeypatch.setattr(seed, "is_developers_own", empty_database_url.__eq__)
+    return empty_database_url
 
 
 @pytest.fixture
@@ -74,15 +73,7 @@ def engine(seeded_url: str) -> Iterator[Engine]:
 
 def dump(url: str) -> dict[str, list[tuple[Any, ...]]]:
     """Every row of every table, without the clock-made created_at columns."""
-    path = url.removeprefix("sqlite:///")
-    with closing(sqlite3.connect(path)) as db:
-        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        state: dict[str, list[tuple[Any, ...]]] = {}
-        for table in sorted(tables):
-            columns = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
-            keep = ", ".join(f'"{c}"' for c in columns if c != "created_at")
-            state[table] = list(db.execute(f'SELECT {keep} FROM "{table}" ORDER BY 1'))
-        return state
+    return stored_rows(create_engine(url), without="created_at")
 
 
 def developer(session: Session, email: str) -> Developer:
@@ -121,7 +112,7 @@ def test_every_email_is_an_example_address_and_there_are_three_developers(engine
         emails = {d.email for d in session.exec(select(Developer)).all()}
 
     assert emails == {PYTHON_DEV, FRONTEND_DEV, NEWCOMER}
-    assert all(email.endswith("@example.com") for email in emails)
+    assert all(email and email.endswith("@example.com") for email in emails)
 
 
 def test_years_are_whole_numbers(engine: Engine) -> None:
@@ -198,7 +189,7 @@ def test_it_refuses_without_confirmation(
 
     assert code != 0
     assert "--yes" in capsys.readouterr().err
-    assert not Path(seeded_url.removeprefix("sqlite:///")).exists()
+    assert dump(seeded_url) == {}
 
 
 def test_it_refuses_a_database_that_is_not_the_local_default(
@@ -212,7 +203,7 @@ def test_it_refuses_a_database_that_is_not_the_local_default(
     assert code != 0
     assert "local" in capsys.readouterr().err
     assert elsewhere.read_text() == "not to be touched"
-    assert not Path(seeded_url.removeprefix("sqlite:///")).exists()
+    assert dump(seeded_url) == {}
 
 
 def test_the_container_flag_seeds_the_configured_database_wherever_it_is(
@@ -233,5 +224,107 @@ def test_a_confirmed_run_on_the_local_database_seeds_it(seeded_url: str) -> None
     assert len(dump(seeded_url)["developer"]) == 3
 
 
-def test_the_default_local_database_is_the_developers_dev_db() -> None:
-    assert isolated_settings().database_url == seed.LOCAL_DATABASE_URL
+@pytest.mark.parametrize(
+    "url",
+    [
+        isolated_settings().database_url,
+        "sqlite:///waystack-dev.db",  # from the project folder, as `make` runs
+        f"sqlite:///{PROJECT_ROOT / 'waystack-dev.db'}",
+    ],
+)
+def test_the_plain_command_resets_the_developers_own_database(url: str) -> None:
+    assert seed.is_developers_own(url)
+
+
+LOCAL = "postgresql+psycopg://127.0.0.1:1"  # nothing listens there
+
+
+@pytest.mark.parametrize(
+    ("url", "why"),
+    [
+        (f"{LOCAL}/waystack", "waystack"),
+        (f"{LOCAL}/postgres", "postgres"),
+        (f"{LOCAL}/waystack_dev?dbname=waystack", "query"),
+        (f"{LOCAL}/waystack_dev?host=db.example.com", "query"),
+        ("postgresql+psycopg://db.example.com/waystack_dev", "this machine"),
+        ("postgresql+psycopg:///waystack_dev", "this machine"),
+    ],
+)
+def test_it_never_resets_a_postgres_database_that_is_not_a_local_one(url: str, why: str) -> None:
+    with pytest.raises(ValueError, match=why):
+        seed.main(["--yes", "--configured-database"], isolated_settings(database_url=url))
+
+
+def test_the_plain_command_resets_the_developers_postgres_database_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`make seed` and `make dev` with a `DATABASE_URL` on `waystack_dev`."""
+    seeded: list[str] = []
+    monkeypatch.setattr(seed, "seed_demo", lambda settings: seeded.append(settings.database_url))
+
+    assert seed.main(["--yes"], isolated_settings(database_url=f"{LOCAL}/waystack_dev")) == 0
+
+    assert seeded == [f"{LOCAL}/waystack_dev"]
+
+
+@pytest.mark.parametrize("name", ["waystack_agent", "waystack_dev?dbname=waystack"])
+def test_the_plain_command_resets_no_other_postgres_database(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert seed.main(["--yes"], isolated_settings(database_url=f"{LOCAL}/{name}")) == 2
+    assert "Refusing" in capsys.readouterr().err
+
+
+def test_a_postgres_that_cannot_be_reset_says_what_to_do_in_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unreachable(_settings: object) -> None:
+        raise OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(seed, "seed_demo", unreachable)
+
+    assert seed.main(["--yes"], isolated_settings(database_url=f"{LOCAL}/waystack_dev")) == 1
+
+    (message,) = capsys.readouterr().err.splitlines()
+    assert "make db" in message
+
+
+def test_make_dev_seeds_a_new_sqlite_file_and_never_resets_it_afterwards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = tmp_path / "earlier.db"  # stands in for waystack-dev.db, which no test may open
+    monkeypatch.setattr(seed, "SQLITE_FILE", file)
+    settings = isolated_settings(database_url=f"sqlite:///{file}")
+    as_make_dev = ["--yes", "--keep-sqlite-file"]
+    assert seed.main(as_make_dev, settings) == 0
+    engine = create_engine(settings.database_url)
+    with Session(engine) as session:
+        session.add(Developer(display_name="Kept", email="kept@example.com"))
+        session.commit()
+    engine.dispose()
+
+    assert seed.main(as_make_dev, settings) == 0
+
+    assert "make seed" in capsys.readouterr().out
+    with Session(engine) as session:
+        assert developer(session, "kept@example.com")
+    engine.dispose()
+
+    assert seed.main(["--yes"], settings) == 0  # `make seed`, asked for by name
+    with Session(engine) as session:
+        assert len(session.exec(select(Developer)).all()) == 3
+    engine.dispose()
+
+
+def test_seeding_does_not_repeat_the_notice_about_an_earlier_file(
+    seeded_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    earlier = Path(seed.__file__)  # any file that exists
+    monkeypatch.setattr("app.db.SQLITE_FILE", earlier)
+    settings = isolated_settings()
+    settings.database_url = seeded_url
+    settings.model_fields_set.discard("database_url")
+
+    seed.seed_demo(settings)
+
+    assert "earlier data" not in caplog.text

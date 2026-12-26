@@ -74,7 +74,8 @@ def test_a_payload_as_display_name_is_stored_as_plain_text(
     with Session(engine_of(client)) as session:
         stored = session.exec(sql_select(Developer)).one()
     assert stored.display_name == payload
-    assert_intact(before, snapshot(client), developer=1)
+    # Each developer comes with their own baseline skill
+    assert_intact(before, snapshot(client), developer=1, custom_skills=1)
 
 
 @pytest.mark.parametrize("payload", PAYLOADS)

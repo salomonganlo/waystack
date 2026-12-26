@@ -10,10 +10,11 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import Connection, NullPool
-from sqlmodel import SQLModel, create_engine
+from sqlmodel import SQLModel
 
 import app.models  # noqa: F401  (registers every table on SQLModel.metadata)
 from app.config import Settings
+from app.db import new_engine
 
 config = context.config
 target_metadata = SQLModel.metadata
@@ -36,7 +37,19 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _begin_on_sqlite(connection: Connection) -> None:
+    """Begin the transaction that Python's sqlite3 would start only at the first data change:
+    each `ALTER TABLE` before it would stay when a later step fails, and no retry could pass.
+    IMMEDIATE: a second process waits here, then reads the revision the first one left."""
+    if connection.dialect.name != "sqlite":
+        return
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def _run_migrations(connection: Connection) -> None:
+    """Run every step in the caller's one transaction: all of them stay, or none."""
+    _begin_on_sqlite(connection)
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
@@ -52,8 +65,8 @@ def run_migrations_online() -> None:
     if connection is not None:
         _run_migrations(connection)
         return
-    engine = create_engine(Settings().database_url, poolclass=NullPool)
-    with engine.connect() as connection:
+    engine = new_engine(Settings().database_url, poolclass=NullPool)
+    with engine.begin() as connection:
         _run_migrations(connection)
 
 

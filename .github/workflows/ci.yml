@@ -1,5 +1,5 @@
 # The project's checks on every pull request and push to develop and main (#172).
-# Python only (uv; the Tailwind CLI is the standalone binary from pytailwindcss). No secrets:
+# Python (uv; the Tailwind CLI is the standalone binary from pytailwindcss). No secrets:
 # the suite runs on fakes and no step reads an API key.
 name: CI
 
@@ -24,7 +24,11 @@ jobs:
       # Actions are pinned to a full commit SHA (a tag can be moved), the release in a comment.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the worklog checks read the Decision trailers in the history
+          fetch-depth: 0 # the skill ID check compares with the base branch, the submission check reads the log
+
+      # Every tracked file, session logs of any size included (#255). It needs no install.
+      - name: No secrets or personal details
+        run: python3 scripts/check_leaks.py
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -42,11 +46,16 @@ jobs:
       - name: Pyright
         run: uv run pyright
 
-      # All tests, slow ones included; `network` tests skip themselves (tests/conftest.py).
+      # All tests, slow ones included, in 4 processes like `make test-postgres`: one process
+      # reached the job's time limit. `network` tests skip themselves (tests/conftest.py).
       # The wall-clock deadline tests (test_cap_agent.py) need no CI bound: a request must be
       # back within IN_TIME = 10 s, against deadlines of 1-3 s and slow fakes that take 30 s.
       - name: Tests
-        run: uv run pytest
+        run: uv run pytest -n 4
+
+      # Sample payloads with fake values through each Claude Code guard hook (#254).
+      - name: Guard hooks self-test
+        run: uv run python scripts/selftest_hooks.py
 
       - name: Schema has one head, upgrades cleanly and matches the models
         env:
@@ -56,14 +65,91 @@ jobs:
           uv run alembic upgrade head
           uv run alembic check
 
-      - name: Worklog and rules
-        run: |
-          python3 scripts/check_submission.py
-          # Strict (#249): a branch must end with a commit after its last Decision commit,
-          # which records that commit's hash; else the base's Commits fields go stale on merge.
-          python3 scripts/sync_decision_commits.py --check
+      - name: Skill IDs keep their skill
+        env:
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: python3 scripts/check_skill_ids.py --base "$BASE"
+
+      - name: Node files stay in frontend/
+        run: python3 scripts/check_node_files.py
+
+      - name: Submission rules
+        run: python3 scripts/check_submission.py --skip-leaks
 
       - name: Committed stylesheet is up to date
         run: |
           uv run python scripts/build_css.py
           git diff --exit-code -- app/static/css/app.css
+
+  # The same suite on Postgres (#258): the migrations once into a template database, then a copy
+  # of it per test. `alembic check` against the models is one of the tests.
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install (Python from .python-version, exact lockfile)
+        run: uv sync --frozen
+
+      - name: Start the local Postgres, with its two roles
+        run: make db
+
+      # Only here, on this job's own throwaway server: agents may not even try these on a machine
+      # that holds a developer's database (D49). The roles' local passwords are read from the
+      # Compose file, their one place.
+      - name: The agents' role is refused on the developer's database
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "54329"
+        run: |
+          as() { # as <role> <psql arguments>
+            local role=$1
+            shift
+            PGPASSWORD=$(sed -n "s/.*ROLE $role LOGIN.* PASSWORD '\(.*\)';/\1/p" compose.postgres.yaml) \
+              psql -X -v ON_ERROR_STOP=1 -U "$role" "$@" 2>&1
+          }
+          refused() { # refused <the server's words> <command>
+            local words=$1 output
+            shift
+            if output=$("$@" 2>&1); then
+              echo "::error::Not refused: $*"
+              return 1
+            fi
+            grep -F -- "$words" <<<"$output" || {
+              echo "::error::Refused for another reason: $output"
+              return 1
+            }
+          }
+          agent_sql() { as waystack_agent -d waystack_agent -c "$1"; }
+
+          # Both roles can log in: the refusals below are about the database, not the password.
+          as waystack_developer -d waystack_dev -c 'SELECT 1'
+          agent_sql 'SELECT 1'
+
+          refused 'permission denied for database "waystack_dev"' \
+            as waystack_agent -d waystack_dev -c 'SELECT 1'
+          refused 'permission denied to copy database "waystack_dev"' \
+            agent_sql 'CREATE DATABASE waystack_scratch_copy TEMPLATE waystack_dev'
+          refused 'must be owner of database waystack_dev' \
+            agent_sql 'ALTER DATABASE waystack_dev RENAME TO waystack_scratch_taken'
+          refused 'must be owner of database waystack_dev' \
+            agent_sql 'DROP DATABASE waystack_dev'
+          refused 'database "waystack_dev" already exists' \
+            agent_sql 'ALTER DATABASE waystack_scratch RENAME TO waystack_dev'
+          refused 'permission denied to set role "waystack_developer"' \
+            agent_sql 'SET ROLE waystack_developer'
+
+          # The superuser has no password left, so the one of the first start opens nothing.
+          PGPASSWORD=$(sed -n 's/.*POSTGRES_PASSWORD: //p' compose.postgres.yaml)
+          export PGPASSWORD
+          test -n "$PGPASSWORD"
+          refused 'password authentication failed for user "postgres"' \
+            psql -X -U postgres -d postgres -c 'SELECT 1'
+
+      - name: Tests on Postgres
+        run: make test-postgres

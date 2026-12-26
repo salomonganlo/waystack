@@ -57,10 +57,11 @@ from app.llm.deadline import (
 from app.llm.factory import ChatModels
 from app.llm.failures import (
     COMPANY_SEARCH_UNAVAILABLE,
-    SEARCH_UNAVAILABLE,
     SWITCHED_OFF,
     AIFailure,
     AIResult,
+    CallRefused,
+    why_search_failed,
 )
 from app.llm.tavily import SearchPosts
 
@@ -119,16 +120,23 @@ async def check_market(
                 await asyncio.gather(*companies, return_exceptions=True)
     except Exception as error:  # failed this time: the template priority, for now
         # The class name only: Tavily's message may quote the request.
-        logger.warning("Market search fell back (%s)", _cause_name(error))
-        return AIResult(None, AIFailure(SEARCH_UNAVAILABLE, final=False))
+        failed = _first_error(error)
+        logger.warning("Market search fell back (%s)", type(failed).__name__)
+        return AIResult(None, AIFailure(why_search_failed(failed), final=False))
 
 
-def _cause_name(error: BaseException) -> str:
-    """The class name of what really failed: the first error inside an exception group."""
+def search_failed(result: AIResult[MarketCheck | None]) -> bool:
+    """Whether a check that was made found nothing because its search failed: no
+    target company could be searched either."""
+    return result.value is None and result.failure is not None
+
+
+def _first_error(error: BaseException) -> BaseException:
+    """What really failed: the first error inside an exception group."""
     cause = error
     while isinstance(cause, BaseExceptionGroup):
         cause = cast(BaseExceptionGroup[BaseException], cause).exceptions[0]
-    return type(cause).__name__
+    return cause
 
 
 async def _finished(
@@ -152,13 +160,20 @@ def _with_companies(
     result: AIResult[MarketCheck], companies: tuple[CompanyPosts, ...]
 ) -> AIResult[MarketCheck | None]:
     """The counted check with the target companies' posts; a company whose search failed
-    adds "target company search unavailable" to the notice."""
+    adds "target company search unavailable" to the notice, with why the app refused it."""
     check = replace(result.value, companies=companies)
     if not any(group.failed for group in companies):
         return replace(result, value=check)
     reasons = [result.failure.reason] if result.failure else []
-    failure = AIFailure("; ".join([*reasons, COMPANY_SEARCH_UNAVAILABLE]), final=False)
+    refusals = [group.refusal for group in companies if group.refusal]
+    failed = _with_refusal(COMPANY_SEARCH_UNAVAILABLE, refusals)
+    failure = AIFailure("; ".join([*reasons, failed]), final=False)
     return replace(result, value=check, failure=failure)
+
+
+def _with_refusal(what_failed: str, refusals: Sequence[str]) -> str:
+    """`what_failed`, with why the app itself refused calls, if it did."""
+    return f"{what_failed} ({'; '.join(dict.fromkeys(refusals))})" if refusals else what_failed
 
 
 async def _widening_search(
@@ -208,7 +223,8 @@ async def _company_posts(
             results = _results(await context.search(company_search(company.name, role)))
     except Exception as error:  # this company only
         logger.warning("Target company search fell back (%s)", type(error).__name__)
-        return CompanyPosts(company.name, failed=True)
+        refusal = error.reason if isinstance(error, CallRefused) else None
+        return CompanyPosts(company.name, failed=True, refusal=refusal)
     posts = own_posts(kept_posts(results, min_score=context.min_score, today=today), company.key)
     counted = (replace(post, skills=matcher.find(post.text), text="", page="") for post in posts)
     return CompanyPosts(company.name, tuple(counted))
@@ -255,6 +271,7 @@ async def _counted(
     and any post whose reading failed by keyword. Only a failed reading is a failure, named
     by its cause; it says how many of the posts the LLM was asked to read fell back."""
     limit = asyncio.Semaphore(MAX_PARALLEL_READS)
+    refusals: list[str] = []
     best = sorted(range(len(check.posts)), key=lambda i: -check.posts[i].score)[:MAX_READS]
     asked = set(best)
 
@@ -268,6 +285,8 @@ async def _counted(
                 validate=lambda answer: validated_reading(answer, matcher),
                 fallback=None,
             )
+        if result.failure and result.failure.refused:
+            refusals.append(result.failure.reason)
         if (reading := result.value) is None:
             return None
         return replace(
@@ -300,7 +319,8 @@ async def _counted(
         if failed == len(asked)
         else f"{failed} of {len(asked)} posts {KEYWORD_COUNTED}"
     )
-    return AIResult(counted, AIFailure(f"{prefix}: {detail}", final=False))
+    reason = _with_refusal(f"{prefix}: {detail}", refusals)
+    return AIResult(counted, AIFailure(reason, final=False))
 
 
 def _cause(chat_models: ChatModels) -> str | None:

@@ -1,21 +1,23 @@
-"""The roadmap module's interface, against a real SQLite session: planning, completion and
+"""The roadmap module's interface, against a real database session: planning, completion and
 activation as one developer's `Roadmaps` sees them (D5, D15)."""
 
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
-from pathlib import Path
 from threading import Barrier
 
 import pytest
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, delete, event
 from sqlmodel import Session, create_engine, select
 
+from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
-from app.db import migrate_to_head
+from app.db import connect_args, migrate_to_head
 from app.domain import gap
-from app.domain.gap import CustomSkillRef
+from app.domain.enrichment import TextSource, WrittenText
+from app.domain.gap import BASELINE_SKILL_NAME, CustomSkillRef
+from app.domain.limits import Limits
 from app.domain.market import MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
@@ -25,12 +27,15 @@ from app.models import (
     Developer,
     GapAdjustment,
     MarketSnapshot,
+    PathVersion,
     ProfileSkill,
     Roadmap,
     RoadmapTarget,
     Step,
 )
 from app.roadmaps import Refusal, Roadmaps
+from app.skill_profile import custom_skill_named
+from tests.databases import first_writes_together
 
 
 @pytest.fixture(scope="session")
@@ -39,8 +44,8 @@ def graph() -> SkillGraph:
 
 
 @pytest.fixture
-def engine(tmp_path: Path) -> Iterator[Engine]:
-    engine = create_engine(f"sqlite:///{tmp_path / 'roadmaps.db'}")
+def engine(database_url: str) -> Iterator[Engine]:
+    engine = create_engine(database_url, connect_args=connect_args(database_url, 5))
     migrate_to_head(engine)
     yield engine
     engine.dispose()
@@ -320,7 +325,8 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
     session: Session, graph: SkillGraph
 ) -> None:
     developer = developer_named(session)
-    rust = CustomSkill(name="Rust", name_key="rust")
+    assert developer.id is not None
+    rust = CustomSkill(developer_id=developer.id, name="Rust", name_key="rust")
     session.add(rust)
     session.commit()
     assert rust.id is not None
@@ -331,6 +337,59 @@ def test_the_labeller_names_graph_skills_by_path_and_custom_skills_by_name(
 
     assert label(git) == graph.path_label(git)
     assert label(CustomSkillRef(rust.id)) == "Rust"
+
+
+def test_every_look_up_by_name_or_id_reads_only_the_developers_own_custom_skills(
+    session: Session, graph: SkillGraph
+) -> None:
+    ada, bo = developer_named(session), developer_named(session, "bo@example.com")
+    theirs = custom_skill_named(session, ada, graph, "RUST")
+    session.commit()
+
+    roadmaps = Roadmaps(session, graph, bo)
+
+    names = {k: v for k, v in roadmaps.skill_names().items() if isinstance(k, CustomSkillRef)}
+    assert list(names.values()) == [BASELINE_SKILL_NAME]
+    assert theirs.id is not None
+    with pytest.raises(KeyError):
+        roadmaps.labeller([CustomSkillRef(theirs.id)])(CustomSkillRef(theirs.id))
+    mine = custom_skill_named(session, bo, graph, "Rust")
+    assert (mine.name, mine.id != theirs.id) == ("Rust", True)
+    assert custom_skill_named(session, ada, graph, "rust").name == "RUST"
+
+
+def test_a_developer_without_the_baseline_skill_gets_it_with_their_next_path(
+    session: Session, graph: SkillGraph
+) -> None:
+    """The insert event misses a developer who was stored with plain SQL."""
+    developer = developer_named(session)
+    session.exec(delete(CustomSkill))
+    session.commit()
+    roadmap = roadmap_for(session, graph, developer, "Git")
+
+    Roadmaps(session, graph, developer).current_path(roadmap)
+    session.rollback()  # it was committed with the path
+
+    (baseline,) = session.exec(select(CustomSkill))
+    assert (baseline.developer_id, baseline.name) == (developer.id, BASELINE_SKILL_NAME)
+
+
+def test_a_profile_row_never_reads_another_developers_custom_skill(
+    session: Session, graph: SkillGraph
+) -> None:
+    """Only a damaged database has such a row: the skill it names must not show."""
+    ada, bo = developer_named(session), developer_named(session, "bo@example.com")
+    theirs = custom_skill_named(session, ada, graph, "RUST")
+    assert bo.id is not None
+    row = ProfileSkill(developer_id=bo.id, custom_skill_id=theirs.id, level=Level.BEGINNER, years=1)
+    session.add(row)
+    session.commit()
+
+    assert row.custom_skill is None
+
+
+def a_brief(target_domain: str | None = None) -> MarketBrief:
+    return MarketBrief("Python backend", target_domain, None, 20, {})
 
 
 def a_check(query: str, *companies: str) -> MarketCheck:
@@ -350,7 +409,7 @@ def test_a_refresh_that_loses_a_race_with_another_refresh_still_stores_without_a
     engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     roadmaps, roadmap = planned(session, graph, "Git", "Docker")
-    roadmaps.store_market(roadmap, a_check("first", "ana"), date(2026, 12, 7))
+    roadmaps.store_market(roadmap, a_brief(), a_check("first", "ana"), date(2026, 12, 7))
     with Session(engine) as other_session:
         other = Roadmaps(other_session, graph, roadmaps.developer)
         other_roadmap = other_session.get_one(Roadmap, roadmap.id)
@@ -362,15 +421,74 @@ def test_a_refresh_that_loses_a_race_with_another_refresh_still_stores_without_a
             snapshot = read_snapshot(target)  # both refreshes have read the same snapshot
             if not raced:
                 raced = True
-                other.store_market(other_roadmap, a_check("second", "ben"), date(2026, 12, 8))
+                other.store_market(
+                    other_roadmap, a_brief(), a_check("second", "ben"), date(2026, 12, 8)
+                )
             return snapshot
 
         monkeypatch.setattr(roadmaps, "market_snapshot", read_then_race)
 
-        roadmaps.store_market(roadmap, a_check("third", "cy"), date(2026, 12, 9))
+        roadmaps.store_market(roadmap, a_brief(), a_check("third", "cy"), date(2026, 12, 9))
 
     (stored,) = snapshot_rows(session)  # one row per roadmap: the last store wins
     assert stored.query == "third"
+
+
+@pytest.mark.parametrize("question", ["market", "product needs"])
+def test_an_answer_is_dropped_when_the_question_changes_right_before_it_is_stored(
+    engine: Engine, session: Session, graph: SkillGraph, question: str
+) -> None:
+    """The last moment another request can change it: the write has not begun (#289)."""
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    roadmaps.store_market(roadmap, a_brief(), a_check("first", "ana"), date(2026, 12, 7))
+    roadmap_id, path = roadmap.id, roadmaps.current_path(roadmap).number
+    changed = False
+
+    def change_first(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        nonlocal changed
+        # On Postgres the lock comes first: after it, the change would wait for this thread.
+        begins = statement.startswith("INSERT INTO") or statement.endswith("FOR NO KEY UPDATE")
+        if begins and not changed:
+            changed = True
+            with Session(engine) as other:
+                stored = other.get_one(Roadmap, roadmap_id)
+                stored.target_domain = "healthtech"
+                stored.project_description = "A shop"
+                other.add(stored)
+                other.commit()
+
+    event.listen(engine, "before_cursor_execute", change_first)
+    if question == "market":
+        roadmaps.store_market(roadmap, a_brief(), a_check("late", "ben"), date(2026, 12, 8))
+    else:
+        roadmaps.store_product_needs(
+            roadmap, "Goal", [skill_id(graph, "Docker")], date(2026, 12, 8)
+        )
+    event.remove(engine, "before_cursor_execute", change_first)
+
+    assert changed
+    assert [row.query for row in snapshot_rows(session)] == ["first"]
+    assert roadmaps.product_needs(roadmap) is None
+    assert roadmaps.current_path(roadmap).number == path
+
+
+def test_storing_an_answer_locks_the_roadmap_before_it_writes(
+    engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Postgres only the lock keeps a change of the roadmap out until the commit; SQLite
+    leaves the clause out, so the order of the two is what a test here can show."""
+    roadmaps, roadmap = planned(session, graph, "Git", "Docker")
+    order: list[str] = []
+    monkeypatch.setattr(roadmaps, "_lock", lambda table, row_id: order.append(table.__name__))
+
+    def writes(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith("INSERT INTO"):
+            order.append("insert")
+
+    event.listen(engine, "before_cursor_execute", writes)
+    roadmaps.store_market(roadmap, a_brief(), a_check("q", "ana"), date(2026, 12, 7))
+
+    assert order[:2] == ["Roadmap", "insert"]
 
 
 def test_a_snapshot_keeps_nice_to_have_skills_and_candidates_of_each_post(
@@ -390,7 +508,7 @@ def test_a_snapshot_keeps_nice_to_have_skills_and_candidates_of_each_post(
     )
     check = MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,))
 
-    roadmaps.store_market(roadmap, check, date(2026, 12, 7))
+    roadmaps.store_market(roadmap, a_brief(), check, date(2026, 12, 7))
 
     (stored,) = snapshot_rows(session)[0].kept_posts()
     assert (stored.skills, stored.nice) == (post.skills, post.nice)
@@ -404,6 +522,7 @@ def test_a_snapshot_stored_before_nice_candidates_reads_its_candidates_as_requir
     post = Post("ana", "Backend", "lever.co", None, "https://jobs.lever.co/ana/1")
     roadmaps.store_market(
         roadmap,
+        a_brief(),
         MarketCheck(SearchScope.ROLE_ALONE.at(None), "q", False, (post,)),
         date(2026, 12, 7),
     )
@@ -430,23 +549,14 @@ def test_two_simultaneous_adds_to_four_named_companies_store_exactly_five(
     for name in ("CareLink", "Pulsewise", "Medly", "Nordbank"):
         assert roadmaps.add_target_company(roadmap, name, None) is None
     developer_id, roadmap_id = developer.id, roadmap.id  # read here: never in the threads
-    both_insert = Barrier(2, timeout=5)
-
-    def at_the_insert(_conn: object, _cursor: object, statement: str, *_: object) -> None:
-        if statement.startswith("INSERT INTO target_company"):
-            both_insert.wait()  # each add has done its reads: they insert together
 
     def add(name: str) -> str | None:
         with Session(engine) as own:
             theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
             return theirs.add_target_company(own.get_one(Roadmap, roadmap_id), name, None)
 
-    event.listen(engine, "before_cursor_execute", at_the_insert)
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            answers = list(pool.map(add, ["Shipfast", "Sixth Co"]))
-    finally:
-        event.remove(engine, "before_cursor_execute", at_the_insert)
+    with first_writes_together(engine), ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(add, ["Shipfast", "Sixth Co"]))
 
     session.expire_all()
     assert len(roadmaps.target_companies(roadmap)) == 5
@@ -463,24 +573,93 @@ def test_two_simultaneous_removals_of_one_company_remove_it_once(
     (company,) = roadmaps.target_companies(roadmap)
     developer_id, roadmap_id, company_id = developer.id, roadmap.id, company.id
     assert company_id is not None
-    both_delete = Barrier(2, timeout=5)
-
-    def at_the_delete(_conn: object, _cursor: object, statement: str, *_: object) -> None:
-        if statement.startswith("DELETE FROM target_company"):
-            both_delete.wait()  # each removal has done its reads: they delete together
 
     def remove(_: int) -> bool:
         with Session(engine) as own:
             theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
             return theirs.remove_target_company(own.get_one(Roadmap, roadmap_id), company_id)
 
-    event.listen(engine, "before_cursor_execute", at_the_delete)
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            answers = list(pool.map(remove, range(2)))
-    finally:
-        event.remove(engine, "before_cursor_execute", at_the_delete)
+    with first_writes_together(engine), ThreadPoolExecutor(max_workers=2) as pool:
+        answers = list(pool.map(remove, range(2)))
 
     session.expire_all()
     assert roadmaps.target_companies(roadmap) == []
     assert sorted(answers) == [False, True]
+
+
+def test_of_two_additions_at_once_only_the_one_that_fits_the_path_limit_is_stored(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git")
+    version = roadmaps.latest_version(roadmap)
+    assert version is not None
+    room_for_one = Limits(path_steps=len(version.steps) + 1)
+    developer_id, roadmap_id = roadmaps.developer.id, roadmap.id
+    session.commit()  # end the read before the others write
+
+    def add(name: str) -> str | None:
+        with Session(engine) as own:
+            theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id), room_for_one)
+            addition = gap.GapAdjustment.add(skill_id(graph, name), Level.BEGINNER)
+            return theirs.add_adjustment(own.get_one(Roadmap, roadmap_id), addition)
+
+    with first_writes_together(engine), ThreadPoolExecutor(2) as pool:
+        refusals = list(pool.map(add, ["Docker", "Python"]))
+
+    assert sorted(refusal is None for refusal in refusals) == [False, True]
+    assert len(session.exec(select(GapAdjustment)).all()) == 1
+
+
+def test_of_many_claims_at_once_one_gets_the_version_and_one_attempt_is_counted(
+    engine: Engine, session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git")
+    version = roadmaps.latest_version(roadmap)
+    assert version is not None
+    version_id, developer_id = version.id, roadmaps.developer.id
+    session.commit()  # end the read before the others write
+    all_read = Barrier(4)
+
+    def claim(_: int) -> int | None:
+        with Session(engine) as own:
+            theirs = Roadmaps(own, graph, own.get_one(Developer, developer_id))
+            same_version = own.get_one(PathVersion, version_id)
+            all_read.wait(timeout=10)
+            return theirs.claim_enrichment(same_version)
+
+    with ThreadPoolExecutor(4) as pool:
+        claims = list(pool.map(claim, range(4)))
+
+    assert sorted(claims, key=lambda attempt: attempt or 0) == [None, None, None, 1]
+    session.expire_all()
+    assert session.get_one(PathVersion, version_id).enrichment_attempts == 1
+
+
+def test_older_ai_text_wins_over_a_newer_fallback_and_an_old_fallback_is_not_carried(
+    session: Session, graph: SkillGraph
+) -> None:
+    roadmaps, roadmap = planned(session, graph, "Git")
+    first = roadmaps.latest_version(roadmap)
+    assert first is not None and roadmap.id is not None
+    (git, *_) = first.steps
+    git.store_text(WrittenText("AI objective", "AI checkpoint", "AI why now", "AI tip"))
+    git.store_resources(None)
+    assert first.id is not None
+
+    def next_version(number: int) -> PathVersion:
+        step = Step(**git.model_dump(exclude={"id", "path_version_id", "text_source"}))
+        step.text_source = step.resources_source = TextSource.PENDING
+        version = PathVersion(roadmap_id=roadmap.id or 0, number=number, steps=[step])
+        session.add(version)
+        return version
+
+    second = next_version(2)
+    second.steps[0].store_text(None)
+    third = next_version(3)
+    session.commit()
+
+    roadmaps.carry_enrichment(third)
+
+    (step,) = third.steps
+    assert (step.text_source, step.objective) == (TextSource.AI, "AI objective")
+    assert step.resources_source is TextSource.PENDING  # only version 1 fell back for good

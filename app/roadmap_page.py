@@ -1,13 +1,14 @@
 """The roadmap page, built from loaded data: the AI unavailable notice and the page's
 template context. Pure: no request, no session (D20 loads, this builds)."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
 from typing import Any
 
 from app.domain.domains import domain_key
+from app.domain.enrichment import EnrichmentState
 from app.domain.gap import AdjustmentKind, CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
@@ -208,6 +209,41 @@ class NeedsPanel:
     view: NeedsView
     ranked: list[NeedRow]
     suggestions: list[NeedRow]
+
+
+def _suggestion_name(
+    skill: SkillKey | NewSkill, graph: SkillGraph, label: Callable[[SkillKey], str]
+) -> str:
+    match skill:
+        case NewSkill(name):
+            return name  # what the add route stores as a custom skill
+        case CustomSkillRef():
+            return label(skill)
+        case int():
+            return graph[skill].name
+
+
+def suggestion_rows(
+    suggestions: Iterable[MarketSuggestion], graph: SkillGraph, label: Callable[[SkillKey], str]
+) -> list[SuggestionRow]:
+    return [
+        SuggestionRow(
+            found.skill,
+            _suggestion_name(found.skill, graph, label),
+            found.count,
+            found.percent,
+            found.companies,
+        )
+        for found in suggestions
+    ]
+
+
+def needs_panel(view: NeedsView, graph: SkillGraph, label: Callable[[SkillKey], str]) -> NeedsPanel:
+    return NeedsPanel(
+        view,
+        [NeedRow(skill, label(skill), rank) for rank, skill in enumerate(view.ranking, start=1)],
+        [NeedRow(need, _suggestion_name(need, graph, label)) for need in view.suggestions],
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,20 +509,35 @@ def market_panel(
 
 @dataclass(frozen=True, slots=True)
 class Notice:
-    """The AI unavailable notice; `reason` is in words fit for the developer, if known."""
+    """The AI unavailable notice; `reason` is in words fit for the developer, if known.
+    `stays` says that no further attempt will replace the standard text."""
 
     reason: str | None
+    stays: str | None = None
+
+
+def attempts_used_up(version: PathVersion) -> str:
+    """What the developer reads once a version's enrichment attempts are spent."""
+    tried = version.enrichment_attempts
+    return (
+        f"AI was tried {tried} time{'s' if tried != 1 else ''} for this path version,"
+        " so its standard text stays until the path changes."
+    )
 
 
 def ai_notice(
-    goal: Roadmap, version: PathVersion | None, request_reason: str | None
+    goal: Roadmap,
+    version: PathVersion | None,
+    request_reason: str | None,
+    stays: str | None = None,
 ) -> Notice | None:
     """The notice the page shows, or None. One source wins, never the sum of all:
 
     1. the request's own reason, when it has one;
     2. else the goal's reason (only if the goal fell back to a template) followed by the
        `version`'s (given only where the page shows its enrichment state), each once;
-       a goal that fell back shows the notice even with no reason in hand;
+       a goal that fell back, or a version whose standard text `stays`, shows the notice
+       even with no reason in hand;
     3. else no notice.
     """
     if request_reason:
@@ -495,9 +546,9 @@ def ai_notice(
     goal_reason = goal.ai_unavailable_reason if goal_fell_back else None
     version_reason = version.ai_unavailable_reason if version else None
     reasons = dict.fromkeys(reason for reason in (goal_reason, version_reason) if reason)
-    if not (goal_fell_back or reasons):
+    if not (goal_fell_back or reasons or stays):
         return None
-    return Notice("; ".join(reasons) or None)
+    return Notice("; ".join(reasons) or None, stays)
 
 
 def roadmap_page_context(
@@ -515,9 +566,12 @@ def roadmap_page_context(
     today: date,
     page: bool = False,
     error: str | None = None,
+    refused_suggestion: str | None = None,
     feedback: EvidenceFeedback | None = None,
     ai_unavailable_reason: str | None = None,
-    enrichment_notice: bool = False,
+    review_incomplete: bool = False,
+    enriched_version: int | None = None,
+    enrichment_state: EnrichmentState = EnrichmentState.OPEN,
     market_snapshot: MarketSnapshot | None = None,
     market_posts: Sequence[Post] = (),
     market_minimum: int = 20,
@@ -533,33 +587,32 @@ def roadmap_page_context(
 ) -> dict[str, Any]:
     """The template context of the roadmap page (`page`) or of its gap view alone.
 
-    The notice shows the version's enrichment state only on the page or with
-    `enrichment_notice`; an `ai_unavailable_reason` of the request overrides it and
-    swaps the notice into the page's slot out of band.
+    The notice shows the version's enrichment state only on the page or in the answer to an
+    enrichment request (of version number `enriched_version`); an `ai_unavailable_reason`
+    of the request overrides it and swaps the notice into the page's slot out of band.
+    A `refused_suggestion` that is no longer offered has no row to show the `error` in: it is
+    dropped, and the error shows under the gap form.
     """
     steps = version.steps
     upcoming = next_step(steps)
     deadline = roadmap_deadline(developer, roadmap, steps, today)
     first_late = next((step for step in steps if step.id in deadline.late_step_ids), None)
 
-    def suggestion_name(skill: SkillKey | NewSkill) -> str:
-        match skill:
-            case NewSkill(name):
-                return name  # what the add route stores as a custom skill
-            case CustomSkillRef():
-                return label(skill)
-            case int():
-                return graph[skill].name
-
     def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
         return [GapRow(item, label(item.skill)) for item in items]
 
-    notice = ai_notice(
-        roadmap, version if page or enrichment_notice else None, ai_unavailable_reason
+    stays = attempts_used_up(version) if enrichment_state is EnrichmentState.USED_UP else None
+    notice = (
+        ai_notice(roadmap, version, ai_unavailable_reason, stays)
+        if page or enriched_version is not None
+        else ai_notice(roadmap, None, ai_unavailable_reason)
     )
     companies = company_rows(
         target_companies, company_groups if companies_searched else None, label
     )
+    suggestions = suggestion_rows(market_suggestions, graph, label)
+    needs = None if product_needs is None else needs_panel(product_needs, graph, label)
+    offered = {row.name for row in (*suggestions, *(needs.suggestions if needs else ()))}
     return {
         "developer": developer,
         "roadmap": roadmap,
@@ -606,39 +659,33 @@ def roadmap_page_context(
             search_on=market_search_on,
             new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
         ),
-        "market_suggestions": [
-            SuggestionRow(
-                found.skill,
-                suggestion_name(found.skill),
-                found.count,
-                found.percent,
-                found.companies,
-            )
-            for found in market_suggestions
-        ],
+        "market_suggestions": suggestions,
         "target_companies": companies,
         "shared_domain": shared_domain(
             (company.domain for company in target_companies), roadmap.target_domain
         ),
         "auto_market": page or ask_market,
-        "needs": None
-        if product_needs is None
-        else NeedsPanel(
-            product_needs,
-            [
-                NeedRow(skill, label(skill), rank)
-                for rank, skill in enumerate(product_needs.ranking, start=1)
-            ],
-            [NeedRow(need, suggestion_name(need)) for need in product_needs.suggestions],
-        ),
+        "needs": needs,
         "auto_needs": auto_needs,
         "levels": list(Level),
         "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
         "error": error,
+        "refused_suggestion": refused_suggestion if refused_suggestion in offered else None,
         "header_oob": not page,
         "feedback": feedback,
         "ai_unavailable": notice is not None,
         "ai_unavailable_reason": notice.reason if notice else None,
-        "ai_notice_oob": enrichment_notice or bool(ai_unavailable_reason),
-        "auto_enrich": page or version.enrichment_attempts == 0,
+        "ai_review_incomplete": review_incomplete,
+        "ai_text_stays": notice.stays if notice else None,
+        "ai_notice_oob": enriched_version is not None or bool(ai_unavailable_reason),
+        "enrichment_state": enrichment_state,
+        "enrichment_used_up": stays,
+        # While the enrichment runs, an answer that redraws the path brings the request's own
+        # element back, and htmx keeps the one in place. The answer to that request must not:
+        # the kept element has fired, and would show its spinner for good.
+        "auto_enrich": page
+        or (
+            version.number != enriched_version
+            and (enrichment_state is EnrichmentState.RUNNING or not version.enrichment_tried)
+        ),
     }

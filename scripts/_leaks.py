@@ -1,7 +1,13 @@
 """Shared secret and personal-data patterns.
 
-Used by the Claude Code guard hooks, the session-log redactor, the git hooks
-and check_submission.py, so every layer agrees on what counts as a leak.
+Used by the Claude Code guard hooks, the session-log redactor and check_leaks.py
+(git hooks and CI), so every layer agrees on what counts as a leak.
+
+Session logs hold hundreds of megabytes, so the slow patterns never read a whole text:
+`_Check.near` finds, with plain string searches, every place where the pattern could
+match, and the pattern itself then decides on the lines around those places only. That
+is exact because no pattern can match across a line break, and `near` only ever offers
+too much (tests/unit/test_leak_scan.py compares both ways).
 
 Personal values (OS username, git user name, home path) are read at runtime
 and are never written into this repository.
@@ -14,7 +20,7 @@ import os
 import pwd
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
@@ -27,8 +33,24 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "google-key": re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
     "langsmith-key": re.compile(r"lsv2_(?:pt|sk)_[A-Za-z0-9_]{20,}"),
     "github-token": re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),
+    "github-fine-grained-token": re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
+    "google-oauth-secret": re.compile(r"GOCSPX-[A-Za-z0-9_\-]{20,}"),
+    "tavily-key": re.compile(r"tvly-[A-Za-z0-9_\-]{20,}"),
     "aws-access-key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private-key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
+    # A quoted value after a secret's name and `:` or `=`: `"client_secret": "…"`, also with the
+    # quotes escaped, and `NAME_KEY='…'`. In lower case only some keys are secrets: `sort_key` and
+    # `cache-key` are not. In upper case every `_KEY` is, but for a database's or a cache's. The value needs a digit or both cases, as a random one has:
+    # `your-client-secret-here` passes. `keep` stays when the redactor replaces the value.
+    "quoted-secret": re.compile(
+        r"(?P<keep>(?:[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Pp]assword|PASSWORD|API-?KEY"
+        r"|(?<!PRIMARY)(?<!FOREIGN)(?<!SORT)(?<!PARTITION)(?<!CACHE)[_-]KEY"
+        r"|(?:[Aa]pi|API|[Ss]ecret|[Pp]rivate|[Aa]ccess|[Ss]igning|[Cc]lient|[Ee]ncryption|[Aa]uth)"
+        r"[_-]?[Kk]ey)"
+        r"\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`])"
+        r"(?:(?=[^\s\"'`\\]*[0-9])|(?=[^\s\"'`\\]*[a-z])(?=[^\s\"'`\\]*[A-Z]))"
+        r"[A-Za-z0-9_\-+/=]{16}[^\s\"'`\\]*"
+    ),
     "assigned-secret": re.compile(
         r"(?i)\b[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[ \t]*=[ \t]*['\"]?[A-Za-z0-9_\-]{16,}"
     ),
@@ -51,15 +73,45 @@ TMP_PATH_RE = re.compile(r"(?:/private)?/(?:tmp|var/folders)/[^\s\"'`)\]}>,;]*")
 HOME_PATH_RE = re.compile(r"\\*/(?:Users|home)\\*/[A-Za-z0-9._-]+")
 # A machine's mDNS hostname (e.g. a Mac's "<name>-MacBook-Pro.local"), also at the end
 # of a sentence. The lookarounds keep file names (settings.local.json, .env.local) and
-# calls out; Python's threading.local is the one known name of this shape.
+# calls out; Python's threading.local is the one known name of this shape. The letter of a
+# JSON-escaped line break or tab before a `.local` folder (`\\n.local/`) is no host.
 LOCAL_HOST_RE = re.compile(
-    r"(?<![\w.-])(?!threading\.local\b)[A-Za-z0-9][A-Za-z0-9-]*\.local(?!\.?[\w-]|\()"
+    r"(?<![\w.-])(?!threading\.local\b)(?!(?<=\\)[nrt]\.local)[A-Za-z0-9][A-Za-z0-9-]*\.local(?!\.?[\w-]|\()"
 )
 
 
 # A noreply author email holds the GitHub account ID and login: `<id>+<login>@…`.
 NOREPLY_EMAIL_RE = re.compile(
     r"(\d+)\+([A-Za-z0-9._-]+)@users\.noreply\.github\.com", re.IGNORECASE
+)
+
+# An account or organization ID next to its label: `"accountUuid": "…"`, `organization_id=…`,
+# `"account": {"uuid": "…"}`, `"organizations": ["…"]` or `/organizations/<uuid>`. Any number of backslashes may stand
+# before a quote, as a log holds JSON inside JSON; the runs have a limit, so that a long one
+# after a label takes no quadratic time. The value is a UUID, with or without dashes, or its
+# first 8 characters or more. Eight digits alone count only as a quoted `uuid`: as an `id` they
+# are more likely another number. `keep` is what the redactor leaves in place, so that the JSON
+# around the ID stays valid.
+_LABEL_END = r"[\\\"'`* \t]{0,80}[:=][\\\"'`* \t]{0,80}"
+# From `account` to a field of its object, past other fields and escaped line breaks.
+_INTO_OBJECT = r"s?[\\\"'` \t]{0,80}[:=][\\n\[ \t]{0,80}\{[^{}\n]{0,200}?(?<![\w-])"
+ACCOUNT_ID_RE = re.compile(
+    r"(?P<keep>(?:[Aa]ccount|ACCOUNT|[Oo]rgani[sz]ation|ORGANI[SZ]ATION|(?<![A-Za-z])(?:[Oo]rg|ORG))"
+    rf"(?:(?:[ _-]?|{_INTO_OBJECT})(?:(?P<uuid>[Uu]uid|UUID)|[Ii]d|ID){_LABEL_END}"
+    r"|s[\\/]{1,40}(?=[0-9A-Fa-f]{8}-)"
+    # `"organizations": ["…", "…"]`, also past the ones already redacted.
+    r"|(?:[ _-]?(?:[Uu]uid|UUID|[Ii]d|ID))?s[\\\"'` \t]{0,80}[:=][\\n \t]{0,80}"
+    r"\[(?:<id>|[\\n\"'`, \t]){0,200}(?=[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-)))"
+    r"(?:(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-)[0-9A-Fa-f]{8}[0-9A-Fa-f-]{0,28}"
+    r"|(?(uuid)(?<=[\"'`])[0-9]{8}|(?!)))(?![0-9A-Za-z-])"
+)
+# Claude Code names the folder of synced skills `<account>_<organization>`. A pair of UUIDs
+# is that name on its own (`ls`), or in the encoded name of a project folder.
+_UUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+SYNCED_FOLDER_RE = re.compile(
+    rf"{_UUID}[_-]{_UUID}|(?P<keep>synced[\\/]+)"
+    # A part of one; eight digits need more behind them, as a date does not have.
+    r"(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-[0-9A-Fa-f]{4})[0-9A-Fa-f]{8}(?![0-9A-Za-z])[0-9A-Fa-f_-]*"
 )
 PERSONAL = "personal identifier (home path, username or name)"
 
@@ -182,55 +234,251 @@ def _personal_of(match: re.Match[str]) -> Personal:
     return lookup.get(match.group(0).lower(), FOLDED_MATCH)
 
 
-def _personal_hits(text: str) -> Iterator[tuple[re.Match[str], Personal]]:
-    if (pat := _personal_re()) is None:
-        return
-    for m in pat.finditer(text):
-        yield m, _personal_of(m)
-
-
 def _email_allowed(email: str) -> bool:
     return email.lower().endswith(ALLOWED_EMAIL_SUFFIXES)
 
 
+# --- Where a pattern could match: cheap searches that may offer too much, never too little ---
+
+
+def _offsets(text: str, *literals: str) -> Iterator[int]:
+    for literal in literals:
+        at = text.find(literal)
+        while at != -1:
+            yield at
+            at = text.find(literal, at + 1)
+
+
+def _near(*literals: str) -> Callable[[str], Iterator[int]]:
+    """Places that hold a literal every match of the pattern contains."""
+    return lambda text: _offsets(text, *literals)
+
+
+ASSIGNMENT_RE = re.compile(r"(?i)=[ \t]*['\"]?[A-Za-z0-9_\-]{16}")
+SECRET_NAME_RE = re.compile(r"(?i)API_KEY|SECRET|TOKEN|PASSWORD")
+
+
+def _near_assigned_secret(text: str) -> Iterator[int]:
+    """`=` signs followed by a long value, with a secret's name just before them."""
+    for m in ASSIGNMENT_RE.finditer(text):
+        end = m.start()
+        while end and text[end - 1] in " \t":
+            end -= 1
+        if SECRET_NAME_RE.search(text, max(0, end - len("PASSWORD")), end):
+            yield m.start()
+
+
+SECRET_WORDS = ("ecret", "ECRET", "oken", "OKEN", "assword", "ASSWORD", "key", "Key", "KEY")
+QUOTED_VALUE_RE = re.compile(
+    rf"(?:{'|'.join(SECRET_WORDS)})\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`][A-Za-z0-9_\-+/=]{{16}}"
+)
+
+
+def _near_quoted_secret(text: str) -> Iterator[int]:
+    """Ends of a secret's name (or of another name) with a long quoted value behind them."""
+    for at in _offsets(text, *SECRET_WORDS):
+        if QUOTED_VALUE_RE.match(text, at):
+            yield at
+
+
+ACCOUNT_WORDS = ("ccount", "CCOUNT", "rgani", "RGANI", "org", "Org", "ORG")
+
+
+def _near_account_id(text: str) -> Iterator[int]:
+    """Labels with an ID behind them. A word is found from its first or its second letter."""
+    for at in _offsets(text, *ACCOUNT_WORDS):
+        if ACCOUNT_ID_RE.match(text, at) or (at and ACCOUNT_ID_RE.match(text, at - 1)):
+            yield at
+
+
+UUID_PAIR_RE = re.compile(r"-[0-9A-Fa-f]{12}[_-][0-9A-Fa-f]{8}-")
+
+
+def _near_synced_folder(text: str) -> Iterator[int]:
+    yield from _offsets(text, "synced/", "synced\\")
+    for m in UUID_PAIR_RE.finditer(text):
+        yield m.start()
+
+
+EMAIL_DOMAIN_RE = re.compile(r"@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+EMAIL_LOCAL_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-"
+)
+
+
+def _near_email(text: str) -> Iterator[int]:
+    """`@domain` parts of addresses that are not allowed. The `n` of a JSON-escaped line
+    break before a decorator (`\\n@pytest.fixture`) is no local part, as in EMAIL_RE."""
+    for m in EMAIL_DOMAIN_RE.finditer(text):
+        at = m.start()
+        if (
+            at
+            and text[at - 1] in EMAIL_LOCAL_CHARS
+            and not (at > 1 and text[at - 2] == "\\")
+            and not _email_allowed(m.group(0))
+        ):
+            yield at
+
+
+# The only other characters that case-insensitive matching pairs with an ASCII letter.
+ASCII_LOOKALIKES = {
+    "\N{LATIN CAPITAL LETTER I WITH DOT ABOVE}": "i",
+    "\N{LATIN SMALL LETTER DOTLESS I}": "i",
+    "\N{LATIN SMALL LETTER LONG S}": "s",
+    "\N{KELVIN SIGN}": "k",
+}
+
+
+@cache
+def _needles(tokens: tuple[str, ...]) -> tuple[str, ...] | None:
+    """Lower-case ASCII parts, one of which is in any match of a personal token; None when
+    a token has no such part (or spans lines), so that only the pattern can tell."""
+    parts: set[str] = set()
+    for token in tokens:
+        part = max(re.findall(r"[\x00-\x7f]+", token), key=len, default="")
+        if not part or "\n" in token:
+            return None
+        parts.add(part.lower())
+    # A home path holds the user name: looking for the shorter one finds both.
+    return tuple(p for p in parts if not any(q != p and q in p for q in parts))
+
+
+def _personal_spans(text: str) -> Iterable[tuple[int, int]]:
+    needles = _needles(tuple(personal_tokens()))
+    if needles is None:
+        return [(0, len(text))]
+    if not needles:
+        return []
+    folded = text
+    for char, letter in ASCII_LOOKALIKES.items():
+        folded = folded.replace(char, letter)
+    # Every other character keeps its length in lower case, so offsets stay the same.
+    return _lines_at(text, _offsets(folded.lower(), *needles))
+
+
+def _lines_at(text: str, offsets: Iterable[int]) -> Iterator[tuple[int, int]]:
+    """(start, end) of each line that holds an offset, once, in order."""
+    end = -1
+    for at in sorted(offsets):
+        if at <= end:
+            continue
+        start = text.rfind("\n", 0, at) + 1
+        end = text.find("\n", at)
+        end = len(text) if end == -1 else end
+        yield start, end
+
+
+def _personal_hits(text: str) -> Iterator[tuple[int, Personal]]:
+    if (pat := _personal_re()) is None:
+        return
+    for start, end in _personal_spans(text):
+        for m in pat.finditer(text[start:end]):
+            yield start + m.start(), _personal_of(m)
+
+
+class _Check(NamedTuple):
+    kind: str
+    pattern: re.Pattern[str]
+    # Offsets where the pattern could match. None: it starts with a literal, so `re`
+    # itself is fast over the whole text.
+    near: Callable[[str], Iterator[int]] | None = None
+
+    def first(self, text: str) -> int | None:
+        """The offset of the first match."""
+        spans = [(0, len(text))] if self.near is None else _lines_at(text, self.near(text))
+        for start, end in spans:
+            for m in self.pattern.finditer(text[start:end]):
+                if self.pattern is not EMAIL_RE or not _email_allowed(m.group(0)):
+                    return start + m.start()
+        return None
+
+    def sub(self, replacement: str, text: str) -> str:
+        if self.near is not None and next(self.near(text), None) is None:
+            return text
+        if self.pattern is EMAIL_RE:
+            return self.pattern.sub(
+                lambda m: m.group(0) if _email_allowed(m.group(0)) else replacement, text
+            )
+        return self.pattern.sub(replacement, text)
+
+
+SECRETS_NEAR = {"assigned-secret": _near_assigned_secret, "quoted-secret": _near_quoted_secret}
+SECRET_CHECKS = {
+    name: _Check(f"secret ({name})", pat, SECRETS_NEAR.get(name))
+    for name, pat in SECRET_PATTERNS.items()
+}
+EMAIL_CHECK = _Check("email address", EMAIL_RE, _near_email)
+NOREPLY_CHECK = _Check("GitHub account ID", NOREPLY_ID_RE, _near("@users.noreply.github.com"))
+ACCOUNT_CHECK = _Check("account or organization ID", ACCOUNT_ID_RE, _near_account_id)
+SYNCED_CHECK = _Check(
+    "synced skills folder (account IDs)", SYNCED_FOLDER_RE, _near_synced_folder
+)
+TMP_CHECK = _Check("machine temp path", TMP_PATH_RE, _near("/tmp/", "/var/folders/"))
+HOME_CHECK = _Check("home path", HOME_PATH_RE, _near("/Users", "/home"))
+HOST_CHECK = _Check("machine hostname", LOCAL_HOST_RE, _near(".local"))
+
+
+def _secret_replacement(name: str) -> str:
+    keep = r"\g<keep>" if "keep" in SECRET_PATTERNS[name].groupindex else ""
+    return f"{keep}<secret:{name}>"
+
+
+def redact_labelled(text: str) -> str:
+    """Replace the values that only their label gives away, and nothing else. In a line of
+    JSON the label can be a key and the value a string of its own, so the redactor runs this
+    on the whole line too; what it leaves stays valid JSON."""
+    text = SECRET_CHECKS["quoted-secret"].sub(_secret_replacement("quoted-secret"), text)
+    # An object with both a `uuid` and an `id` gives them up one at a time.
+    while (redacted := ACCOUNT_CHECK.sub(r"\g<keep><id>", text)) != text:
+        text = redacted
+    return text
+
+
 def redact_text(text: str) -> str:
     """Replace secrets, emails, temp and home paths, hostnames and personal tokens."""
-    for name, pat in SECRET_PATTERNS.items():
-        text = pat.sub(f"<secret:{name}>", text)
-    text = NOREPLY_ID_RE.sub("<id>", text)
-    text = EMAIL_RE.sub(lambda m: m.group(0) if _email_allowed(m.group(0)) else "<email>", text)
-    text = TMP_PATH_RE.sub("<tmp>", text)
-    text = HOME_PATH_RE.sub("~", text)
-    text = LOCAL_HOST_RE.sub("<host>", text)
-    if (pat := _personal_re()) is not None:
+    for name, check in SECRET_CHECKS.items():
+        text = check.sub(_secret_replacement(name), text)
+    text = redact_labelled(text)
+    text = SYNCED_CHECK.sub(r"\g<keep><id>", text)
+    text = NOREPLY_CHECK.sub("<id>", text)
+    text = EMAIL_CHECK.sub("<email>", text)
+    text = TMP_CHECK.sub("<tmp>", text)
+    text = HOME_CHECK.sub("~", text)
+    text = HOST_CHECK.sub("<host>", text)
+    if (pat := _personal_re()) is not None and next(iter(_personal_spans(text)), None):
         text = pat.sub(lambda m: _personal_of(m).replacement, text)
     return text
 
 
+class Finding(NamedTuple):
+    """A kind of leak and the line of its first match; never the value."""
+
+    kind: str
+    line: int
+
+    def __str__(self) -> str:
+        return f"{self.kind} (line {self.line})"
+
+
+def scan(text: str, *, personal: bool = True) -> list[Finding]:
+    """Return each kind of leak in `text`. `personal=False` leaves out temp and home paths
+    and hostnames, which code may name: they count where a person's details could land
+    (logs, worklog, Markdown). Secrets, addresses and the author's identity always count."""
+    found: dict[str, int] = {}
+
+    def run(checks: Iterable[_Check]) -> None:
+        for check in checks:
+            if (at := check.first(text)) is not None:
+                found[check.kind] = at
+
+    run([*SECRET_CHECKS.values(), EMAIL_CHECK, NOREPLY_CHECK, ACCOUNT_CHECK, SYNCED_CHECK])
+    for at, token in _personal_hits(text):
+        found.setdefault(token.label, at)
+    if personal:
+        run([TMP_CHECK, HOME_CHECK, HOST_CHECK])
+    return [Finding(kind, text.count("\n", 0, at) + 1) for kind, at in found.items()]
+
+
 def find_leaks(text: str, *, personal: bool = True) -> list[str]:
     """Return a short description of each leak found (no secret values)."""
-    found: list[str] = []
-    for name, pat in SECRET_PATTERNS.items():
-        if pat.search(text):
-            found.append(f"secret ({name})")
-    for m in EMAIL_RE.finditer(text):
-        if not _email_allowed(m.group(0)):
-            found.append("email address")
-            break
-    if NOREPLY_ID_RE.search(text):
-        found.append("GitHub account ID")
-    # The author's git identity is a leak in any file; the rest of the personal checks
-    # only where a person's details could land (logs, worklog, Markdown).
-    first_line: dict[str, int] = {}
-    for m, token in _personal_hits(text):
-        if personal or token.label != PERSONAL:
-            first_line.setdefault(token.label, text.count("\n", 0, m.start()) + 1)
-    found += [f"{label} (line {line})" for label, line in first_line.items()]
-    if personal:
-        if TMP_PATH_RE.search(text):
-            found.append("machine temp path")
-        if HOME_PATH_RE.search(text):
-            found.append("home path")
-        if LOCAL_HOST_RE.search(text):
-            found.append("machine hostname")
-    return found
+    return [str(finding) for finding in scan(text, personal=personal)]

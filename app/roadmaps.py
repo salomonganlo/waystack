@@ -1,7 +1,8 @@
 """The roadmap module: one developer's roadmaps, planned, completed and activated.
 
 `Roadmaps(session, graph, developer)` is bound to one developer. Its reads never write,
-except `current_path`, which re-plans a stale path first (D5: others on their next view).
+except `current_path`, which re-plans a stale path first (D5: others on their next view), and
+the gap of a developer without the baseline skill, which adds it.
 Its write methods (`current_path` when it re-plans, `replan_active`, `activate`,
 `complete`) each commit their own transaction. `current_path`, `replan_active` and
 `complete` roll it back on a lost race (D15); `activate` does not: its caller handles the
@@ -15,17 +16,21 @@ the whole session.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 
 import sqlalchemy as sa
 from sqlalchemy import delete, func, literal, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
+from app.db import insert_into
+from app.domain import gap as gap_rules
+from app.domain.domains import domain_key
+from app.domain.enrichment import EnrichmentState, TextSource
 from app.domain.follow_ups import FollowUpAnswer
 from app.domain.gap import (
     BASELINE_SKILL_NAME,
@@ -37,6 +42,7 @@ from app.domain.gap import (
     with_baseline,
 )
 from app.domain.goal_templates import GoalTemplate
+from app.domain.limits import Limits, too_many_steps
 from app.domain.market import (
     DEFAULT_MINIMUM_SAMPLE,
     MarketCheck,
@@ -64,12 +70,13 @@ from app.domain.product_needs import (
 )
 from app.domain.profile import Level, SkillSource
 from app.domain.progress import completed, raised_level
-from app.domain.replan import ChangeReason, Shift, Shifts, replan
+from app.domain.replan import ChangeReason, Shift, Shifts, path_length, replan
 from app.domain.runway import refreshed_runway_end
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.domain.target_companies import (
     MAX_TARGET_COMPANIES,
     TOO_MANY_COMPANIES,
+    NamedCompany,
     company_key,
 )
 from app.models import (
@@ -88,6 +95,8 @@ from app.models import (
     TargetCompany,
 )
 
+DEFAULT_LIMITS = Limits()
+
 
 class Refusal(StrEnum):
     """Why a step cannot be completed now. The words shown for it belong to the routes."""
@@ -99,10 +108,17 @@ class Refusal(StrEnum):
 class Roadmaps:
     """The roadmap module for one developer."""
 
-    def __init__(self, session: Session, graph: SkillGraph, developer: Developer) -> None:
+    def __init__(
+        self,
+        session: Session,
+        graph: SkillGraph,
+        developer: Developer,
+        limits: Limits = DEFAULT_LIMITS,
+    ) -> None:
         self.session = session
         self.graph = graph
         self.developer = developer
+        self.limits = limits
 
     def active(self) -> Roadmap | None:
         """The developer's one active roadmap, if any."""
@@ -110,11 +126,27 @@ class Roadmaps:
             select(Roadmap).where(Roadmap.developer_id == self.developer.id, col(Roadmap.is_active))
         ).first()
 
+    def find(self, roadmap_id: int) -> Roadmap | None:
+        """A roadmap of this developer; None for any other id, even one that exists."""
+        roadmap = self.session.get(Roadmap, roadmap_id)
+        if roadmap is None or roadmap.developer_id != self.developer.id:
+            return None
+        return roadmap
+
+    def find_step(self, roadmap: Roadmap, step_id: int) -> Step | None:
+        """A step of one of the roadmap's path versions; None for any other id."""
+        return self.session.exec(
+            select(Step)
+            .join(PathVersion)
+            .where(Step.id == step_id, PathVersion.roadmap_id == roadmap.id)
+        ).first()
+
     def activate(self, roadmap: Roadmap) -> None:
         """Make `roadmap` (new or stored) the developer's one active roadmap. The others
         stay as they are, only inactive. An `IntegrityError` (a concurrent request opened the
         same goal template) is left to the caller, who rolls back."""
         self._expect_no_pending()
+        self._lock(Developer, roadmap.developer_id)  # else two could both become the active one
         self.session.exec(
             update(Roadmap)
             .where(col(Roadmap.developer_id) == roadmap.developer_id, col(Roadmap.is_active))
@@ -182,6 +214,114 @@ class Roadmaps:
             .order_by(col(PathVersion.number).desc())
         ).first()
 
+    def enrichment_state(self, version: PathVersion) -> EnrichmentState:
+        """Where the version's enrichment stands now; running too while it must wait for an
+        earlier version's."""
+        waits = self.waits_for_earlier_version(version)
+        return EnrichmentState.RUNNING if waits else self._own_enrichment_state(version)
+
+    def waits_for_earlier_version(self, version: PathVersion) -> bool:
+        """The version's enrichment could start, but a request still writes an earlier version
+        of the same path: what that one writes is not paid for again (#261)."""
+        if self._own_enrichment_state(version) is not EnrichmentState.OPEN:
+            return False
+        running = select(PathVersion.id).where(
+            PathVersion.roadmap_id == version.roadmap_id,
+            col(PathVersion.number) < version.number,
+            col(PathVersion.enrichment_claimed_until) > datetime.now(UTC),
+        )
+        return self.session.exec(running).first() is not None
+
+    def _own_enrichment_state(self, version: PathVersion) -> EnrichmentState:
+        return version.enrichment_state(datetime.now(UTC), self.limits.enrichment_attempts)
+
+    def claim_enrichment(self, version: PathVersion, *, counted: bool = True) -> int | None:
+        """May the paid calls of the version's next enrichment attempt run? This is the one
+        check before them: the attempt's number, or None when the attempts are used up,
+        another request holds a version of this path, or the path has a later version (the
+        one the page shows).
+
+        One conditional UPDATE counts the attempt and claims the version, so of requests at
+        the same time one gets it; the roadmap's row is locked, so that also holds for
+        requests for two versions. The claim ends with `end_enrichment_claim`, or by itself
+        after the lease: a request that died blocks nothing for longer. An attempt that can
+        reach no paid service is claimed but not `counted`: without any key, page loads
+        leave the attempts for when one is set."""
+        self._expect_no_pending()
+        now, read = datetime.now(UTC), version.enrichment_attempts
+        attempt = read + 1 if counted else read
+        other = aliased(PathVersion)
+        self._lock(Roadmap, version.roadmap_id)
+        claimed = self.session.exec(
+            update(PathVersion)
+            .where(
+                col(PathVersion.id) == version.id,
+                col(PathVersion.enrichment_attempts) == read,
+                col(PathVersion.enrichment_attempts) < self.limits.enrichment_attempts,
+                ~sa.exists().where(
+                    col(other.roadmap_id) == version.roadmap_id,
+                    sa.or_(
+                        col(other.number) > version.number,
+                        col(other.enrichment_claimed_until) > now,  # this version's included
+                    ),
+                ),
+            )
+            .values(
+                enrichment_attempts=attempt,
+                enrichment_claimed_until=now + self.limits.enrichment_lease,
+            )
+            .execution_options(synchronize_session=False)  # the commit expires the row
+        )
+        self.session.commit()
+        return attempt if claimed.rowcount == 1 else None
+
+    def carry_enrichment(self, version: PathVersion) -> None:
+        """Give each step of the version what earlier versions have for the same step (same
+        skill and levels) by now: an enrichment may have ended after this version was planned.
+        What the AI made wins, the newest first; a fallback kept for good comes from the
+        version just before only, as in a re-plan: an older one may be asked for again. The
+        caller commits."""
+        from_ai = TextSource.AI
+        earlier = self.session.exec(
+            select(Step, PathVersion.number)
+            .join(PathVersion)
+            .where(
+                PathVersion.roadmap_id == version.roadmap_id,
+                col(PathVersion.number) < version.number,
+                sa.or_(
+                    col(Step.text_source) == from_ai,
+                    col(Step.resources_source) == from_ai,
+                    col(PathVersion.number) == version.number - 1,
+                ),
+            )
+            .order_by(col(PathVersion.number).desc())
+        ).all()
+        for step in version.steps:
+            same = [(before, number) for before, number in earlier if before.work == step.work]
+            for before, _ in same:
+                step.carry_enrichment(before, only_from_ai=True)
+            for before, number in same:
+                if number == version.number - 1:
+                    step.carry_enrichment(before)
+
+    def end_enrichment_claim(self, version_id: int, attempt: int, *, counted: bool = True) -> bool:
+        """End the claim of `attempt`, in the transaction that stores its answer (the caller
+        commits). False when a later attempt has taken the version: that one's answer counts.
+        `counted` false gives the attempt back: nothing was paid for."""
+        ended = self.session.exec(
+            update(PathVersion)
+            .where(
+                col(PathVersion.id) == version_id,
+                col(PathVersion.enrichment_attempts) == attempt,
+            )
+            .values(
+                enrichment_claimed_until=None,
+                enrichment_attempts=attempt if counted else attempt - 1,
+            )
+            .execution_options(synchronize_session=False)  # the row is expired already
+        )
+        return ended.rowcount == 1
+
     def adjustments(self, roadmap: Roadmap) -> list[GapAdjustment]:
         """The roadmap's gap adjustments in creation order."""
         return list(
@@ -192,11 +332,41 @@ class Roadmaps:
             ).all()
         )
 
+    def add_adjustment(self, roadmap: Roadmap, adjustment: gap_rules.GapAdjustment) -> str | None:
+        """Store a gap adjustment of the roadmap, or say why not (nothing is then stored,
+        a custom skill just made for it included): it would grow the path past its limit."""
+        assert roadmap.id is not None  # a stored roadmap
+        row = GapAdjustment.storing(roadmap.id, adjustment)
+        return self._change_gap(roadmap, lambda: self.session.add(row))
+
+    def undo_adjustment(self, roadmap: Roadmap, adjustment: GapAdjustment) -> str | None:
+        """Undo one of the roadmap's gap adjustments, or say why not: undoing an exclusion
+        brings its steps back, which may be past the path's limit."""
+        return self._change_gap(roadmap, lambda: self.session.delete(adjustment))
+
+    def _change_gap(self, roadmap: Roadmap, change: Callable[[], None]) -> str | None:
+        """Make the `change` unless the path would grow past the limit: a change that adds no
+        step is fine even above it. Counted after the change, with the roadmap's row locked
+        (SQLite has one writer at a time anyway), so two changes at once cannot both pass."""
+        self._baseline_skill()  # made if missing: before the lock, as a view does, or they deadlock
+        self.session.refresh(roadmap, with_for_update=True)
+        latest = self.latest_version(roadmap)
+        previous = [step.as_version_step() for step in latest.steps] if latest else []
+        before = path_length(previous, self.gap(roadmap))
+        change()
+        self.session.flush()
+        after = path_length(previous, self.gap(roadmap))
+        if after > max(before, self.limits.path_steps):
+            self.session.rollback()
+            return too_many_steps(self.limits.path_steps)
+        self.session.commit()
+        return None
+
     def profile_levels(self) -> dict[SkillKey, Level]:
         profile_skills = self.session.exec(
             select(ProfileSkill).where(ProfileSkill.developer_id == self.developer.id)
         ).all()
-        return {_profile_key(ps): ps.level for ps in profile_skills}
+        return {ps.skill: ps.level for ps in profile_skills}
 
     def gap(self, roadmap: Roadmap, adjustments: Sequence[GapAdjustment] | None = None) -> Gap:
         """The roadmap's gap now: its targets against the profile, after its adjustments."""
@@ -205,13 +375,12 @@ class Roadmaps:
         targets = self.goal_targets(roadmap)  # the baseline joins the ranking
         if (weights := self._priority_weights(roadmap, targets)) is not None:
             targets = weighted_order(targets, weights)
-        baseline = self._baseline_skill()
         return compute_gap(
             targets,
             self.profile_levels(),
             self.graph,
             [adjustment.as_adjustment() for adjustment in adjustments],
-            mandatory=[baseline] if baseline else (),
+            mandatory=[self._baseline_skill()],
         )
 
     def market_snapshot(self, roadmap: Roadmap) -> MarketSnapshot | None:
@@ -250,20 +419,24 @@ class Roadmaps:
         return self._resolved(snapshot.kept_posts())
 
     def _resolved(self, posts: Iterable[Post]) -> list[Post]:
-        """`posts` with each candidate that names a stored skill counted as that skill."""
+        """`posts` with each candidate that names a skill the developer has stored, or a graph
+        skill, counted as that skill."""
         posts = list(posts)
         names = (name for post in posts for name in (*post.candidates, *post.nice_candidates))
         return with_candidates_resolved(posts, self._skills_by_name_key(names))
 
     def _skills_by_name_key(self, names: Iterable[str]) -> dict[str, SkillKey]:
-        """The graph and custom skills `names` name, by `skill_name_key`. A graph skill wins
-        a clash: a custom skill never takes a graph skill's name (D14)."""
+        """The graph skills and the developer's custom skills that `names` name, by
+        `skill_name_key`. A graph skill wins a clash: a custom skill never takes a graph
+        skill's name (D14)."""
         keys = {skill_name_key(name) for name in names}
         found: dict[str, SkillKey] = {
             key: skill.id for key in keys if (skill := self.graph.find_by_name(key))
         }
         for custom_id, key in self.session.exec(
-            select(CustomSkill.id, CustomSkill.name_key).where(col(CustomSkill.name_key).in_(keys))
+            select(CustomSkill.id, CustomSkill.name_key).where(
+                CustomSkill.developer_id == self.developer.id, col(CustomSkill.name_key).in_(keys)
+            )
         ):
             if custom_id is not None:
                 found.setdefault(key, CustomSkillRef(custom_id))
@@ -284,12 +457,13 @@ class Roadmaps:
     ) -> str | None:
         """Name a target company (a checked name, domain and job-board key), or say why
         not: a sixth is refused. A company already named, in any spelling, is kept as it is.
-        The limit is checked inside the insert, one statement: of two adds at once, at most
-        five stand."""
+        The limit is checked inside the insert, under the roadmap's lock: of two adds at once,
+        at most five stand."""
         key, roadmap_id = company_key(name), roadmap.id
+        self._lock(Roadmap, roadmap_id)
         named = select(func.count()).where(col(TargetCompany.roadmap_id) == roadmap.id)
         added = self.session.exec(
-            sqlite_insert(TargetCompany)
+            insert_into(self.session, TargetCompany)
             .from_select(
                 ["roadmap_id", "name", "name_key", "domain", "board"],
                 sa.select(  # sqlmodel's `select` takes at most four columns
@@ -316,6 +490,7 @@ class Roadmaps:
         """Remove one of the roadmap's target companies, and its posts from the market
         snapshot: named again, it is new and searched again. False when it has no such one, or
         another removal took it first: the delete is one conditional statement."""
+        self._lock(Roadmap, roadmap.id)  # the snapshot is read, then written
         removed = self.session.exec(
             delete(TargetCompany)
             .where(col(TargetCompany.id) == company_id, col(TargetCompany.roadmap_id) == roadmap.id)
@@ -371,12 +546,16 @@ class Roadmaps:
         )
 
     def skill_names(self) -> dict[SkillKey, str]:
-        """Every known skill by name: the graph's, and every stored custom skill (the
-        baseline skill among them), for matching what an LLM names."""
+        """Every skill the developer can know by name: the graph's, and their own custom skills
+        (the baseline skill among them), for matching what an LLM names."""
         names: dict[SkillKey, str] = {skill.id: skill.name for skill in self.graph}
         names |= {
             CustomSkillRef(custom_id): name
-            for custom_id, name in self.session.exec(select(CustomSkill.id, CustomSkill.name))
+            for custom_id, name in self.session.exec(
+                select(CustomSkill.id, CustomSkill.name).where(
+                    CustomSkill.developer_id == self.developer.id
+                )
+            )
             if custom_id is not None
         }
         return names
@@ -385,9 +564,7 @@ class Roadmaps:
         """The roadmap's target skills, the baseline skill included, in the template's
         priority: what a priority source orders."""
         targets = [TargetSkill(t.skill, t.level, t.priority) for t in roadmap.targets]
-        if baseline := self._baseline_skill():
-            targets = with_baseline(targets, baseline)
-        return targets
+        return with_baseline(targets, self._baseline_skill())
 
     def product_needs_view(self, roadmap: Roadmap, gap: Gap) -> NeedsView | None:
         """The product needs panel's data, or None when the roadmap is not ordered by
@@ -433,8 +610,9 @@ class Roadmaps:
     ) -> PathVersion:
         """Replace the roadmap's product needs with `needs`, ranked for `description`, and
         re-plan against them: the new path version says, for each step kept, how its rank
-        moved, and that the project description changed when it did. Concurrent refreshes
-        both store: the last write stands."""
+        moved, and that the project description changed when it did. A ranking of a description
+        that is no longer the roadmap's is dropped (#289). Concurrent refreshes for the same
+        one both store: the last write stands."""
         targets = [target.skill_id for target in self.goal_targets(roadmap)]
         before = self.product_needs(roadmap)  # read now: the store below expires it
         was = ranks(needs_ranking(before.ranked(), targets) if before else [])
@@ -446,14 +624,18 @@ class Roadmaps:
             ProductNeeds.storing(roadmap.id, today, description, needs),
             ChangeReason.DESCRIPTION if changed else ChangeReason.NEEDS,
             lambda skill: Shift(was.get(skill), now.get(skill)),
+            still_asked=lambda: roadmap.description == description,
         )
 
-    def store_market(self, roadmap: Roadmap, check: MarketCheck, today: date) -> PathVersion:
-        """Replace the roadmap's market snapshot with `check` and re-plan against it: the new
-        path version says, for each step kept, how its share of posts moved. Concurrent
-        refreshes both store: the last write stands. Only the companies still named when it
-        is written keep their posts: one removed during the check is not searched yet when
-        named again."""
+    def store_market(
+        self, roadmap: Roadmap, brief: MarketBrief, check: MarketCheck, today: date
+    ) -> PathVersion:
+        """Replace the roadmap's market snapshot with `check`, the answer to `brief`, and
+        re-plan against it: the new path version says, for each step kept, how its share of
+        posts moved. A check of a target domain that is no longer the roadmap's is dropped
+        (#289). Concurrent refreshes for the same one both store: the last write stands. Only
+        the companies still named as they were searched keep their posts: one removed during
+        the check is not searched yet when named again."""
         before = self.market_snapshot(roadmap)  # read now: the store below expires it
         earlier = skill_counts(self.market_posts(before)) if before else None
         earlier_posts = len(before.posts) if before else 0
@@ -466,27 +648,34 @@ class Roadmaps:
 
         roadmap_id = roadmap.id
         assert roadmap_id is not None  # a stored roadmap
-        snapshot = MarketSnapshot.storing(roadmap_id, today, roadmap.target_domain, check)
+        snapshot = MarketSnapshot.storing(roadmap_id, today, brief.target_domain, check)
+        searched = domain_key(brief.target_domain or "")
         return self._store_priority(
             roadmap,
             snapshot,
             ChangeReason.MARKET,
             shift,
-            before_commit=lambda: self._keep_named_company_posts(snapshot),
+            still_asked=lambda: domain_key(roadmap.target_domain or "") == searched,
+            before_commit=lambda: self._keep_named_company_posts(snapshot, brief.companies),
         )
 
-    def _keep_named_company_posts(self, snapshot: MarketSnapshot) -> None:
-        """Drop from the `snapshot` just written the posts of companies no longer named. Read
-        inside the snapshot's write transaction, so no removal commits in between. A group
-        names its company: it is found by its name key, as the page finds it; the match key
-        (a job board's, #170) only chose its posts."""
-        named = set(
-            self.session.exec(
-                select(TargetCompany.name_key).where(
+    def _keep_named_company_posts(
+        self, snapshot: MarketSnapshot, searched: Iterable[NamedCompany]
+    ) -> None:
+        """Drop from the `snapshot` just written the posts of companies no longer named as they
+        were `searched`: removed, or named again with another job board (#170). Read inside the
+        snapshot's write transaction, so no change commits in between. A group names its
+        company: it is found by its name key, as the page finds it."""
+        match_keys = {company_key(company.name): company.key for company in searched}
+        named = {
+            name_key
+            for name_key, board in self.session.exec(
+                select(TargetCompany.name_key, TargetCompany.board).where(
                     TargetCompany.roadmap_id == snapshot.roadmap_id
                 )
             )
-        )
+            if match_keys.get(name_key) == (board or name_key)
+        }
         groups = snapshot.company_posts or []
         kept = [group for group in groups if company_key(group["company"]) in named]
         if kept != groups:
@@ -503,21 +692,31 @@ class Roadmaps:
         reason: ChangeReason,
         shift: Callable[[SkillKey], Shift | None],
         *,
+        still_asked: Callable[[], bool],
         before_commit: Callable[[], None] = lambda: None,
     ) -> PathVersion:
         """Replace the roadmap's one row of `row`'s table (a market snapshot or its product
         needs) and re-plan against it: each step kept whose `shift` moved says so, for
         `reason`. ON CONFLICT DO UPDATE on the roadmap's one row: of two refreshes at once,
-        the last to write stands, and neither fails. `before_commit` runs in the write's
-        transaction, right after it."""
+        the last to write stands, and neither fails.
+
+        The answer took seconds, and the roadmap may ask about something else by now: unless
+        it is `still_asked`, nothing is stored (#289). That is checked, and `before_commit`
+        runs, in the write's transaction, right after it: no change of the roadmap commits in
+        between, on SQLite because the write has begun, on Postgres because of the lock."""
         self._expect_no_pending()
+        self._lock(Roadmap, roadmap.id)  # a company removed at once is seen, or waits
         table = type(row)
         values = row.model_dump(exclude={"id"})
         self.session.exec(
-            sqlite_insert(table)
+            insert_into(self.session, table)
             .values(**values)
             .on_conflict_do_update(index_elements=[col(table.roadmap_id)], set_=values)
         )
+        self.session.refresh(roadmap)
+        if not still_asked():
+            self.session.rollback()
+            return self.current_path(roadmap)
         before_commit()
         self.session.commit()
         gap = self.gap(roadmap)
@@ -534,13 +733,23 @@ class Roadmaps:
         known = {item.skill for item in (*gap.items, *gap.covered)}
         return known | {*gap.excluded, *self.profile_levels()}
 
-    def _baseline_skill(self) -> CustomSkillRef | None:
-        """The baseline custom skill, stored by a migration; None if its row is missing."""
+    def _baseline_skill(self) -> CustomSkillRef:
+        """The developer's baseline custom skill, stored with the developer (D59). One who was
+        stored without it gets it here; it stays once the caller commits."""
         key = skill_name_key(BASELINE_SKILL_NAME)
-        baseline_id = self.session.exec(
-            select(CustomSkill.id).where(CustomSkill.name_key == key)
-        ).first()
-        return None if baseline_id is None else CustomSkillRef(baseline_id)
+        stored = select(CustomSkill.id).where(
+            CustomSkill.developer_id == self.developer.id, CustomSkill.name_key == key
+        )
+        baseline_id = self.session.exec(stored).one_or_none()
+        if baseline_id is None:
+            self.session.exec(
+                insert_into(self.session, CustomSkill)
+                .values(developer_id=self.developer.id, name=BASELINE_SKILL_NAME, name_key=key)
+                .on_conflict_do_nothing()  # another request may be making it too
+            )
+            baseline_id = self.session.exec(stored).one()
+        assert baseline_id is not None  # a stored row
+        return CustomSkillRef(baseline_id)
 
     def _priority_weights(
         self, roadmap: Roadmap, targets: Iterable[TargetSkill]
@@ -603,6 +812,15 @@ class Roadmaps:
         assert not (self.session.new or self.session.dirty), (
             "commit or roll back pending changes before calling a Roadmaps write method"
         )
+
+    def _lock(self, table: type[Developer] | type[Roadmap], row_id: int | None) -> None:
+        """Make other writers that lock this row wait until this transaction ends: on Postgres
+        two transactions write side by side, each on what it read before the other committed.
+        The next statement reads what the last holder wrote. SQLite has one writer at a time
+        and leaves the clause out. `key_share` lets inserts that only refer to the row pass."""
+        self.session.exec(
+            select(table.id).where(col(table.id) == row_id).with_for_update(key_share=True)
+        ).first()
 
     def _roadmap_of(self, step: Step) -> Roadmap:
         version = self.session.get_one(PathVersion, step.path_version_id)
@@ -704,12 +922,10 @@ class Roadmaps:
             result = replan(previous, planned, gap, self.graph, done=done, shifts=shifts)
             if result is None:
                 return latest
-            before = {
-                (step.skill, step.current_level, step.target_level): step for step in latest.steps
-            }
+            before = {step.work: step for step in latest.steps}
             steps = [Step.planned(step.planned, step.status) for step in result.steps]
             for step in steps:
-                if carried := before.get((step.skill, step.current_level, step.target_level)):
+                if carried := before.get(step.work):
                     step.carry_enrichment(carried)
             version = PathVersion(
                 roadmap_id=roadmap.id,
@@ -745,19 +961,15 @@ class Roadmaps:
         return self.labeller([step.skill])(step.skill)
 
     def _custom_names(self, skills: Iterable[SkillKey]) -> dict[CustomSkillRef, str]:
-        """The names of the custom skills among `skills`, read in one query."""
+        """The names of the developer's custom skills among `skills`, read in one query."""
         custom_ids = {skill.id for skill in skills if isinstance(skill, CustomSkillRef)}
         return {
             CustomSkillRef(custom_skill_id): name
             for custom_skill_id, name in self.session.exec(
-                select(CustomSkill.id, CustomSkill.name).where(col(CustomSkill.id).in_(custom_ids))
+                select(CustomSkill.id, CustomSkill.name).where(
+                    CustomSkill.developer_id == self.developer.id,
+                    col(CustomSkill.id).in_(custom_ids),
+                )
             ).all()
             if custom_skill_id is not None
         }
-
-
-def _profile_key(profile_skill: ProfileSkill) -> SkillKey:
-    if profile_skill.skill_id is not None:
-        return profile_skill.skill_id
-    assert profile_skill.custom_skill_id is not None  # a row is a graph or a custom skill
-    return CustomSkillRef(profile_skill.custom_skill_id)

@@ -13,14 +13,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import ORMExecuteState
 from sqlmodel import Session, col, select
 
-from app.api.free_text_goals import GOAL_TEXT_ERROR
 from app.domain.enrichment import TextSource
 from app.domain.follow_ups import FollowUpQuestions, QuestionKind, SuggestedQuestion
 from app.domain.market import PostSearch
 from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import GoalType, Level
+from app.goals import GOAL_TEXT_ERROR
 from app.models import PathVersion, Roadmap, RoadmapTarget, Step, TargetCompany
+from app.roadmaps import Roadmaps
 from app.web import get_today
 from tests.acceptance.test_cap_gap import rows
 from tests.acceptance.test_cap_profile import (
@@ -302,6 +303,27 @@ def test_a_clashing_template_goal_shows_the_roadmaps_changed_message_with_the_fo
     assert response.status_code == 409
     assert "Your roadmaps changed meanwhile" in response.text
     assert 'name="template_id" value="python-backend"' in response.text
+    assert ("<html" in response.text) is (not headers)
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_a_clashing_free_text_goal_shows_the_roadmaps_changed_message_with_the_form(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    def clash(*args: object) -> None:
+        raise IntegrityError("insert", {}, Exception("clash"))
+
+    monkeypatch.setattr(Roadmaps, "activate", clash)
+
+    response = client.post(
+        "/roadmaps/free-text", data={"goal_text": "Build a python api"}, headers=headers
+    )
+
+    assert response.status_code == 409
+    assert "Your roadmaps changed meanwhile" in response.text
+    assert "Build a python api" in response.text
     assert ("<html" in response.text) is (not headers)
 
 
@@ -2004,6 +2026,21 @@ def test_a_snapshot_older_than_30_days_offers_a_refresh_and_a_fresh_one_does_not
     assert offer["market-offer"] == "31"
 
 
+def test_without_a_tavily_key_an_old_snapshot_offers_no_refresh(
+    client: TestClient, today: date
+) -> None:
+    path = open_python_backend(client)
+    search_posts(client)
+    refresh_market(client, path)
+    use_market_search(client, None)  # the key is gone: nothing could refresh it (#209)
+    cast(FastAPI, client.app).dependency_overrides[get_today] = lambda: TODAY + timedelta(days=31)
+
+    page = client.get(path).text
+
+    assert 'data-market-search="' in page  # the snapshot still shows
+    assert rows_without_skill(page, "data-market-offer") == []
+
+
 def test_a_project_goal_is_not_searched(client: TestClient, today: date) -> None:
     create_developer(client)
     fake = search_posts(client)
@@ -2754,7 +2791,7 @@ def test_a_new_project_description_ranks_the_needs_again_and_the_diff_says_why(
     assert 'data-project-description="A booking app for clinics' in page
 
 
-@pytest.mark.parametrize("description", ["", "   ", "x" * 301])
+@pytest.mark.parametrize("description", ["", "   ", "x" * 301, "A shop\x00"])
 def test_an_unusable_project_description_is_refused_and_the_old_one_stays(
     client: TestClient, today: date, description: str
 ) -> None:

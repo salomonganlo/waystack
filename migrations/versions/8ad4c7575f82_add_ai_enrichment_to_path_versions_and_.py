@@ -20,7 +20,7 @@ down_revision: str | Sequence[str] | None = "873c7fa21bed"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-TEXT_SOURCE = sa.Enum("PENDING", "AI", "FALLBACK", name="textsource")
+TEXT_SOURCE = sa.Enum("PENDING", "AI", "FALLBACK", name="textsource", native_enum=False)
 
 
 def upgrade() -> None:

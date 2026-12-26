@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Single source of truth for the hackathon rules (docs/CHALLENGE.md, .worklog/README.md).
+"""The hackathon rules (docs/CHALLENGE.md), kept after the contest as a check of the basics.
+
+The worklog needs no trailers and no Commits lines.
 
     --brief    one-screen status for the SessionStart hook (never fails)
-    (default)  fails only on hard rules: leaks, secrets, worklog > 200 lines, wrong stack
+    (default)  fails only on hard rules: leaks, secrets, worklog of 500 lines or more, wrong stack
     --final    every submission-checklist item must pass (run via /submission-check)
+    --skip-leaks  leave out the leak check, where check_leaks.py runs on its own
 
 Used by: SessionStart hook, .githooks/pre-push, /submission-check, submission-auditor.
 Standard library only, so it runs before the app's environment exists.
@@ -15,18 +18,16 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from _leaks import find_leaks  # noqa: E402
+import check_leaks as leak_check  # noqa: E402
 from _worklog import FIELDS, HEADING, heading_ids, is_compact  # noqa: E402
+from check_node_files import misplaced  # noqa: E402
 
-DEADLINE = datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc)  # Wed 9 Dec 09:00 CET
 WORKLOG = ROOT / ".worklog" / "README.md"
-WORKLOG_LIMIT = 200  # docs/CHALLENGE.md: "keep it under 200 lines"
-WORKLOG_ROOM = 15  # warn when fewer lines than this are left for new decisions
+WORKLOG_LIMIT = 500  # the contest's limit was 200; raised after it ended (ADR 0001)
 CAPABILITIES = ("profile", "gap", "path", "progress", "agent")
 SKIP_DIRS = {
     ".git",
@@ -45,7 +46,6 @@ class Result:
     ok: bool
     detail: str = ""
     hard: bool = False  # hard = fails the default mode too, not only --final
-    advisory: bool = False  # advisory = only ever a warning, even in --final
 
 
 def git(*args: str) -> str:
@@ -72,22 +72,7 @@ def repo_files() -> list[Path]:
 
 
 def check_leaks() -> Result:
-    problems: list[str] = []
-    for path in repo_files():
-        rel = path.relative_to(ROOT).as_posix()
-        if (
-            path.suffix in {".png", ".jpg", ".gif", ".ico", ".db", ".sqlite"}
-            or path.stat().st_size > 5_000_000
-        ):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        personal = rel.startswith(("agent-logs/", ".worklog/")) or rel.endswith(".md")
-        leaks = find_leaks(text, personal=personal)
-        if rel.startswith("agent-logs/") and re.search(
-            r'"(accountUuid|organizationUuid|sessionId)"', text
-        ):
-            leaks.append("account/session id field")
-        problems += [f"{rel}: {leak}" for leak in leaks]
+    problems = leak_check.problems(ROOT, leak_check.tree_items(ROOT))
     return Result(
         "No secrets, emails, paths or account IDs in repo or logs",
         not problems,
@@ -97,12 +82,11 @@ def check_leaks() -> Result:
 
 
 def check_stack() -> Result:
-    bad = [
-        p.relative_to(ROOT).as_posix()
-        for p in repo_files()
-        if p.name == "package.json" or p.suffix in {".ts", ".tsx", ".jsx"}
-    ]
-    return Result("Python-only stack (no Node/TS sources)", not bad, ", ".join(bad[:5]), hard=True)
+    names = (p.relative_to(ROOT).as_posix() for p in repo_files())
+    bad = [name for name in names if misplaced(name)]
+    return Result(
+        "Python stack (Node/TS sources in frontend/ only)", not bad, ", ".join(bad[:5]), hard=True
+    )
 
 
 def check_readme() -> list[Result]:
@@ -126,26 +110,12 @@ def decision_ids(text: str) -> list[int]:
     return [n for h in HEADING.findall(text) for n in heading_ids(h)]
 
 
-def untraced_decisions(ids: list[int]) -> list[str]:
-    """Decisions with no `Decision: Dn` commit on this branch (unmerged branches don't count)."""
-    return [f"D{n}" for n in ids if not git("log", "HEAD", "--oneline", f"--grep=^Decision: D{n}$")]
-
-
 def check_worklog(final: bool) -> list[Result]:
     text = worklog_text()
     lines = len(text.splitlines())  # as `wc -l` counts them
-    left = WORKLOG_LIMIT - lines
     ids = decision_ids(text)
     res = [
         Result(f"Worklog under {WORKLOG_LIMIT} lines ({lines})", lines < WORKLOG_LIMIT, hard=True),
-        Result(
-            f"Worklog has room for new decisions "
-            f"({lines} lines, {left} left before {WORKLOG_LIMIT})",
-            left >= WORKLOG_ROOM,
-            f"fewer than {WORKLOG_ROOM} lines left: tighten non-decision text "
-            "before the next /decision",
-            advisory=True,
-        ),
     ]
     res.append(
         Result(
@@ -172,27 +142,6 @@ def check_worklog(final: bool) -> list[Result]:
     )
     res.append(Result("Every decision uses the compact layout", not loose, ", ".join(loose)))
     if git("rev-parse", "--verify", "-q", "HEAD"):
-        untraced = untraced_decisions(ids)
-        res.append(
-            Result(
-                "Every decision has a commit with its trailer",
-                not untraced,
-                "no commit yet for " + ", ".join(untraced),
-            )
-        )
-        stale = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "sync_decision_commits.py"), "--check"],
-            cwd=ROOT,
-            capture_output=True,
-            check=False,
-        ).returncode
-        res.append(
-            Result(
-                "Worklog Commits fields match git history",
-                stale == 0,
-                "run python3 scripts/sync_decision_commits.py",
-            )
-        )
         days = set(
             git("log", "--format=%ad", "--date=short", "--", ".worklog/README.md").splitlines()
         )
@@ -240,10 +189,10 @@ def check_remote() -> Result:
     return Result("Public GitHub remote 'origin' set", "github.com" in url, url or "no origin")
 
 
-def run(mode: str) -> int:
+def run(mode: str, *, leaks: bool = True) -> int:
     final = mode == "final"
     results = [
-        check_leaks(),
+        *([check_leaks()] if leaks else []),
         check_stack(),
         *check_readme(),
         *check_worklog(final),
@@ -251,18 +200,17 @@ def run(mode: str) -> int:
         check_logs(),
         check_remote(),
     ]
-    left = DEADLINE - datetime.now(timezone.utc)
     if mode == "brief":
         bad = [r for r in results if not r.ok]
-        hours = max(left, timedelta(0)).total_seconds() / 3600
-        print(f"Deadline Wed 9 Dec 09:00 CET: {hours:.0f}h left (aim to submit Tue 8 Dec).")
         print(f"Submission checks: {len(results) - len(bad)}/{len(results)} passing.")
+        if not leaks:
+            print("Leaks are checked at commit, at push and in CI (scripts/check_leaks.py).")
         for r in bad:
             print(f"  {'❌' if r.hard else '·'} {r.name}" + (f" — {r.detail}" if r.detail else ""))
         return 0
     failed = False
     for r in results:
-        blocking = r.hard or (final and not r.advisory)
+        blocking = r.hard or final
         mark = "✅" if r.ok else ("❌" if blocking else "⚠️ ")
         print(f"{mark} {r.name}" + ("" if r.ok or not r.detail else f" — {r.detail}"))
         failed |= (not r.ok) and blocking
@@ -275,6 +223,11 @@ def run(mode: str) -> int:
     return 1 if failed else 0
 
 
+def main(args: list[str]) -> int:
+    mode = "brief" if "--brief" in args else "final" if "--final" in args else "default"
+    # The session-start status must stay quick, whatever the size of the logs.
+    return run(mode, leaks=mode != "brief" and "--skip-leaks" not in args)
+
+
 if __name__ == "__main__":
-    arg = sys.argv[1] if len(sys.argv) > 1 else ""
-    raise SystemExit(run({"--brief": "brief", "--final": "final"}.get(arg, "default")))
+    raise SystemExit(main(sys.argv[1:]))

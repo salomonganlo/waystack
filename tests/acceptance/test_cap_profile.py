@@ -2,39 +2,39 @@
 
 import logging
 import re
-import sqlite3
-from contextlib import closing
 from datetime import UTC, date, datetime
 from html.parser import HTMLParser
-from pathlib import Path
 from typing import cast
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, Engine, event
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine.interfaces import DBAPICursor
 from sqlmodel import Session, create_engine, delete, select
 
-from app.api.profile import UNKNOWN_MODEL
 from app.config import ModelChoice, Settings
 from app.domain.gap import BASELINE_SKILL_NAME
-from app.domain.github_import import Repo
+from app.domain.github_import import FailureCause, Repo
 from app.domain.profile import YEARS_ERROR
-from app.github import GitHubError, GitHubRateLimited, GitHubTimeout, GitHubUserNotFound
+from app.github import GitHubError
+from app.github_import import MAX_CONFIRMED_SKILLS
 from app.main import create_app
 from app.models import CustomSkill, Developer, PathVersion
+from app.profile_settings import UNKNOWN_MODEL
 from app.web import get_today
 from tests.conftest import (
     FAKE_SESSION_KEY,
+    LOCAL_URL,
     TOKEN_META,
     CsrfTestClient,
     FakeChatModel,
     FakeGitHub,
     busy_text,
     use_chat_models,
-    write_at_once,
 )
+from tests.databases import SERVER, another_connection, stored_rows, write_at_once
 
 
 def test_without_a_session_the_root_page_shows_the_profile_picker(client: TestClient) -> None:
@@ -337,13 +337,14 @@ def test_adding_the_same_custom_skill_twice_updates_it(
     row = profile_row(client.get("/profile").text, 'data-custom="true"')
     assert 'data-level="Intermediate"' in row
     with Session(create_engine(settings.database_url)) as session:
-        assert len(session.exec(select(CustomSkill)).all()) == 2  # and the seeded baseline
+        assert len(session.exec(select(CustomSkill)).all()) == 2  # and the baseline
 
 
 def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
     client: TestClient, settings: Settings
 ) -> None:
-    """Another request stores "RUST" between our lookup and our insert: no 500, one row."""
+    """Another request of theirs stores "RUST" between our lookup and our insert: no 500, one
+    row."""
     create_developer(client)
     engine: Engine = cast(FastAPI, client.app).state.engine
     raced: list[str] = []
@@ -353,7 +354,10 @@ def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
     ) -> None:
         if statement.startswith("INSERT INTO custom_skills") and not raced:
             raced.append(statement)
-            cursor.execute("INSERT INTO custom_skills (name, name_key) VALUES ('RUST', 'rust')")
+            cursor.execute(
+                "INSERT INTO custom_skills (developer_id, name, name_key)"
+                " VALUES (1, 'RUST', 'rust')"
+            )
 
     event.listen(engine, "before_cursor_execute", concurrent_insert)
     try:
@@ -370,6 +374,22 @@ def test_a_custom_skill_created_by_a_concurrent_request_is_reused(
             BASELINE_SKILL_NAME,
             "RUST",
         ]
+
+
+@pytest.mark.skipif(SERVER is not None, reason="the trigger is SQLite's")
+def test_a_custom_skill_that_was_skipped_without_a_twin_is_an_error(client: TestClient) -> None:
+    """ON CONFLICT DO NOTHING also skips a clash on the id; a trigger stands in for one."""
+    create_developer(client)
+    with cast(FastAPI, client.app).state.engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TRIGGER skipped BEFORE INSERT ON custom_skills"
+                " BEGIN SELECT RAISE(IGNORE); END"
+            )
+        )
+
+    with pytest.raises(RuntimeError, match="not stored"):
+        add_custom_skill(client, "Rust")
 
 
 @pytest.mark.parametrize("name", ["Next.js", "next.js", "  PYTHON ", FULL_WIDTH_PYTHON])
@@ -556,7 +576,9 @@ def test_the_session_cookie_is_signed_with_the_secret_from_settings(
     cookie = client.cookies["session"]
     assert FAKE_SESSION_KEY not in cookie
 
-    forged = TestClient(create_app(settings.model_copy(update={"session_secret": None})))
+    forged = TestClient(
+        create_app(settings.model_copy(update={"session_secret": None})), base_url=LOCAL_URL
+    )
     with forged:
         forged.cookies.set("session", cookie)
         response = forged.get("/", follow_redirects=False)
@@ -569,8 +591,9 @@ def test_no_secret_value_is_stored_in_the_database(client: TestClient, settings:
     create_developer(client)
     add_custom_skill(client, "Rust")
 
-    database_file = Path(settings.database_url.removeprefix("sqlite:///"))
-    assert FAKE_SESSION_KEY.encode() not in database_file.read_bytes()
+    stored = str(stored_rows(create_engine(settings.database_url)))
+    assert "Rust" in stored
+    assert FAKE_SESSION_KEY not in stored
 
 
 # --- Import from GitHub: detected skills the developer confirms ------------------------------
@@ -966,9 +989,9 @@ def test_importing_writes_nothing_until_a_detected_skill_is_confirmed(
     import_github(client)
 
     assert "No skills yet" in client.get("/profile").text
-    database = Path(settings.database_url.removeprefix("sqlite:///")).read_bytes()
-    for from_github in (b"shop-api", b"dev-example", b"Rust", b"pyproject"):
-        assert from_github not in database
+    stored = str(stored_rows(create_engine(settings.database_url)))
+    for from_github in ("shop-api", "dev-example", "Rust", "pyproject"):
+        assert from_github not in stored
 
 
 def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_source(
@@ -985,6 +1008,30 @@ def test_confirming_a_detected_skill_adds_it_with_the_edited_level_and_github_so
     row = profile_row(client.get("/profile").text, f'data-skill-id="{PYTHON}"')
     for shown in ('data-level="Advanced"', 'data-years="3"', 'data-source="github"'):
         assert shown in row
+
+
+@pytest.mark.parametrize("headers", [{}, HTMX], ids=["no-htmx", "htmx"])
+def test_one_import_adds_at_most_the_maximum_of_ticked_skills(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    create_developer(client)
+
+    def confirm(ticked: int) -> httpx2.Response:
+        keys = [f"custom:Skill {n}" for n in range(MAX_CONFIRMED_SKILLS + 1)]
+        ratings = {"level": ["Beginner"] * len(keys), "years": ["1"] * len(keys)}
+        return client.post(
+            CONFIRM_SELECTED,
+            data={"key": keys, **ratings, "selected": keys[:ticked]},
+            headers=headers,
+        )
+
+    refused = confirm(MAX_CONFIRMED_SKILLS + 1)
+
+    assert refused.status_code == 422
+    assert f"at most {MAX_CONFIRMED_SKILLS} skills at once" in refused.text
+    assert "No skills yet" in client.get("/profile").text
+    assert confirm(MAX_CONFIRMED_SKILLS).status_code == 200
+    assert f"Skill {MAX_CONFIRMED_SKILLS - 1}" in client.get("/profile").text
 
 
 def test_adding_an_imported_skill_again_by_hand_updates_it_and_keeps_its_source(
@@ -1199,20 +1246,21 @@ def test_use_suggested_for_a_skill_not_in_the_profile_adds_nothing(
 
 
 @pytest.mark.parametrize(
-    ("error", "message"),
+    ("cause", "message"),
     [
-        (GitHubUserNotFound(), "No public GitHub user has that username"),
-        (GitHubRateLimited(), "GitHub is limiting requests"),
-        (GitHubTimeout(), "GitHub took too long to answer"),
-        (GitHubError(), "GitHub could not be reached"),
+        (FailureCause.NOT_FOUND, "No public GitHub user has that username"),
+        (FailureCause.RATE_LIMIT, "GitHub is limiting requests"),
+        (FailureCause.TIMEOUT, "GitHub took too long to answer"),
+        (FailureCause.SERVER_ERROR, "GitHub had an error on its side"),
+        (FailureCause.OTHER, "GitHub could not be reached"),
     ],
-    ids=["unknown-user-404", "rate-limited-403-429", "timeout", "network-error"],
+    ids=["unknown-user-404", "rate-limited-403-429", "timeout", "server-error", "other"],
 )
 def test_a_github_failure_shows_a_friendly_message_and_manual_entry_still_works(
-    client: TestClient, fake_github: FakeGitHub, error: GitHubError, message: str
+    client: TestClient, fake_github: FakeGitHub, cause: FailureCause, message: str
 ) -> None:
     create_developer(client)
-    fake_github.error = error
+    fake_github.error = GitHubError(cause)
 
     response = import_github(client)
 
@@ -1237,18 +1285,74 @@ def test_an_invalid_username_is_refused_before_any_request_to_github(
     assert fake_github.usernames == []
 
 
-def test_a_partial_import_says_some_repos_could_not_be_read(
+def test_a_partial_import_says_why_some_repos_could_not_be_read(
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
     create_developer(client)
     fake_github.repos = DEMO_REPOS
-    fake_github.complete = False
+    fake_github.failures = (FailureCause.TIMEOUT, FailureCause.NOT_FOUND)
 
     response = import_github(client)
 
     assert response.status_code == 200
-    assert "Some repositories could not be read" in response.text
+    total = len(DEMO_REPOS) + 2
+    assert f"2 of {total} repositories could not be read" in response.text
+    assert "not found on GitHub (1); GitHub took too long to answer (1)" in response.text
+    assert "limit" not in detected_notice(response.text)
     detected_item(response.text, f'data-skill-id="{PYTHON}"')
+
+
+def detected_notice(page: str) -> str:
+    """The first status or alert message of the import result."""
+    match = re.search(r'<p[^>]*role="(?:status|alert)">([^<]*)</p>', page)
+    assert match is not None
+    return match[1]
+
+
+def test_an_import_that_reads_no_repo_gives_the_cause_and_not_a_lack_of_skills(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.failures = (FailureCause.SERVER_ERROR,)
+
+    page = import_github(client).text
+
+    assert "No repository could be read: GitHub had an error on its side." in page
+    assert "No skills could be detected" not in page
+
+
+def test_a_partial_import_without_any_skill_still_gives_the_cause(
+    client: TestClient, fake_github: FakeGitHub
+) -> None:
+    create_developer(client)
+    fake_github.repos = [
+        Repo(name="notes", pushed_at=pushed("2025-01-01"), languages={}, topics=(), files={})
+    ]
+    fake_github.failures = (FailureCause.TIMEOUT,)
+
+    page = import_github(client).text
+
+    assert "1 of 2 repositories could not be read" in page
+    assert "No skills could be detected" in page
+
+
+@pytest.mark.parametrize("has_token", [True, False])
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "partial"])
+def test_a_rate_limited_import_suggests_a_token_only_when_none_is_set(
+    client: TestClient, fake_github: FakeGitHub, refused: bool, has_token: bool
+) -> None:
+    create_developer(client)
+    fake_github.has_token = has_token
+    if refused:
+        fake_github.error = GitHubError(FailureCause.RATE_LIMIT)
+    else:
+        fake_github.repos = DEMO_REPOS
+        fake_github.failures = (FailureCause.RATE_LIMIT,)
+
+    page = import_github(client).text
+
+    assert "GitHub is limiting requests" in page
+    assert ("setting GITHUB_TOKEN" in page) is not has_token
 
 
 def test_a_user_without_usable_public_repos_is_told_so(
@@ -1851,12 +1955,13 @@ def test_two_identical_domain_submits_at_once_store_one_row_with_the_last_years(
         if raced or not statement.startswith("INSERT INTO domain_experience"):
             return
         raced.append(True)
-        with closing(sqlite3.connect(str(engine.url.database), timeout=0)) as other:
+        with another_connection(engine).begin() as other:
             other.execute(
-                "INSERT INTO domain_experience (developer_id, domain, domain_key, years)"
-                " VALUES (1, 'fintech', 'fintech', 1)"
+                text(
+                    "INSERT INTO domain_experience (developer_id, domain, domain_key, years)"
+                    " VALUES (1, 'fintech', 'fintech', 1)"
+                )
             )
-            other.commit()
 
     event.listen(engine, "before_cursor_execute", other_request)
     try:

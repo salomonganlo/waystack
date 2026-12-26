@@ -51,16 +51,16 @@ from app.domain.evidence import (
     PATH_CHANGES,
     PATH_STEPS,
     PROFILE,
+    profile_block,
     untrusted,
     untrusted_note,
-    untrusted_or,
 )
 from app.domain.follow_ups import FollowUpAnswer, answers_block
-from app.domain.profile import GoalType, LearningFormat, Level
+from app.domain.profile import GoalType, LearningFormat, Level, RatedSkill
 from app.domain.resources import Resource
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS, overall_deadline, within_deadline
 from app.llm.factory import ChatModels
-from app.llm.failures import SEARCH_UNAVAILABLE, AIFailure, AIResult
+from app.llm.failures import SEARCH_UNAVAILABLE, AIFailure, AIResult, why_search_failed
 from app.llm.tavily import SearchResources
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,12 @@ class EnricherContext:
     search: SearchResources | None = None  # None without a Tavily key
     search_timeout_seconds: float = 5.0
     deadline_seconds: float = DEFAULT_DEADLINE_SECONDS  # most one request waits for AI
+
+    @property
+    def may_cost(self) -> bool:
+        """An attempt can reach a paid service: a chat model or a search key is configured.
+        The outage switch stands in for a provider that fails, so it counts as one."""
+        return bool(self.chat_models.models) or self.chat_models.outage or self.search is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +102,7 @@ class PathBrief:
     goal_text: str
     goal_type: GoalType
     preferred_format: LearningFormat
-    profile: tuple[tuple[str, Level], ...] = ()  # (skill, level) of the skill profile
+    profile: tuple[RatedSkill, ...] = ()
     follow_up_answers: tuple[FollowUpAnswer, ...] = ()
     to_write: tuple[StepBrief, ...] = ()
     to_search: tuple[StepBrief, ...] = ()
@@ -111,7 +117,7 @@ class Enrichment:
     `text_failures` say why each step whose call failed kept its template text, and
     `summary_failure` why the summary fell back (each `final` for a malformed answer, not a
     skipped tool call); `no_resources` are the steps whose search found no usable link,
-    and `search_failure` says a search failed.
+    and `search_reasons` say why searches failed, each once.
     """
 
     texts: Mapping[int, WrittenText] = field(default_factory=dict[int, WrittenText])
@@ -120,7 +126,7 @@ class Enrichment:
         default_factory=dict[int, tuple[Resource, ...]]
     )
     no_resources: frozenset[int] = frozenset()
-    search_failure: str | None = None
+    search_reasons: tuple[str, ...] = ()
     summary: str | None = None
     summary_failure: AIFailure | None = None
 
@@ -133,7 +139,7 @@ class Enrichment:
     def failures(self) -> tuple[str, ...]:
         """Each reason a part fell back for, once: the step text, the search, the summary."""
         summary = self.summary_failure and self.summary_failure.reason
-        found = (*self.text_reasons, self.search_failure, summary)
+        found = (*self.text_reasons, *self.search_reasons, summary)
         return tuple(dict.fromkeys(reason for reason in found if reason))
 
 
@@ -144,7 +150,7 @@ class EnrichUpdate(TypedDict, total=False):
     text_failures: dict[int, AIFailure]
     resources: dict[int, tuple[Resource, ...]]
     no_resources: frozenset[int]
-    search_failure: str | None
+    search_reasons: tuple[str, ...]
     summary: str | None
     summary_failure: AIFailure | None
 
@@ -210,9 +216,7 @@ def step_text_input(path: PathBrief, step: StepBrief) -> dict[str, str]:
         "goal_type": path.goal_type.value,
         "goal_text": untrusted(GOAL, path.goal_text),
         "preferred_format": path.preferred_format.value,
-        "profile": untrusted_or(
-            PROFILE, "\n".join(f"- {skill}: {level.value}" for skill, level in path.profile)
-        ),
+        "profile": profile_block(path.profile),
         "follow_up_answers": answers,
         "step": untrusted(
             PATH_STEPS,
@@ -264,15 +268,16 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
     setting, not a failure: the fallback doc links for good, and no notice (#193)."""
     path, context = state["path"], runtime.context
     if not path.to_search:
-        return {"resources": {}, "search_failure": None}
+        return {"resources": {}, "search_reasons": ()}
     search = context.search
     if search is None:  # no Tavily key: configuration, so the fallback doc links for good
         return {
             "resources": {},
             "no_resources": frozenset(step.step_id for step in path.to_search),
-            "search_failure": None,
+            "search_reasons": (),
         }
     at_once = asyncio.Semaphore(MAX_SEARCHES_AT_ONCE)
+    reasons: list[str] = []
 
     async def resources_for(step: StepBrief) -> tuple[Resource, ...] | None:
         """The step's resources; none when no link was usable, None when it failed."""
@@ -287,20 +292,21 @@ async def find_resources(state: EnrichState, runtime: Runtime[EnricherContext]) 
             return found_resources(response)
         except InvalidEnrichment:  # answered, without a usable link: for good
             logger.warning("Resource search found no usable link")
+            reasons.append(SEARCH_UNAVAILABLE)
             return ()
         except Exception as error:  # failed this time: the fallback doc links, for now
             # The class name only: Tavily's message may quote the request.
             logger.warning("Resource search fell back (%s)", type(error).__name__)
+            reasons.append(why_search_failed(error))
             return None
 
     found = await asyncio.gather(*map(resources_for, path.to_search))
     by_step = dict(zip((step.step_id for step in path.to_search), found, strict=True))
     resources = {step_id: links for step_id, links in by_step.items() if links}
-    failed = len(resources) < len(path.to_search)
     return {
         "resources": resources,
         "no_resources": frozenset(step_id for step_id, links in by_step.items() if links == ()),
-        "search_failure": SEARCH_UNAVAILABLE if failed else None,
+        "search_reasons": tuple(dict.fromkeys(reasons)),
     }
 
 
@@ -345,7 +351,7 @@ async def enrich_path(path: PathBrief, context: EnricherContext) -> AIResult[Enr
         text_failures=state.get("text_failures", {}),
         resources=state.get("resources", {}),
         no_resources=state.get("no_resources", frozenset()),
-        search_failure=state.get("search_failure"),
+        search_reasons=state.get("search_reasons", ()),
         summary=state.get("summary"),
         summary_failure=state.get("summary_failure"),
     )

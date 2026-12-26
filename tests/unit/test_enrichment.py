@@ -52,6 +52,8 @@ def test_found_resources_keep_titled_http_links_once_up_to_the_limit() -> None:
         (None, "https://no-title.example.com/"),
         ("Mail", "mailto:someone@example.com"),
         ("No host", "https:///path"),
+        ("Not storable\x00", "https://nul-title.example.com/"),
+        ("Not storable", "https://nul.example.com/\x00"),
         ("Tutorial", " http://tutorial.example.com/ "),
         ("Course", "https://course.example.com/"),
         ("More", "https://more.example.com/"),

@@ -145,6 +145,14 @@ FAILURES = {
         True,
         "InvalidFollowUps",
     ),
+    "text the database cannot store": (
+        (FakeChatModel(answer=Greeting(text="hello\x00 Ada")),),
+        False,
+        shout,
+        UNUSABLE_ANSWER,
+        True,
+        "UnstorableAnswer",
+    ),
     "no tool call": (
         (FakeChatModel(no_answer=True),),
         False,

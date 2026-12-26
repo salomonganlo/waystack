@@ -47,7 +47,9 @@ def _roadmap_target(*, with_custom_skills: bool) -> sa.Table:
         sa.Column("skill_id", sa.Integer(), nullable=with_custom_skills),
         sa.Column(
             "level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=False,
         ),
         sa.Column("priority", sa.Integer(), nullable=False),
@@ -64,7 +66,7 @@ def upgrade() -> None:
         batch_op.add_column(
             sa.Column(
                 "goal_source",
-                sa.Enum("TEMPLATE", "AI", "FALLBACK", name="goalsource"),
+                sa.Enum("TEMPLATE", "AI", "FALLBACK", name="goalsource", native_enum=False),
                 nullable=False,
                 server_default="TEMPLATE",
             )

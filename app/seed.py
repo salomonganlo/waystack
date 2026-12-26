@@ -2,8 +2,11 @@
 
     uv run python scripts/seed_demo.py --yes
 
-`--configured-database` resets `DATABASE_URL` even when it is not the local default; the
-Docker volume's database needs it (`make seed-docker`).
+Without a flag it resets only the developer's own database: `waystack_dev` on the local
+Postgres, or the file `waystack-dev.db`. `--configured-database` resets whatever local one
+`DATABASE_URL` names; the Docker volume's database needs it (`make seed-docker`).
+`--keep-sqlite-file` (`make dev`) leaves a `waystack-dev.db` that exists as it is: it may hold
+data from before Postgres, and only `make seed` asks to reset it.
 
 The seeds go through the app itself (its routes and completion code), so they stay valid
 as the app changes. Nothing here calls the LLM, Tavily or GitHub: the chat models and
@@ -11,17 +14,20 @@ Tavily are switched off for the run, and goal templates plan without the AI.
 """
 
 import argparse
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import URL, Engine, NullPool, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
 from app.config import Settings
 from app.csrf import verify_csrf
+from app.db import SQLITE_FILE, DatabaseUnavailable, connect_args, new_engine, not_plainly_local
 from app.domain.evidence import Evidence, Review, Verdict
 from app.domain.path import StepStatus
 from app.domain.skill_graph import SkillGraph, load_skill_graph
@@ -30,9 +36,6 @@ from app.main import create_app
 from app.models import Developer, EvidenceSubmission, Roadmap, Step
 from app.roadmaps import Roadmaps
 from app.web import get_chat_models, get_link_reader, get_resource_search
-
-LOCAL_DATABASE_URL: str = Settings.model_fields["database_url"].default
-"""The only database the command resets: the developer's `waystack-dev.db`."""
 
 PYTHON_DEV = ("Maya Python", "python.dev@example.com")
 FRONTEND_DEV = ("Leo Frontend", "frontend.dev@example.com")
@@ -44,25 +47,66 @@ REVIEWED_EVIDENCE = (
 
 
 def seed_demo(settings: Settings) -> None:
-    """Delete the database of `settings`, migrate a new one to head and fill it."""
-    _delete_database_files(settings.database_url)
+    """Empty the database of `settings`, migrate it to head and fill it."""
+    _reset_database(settings)
     graph = load_skill_graph(settings.skill_graph_path)
-    app = create_app(settings)
+    # As if the address were set by hand: `make dev` has already told of an earlier SQLite file.
+    app = create_app(settings.model_copy(update={"database_url": settings.database_url}))
     app.dependency_overrides[verify_csrf] = lambda: None  # no browser here: nothing to forge
     app.dependency_overrides[get_chat_models] = lambda: ChatModels((), outage=settings.ai_outage)
     app.dependency_overrides[get_link_reader] = lambda: None
     app.dependency_overrides[get_resource_search] = lambda: None
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost") as client:
         engine: Engine = app.state.engine
         _python_developer(client, engine, graph)
         _frontend_developer(client, graph)
         _create_developer(client, *NEWCOMER)
 
 
-def _delete_database_files(database_url: str) -> None:
-    database = make_url(database_url).database
-    if not database:
-        raise ValueError("only a SQLite database file can be reset")
+LOCAL_POSTGRES_DATABASES = re.compile(r"waystack_(dev|agent|scratch|test)(_\w+)?")
+"""The only Postgres databases a reset may empty: never the hosted one."""
+
+
+def reset_refusal(url: URL) -> str | None:
+    """Why the database at `url` is never reset; None when it can be."""
+    match url.get_backend_name():
+        case "postgresql":
+            if not LOCAL_POSTGRES_DATABASES.fullmatch(url.database or ""):
+                return f"{url.database!r} is not a local Waystack database"
+            return not_plainly_local(url)
+        case "sqlite" if url.database:
+            return None
+        case _:
+            return "only a SQLite database file or a local Postgres one can be reset"
+
+
+def is_developers_own(database_url: str) -> bool:
+    """Whether `make seed` resets this database, with no flag."""
+    url = make_url(database_url)
+    if url.get_backend_name() == "sqlite":
+        return Path(url.database or "").resolve() == SQLITE_FILE
+    return url.database == "waystack_dev" and reset_refusal(url) is None
+
+
+def _reset_database(settings: Settings) -> None:
+    url = make_url(settings.database_url)
+    if refusal := reset_refusal(url):
+        raise ValueError(f"the database is never reset: {refusal}")
+    if url.get_backend_name() == "postgresql":
+        _empty_postgres(url, settings.database_busy_timeout_seconds)
+    else:
+        _delete_database_files(url.database or "")
+
+
+def _empty_postgres(url: URL, wait_seconds: float) -> None:
+    """Drop every table with its schema; a running app that holds one makes this wait."""
+    args = connect_args(url.render_as_string(hide_password=False), wait_seconds)
+    with new_engine(url, poolclass=NullPool, connect_args=args).begin() as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
+
+
+def _delete_database_files(database: str) -> None:
     for suffix in ("", "-wal", "-shm", "-journal"):
         Path(f"{database}{suffix}").unlink(missing_ok=True)
 
@@ -160,20 +204,35 @@ def main(argv: Sequence[str] | None = None, settings: Settings | None = None) ->
     parser.add_argument(
         "--configured-database",
         action="store_true",
-        help="reset DATABASE_URL even when it is not the local default (the Docker volume)",
+        help="reset the local database DATABASE_URL names, whichever it is (the Docker volume)",
+    )
+    parser.add_argument(
+        "--keep-sqlite-file",
+        action="store_true",
+        help=f"leave {SQLITE_FILE.name} as it is when it exists (`make dev`)",
     )
     args = parser.parse_args(argv)
     settings = settings or Settings()
     if not args.yes:
         print("Refusing: this deletes the local database. Run again with --yes.", file=sys.stderr)
         return 2
-    if settings.database_url != LOCAL_DATABASE_URL and not args.configured_database:
+    if not (args.configured_database or is_developers_own(settings.database_url)):
         print(
-            "Refusing: DATABASE_URL is not the local default database"
-            f" ({LOCAL_DATABASE_URL}); the seed only resets that one.",
+            "Refusing: DATABASE_URL is neither waystack_dev on this machine's Postgres nor"
+            f" {SQLITE_FILE.name}; to reset another local one, add --configured-database.",
             file=sys.stderr,
         )
         return 2
-    seed_demo(settings)
+    is_sqlite = make_url(settings.database_url).get_backend_name() == "sqlite"
+    if args.keep_sqlite_file and is_sqlite and SQLITE_FILE.exists():
+        print(f"Kept {SQLITE_FILE.name} as it is; `make seed` resets it to the demo data")
+        return 0
+    try:
+        seed_demo(settings)
+    except (OperationalError, DatabaseUnavailable):
+        if is_sqlite:
+            raise
+        print(DatabaseUnavailable(), file=sys.stderr)
+        return 1
     print("Seeded 3 demo developers")
     return 0

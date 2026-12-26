@@ -11,7 +11,7 @@ How to read it:
 
 ## Contents
 
-- [Demo recording path (≤3 min)](#demo-recording-path-3-min)
+- [Quick tour (3 minutes)](#quick-tour-3-minutes)
 - [0. Setup](#0-setup)
 - [1. Skill profile](#1-skill-profile)
 - [2. Gap analysis](#2-gap-analysis)
@@ -26,9 +26,9 @@ How to read it:
 - [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
 - [Issue → scenario table](#issue--scenario-table)
 
-## Demo recording path (≤3 min)
+## Quick tour (3 minutes)
 
-The shortest run that shows all five capabilities, the AI failure and the two strongest extensions on screen. Reset the demo data first (0.1), with an LLM key and `TAVILY_API_KEY` set. Keep a second terminal ready to restart with `AI_OUTAGE=true` (0.4), or record the failure part last.
+The shortest run that shows all five capabilities, the AI failure and the two strongest extensions on screen. Reset the demo data first (0.1), with an LLM key and `TAVILY_API_KEY` set. Keep a second terminal ready to restart with `AI_OUTAGE=true` (0.4), or show the failure part last.
 
 | Time | Show | Steps in this guide |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 | Option | Reset the demo data | Start the app | URL |
 | --- | --- | --- | --- |
 | **A. Docker test app** (recommended: its own volume `waystack-test`, never your dev data) | then, in a second terminal, `make seed-docker-test` | first `docker compose --profile test up --build app-test` (foreground; rebuilds the image and starts only the test app) | <http://127.0.0.1:8001> |
-| **B. Local** (resets **your own** `waystack-dev.db`) | `make seed` (= `uv run python scripts/seed_demo.py --yes`) | `uv run fastapi dev app/main.py` (or `make dev`: prepare, seed, start) | <http://127.0.0.1:8000> |
+| **B. Local** (resets **your own** database: `waystack_dev` on the local Postgres, or `waystack-dev.db`) | first `make db`, then `make seed` (= `uv run python scripts/seed_demo.py --yes`) | `uv run fastapi dev app/main.py` (or `make dev`: prepare, seed, start; it keeps an existing `waystack-dev.db`) | <http://127.0.0.1:8000> |
 
 - Order for option A: start the test app first, then seed it from a second terminal (the seed restarts the test app so it opens the new database).
 - Expected: the seed prints "Seeded 3 demo developers". Without `--yes` it prints "Refusing: this deletes the local database. Run again with --yes." and changes nothing.
@@ -64,7 +64,7 @@ Start every full pass from the demo data. Pick one option; both use the guarded 
 | Leo Frontend | `frontend.dev@example.com` | HTML/CSS/JavaScript Advanced, React.js Intermediate, TypeScript Beginner; active "AI engineer" roadmap (version 1, 5 h/week); older "React frontend" roadmap with Docker excluded and Rust added |
 | Sam Newcomer | `new.dev@example.com` | empty profile, no roadmap: for onboarding |
 
-The table is the state right after the seed. Every click changes it, and with option B the database is your own `waystack-dev.db`, so it drifts from the table as you use the app (and an AI or Tavily key adds text the seed never wrote). Reset it (0.1) before a full pass.
+The table is the state right after the seed. Every click changes it, and with option B the database is your own, so it drifts from the table as you use the app (and an AI or Tavily key adds text the seed never wrote). Reset it (0.1) before a full pass.
 
 ### 0.3 Optional keys (names only, from `.env.example`)
 
@@ -77,7 +77,7 @@ To check "no Tavily key" with a key in your env file, comment its `TAVILY_API_KE
 | `ANTHROPIC_API_KEY` (default provider), or `LLM_PROVIDER` + `LLM_MODEL` with `OPENAI_API_KEY` / `GOOGLE_API_KEY` / `OPENROUTER_API_KEY` / `OLLAMA_BASE_URL` | every **[AI]** scenario |
 | `LLM_FALLBACKS` (`provider:model` pairs) | a second model, for the model switch notice (5.8) |
 | `TAVILY_API_KEY` | **[Tavily]**: market search, target companies, step resources, reading evidence links |
-| `GITHUB_TOKEN` | optional: raises GitHub's rate limit for the import (60 → 5000 requests an hour) |
+| `GITHUB_TOKEN` | optional: raises GitHub's rate limit for the import (60 → 5000 requests an hour); sent only to `https://api.github.com` |
 | `SESSION_SECRET` | sessions survive a restart |
 | `LANGSMITH_TRACING` + `LANGSMITH_API_KEY` | optional tracing (not part of this guide) |
 
@@ -119,9 +119,9 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 6. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
 7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page, one row at desktop width: "My roadmap · Python backend" (her active roadmap's goal, once), "Skill profile" and "Skill map" links, then on the right the deadline chip (if she has a runway), "Maya Python" and "Switch developer". No "Next step" in the header. As Sam Newcomer (no roadmap, no skills): "Skill profile" only, plus the name and "Switch developer".
 8. Click "Waystack" (top left). Expected: her active roadmap (home is the active roadmap; the skill profile when there is none, as for Sam Newcomer).
-9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too.
+9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now sends you to the picker too. A model switch notice (5.8) that no page has shown yet is gone as well: the next developer never sees it (#207).
 
-- [ ] 1.1 passes · checks #2, #20, #186, #191, #225, D3
+- [ ] 1.1 passes · checks #2, #20, #186, #191, #207, #225, D3
 
 ### 1.2 Add, edit and remove skills
 
@@ -139,7 +139,7 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 ### 1.3 Import from GitHub **[GitHub]**
 
 1. As Sam Newcomer, under "Import from GitHub", enter a public username with a few repositories (e.g. `octocat`) and click "Import". Expected: "Reading public repositories…", then a list of detected skills, each **ticked**, with its clues listed under it (language, topic or manifest file; the list is labelled "Clues" for screen readers, and the word "Evidence" is gone from the import, #114), a suggested level and years. Above the list: "A skill already in your profile keeps your rating unless you pick "Use suggested"." No row has its own "Confirm" or "Reject". An "Add the N selected skills" button sits above and below the list (N = the number of ticked rows), with "Select all / none" next to it. Nothing is in the profile yet.
-2. If GitHub limited the read, expected: "Some repositories could not be read (GitHub limits requests without sign-in), so a few skills may be missing."
+2. If GitHub limited the read, expected above the list, with your own counts: "3 of 12 repositories could not be read, so some skills may be missing: GitHub is limiting requests from this server." followed, when no token is set, by "This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit."
 3. Untick one row. Expected: both buttons now read one fewer ("Add the N selected skills"; "Add the 1 selected skill" for one).
 4. Click "Select all / none". Expected: every row ticked (a second click unticks them all; "Add the 0 selected skills"). Tick them back, then untick one again.
 5. Change the level and years of a ticked row, then click "Add the N selected skills" once. Expected: "Adding your skills…" with a spinner and both buttons disabled while it runs, then "N skills added to your profile." in place of the list; the ticked skills appear in the table with Source `github` and the edited level and years; the unticked one is not added.
@@ -149,9 +149,19 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 8. With a roadmap active, import again and add several skills in one click, then open the roadmap's version history. Expected: one new path version for the whole click, not one per skill.
 9. Enter a username that does not exist (e.g. `no-such-user-000000000`). Expected: "No public GitHub user has that username. Check the spelling, or add your skills by hand."
 
-- Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand."; offline "GitHub could not be reached. You can still add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
+- Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand." (plus "This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit." when none is set); offline "GitHub could not be reached or gave an unexpected answer. You can still add your skills by hand."; GitHub 5xx "GitHub had an error on its side. Try again later, or add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
+- Partial import: the list, under a notice with the real causes, e.g. "3 of 12 repositories could not be read, so some skills may be missing: GitHub is limiting requests from this server (2); GitHub took too long to answer (1)."
 
 - [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, D3 + D13, D44
+
+### 1.4 Your account: download and delete
+
+1. As a developer you don't need any more, click the name in the header. Expected: "Your account", with "Download your data" above "Delete this profile".
+2. Click "Download my data". Expected: a file `waystack-export-<date>.json` with your skills by name, every path version and every evidence attempt.
+3. Type `delete` and click "Delete this profile". Expected: "Nothing was deleted" and which words to type.
+4. Type `delete everything` and click again. Expected: "Your data is deleted"; the profile is gone from the picker, and the other profiles are as they were.
+
+- [ ] 1.4 passes · checks #262, D61
 
 ## 2. Gap analysis
 
@@ -230,10 +240,10 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 
 1. As Maya Python, click "Skill map" in the header. Expected: "The skill graph by where you stand against your active roadmap, Python backend." (the goal links to the roadmap), a count "… known · … to learn · … done" and the legend "Known", "To learn", "Done", "Not needed".
 2. Expected: one card per tree of the skill graph with her skills: Python "Intermediate" (known), Git "Intermediate · done", SQL "Beginner → Intermediate" with a "Step 3" link; AI-assisted coding under "Outside the graph"; the trees with nothing known or needed folded under "Rest of the graph (N trees, nothing known or needed)".
-3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step lands on its one-line summary and leaves it folded until you click it (#219).
+3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step (a later "Step N") lands on it and opens it; it stays open when the market or AI answer redraws the path, unless you fold it again. With JavaScript off it lands on the one-line summary, folded (#219).
 4. As Sam Newcomer (empty profile), expected: no "Skill map" link in the header; opening `/skill-map` says "Your map is empty for now. Add your skills to your skill profile to see where you stand."
 
-- [ ] 3.5 passes · checks #190
+- [ ] 3.5 passes · checks #190, #219
 
 ## 4. Progress check
 
@@ -309,8 +319,12 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 6. With the AI still off, click "Retry AI". Expected: the notice again, template text, and resources are not searched again.
 7. Turn the AI back on and click "Retry AI" (or reload). Expected: AI text appears on the existing steps; resources are not searched again.
 8. Click "Retry AI" twice fast. Expected: one request.
+9. **AI off**, started with `MAX_ENRICHMENT_ATTEMPTS=2`: open a new roadmap and click "Retry AI" once. Expected: no "Retry AI" any more, and the notice and the path both say "AI was tried 2 times for this path version, so its standard text stays until the path changes." A reload does not ask again; excluding a skill makes a version that does.
+   **No AI and no Tavily key** (`AI_OUTAGE` off, `MAX_ENRICHMENT_ATTEMPTS=2`): reload a new roadmap three times. Expected: "Retry AI" stays. Restart with a key and reload: the same path version gets its AI text.
+10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps.", once, right under the "Add to gap" form; nothing shows at the top of the gap view. The same on a market or product needs suggestion ("Add to gap at Beginner"): the message shows in that suggestion's row.
+11. Open a new roadmap in several tabs at once, with and without a key. Expected: no tab keeps the spinner once the answers are in; each shows AI text, a notice or a button ("Retry AI", "Check again"). Stop the server while a tab shows the spinner: "The AI request got no answer. Reload the page to ask again."
 
-- [ ] 5.3 passes · checks #12, #36, #155, #184, D6, D16, D17
+- [ ] 5.3 passes · checks #12, #36, #155, #184, #223, D6, D16, D17, D47
 
 ### 5.4 Evidence review: "done" and "not yet" with a live model **[AI]**
 
@@ -359,6 +373,27 @@ The live check asked for in PR #161 (#159).
 
 - [ ] 5.8 passes · checks #89, #98, #99, D23 + D25 + D26
 
+### 5.9 A used-up AI allowance
+
+Costs nothing: every paid call is refused before it is made.
+
+1. Start the app with your AI key set and `AI_ALLOWANCE_DAY_USD=0.000001`, and open a roadmap whose steps have no AI text yet.
+2. Expected: the standard text, and "AI is unavailable right now — showing a standard result. Reason: your AI allowance for today is used up; it resets on … (UTC)."
+3. Reload the page more than five times. Expected: the same notice, never "tried 5 times": a refused attempt does not count.
+4. Run `uv run python scripts/ai_spending.py`. Expected: nothing was added for these requests.
+
+- [ ] 5.9 passes · checks #261, D58
+
+### 5.10 How much is used, and the owner's warnings **[AI]**
+
+1. Without any `AI_ALLOWANCE_…` value, open the profile. Expected: no "AI allowance" card under "Settings".
+2. Restart with `AI_ALLOWANCE_DAY_USD=0.20`, `AI_ALLOWANCE_MONTH_USD=0.35` and `SITE_BUDGET_DAY_USD=0.02`, and open the profile. Expected: "AI allowance · …% used …", closed; opened, a line for this month and one for today, each with a percentage and the day it starts again, and no amount of money.
+3. Make a new role roadmap, then open the profile again. Expected: both percentages went up. As another developer: theirs did not.
+4. Read the server's log while roadmaps are made. Expected: at most one line each of "The site has used 50% of its AI budget for the day (limit 0.02 USD, since …, UTC)", "… 80% …" and "AI calls are refused: the site's AI budget for the day is reached …"; a jump may skip a lower one, and calls under way can bring the last one first. Restart and go on: none comes again that day. Restart with `SITE_BUDGET_DAY_USD=0.03`: they may come once more, for that limit.
+5. Run `uv run python scripts/ai_spending.py`. Expected: "of 0.02 USD (…%)" next to today's total, and "most by 1 developer (without deleted accounts)" next to the allowance.
+
+- [ ] 5.10 passes · checks #261, D62
+
 ## 6. Runway and learning deadline
 
 Issues #105, #131, #198; decision D28.
@@ -371,9 +406,9 @@ Issues #105, #131, #198; decision D28.
 6. Change the buffer to `0` and click "Change it". Expected: the deadline moves.
 7. Click "Clear runway". Expected: "No runway set." and the roadmap is back to the target date or "No target date".
 8. On a roadmap with a runway, the learning deadline line ends with "Runway set on …." (#131).
-9. An old runway (#131). The app only asks after 30 days, so age it by hand in **your own** local database (option B in 0.1, app stopped or not): `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-40 days'), runway_end = date('now','+30 days') WHERE email = 'new.dev@example.com';"` (a 10-week runway set 40 days ago). Reload the profile. Expected: the Runway card opens by itself with "You set your runway on …. Is your runway still 10 weeks?" and "Yes, 10 weeks from today"; the roadmap page shows the same question under the learning deadline, with "Change it" (to the profile card).
+9. An old runway (#131). The app only asks after 30 days, so age it by hand in **your own** local database (option B in 0.1, app stopped or not): `docker compose -f compose.postgres.yaml exec db psql -U postgres -d waystack_dev -c "UPDATE developer SET runway_set_on = current_date - 40, runway_end = current_date + 30 WHERE email = 'new.dev@example.com';"`, or on a SQLite file `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-40 days'), runway_end = date('now','+30 days') WHERE email = 'new.dev@example.com';"` (a 10-week runway set 40 days ago). Reload the profile. Expected: the Runway card opens by itself with "You set your runway on …. Is your runway still 10 weeks?" and "Yes, 10 weeks from today"; the roadmap page shows the same question under the learning deadline, with "Change it" (to the profile card).
 10. Click "Yes, 10 weeks from today". Expected: the end moves to 10 weeks from today, "set on" is today, and the question is gone. With JavaScript off it works the same as a full-page post.
-11. A runway that has ended: `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-100 days'), runway_end = date('now','-30 days') WHERE email = 'new.dev@example.com';"`, reload. Expected: "Your runway ended on …, so every step now falls after it. Confirm or change it to measure the path again." above the same question.
+11. A runway that has ended: the same Postgres command with `current_date - 100` and `current_date - 30`, or `sqlite3 waystack-dev.db "UPDATE developer SET runway_set_on = date('now','-100 days'), runway_end = date('now','-30 days') WHERE email = 'new.dev@example.com';"`, reload. Expected: "Your runway ended on …, so every step now falls after it. Confirm or change it to measure the path again." above the same question.
 
 - [ ] 6 passes · checks #105, #131, #191, #198, D28
 
@@ -385,7 +420,7 @@ Issue #107; decision D27.
 2. Add `healthtech`, years `3` ("Add domain"). Expected: a row with "Save" and "Remove"; the card stays open and reads "Domain experience · healthtech (3 years)".
 3. Add `HEALTHTECH` again with `5`. Expected: still one row, now 5 years.
 4. Add a free-text domain (e.g. `space`). Expected: a row; the field offers the fixed list (fintech, healthtech, e-commerce, edtech, gaming, logistics, media, energy, telecom, public sector).
-5. On a roadmap, set "Target domain (optional; blank clears it)" to `fintech` and click "Save". Expected: kept on reload; on a role roadmap "Checking the job market for this domain…" then a new market answer (section 8).
+5. On a roadmap, set "Target domain (optional; blank clears it)" to `fintech` and click "Save". Expected: kept on reload; on a role roadmap "Checking the job market for this domain…", then that line goes and the market panel and the path show the new answer; the gap and the path stay on the page throughout (section 8, #285).
 6. Clear it (blank, "Save"). Expected: no target domain.
 7. Check step estimates before and after: unchanged.
 
@@ -406,6 +441,7 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 7. Set "Minimum posts (10 to 50)" to `10`, "Change it". Expected: the label loses "· our default"; values outside 10–50 are refused.
 8. When the order changes: "What changed" lists "market demand: in N% of job posts" or "market demand moved from X% to Y% of job posts".
 9. Click "Refresh market data". Expected: a new search; a reload reuses the snapshot without searching.
+10. Click "Refresh market data" and reload, or click it in a second tab, while it runs. Expected: the second one waits and shows the same result; `scripts/ai_spending.py` counts the searches of one check only.
 
 - AI off variant (Tavily key set): the search runs; the answer shows "AI is unavailable right now — showing a standard result. Reason: AI switched off: counted by keyword match.".
 - No LLM key: "Reason: No AI provider configured: counted by keyword match.". A slow model: "Reason: AI unavailable: N of M posts counted by keyword match." (M = the posts the model was asked to read, at most 20), or "Reason: AI unavailable: counted by keyword match." when every post fell back.
@@ -426,12 +462,12 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 
 The browser-only checks PRs #145 and #158 asked for.
 
-1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in the next step's evidence text, link and AI-use fields, and in a folded step's (open it first) (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there (a folded step folds again: open it to see it); the gap's add form keeps what you typed too; the summary and the version history follow the new version.
+1. **Typing first:** open a role roadmap and, while "Checking the job market…" shows, type in the next step's evidence text, link and AI-use fields, and in a folded step's (open it first) (slow the network in devtools if needed). Expected: when the answer lands, the path reorders and the version changes, but your half-typed text is still there (a folded step folds again: open it to see it); the gap's add form keeps what you typed too; the summary, the version history and the header's deadline chip follow the new version (#208).
 2. **Market first:** click "Refresh market data", wait for the answer, then type evidence. Expected: the form works and "Submit for review" posts to the new version's step.
-3. **Enrichment and market in either order** **[AI]**: on a fresh role roadmap both run after the page. Expected: in the end you see the AI step text **and** the market order; neither undoes the other.
+3. **Enrichment and market in either order** **[AI]**: on a fresh role roadmap both run after the page. Expected: in the end you see the AI step text **and** the market order; neither undoes the other, with no reload: the market panel never stays on "The job market could not be checked yet." The same for a project goal's product needs, and for an "Exclude" clicked while either runs (#285).
 4. Submit evidence while a refresh runs. Expected: no error; the attempt is stored.
 
-- [ ] 8.3 passes · checks #141, #152, D33, D37
+- [ ] 8.3 passes · checks #141, #152, #208, #285, D33, D37
 
 ## 9. Target companies **[Tavily]**
 
@@ -491,7 +527,7 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 5. **[GitHub]** Import needs JavaScript, so import a username with it on, then turn JavaScript off without reloading (devtools: Disable JavaScript). Untick a row and click the Add button. Expected: back on the profile at the skill table, the ticked skills added and the unticked one not. With years `51` in a ticked row the browser refuses the field; with the field's limits removed in devtools, a full page with "FastAPI: Years of experience must be a whole number from 0 to 50." (the skill named) above the table, nothing added.
 
 6. Gap forms (#153). On a roadmap, click "Exclude" on a gap row, add `Elixir` under "Add a skill to the gap", click "Undo" on an adjustment, and (with a market snapshot) "Add to gap at Beginner" on a suggestion. Expected: each lands back on the full roadmap page (a redirect) with the change made. Undo is now a POST to `…/adjustments/<id>/delete`, so it works as a plain form.
-7. A refused gap change: in devtools change an option value of the add form's level select to `Guru` and submit. Expected: the full roadmap page with "Choose a target level: Beginner, Intermediate, Advanced or Expert." (status 422), nothing added.
+7. A refused gap change (the message is at the top of the page here; with JavaScript it is where the click was, 5.3 step 10): in devtools change an option value of the add form's level select to `Guru` and submit. Expected: the full roadmap page with "Choose a target level: Beginner, Intermediate, Advanced or Expert." (status 422), nothing added.
 
 - [ ] 11.1 passes · checks #39, #78, #79, #100, #107, #153, #189
 
@@ -504,9 +540,10 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 
 ### 11.3 Run path
 
-1. `make` lists the targets. `make dev` prepares, seeds and starts (this resets your own `waystack-dev.db`, like option B in 0.1; skip it, or run it only in a fresh clone).
-2. `make check-env` with `LLM_PROVIDER=nope` in your env file. Expected: exits non-zero naming the variable; no value printed. Revert.
-3. Agent and dev databases are separate files (`waystack-agent.db`, `waystack-dev.db`); the Docker test app has its own volume.
+1. `make` lists the targets. `make dev` prepares, seeds and starts (this resets your own database, like option B in 0.1; skip it, or run it only in a fresh clone).
+2. With Docker stopped, `make start-database` exits non-zero and says how to use a SQLite file. With a `waystack-dev.db` in the folder and `DATABASE_URL` unset, it says that the file is still there.
+3. `make check-env` with `LLM_PROVIDER=nope` in your env file. Expected: exits non-zero naming the variable; no value printed. Revert.
+4. Agents use their own database (`waystack-agent.db`, or `waystack_agent` on the local Postgres), never yours; the Docker test app has its own volume.
 
 - [ ] 11.3 passes · checks #65, #135, #144, D22, D31, D34
 
@@ -618,3 +655,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #198 | Refused runway keeps the typed value | 6 |
 | #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
+| #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |

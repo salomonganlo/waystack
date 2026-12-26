@@ -5,13 +5,37 @@ A schema change here needs a migration: `uv run alembic revision --autogenerate 
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
+from decimal import ROUND_CEILING, Decimal
+from enum import StrEnum
 from typing import Any, Self
+from uuid import UUID
 
-from sqlalchemy import JSON, CheckConstraint, Index, UniqueConstraint, text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    CheckConstraint,
+    Connection,
+    Dialect,
+    Enum,
+    Index,
+    TypeDecorator,
+    UniqueConstraint,
+    event,
+    insert,
+    text,
+)
+from sqlalchemy.orm import Mapper
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.domain import gap
-from app.domain.enrichment import MAX_STEP_TEXT, MAX_SUMMARY, TextSource, WrittenText
+from app.domain.budget import CallStatus, Period
+from app.domain.enrichment import (
+    MAX_STEP_TEXT,
+    MAX_SUMMARY,
+    EnrichmentState,
+    TextSource,
+    WrittenText,
+)
 from app.domain.evidence import MAX_AI_USE, MAX_HINT, MAX_TEXT, Evidence, Review, Verdict
 from app.domain.follow_ups import MAX_QUESTION_LENGTH, FollowUpAnswer
 from app.domain.market import (
@@ -41,15 +65,39 @@ from app.domain.profile import (
 )
 from app.domain.replan import ChangeKind, ChangeReason, StepChange, VersionStep
 from app.domain.resources import Resource
+from app.domain.skill_graph import skill_name_key
 from app.domain.target_companies import MAX_COMPANY_NAME, NamedCompany, company_key
 
 DEFAULT_HOURS_PER_WEEK = 5
 
 
+def stored_as_text(members: type[StrEnum]) -> Enum:
+    """The column type of every enum here: its member name as text on both databases. A
+    Postgres enum type would need its own `ALTER TYPE` migration for each new member (D48)."""
+    return Enum(members, native_enum=False)
+
+
+class NanoDollars(TypeDecorator[Decimal]):
+    """An amount in US dollars, stored as a whole number of billionths: exact, sums included,
+    on both databases (SQLite has no decimal type). A finer amount is rounded up."""
+
+    impl = BigInteger
+    cache_ok = True
+
+    def process_bind_param(self, value: Decimal | None, dialect: Dialect) -> int | None:
+        if value is None:
+            return None
+        return int(value.scaleb(9).to_integral_value(ROUND_CEILING))
+
+    def process_result_value(self, value: Any | None, dialect: Dialect) -> Decimal | None:
+        return None if value is None else Decimal(value).scaleb(-9)  # Postgres sums to a Decimal
+
+
 class Developer(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     display_name: str = Field(max_length=MAX_DISPLAY_NAME)
-    email: str = Field(unique=True, index=True)
+    # Of a developer made in the profile picker (local mode); on the hosted site it is `Account`'s.
+    email: str | None = Field(default=None, unique=True, index=True)
     # The model to ask first, as `provider:model`: only the name, never a key.
     preferred_model: str | None = None
     # The date the developer needs income from their path by; only ever date math (D28).
@@ -58,14 +106,92 @@ class Developer(SQLModel, table=True):
     runway_set_on: date | None = None
 
 
+class Account(SQLModel, table=True):
+    """How a developer signs in on the hosted site (#260): one for each developer, found by
+    `issuer` and `subject` only, never by the email."""
+
+    __table_args__ = (UniqueConstraint("issuer", "subject", name="uq_account_issuer_subject"),)
+
+    developer_id: int = Field(primary_key=True, foreign_key="developer.id", ondelete="CASCADE")
+    issuer: str
+    subject: str  # the person's ID at the issuer
+    email: str  # as of the last sign-in; two accounts may have the same one
+    # Of that email: its AI use counts for whoever has the address (`app/kept_usage.py`).
+    email_fingerprint: str | None = Field(default=None, index=True, repr=False)
+    email_verified_at: datetime  # when a sign-in first brought this email as verified
+    created_at: datetime
+    last_sign_in_at: datetime
+    last_active_at: datetime  # at most a day behind
+
+
+class EmailRefusal(StrEnum):
+    """Why the hosted site opens nothing but "Your account" for someone who has an account."""
+
+    NOT_VERIFIED = "not verified"
+    TEMPORARY = "temporary"
+
+
+class WebSession(SQLModel, table=True):
+    """One signed-in browser of the hosted site (ADR 0006). The browser's cookie has the random
+    value; only its SHA-256 is here, so that a copy of the database opens no session."""
+
+    __tablename__ = "web_session"  # pyright: ignore[reportAssignmentType]
+
+    token_hash: str = Field(primary_key=True, max_length=64)
+    developer_id: int = Field(foreign_key="developer.id", ondelete="CASCADE", index=True)
+    created_at: datetime
+    last_used_at: datetime  # at most a day behind
+    expires_at: datetime = Field(index=True)  # however much it is used
+    # When the person last proved at the sign-in service who they are; None when it signed them in
+    # without asking, or did not say. Deleting the account needs a recent one.
+    proved_at: datetime | None = None
+    # Set when a new account would be refused with their email of now: the session then only
+    # opens "Your account", to download the data or delete it.
+    email_refusal: EmailRefusal | None = Field(default=None, sa_type=stored_as_text(EmailRefusal))
+
+
+class AccountDeletion(SQLModel, table=True):
+    """The deletion record of an account of the hosted site (#262): Waystack's data is gone, and
+    the sign-in service deletes the person too, now or at a later try. It holds no email, and
+    refuses every sign-in of that subject. Removed once every backup is older."""
+
+    __tablename__ = "account_deletion"  # pyright: ignore[reportAssignmentType]
+
+    issuer: str = Field(primary_key=True)
+    subject: str = Field(primary_key=True)
+    requested_at: datetime  # Waystack's data went in the same transaction
+    sign_in_removed_at: datetime | None = None  # when the sign-in service had them no more
+    attempts: int = 0
+    next_attempt_at: datetime
+    last_error: str | None = None  # its class only
+
+
 class CustomSkill(SQLModel, table=True):
-    """A skill that is not in the skill graph (e.g. Rust). It has no parent."""
+    """A skill that is not in the skill graph (e.g. Rust), of the one developer who added it:
+    nobody else sees it (#260). It has no parent."""
 
     __tablename__ = "custom_skills"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        UniqueConstraint("developer_id", "name_key", name="uq_custom_skills_developer_id_name_key"),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
-    name: str = Field(unique=True, index=True)
-    name_key: str = Field(unique=True, index=True)  # skill_name_key(name): one row per key
+    developer_id: int = Field(foreign_key="developer.id", ondelete="CASCADE")
+    name: str
+    name_key: str  # skill_name_key(name): one row per key and developer
+
+
+@event.listens_for(Developer, "after_insert")
+def _add_baseline_skill(
+    _mapper: Mapper[Developer], connection: Connection, developer: Developer
+) -> None:
+    """Every developer has the baseline skill from the start, however they are made (D59)."""
+    name = gap.BASELINE_SKILL_NAME
+    connection.execute(
+        insert(CustomSkill).values(
+            developer_id=developer.id, name=name, name_key=skill_name_key(name)
+        )
+    )
 
 
 class ProfileSkill(SQLModel, table=True):
@@ -80,10 +206,24 @@ class ProfileSkill(SQLModel, table=True):
     developer_id: int = Field(foreign_key="developer.id", index=True)
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    custom_skill: CustomSkill | None = Relationship()
-    level: Level
+    # Only their own: a damaged SQLite file can hold the ID of somebody else's.
+    custom_skill: CustomSkill | None = Relationship(
+        sa_relationship_kwargs={
+            "primaryjoin": "and_(ProfileSkill.custom_skill_id == CustomSkill.id,"
+            " ProfileSkill.developer_id == CustomSkill.developer_id)",
+            "viewonly": True,
+        }
+    )
+    level: Level = Field(sa_type=stored_as_text(Level))
     years: int
-    source: SkillSource = SkillSource.MANUAL
+    source: SkillSource = Field(default=SkillSource.MANUAL, sa_type=stored_as_text(SkillSource))
+
+    @property
+    def skill(self) -> gap.SkillKey:
+        if self.skill_id is not None:
+            return self.skill_id
+        assert self.custom_skill_id is not None  # a graph skill or a custom skill
+        return gap.CustomSkillRef(self.custom_skill_id)
 
 
 class DomainExperience(SQLModel, table=True):
@@ -109,6 +249,7 @@ class Roadmap(SQLModel, table=True):
             "developer_id",
             unique=True,
             sqlite_where=text("is_active"),
+            postgresql_where=text("is_active"),
         ),
         Index(
             "uq_roadmap_one_per_goal_template",
@@ -116,15 +257,16 @@ class Roadmap(SQLModel, table=True):
             "template_id",
             unique=True,
             sqlite_where=text("goal_source = 'TEMPLATE'"),
+            postgresql_where=text("goal_source = 'TEMPLATE'"),
         ),
     )
 
     id: int | None = Field(default=None, primary_key=True)
     developer_id: int = Field(foreign_key="developer.id", index=True)
-    goal_type: GoalType
+    goal_type: GoalType = Field(sa_type=stored_as_text(GoalType))
     goal_text: str
     template_id: str | None = None  # the goal template it was made from, if any
-    goal_source: GoalSource = GoalSource.TEMPLATE
+    goal_source: GoalSource = Field(default=GoalSource.TEMPLATE, sa_type=stored_as_text(GoalSource))
     # Why the AI could not interpret the goal, in words fit for the developer; never
     # raw provider text.
     ai_unavailable_reason: str | None = None
@@ -138,14 +280,18 @@ class Roadmap(SQLModel, table=True):
     market_min_posts: int | None = None
     # A new-stack goal's "for a job, or to build something?" answer; None: not asked (role,
     # project) or not answered (a job).
-    purpose: Purpose | None = None
+    purpose: Purpose | None = Field(default=None, sa_type=stored_as_text(Purpose))
     # What a building roadmap's product needs are asked about; None means the goal text.
     project_description: str | None = None
     # Stored for the AI layer, which picks resources in this format; the fixed fallback
     # resources (doc links) are the same for every format.
-    preferred_format: LearningFormat = LearningFormat.HANDS_ON
+    preferred_format: LearningFormat = Field(
+        default=LearningFormat.HANDS_ON, sa_type=stored_as_text(LearningFormat)
+    )
     is_active: bool = True
-    targets: list["RoadmapTarget"] = Relationship(back_populates="roadmap")
+    targets: list["RoadmapTarget"] = Relationship(
+        back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapTarget.id"}
+    )
     follow_ups: list["RoadmapFollowUp"] = Relationship(
         back_populates="roadmap", sa_relationship_kwargs={"order_by": "RoadmapFollowUp.position"}
     )
@@ -220,9 +366,10 @@ class MarketSnapshot(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     roadmap_id: int = Field(foreign_key="roadmap.id", unique=True)
     taken_on: date
-    scope: SearchScope  # the search the posts came from
+    # The search the posts came from.
+    scope: SearchScope = Field(sa_type=stored_as_text(SearchScope))
     domain: str | None = None  # the domain that search named, if any
-    target_domain: str | None = None  # the roadmap's target domain when taken
+    target_domain: str | None = None  # the target domain the check was asked about
     query: str
     widened: bool  # the first search of the plan gave too few posts
     # [{"company", "title", "site", "published" (ISO or null), "url", "skills" (required, or
@@ -263,6 +410,10 @@ class MarketSnapshot(SQLModel, table=True):
         """The posts of the target `companies` named now, as searched with this snapshot (a
         failed search has none); a company named since is not among them (none before #111)."""
         named = {company.name_key for company in companies}
+        return [group for group in self.company_groups() if company_key(group.company) in named]
+
+    def company_groups(self) -> list[CompanyPosts]:
+        """The posts of every company that was searched with this snapshot."""
         return [
             CompanyPosts(
                 group["company"],
@@ -270,7 +421,6 @@ class MarketSnapshot(SQLModel, table=True):
                 group["failed"],
             )
             for group in self.company_posts or ()
-            if company_key(group["company"]) in named
         ]
 
 
@@ -345,7 +495,7 @@ class RoadmapTarget(SQLModel, table=True):
     roadmap: Roadmap | None = Relationship(back_populates="targets")
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    level: Level
+    level: Level = Field(sa_type=stored_as_text(Level))
     priority: int
 
     @property
@@ -371,10 +521,10 @@ class GapAdjustment(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
-    kind: gap.AdjustmentKind
+    kind: gap.AdjustmentKind = Field(sa_type=stored_as_text(gap.AdjustmentKind))
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    level: Level | None = None  # set for an add
+    level: Level | None = Field(default=None, sa_type=stored_as_text(Level))  # set for an add
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @classmethod
@@ -414,12 +564,16 @@ class PathVersion(SQLModel, table=True):
     roadmap_id: int = Field(foreign_key="roadmap.id", index=True)
     number: int
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    # Enrichment requests that stored their outcome: each claims the next number, so of
-    # two concurrent ones only the first stores. The path view asks by itself while 0.
+    # Enrichment attempts started that could reach a paid service, each counted before its
+    # calls (D47).
     enrichment_attempts: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    # Until when the last attempt's request holds the version; None once it ended.
+    enrichment_claimed_until: datetime | None = None
     summary: str | None = Field(default=None, max_length=MAX_SUMMARY)  # the AI's "what changed"
     summary_source: TextSource = Field(
-        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+        default=TextSource.PENDING,
+        sa_type=stored_as_text(TextSource),
+        sa_column_kwargs={"server_default": "PENDING"},
     )
     # Why a part of the last enrichment fell back, in words fit for the developer.
     ai_unavailable_reason: str | None = None
@@ -444,6 +598,21 @@ class PathVersion(SQLModel, table=True):
             TextSource.PENDING in (s.text_source, s.resources_source) for s in self.steps
         ) or (bool(self.changes) and self.summary_source is TextSource.PENDING)
 
+    @property
+    def enrichment_tried(self) -> bool:
+        """An attempt was made: counted, or not (no key is set) but with its failure kept."""
+        return self.enrichment_attempts > 0 or self.ai_unavailable_reason is not None
+
+    def enrichment_state(self, now: datetime, max_attempts: int) -> EnrichmentState:
+        """Where the enrichment stands at `now`."""
+        if not self.needs_enrichment:
+            return EnrichmentState.DONE
+        if self.enrichment_claimed_until is not None and self.enrichment_claimed_until > now:
+            return EnrichmentState.RUNNING
+        if self.enrichment_attempts >= max_attempts:
+            return EnrichmentState.USED_UP
+        return EnrichmentState.OPEN
+
 
 class Step(SQLModel, table=True):
     """The work that closes one gap item, at its position in a path version."""
@@ -463,22 +632,26 @@ class Step(SQLModel, table=True):
     position: int  # 1 for the first step
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    current_level: Level | None
-    target_level: Level
+    current_level: Level | None = Field(sa_type=stored_as_text(Level))
+    target_level: Level = Field(sa_type=stored_as_text(Level))
     objective: str
     checkpoint: str
     why_now: str
     resources: list[dict[str, str]] = Field(sa_type=JSON)  # [{"title": ..., "url": ...}]
     estimate_hours: int
     estimate_weeks: int
-    status: StepStatus = StepStatus.PENDING
+    status: StepStatus = Field(default=StepStatus.PENDING, sa_type=stored_as_text(StepStatus))
     ai_tip: str | None = Field(default=None, max_length=MAX_STEP_TEXT)  # the AI's pairing tip
     # Where the objective, checkpoint and why-now came from, and where the resources did.
     text_source: TextSource = Field(
-        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+        default=TextSource.PENDING,
+        sa_type=stored_as_text(TextSource),
+        sa_column_kwargs={"server_default": "PENDING"},
     )
     resources_source: TextSource = Field(
-        default=TextSource.PENDING, sa_column_kwargs={"server_default": "PENDING"}
+        default=TextSource.PENDING,
+        sa_type=stored_as_text(TextSource),
+        sa_column_kwargs={"server_default": "PENDING"},
     )
 
     @classmethod
@@ -504,18 +677,28 @@ class Step(SQLModel, table=True):
             status=status,
         )
 
-    def carry_enrichment(self, previous: "Step") -> None:
+    @property
+    def work(self) -> tuple[gap.SkillKey, Level | None, Level]:
+        """What the step closes. Steps of two path versions with the same work are the same."""
+        return self.skill, self.current_level, self.target_level
+
+    def carry_enrichment(self, previous: "Step", *, only_from_ai: bool = False) -> None:
         """Keep what the enrichment made of the same step (same skill and levels) in the
-        version before: its AI text and found resources, or a fallback kept for good, so a
-        re-plan asks nothing twice. A part still pending stays pending, and template text
-        and links stay as planned now."""
-        self.text_source, self.resources_source = previous.text_source, previous.resources_source
-        if previous.text_source is TextSource.AI:
-            self.objective, self.checkpoint = previous.objective, previous.checkpoint
-            self.why_now = previous.why_now
-            self.ai_tip = previous.ai_tip
-        if previous.resources_source is TextSource.AI:
-            self.resources = list(previous.resources)
+        version before: its AI text and found resources, or (unless `only_from_ai`) a fallback
+        kept for good, so a re-plan asks nothing twice. A part this step has already is kept,
+        one still pending there stays pending, and template text and links stay as planned
+        now."""
+        kept = {TextSource.AI} if only_from_ai else {TextSource.AI, TextSource.FALLBACK}
+        if self.text_source is TextSource.PENDING and previous.text_source in kept:
+            self.text_source = previous.text_source
+            if previous.text_source is TextSource.AI:
+                self.objective, self.checkpoint = previous.objective, previous.checkpoint
+                self.why_now = previous.why_now
+                self.ai_tip = previous.ai_tip
+        if self.resources_source is TextSource.PENDING and previous.resources_source in kept:
+            self.resources_source = previous.resources_source
+            if previous.resources_source is TextSource.AI:
+                self.resources = list(previous.resources)
 
     def store_text(self, text: WrittenText | None) -> None:
         """The AI's text for this step, or (None) its template text, kept for good."""
@@ -598,9 +781,9 @@ class PathChange(SQLModel, table=True):
     position: int  # 1 for the first line of the diff
     skill_id: int | None = None  # id in the skill graph
     custom_skill_id: int | None = Field(default=None, foreign_key="custom_skills.id")
-    target_level: Level
-    kind: ChangeKind
-    reason: ChangeReason
+    target_level: Level = Field(sa_type=stored_as_text(Level))
+    kind: ChangeKind = Field(sa_type=stored_as_text(ChangeKind))
+    reason: ChangeReason = Field(sa_type=stored_as_text(ChangeReason))
     implied_for: int | None = None  # id in the skill graph
     # For a market change: the skill's share of posts before and after a refresh, in percent.
     before_percent: int | None = None
@@ -665,7 +848,8 @@ class EvidenceSubmission(SQLModel, table=True):
     link: str | None = None
     link_read: bool | None = None  # None without a link
     ai_use: str | None = Field(default=None, max_length=MAX_AI_USE)  # how they used AI
-    verdict: Verdict | None = None  # None when the AI was unavailable
+    # None when the AI was unavailable.
+    verdict: Verdict | None = Field(default=None, sa_type=stored_as_text(Verdict))
     hint: str | None = Field(default=None, max_length=MAX_HINT)
     ai_available: bool
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -701,3 +885,84 @@ class EvidenceSubmission(SQLModel, table=True):
             return self.skill_id
         assert self.custom_skill_id is not None  # a graph skill or a custom skill
         return gap.CustomSkillRef(self.custom_skill_id)
+
+
+class CheckKind(StrEnum):
+    MARKET = "market"
+    PRODUCT_NEEDS = "product needs"
+
+
+class RunningCheck(SQLModel, table=True):
+    """The last market check or product needs ranking of a roadmap: who makes it, so that two
+    requests never pay for the same one at once (`app.running_checks`)."""
+
+    __tablename__ = "running_check"  # pyright: ignore[reportAssignmentType]
+
+    roadmap_id: int = Field(foreign_key="roadmap.id", primary_key=True)
+    kind: CheckKind = Field(primary_key=True, sa_type=stored_as_text(CheckKind))
+    question: str  # a digest of what is asked
+    claim_id: UUID  # the request that makes it
+    claimed_until: datetime  # in the past once it ended
+    answered_at: datetime | None = None  # None while it runs, or when it failed
+    # What a part of the answer fell back for, in the words of the AI unavailable notice.
+    ai_unavailable_reason: str | None = None
+
+
+class LedgerEntry(SQLModel, table=True):
+    """One attempt at a paid AI or search call (ADR 0005), written before it is made. Numbers
+    and names only: never a prompt, an answer, a search query or a link."""
+
+    __tablename__ = "paid_call"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        Index("ix_paid_call_developer_id_reserved_at", "developer_id", "reserved_at"),
+        Index(
+            "ix_paid_call_open",
+            "reserved_at",
+            sqlite_where=text("status = 'RESERVED'"),
+            postgresql_where=text("status = 'RESERVED'"),
+        ),
+        Index(
+            "ix_paid_call_email_fingerprint",
+            "email_fingerprint",
+            sqlite_where=text("email_fingerprint IS NOT NULL"),
+            postgresql_where=text("email_fingerprint IS NOT NULL"),
+        ),
+    )
+
+    id: UUID = Field(primary_key=True)
+    # None for a call that no developer asked for, and once their data is deleted.
+    developer_id: int | None = Field(default=None, foreign_key="developer.id", ondelete="SET NULL")
+    # Of the email it was made with, once the account has another one or is deleted, until the
+    # month ends (`app/kept_usage.py`). Personal data.
+    email_fingerprint: str | None = Field(default=None, repr=False)
+    request_id: UUID | None = None  # the developer's request that made it, with other calls
+    kind: str  # the graph node, or which Tavily call
+    provider: str
+    model: str
+    status: CallStatus = Field(default=CallStatus.RESERVED, sa_type=stored_as_text(CallStatus))
+    # US dollars: the most the call can cost, and what it did cost. None when the price is not
+    # known, and `cost` until the call is settled.
+    reserved: Decimal | None = Field(
+        sa_type=NanoDollars, sa_column_kwargs={"name": "reserved_nano_usd"}
+    )
+    cost: Decimal | None = Field(
+        default=None, sa_type=NanoDollars, sa_column_kwargs={"name": "cost_nano_usd"}
+    )
+    reserved_at: datetime = Field(index=True)  # its day, month and year pay for the call
+    settled_at: datetime | None = None
+
+
+class BudgetWarning(SQLModel, table=True):
+    """A warning the owner got about the site budget: the key lets only one process give it, and
+    once in each period for each amount of the limit (`app.budget_warnings`). It says
+    nothing about any developer."""
+
+    __tablename__ = "budget_warning"  # pyright: ignore[reportAssignmentType]
+
+    period: Period = Field(primary_key=True, sa_type=stored_as_text(Period))
+    since: date = Field(primary_key=True)  # the first day of the period, UTC
+    most: Decimal = Field(  # the limit, in US dollars: a changed one warns afresh
+        primary_key=True, sa_type=NanoDollars, sa_column_kwargs={"name": "most_nano_usd"}
+    )
+    percent: int = Field(primary_key=True, sa_column_kwargs={"autoincrement": False})
+    warned_at: datetime

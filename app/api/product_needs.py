@@ -10,7 +10,8 @@ description can be changed on the page; the ranking then no longer matches it, a
 page asks for a new one.
 """
 
-from datetime import date
+from datetime import date, datetime
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request
@@ -20,14 +21,20 @@ from fastapi.responses import HTMLResponse
 from app.agent.product_needs import NeedsBrief, rank_product_needs
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.product_needs import Need, PrioritySource
-from app.domain.profile import MAX_GOAL_TEXT
 from app.llm.failures import AIResult
+from app.roadmap_settings import set_project_description as save_description
 from app.roadmaps import Roadmaps
+from app.running_checks import (
+    Claimed,
+    Elsewhere,
+    claim_check,
+    claimed_or_answered,
+    end_check,
+    ending_if_it_breaks,
+)
 from app.web import CurrentRoadmaps, Planner, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
-
-DESCRIPTION_ERROR = f"Describe your project in 1 to {MAX_GOAL_TEXT} characters."
 
 
 @router.post("/product-needs", response_class=HTMLResponse)
@@ -39,18 +46,30 @@ async def refresh_product_needs(
     roadmap_id: RowId,
 ) -> HTMLResponse:
     """Rank the product needs of a building roadmap again and re-plan against them; answer
-    with the product needs panel and the path. Any other goal is not asked."""
-    brief = await run_in_threadpool(_needs_brief, roadmaps, roadmap_id)
-    result = await rank_product_needs(brief, planner) if brief else None
-    return await run_in_threadpool(
-        _store_needs, request, roadmaps, today, roadmap_id, brief, result
+    with the product needs panel and the path. Any other goal is not asked. While another
+    request makes the same ranking, this one waits and shows its result."""
+    claimed = await claimed_or_answered(
+        partial(_claim, roadmaps, roadmap_id), planner.deadline_seconds, request.is_disconnected
     )
+    async with ending_if_it_breaks(roadmaps.session, claimed):
+        if isinstance(claimed, Claimed):
+            result = await rank_product_needs(claimed.brief, planner)
+        else:
+            result = claimed.result if claimed else AIResult(None)
+        return await run_in_threadpool(
+            _store_needs, request, roadmaps, today, roadmap_id, claimed, result
+        )
 
 
-def _needs_brief(roadmaps: Roadmaps, roadmap_id: int) -> NeedsBrief | None:
+def _claim(
+    roadmaps: Roadmaps, roadmap_id: int, since: datetime
+) -> Claimed[NeedsBrief] | Elsewhere | None:
     brief = roadmaps.needs_brief(owned_roadmap(roadmaps, roadmap_id))
+    claimed = brief and claim_check(
+        roadmaps.session, roadmap_id, brief, since, roadmaps.limits.enrichment_lease
+    )
     release_connection(roadmaps.session)
-    return brief
+    return claimed
 
 
 def _store_needs(
@@ -58,18 +77,20 @@ def _store_needs(
     roadmaps: Roadmaps,
     today: date,
     roadmap_id: int,
-    brief: NeedsBrief | None,
-    result: AIResult[tuple[Need, ...] | None] | None,
+    claimed: Claimed[NeedsBrief] | Elsewhere | None,
+    result: AIResult[tuple[Need, ...] | None],
 ) -> HTMLResponse:
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    if brief is not None and result is not None and result.value is not None:
-        roadmaps.store_product_needs(roadmap, brief.description, result.value, today)
+    if isinstance(claimed, Claimed):
+        if result.value is not None:
+            roadmaps.store_product_needs(roadmap, claimed.brief.description, result.value, today)
+        end_check(roadmaps.session, claimed.id, result)
     return render_gap_view(
         request,
         roadmaps,
         roadmap,
         today,
-        ai_unavailable_reason=result.reason if result else None,
+        ai_unavailable_reason=result.reason,
         needs_only=True,
     )
 
@@ -85,12 +106,10 @@ def set_project_description(
     """Change what a building roadmap's project is (1 to `MAX_GOAL_TEXT` characters). Its product
     needs no longer match it, so the answer asks for a new ranking by itself."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    text = " ".join(description.split())
     if roadmap.priority_source is not PrioritySource.PRODUCT_NEEDS:
         return render_gap_view(request, roadmaps, roadmap, today)
-    if not text or len(text) > MAX_GOAL_TEXT:
-        return render_gap_view(request, roadmaps, roadmap, today, error=DESCRIPTION_ERROR)
-    roadmap.project_description = None if text == roadmap.goal_text else text
-    roadmaps.session.add(roadmap)
-    roadmaps.session.commit()
+    try:
+        save_description(roadmaps, roadmap, description)
+    except ValueError as exc:
+        return render_gap_view(request, roadmaps, roadmap, today, error=str(exc))
     return render_gap_view(request, roadmaps, roadmap, today, auto_needs=True)

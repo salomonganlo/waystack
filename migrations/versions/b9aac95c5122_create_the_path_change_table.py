@@ -29,10 +29,16 @@ def upgrade() -> None:
         sa.Column("custom_skill_id", sa.Integer(), nullable=True),
         sa.Column(
             "target_level",
-            sa.Enum("BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level"),
+            sa.Enum(
+                "BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT", name="level", native_enum=False
+            ),
             nullable=False,
         ),
-        sa.Column("kind", sa.Enum("KEPT", "ADDED", "DROPPED", name="changekind"), nullable=False),
+        sa.Column(
+            "kind",
+            sa.Enum("KEPT", "ADDED", "DROPPED", name="changekind", native_enum=False),
+            nullable=False,
+        ),
         sa.Column(
             "reason",
             sa.Enum(
@@ -45,6 +51,7 @@ def upgrade() -> None:
                 "AT_TARGET",
                 "NOT_IN_GOAL",
                 name="changereason",
+                native_enum=False,
             ),
             nullable=False,
         ),
