@@ -8,7 +8,7 @@ without ever failing.
 
 from fastapi import HTTPException, Request, status
 
-from app.csrf import FORM_CONTENT_TYPES, SAFE_METHODS
+from app.csrf import SAFE_METHODS, has_form
 from app.domain.safe_input import is_unicode
 
 INVALID_TEXT = "The form holds a character that is not valid Unicode."
@@ -17,9 +17,7 @@ INVALID_TEXT = "The form holds a character that is not valid Unicode."
 async def verify_form_text(request: Request) -> None:
     """App-wide dependency: refuse a form with invalid characters before any route sees it.
     Starlette keeps the parsed form, so nothing is read twice."""
-    if request.method in SAFE_METHODS:
-        return
-    if not request.headers.get("content-type", "").startswith(FORM_CONTENT_TYPES):
+    if request.method in SAFE_METHODS or not has_form(request):
         return
     try:
         form = await request.form()

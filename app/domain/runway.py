@@ -21,7 +21,7 @@ DEFAULT_BUFFER_WEEKS = {PrioritySource.MARKET_DEMAND: 8, PrioritySource.PRODUCT_
 """Job-search buffer (a job: market demand) or launch buffer (building: product needs)."""
 MAX_BUFFER_WEEKS = 52
 
-_DURATION = re.compile(r"(\d+)\s*(week|month)s?")
+_DURATION = re.compile(r"([0-9]+)\s*(week|month)s?")
 
 
 def parse_runway(text: str, today: date) -> date:

@@ -236,6 +236,30 @@ def test_an_answer_is_not_read_past_its_limit(status: int) -> None:
     assert body.sent <= MAX_API_BYTES + 65_536
 
 
+@pytest.mark.parametrize("encoding", ["gzip", "br", "zstd", "identity, gzip"])
+@pytest.mark.parametrize(
+    ("status", "cause"), [(200, FailureCause.OTHER), (404, FailureCause.NOT_FOUND)]
+)
+def test_an_answer_compressed_unasked_is_not_read(
+    status: int, cause: FailureCause, encoding: str
+) -> None:
+    """A small one could unpack into a huge one; its status still says why it was refused."""
+    body = EndlessBody()
+    answer = httpx.Response(status, headers={"Content-Encoding": encoding}, stream=body)
+
+    with pytest.raises(GitHubError) as raised:
+        scan(failing(answer))
+
+    assert raised.value.cause is cause
+    assert body.sent == 0
+
+
+def test_an_answer_that_names_no_compression_is_read() -> None:
+    headers = {"Content-Encoding": "Identity"}
+
+    assert scan(failing(httpx.Response(200, headers=headers, text="[]"))).repos == []
+
+
 def test_a_manifest_is_not_read_past_its_limit_whatever_its_listed_size() -> None:
     http = FakeGitHubHttp([repo_meta("shop-api")])
     http.trees["shop-api"] = tree("package.json")

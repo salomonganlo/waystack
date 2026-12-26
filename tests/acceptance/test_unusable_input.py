@@ -67,10 +67,12 @@ def test_an_api_body_with_such_a_number_is_refused(client: TestClient) -> None:
     assert (refused.status_code, refused.headers["Content-Type"]) == (400, PROBLEM_JSON)
 
 
-def spelled(name: str, value: str, charset: str = "unicode_escape") -> dict[str, object]:
+def spelled(
+    name: str, value: str, charset: str = "unicode_escape", media_type: str = "multipart/form-data"
+) -> dict[str, object]:
     """A multipart form whose encoding can spell half of a surrogate pair."""
     part = f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n--b--\r\n'
-    kind = f"multipart/form-data; boundary=b; charset={charset}"
+    kind = f"{media_type}; boundary=b; charset={charset}"
     return {"content": part.encode(), "headers": {**HTMX, "Content-Type": kind}}
 
 
@@ -103,6 +105,22 @@ def test_a_form_with_half_a_character_is_refused_before_any_ai_call(
     assert refused.status_code == 422
     if not path.startswith("api"):
         assert INVALID_TEXT in refused.text
+    assert model.received == []
+
+
+@pytest.mark.parametrize("media_type", ["Multipart/form-data", "MULTIPART/FORM-DATA"])
+def test_the_case_of_the_content_type_does_not_get_a_form_past_the_check(
+    client: TestClient, media_type: str
+) -> None:
+    open_python_backend(client)
+    model = FakeChatModel()
+    use_chat_models(client, model)
+
+    form = spelled("goal_text", r"\ud800 dev", media_type=media_type)
+    refused = client.post("/roadmaps/free-text", **form)  # pyright: ignore[reportArgumentType]
+
+    assert refused.status_code == 422
+    assert INVALID_TEXT in refused.text
     assert model.received == []
 
 

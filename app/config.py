@@ -127,7 +127,8 @@ class Settings(BaseSettings):
     github_raw_url: str = "https://raw.githubusercontent.com"
     github_timeout_seconds: float = Field(default=10.0, gt=0)
     # Hosted mode only: the most imports of one developer in an hour. One import makes up to 91
-    # requests, and with a token GitHub allows the whole site 5,000 an hour.
+    # API requests (the list, then 3 for each of 30 repositories); with a token GitHub allows the
+    # whole site 5,000 an hour.
     github_imports_per_hour: int = Field(default=5, ge=1)
 
     # The chat model, then its fallbacks in order. A provider whose key is unset is

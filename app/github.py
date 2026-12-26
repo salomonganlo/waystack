@@ -85,7 +85,11 @@ def _is_github_api(url: httpx.URL) -> bool:
 
 
 async def _read(response: httpx.Response, most: int) -> bytes:
-    """The body of a streamed answer; `_TooLarge` as soon as it passes `most` bytes."""
+    """The body of a streamed answer; `_TooLarge` as soon as it passes `most` bytes. One that is
+    compressed, though never asked for, is not read: a small part of it can unpack into more
+    than `most` at once."""
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise GitHubError
     body = bytearray()
     async for chunk in response.aiter_bytes():
         body += chunk
@@ -109,7 +113,7 @@ def _is_rate_limit(response: httpx.Response, text: str) -> bool:
 async def _failure_cause(response: httpx.Response) -> FailureCause:
     try:
         text = (await _read(response, MAX_API_BYTES)).decode(errors="replace")
-    except _TooLarge:  # its status still says enough
+    except GitHubError:  # not read: its status still says enough
         text = ""
     if _is_rate_limit(response, text):
         return FailureCause.RATE_LIMIT

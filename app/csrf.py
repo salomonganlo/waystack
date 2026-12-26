@@ -42,11 +42,16 @@ def csrf_context(request: Request) -> dict[str, str]:
     }
 
 
+def has_form(request: Request) -> bool:
+    """Whether the body is a form to Starlette, which reads the media type in any case."""
+    content_type = request.headers.get("content-type", "")
+    return content_type.strip().lower().startswith(FORM_CONTENT_TYPES)
+
+
 async def _form_token(request: Request) -> str | None:
     """The token field of a form body, if the request is one. Starlette caches the parsed
     form, so the route still reads its own fields. An uploaded file is not a token."""
-    content_type = request.headers.get("content-type", "")
-    if not content_type.startswith(FORM_CONTENT_TYPES):
+    if not has_form(request):
         return None
     value = (await request.form()).get(FIELD_NAME)
     return value if isinstance(value, str) else None
