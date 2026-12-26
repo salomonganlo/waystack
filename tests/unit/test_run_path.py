@@ -52,7 +52,10 @@ def test_run_is_an_alias_of_dev() -> None:
 def test_the_docker_context_leaves_out_secrets_and_local_state() -> None:
     ignored = (ROOT / ".dockerignore").read_text().splitlines()
 
-    assert {".env", ".venv/", "agent-logs/", "trials/", "*.db"} <= set(ignored)
+    assert {"**/.env", "**/.env.*", ".venv/", "agent-logs/", "trials/", "*.db"} <= set(ignored)
+    assert {line for line in ignored if line.startswith("!")} == {
+        f"!**/.env.{template}" for template in ("example", "sample", "template")
+    }
     assert {"frontend/node_modules/", "frontend/dist/"} <= set(ignored)
 
 

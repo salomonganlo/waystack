@@ -30,7 +30,7 @@ migrate: ## Upgrade the database of DATABASE_URL (default: waystack_dev on the l
 WEBSITE_PACKAGES := frontend/node_modules/.package-lock.json
 
 $(WEBSITE_PACKAGES): frontend/package-lock.json
-	npm --prefix frontend ci
+	npm --prefix frontend ci --ignore-scripts
 	@touch $@
 
 dev: prepare start-database $(WEBSITE_PACKAGES) ## prepare, start the database, reset it to the demo data (an existing waystack-dev.db is kept), start the app and the new website's dev server (needs Node 24)
