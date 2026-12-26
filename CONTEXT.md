@@ -213,11 +213,11 @@ _Avoid_: Fallback warning, provider error
 ### Using Waystack
 
 **Web session**:
-One browser's signed-in time on the hosted site. It ends when the developer signs out there, after 14 days without use, or after 30 days.
+One browser's signed-in time on the hosted site. It ends when the developer signs out there or signs out everywhere, after 14 days without use, or after 30 days.
 _Avoid_: Login, token
 
 **Your account**:
-The page where a developer downloads their data export or deletes everything they have, in either mode.
+The page where a developer downloads their data export or deletes everything they have, in either mode. On the hosted site it also ends all their web sessions ("Sign out everywhere").
 _Avoid_: Settings, account settings
 
 **Data export**:
