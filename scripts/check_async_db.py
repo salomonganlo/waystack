@@ -5,7 +5,9 @@ Under `app/`, it reports:
   (a) an `async def` that uses a `Session` (a parameter or variable typed `Session` or
       `DbSession`) other than by handing it to `run_in_threadpool` (directly, by keyword,
       or through `functools.partial`);
-  (b) an `async def` route handler that awaits nothing.
+  (b) an `async def` route handler that awaits nothing;
+  (c) an `async def` MCP tool: every tool uses the session, and the SDK runs a plain `def` in a
+      thread.
 
     python3 scripts/check_async_db.py [FILE ...]   # default: every .py file under app/
 
@@ -23,6 +25,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE_DECORATORS = {"get", "post", "put", "patch", "delete", "head", "options", "api_route"}
+TOOL_DECORATORS = {"tool"}
 SESSION_TYPES = {"Session", "DbSession"}
 THREADPOOL_CALLS = {"run_in_threadpool", "run_sync", "to_thread"}
 FIX_A = (
@@ -50,11 +53,12 @@ def _own_nodes(function: ast.AsyncFunctionDef) -> Iterator[ast.AST]:
             stack.extend(ast.iter_child_nodes(node))
 
 
-def _is_route(function: ast.AsyncFunctionDef) -> bool:
+def _is_decorated(function: ast.AsyncFunctionDef, names: set[str]) -> bool:
+    """Whether a decorator is a call such as `@router.get(...)`, with a method of `names`."""
     return any(
         isinstance(decorator, ast.Call)
         and isinstance(decorator.func, ast.Attribute)
-        and decorator.func.attr in ROUTE_DECORATORS
+        and decorator.func.attr in names
         for decorator in function.decorator_list
     )
 
@@ -143,13 +147,22 @@ def check_source(source: str, path: str) -> list[Problem]:
             first = min(use.lineno for use in uses)
             message = f"`{function.name}` uses the sync `Session` on the event loop: {FIX_A}"
             problems.append(Problem(path, first, message))
-        if _is_route(function) and not _awaits(function):
+        if _is_decorated(function, ROUTE_DECORATORS) and not _awaits(function):
             problems.append(
                 Problem(
                     path,
                     function.lineno,
                     f"async route `{function.name}` awaits nothing: make it a plain `def`"
                     " (FastAPI runs it in its threadpool).",
+                )
+            )
+        if _is_decorated(function, TOOL_DECORATORS):
+            problems.append(
+                Problem(
+                    path,
+                    function.lineno,
+                    f"async tool `{function.name}`: make it a plain `def` (the MCP SDK runs it in"
+                    " a thread).",
                 )
             )
     return sorted(problems)
