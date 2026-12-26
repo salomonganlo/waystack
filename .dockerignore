@@ -8,6 +8,7 @@ agent-logs/
 *.db-*
 *.sqlite
 *.sqlite3
+**/deletions-*.jsonl
 # not needed to run
 .git/
 .githooks/

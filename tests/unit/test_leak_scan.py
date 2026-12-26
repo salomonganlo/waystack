@@ -37,9 +37,15 @@ LEAKS = {
     "secret (github-token)": "gh" + "p_" + "fake" * 8,
     "secret (aws-access-key)": "AK" + "IA" + "FAKE" * 4,
     "secret (private-key)": "-----BEGIN " + "RSA PRIVATE KEY-----",
+    "secret (github-fine-grained-token)": "github" + "_pat_" + "fake" * 8,
+    "secret (google-oauth-secret)": "GOC" + "SPX-" + "fake" * 6,
+    "secret (tavily-key)": "tv" + "ly-" + "fake" * 6,
+    "secret (quoted-secret)": "client_" + "secret: '" + "fake5" * 4,
     "secret (assigned-secret)": "my_api_" + "key \t= '" + "fake-" * 4,
     "email address": "someone" + AT + "mail.example.net",
     "GitHub account ID": "87654321+jdoe" + AT + "users.noreply.github.com",
+    "account or organization ID": 'account_id\\": "' + "ab12cd34",
+    "synced skills folder (account IDs)": "skills/synced/" + "-".join(["ab12cd34", *["0a1b"] * 3]),
     "machine temp path": "/" + "private/tmp/build",
     "home path": "/" + "Users/jdoe-dev",
     "machine hostname": "Demo-MacBook-Pro" + ".local",
@@ -73,6 +79,8 @@ def slow_scan(text: str) -> list[tuple[str, int]]:
         personal.setdefault(leaks._personal_of(m).label, m)
     found += personal.items()
     for kind, pattern in (
+        ("account or organization ID", leaks.ACCOUNT_ID_RE),
+        ("synced skills folder (account IDs)", leaks.SYNCED_FOLDER_RE),
         ("machine temp path", leaks.TMP_PATH_RE),
         ("home path", leaks.HOME_PATH_RE),
         ("machine hostname", leaks.LOCAL_HOST_RE),
