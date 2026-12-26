@@ -9,18 +9,23 @@ import "./styles.css";
 
 const router = createBrowserRouter(routes, { basename: import.meta.env.BASE_URL });
 
-// Back can bring this page as it was left, with what it held then: of another developer, or stopped
-// on the way out. It is loaded again instead (#207).
-window.addEventListener("pageshow", ({ persisted }) => {
-  if (persisted) window.location.reload();
-});
-
-const root = document.getElementById("root");
-if (root === null) throw new Error("index.html has no #root");
-createRoot(root).render(
+const element = document.getElementById("root");
+if (element === null) throw new Error("index.html has no #root");
+const root = createRoot(element);
+root.render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>
   </StrictMode>,
 );
+
+// The browser may keep a page that is left (`persisted`), and Back then shows it as it was, with
+// what it held of another developer. So it is emptied on the way out, and loaded again when it
+// comes back (#207).
+window.addEventListener("pagehide", ({ persisted }) => {
+  if (persisted) root.unmount();
+});
+window.addEventListener("pageshow", ({ persisted }) => {
+  if (persisted) window.location.reload();
+});

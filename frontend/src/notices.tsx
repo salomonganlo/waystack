@@ -66,8 +66,9 @@ const NotifyContext = createContext<Notify | null>(null);
 const ShownContext = createContext<Notice | null>(null);
 
 /** `notify(notice)` shows it on this page, in place of any other; `notify(null)` clears the slot.
- * `notify(notice, "/roadmaps/3")` before going there shows it on that page. Once the page that
- * calls it was left, it does nothing. */
+ * `notify(notice, "/roadmaps/3")` before going there shows it on that page. From a page that
+ * was left it does nothing: `App` gives each address a page of its own. What stays between pages,
+ * such as the header, notifies on the page that is open. */
 export function useNotify(): Notify {
   const notify = useContext(NotifyContext);
   if (notify === null) throw new Error("useNotify() outside <Notices>");

@@ -28,16 +28,19 @@ function Developers() {
             <ErrorMessage error={choose.error} />
             <ul className="divide-y divide-slate-100">
               {listed.map(({ id, display_name, email }) => (
-                <li key={id} className="flex items-center justify-between gap-4 py-3">
+                <li
+                  key={id}
+                  className="flex flex-col items-start gap-x-4 gap-y-1 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
                   <Button
                     look="secondary"
-                    className="min-w-0 wrap-anywhere"
+                    className="max-w-full min-w-0 wrap-anywhere"
                     busy={choose.isPending}
                     onClick={() => choose.mutate({ data: { developer_id: id } })}
                   >
                     {display_name}
                   </Button>
-                  <small className={`min-w-0 wrap-anywhere ${muted}`}>{email}</small>
+                  <small className={`max-w-full min-w-0 wrap-anywhere ${muted}`}>{email}</small>
                 </li>
               ))}
             </ul>

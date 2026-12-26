@@ -55,5 +55,7 @@ function Opened({ session }: { session: SessionOut }) {
   if (session.opens === "account" && pathname !== "/account") {
     return <Navigate to="/account" replace />;
   }
-  return <Outlet />;
+  // Another address is another page, also when the same component shows it (two roadmaps): nothing
+  // of the one before stays, and its late notices are dropped (`notices.tsx`).
+  return <Outlet key={pathname} />;
 }

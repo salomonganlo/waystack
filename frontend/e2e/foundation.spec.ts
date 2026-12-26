@@ -69,6 +69,39 @@ test("the longest name fits on the screen", async ({ page }) => {
   await expectGoodPage(page);
 });
 
+test("a usual name stays whole beside a long email", async ({ page }) => {
+  const email = newEmail().slice(-44);
+  await send(page, "POST", "/developers", { display_name: "Maya Example", email });
+  await send(page, "DELETE", "/session/developer");
+  await page.goto("");
+
+  const row = page.getByRole("listitem").filter({ hasText: email });
+  const button = await row.getByRole("button", { name: "Maya Example" }).boundingBox();
+
+  expect(button?.height, "one line of text").toBeLessThan(40);
+  await expectGoodPage(page);
+});
+
+test("another roadmap is another page: nothing on screen is kept from the one before", async ({
+  page,
+}) => {
+  await signInAsNew(page);
+  await page.goto("roadmaps/3");
+  const heading = page.getByRole("heading", { name: "Roadmap" });
+  await heading.evaluate((element) => element.setAttribute("data-of", "3"));
+
+  await page.evaluate(() => {
+    history.pushState(null, "", "/app/roadmaps/4");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+
+  await expect(page.getByRole("link", { name: "Open it in the current pages" })).toHaveAttribute(
+    "href",
+    "/roadmaps/4",
+  );
+  await expect(heading).not.toHaveAttribute("data-of");
+});
+
 test("nothing of one developer shows after switching to another (#207)", async ({ page }) => {
   await signInAsNew(page, "Maya Example");
   await page.goto("");
