@@ -16,6 +16,7 @@ from app.domain.follow_ups import MAX_QUESTIONS, FollowUp, QuestionKind, answere
 from app.domain.market import MAX_MINIMUM_SAMPLE, MIN_MINIMUM_SAMPLE, MINIMUM_ERROR, NewSkill
 from app.domain.profile import GoalType, LearningFormat
 from app.domain.runway import MAX_BUFFER_WEEKS
+from app.domain.safe_input import whole_number
 from app.goals import (
     ANSWER_ERRORS,
     RoadmapAnswers,
@@ -444,13 +445,10 @@ def set_buffer(
 ) -> HTMLResponse:
     """Set the roadmap's own job-search or launch buffer, in whole weeks (0 to 52)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    if not (
-        buffer_weeks.isascii()
-        and buffer_weeks.isdecimal()
-        and int(buffer_weeks) <= MAX_BUFFER_WEEKS
-    ):
+    weeks = whole_number(buffer_weeks, most=MAX_BUFFER_WEEKS)
+    if weeks is None:
         return render_gap_view(request, roadmaps, roadmap, today, error=BUFFER_ERROR)
-    save_buffer(roadmaps, roadmap, int(buffer_weeks))
+    save_buffer(roadmaps, roadmap, weeks)
     return render_gap_view(request, roadmaps, roadmap, today)
 
 
@@ -477,13 +475,10 @@ def set_market_minimum(
 ) -> HTMLResponse:
     """Set the fewest job posts the market needs to order this roadmap (10 to 50)."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
-    if not (
-        minimum.isascii()
-        and minimum.isdecimal()
-        and MIN_MINIMUM_SAMPLE <= int(minimum) <= MAX_MINIMUM_SAMPLE
-    ):
+    posts = whole_number(minimum, most=MAX_MINIMUM_SAMPLE)
+    if posts is None or posts < MIN_MINIMUM_SAMPLE:
         return render_gap_view(request, roadmaps, roadmap, today, error=MINIMUM_ERROR)
-    save_market_minimum(roadmaps, roadmap, int(minimum))
+    save_market_minimum(roadmaps, roadmap, posts)
     return render_gap_view(request, roadmaps, roadmap, today)
 
 

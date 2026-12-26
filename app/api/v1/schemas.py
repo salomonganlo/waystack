@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.gap import CustomSkillRef, SkillKey
 from app.domain.progress import Progress
+from app.domain.safe_input import is_unicode
 
 
 def _check_storable(value: object) -> None:
@@ -16,10 +17,8 @@ def _check_storable(value: object) -> None:
     if isinstance(value, str):
         if "\x00" in value:
             raise ValueError("this text holds a NUL character")
-        try:
-            value.encode()
-        except UnicodeEncodeError as exc:
-            raise ValueError("this text holds a character that is not valid Unicode") from exc
+        if not is_unicode(value):
+            raise ValueError("this text holds a character that is not valid Unicode")
     elif isinstance(value, list):
         for item in cast(list[object], value):
             _check_storable(item)

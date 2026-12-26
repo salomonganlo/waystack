@@ -34,10 +34,21 @@ def test_a_duration_becomes_a_date(text: str, end: date) -> None:
     assert parse_runway(text, TODAY) == end
 
 
-@pytest.mark.parametrize("text", ["", "soon", "6", "0 months", "-2 weeks", "7 years", "61 months"])
+@pytest.mark.parametrize("text", ["", "soon", "6", "0 months", "-2 weeks", "7 years"])
 def test_an_unusable_duration_is_refused(text: str) -> None:
     with pytest.raises(ValueError, match="duration"):
         parse_runway(text, TODAY)
+
+
+def test_only_a_duration_over_five_years_is_called_too_long() -> None:
+    with pytest.raises(ValueError, match="up to 5 years"):
+        parse_runway("61 months", TODAY)
+
+
+@pytest.mark.parametrize("digits", ["\u0666", "\uff16", "\u096c"])
+def test_digits_of_another_script_are_not_called_too_long(digits: str) -> None:
+    with pytest.raises(ValueError, match=r"10 weeks\.$"):
+        parse_runway(f"{digits} months", TODAY)
 
 
 @pytest.mark.parametrize(

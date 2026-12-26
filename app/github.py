@@ -64,11 +64,18 @@ class _Tree(BaseModel):
 _LISTING = TypeAdapter(list[_RepoMeta])
 _LANGUAGES = TypeAdapter(dict[str, int])
 MAX_REPOS = 30
+# The most read of one answer: a longer one is dropped while it arrives. A list of 100 repos
+# is about 600 kB, and 2 MB lists some 7,000 files; GitHub itself would send up to 7 MB.
 MAX_MANIFEST_BYTES = 256_000
+MAX_API_BYTES = 2_000_000
 
 
 class _EmptyRepo(GitHubError):
     """409 from the trees endpoint: the repo has no commits yet, so no files."""
+
+
+class _TooLarge(GitHubError):
+    """The answer is longer than the app reads."""
 
 
 def _is_github_api(url: httpx.URL) -> bool:
@@ -77,7 +84,21 @@ def _is_github_api(url: httpx.URL) -> bool:
     return (url.scheme, url.host, url.port, url.userinfo) == ("https", "api.github.com", None, b"")
 
 
-def _is_rate_limit(response: httpx.Response) -> bool:
+async def _read(response: httpx.Response, most: int) -> bytes:
+    """The body of a streamed answer; `_TooLarge` as soon as it passes `most` bytes. One that is
+    compressed, though never asked for, is not read: a small part of it can unpack into more
+    than `most` at once."""
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise GitHubError
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body += chunk
+        if len(body) > most:
+            raise _TooLarge
+    return bytes(body)
+
+
+def _is_rate_limit(response: httpx.Response, text: str) -> bool:
     """GitHub's primary limit answers 403 or 429 with no requests remaining; a secondary one
     may send Retry-After, or only say so in its message. Any other 403 is a plain refusal."""
     if response.status_code == 429:
@@ -85,12 +106,16 @@ def _is_rate_limit(response: httpx.Response) -> bool:
     return response.status_code == 403 and (
         response.headers.get("x-ratelimit-remaining") == "0"
         or "retry-after" in response.headers
-        or "rate limit" in response.text.casefold()
+        or "rate limit" in text.casefold()
     )
 
 
-def _failure_cause(response: httpx.Response) -> FailureCause:
-    if _is_rate_limit(response):
+async def _failure_cause(response: httpx.Response) -> FailureCause:
+    try:
+        text = (await _read(response, MAX_API_BYTES)).decode(errors="replace")
+    except GitHubError:  # not read: its status still says enough
+        text = ""
+    if _is_rate_limit(response, text):
         return FailureCause.RATE_LIMIT
     if response.status_code == 404:
         return FailureCause.NOT_FOUND
@@ -176,8 +201,14 @@ class PublicGitHubClient:
         )
 
     async def _tree(self, path: str, branch: str) -> list[_TreeEntry]:
+        """The repo's files; of a very large repo only those at its root, where every clue
+        file but the workflows is."""
+        tree = f"{path}/git/trees/{branch}"
         try:
-            body = await self._api(f"{path}/git/trees/{branch}", params={"recursive": 1})
+            try:
+                body = await self._api(tree, params={"recursive": 1})
+            except _TooLarge:
+                body = await self._api(tree)
         except _EmptyRepo:
             return []
         return _Tree.model_validate_json(body).tree
@@ -188,7 +219,8 @@ class PublicGitHubClient:
             return ""
         url = f"{self._raw_url}/{meta.full_name}/{meta.default_branch}/{entry.path}"
         try:
-            return (await self._get(url, headers={})).decode(errors="replace")
+            body = await self._get(url, headers={}, most=MAX_MANIFEST_BYTES)
+            return body.decode(errors="replace")
         except GitHubError:
             return ""  # its presence still counts
 
@@ -197,7 +229,7 @@ class PublicGitHubClient:
         headers = {"Accept": "application/vnd.github+json"}
         if self._token and _is_github_api(url):
             headers["Authorization"] = f"Bearer {self._token}"
-        return await self._get(url, headers=headers, params=params)
+        return await self._get(url, headers=headers, params=params, most=MAX_API_BYTES)
 
     async def _get(
         self,
@@ -205,23 +237,27 @@ class PublicGitHubClient:
         *,
         headers: Mapping[str, str],
         params: Mapping[str, str | int] | None = None,
+        most: int,
     ) -> bytes:
+        """The body of the answer, of at most `most` bytes, or why GitHub did not give it."""
+        # Uncompressed, so that a small answer cannot unpack into a huge one.
+        headers = {**headers, "Accept-Encoding": "identity"}
         try:
             # A redirect is never followed, so it cannot carry the token to another host.
-            response = await self._http.get(
-                url, headers=headers, params=params, follow_redirects=False
-            )
+            async with self._http.stream(
+                "GET", url, headers=headers, params=params, follow_redirects=False
+            ) as response:
+                if response.status_code == 200:
+                    return await _read(response, most)
+                if response.status_code == 409:
+                    raise _EmptyRepo
+                cause = await _failure_cause(response)
         except httpx.TimeoutException as exc:
             raise GitHubError(FailureCause.TIMEOUT) from exc
         except httpx.RequestError as exc:
             raise GitHubError from exc
-        match response.status_code:
-            case 200:
-                return response.content
-            case 409:
-                raise _EmptyRepo
-            case status:
-                cause = _failure_cause(response)
-                if cause in {FailureCause.SERVER_ERROR, FailureCause.OTHER}:
-                    logger.warning("GitHub answered %s from %s", status, response.request.url.host)
-                raise GitHubError(cause)
+        if cause in {FailureCause.SERVER_ERROR, FailureCause.OTHER}:
+            logger.warning(
+                "GitHub answered %s from %s", response.status_code, response.request.url.host
+            )
+        raise GitHubError(cause)

@@ -54,6 +54,7 @@ def test_a_post_the_database_cannot_store_is_left_out() -> None:
     url = "https://boards.greenhouse.io/medora/jobs/1"
 
     assert kept(result(url, "Backend\x00 Engineer"), result(url + "\x00", "Engineer")) == []
+    assert kept(result(url, "Backend\ud800 Engineer")) == []
 
 
 @pytest.mark.parametrize(
@@ -231,10 +232,26 @@ def test_a_subdomain_of_an_allowed_host_is_that_site() -> None:
         "ftp://jobs.lever.co/medora/1",
         "//jobs.lever.co/medora/1",
         "data:text/html,jobs.lever.co",
+        "https://[jobs.lever.co/medora/1",
+        "https://jobs.lever.co]/medora/1",
+        "https://[not-an-address]/medora/1",
+        "https:///medora/1",
     ],
 )
 def test_a_result_that_is_not_an_http_link_is_dropped(url: str) -> None:
-    assert kept(result(url, "Backend Engineer at Medora")) == []
+    good = result("https://jobs.lever.co/medora/2", "Data Engineer")
+
+    assert [post.title for post in kept(result(url, "Backend Engineer at Medora"), good)] == [
+        "Data Engineer"
+    ]
+
+
+def test_an_impossible_date_is_as_good_as_none() -> None:
+    url = "https://jobs.lever.co/medora/1"
+
+    (post,) = kept(result(url, "Engineer", published=f"Mon, 7 Dec 2026 10:00:00 +{'9' * 15}"))
+
+    assert post.published is None
 
 
 # --- The LLM's reading of a post (#109) ----------------------------------------------------

@@ -17,6 +17,7 @@ from app.agent.evidence_review import ReviewerContext
 from app.agent.graph import PlannerContext
 from app.agent.market import MarketContext
 from app.agent.path_enrichment import EnricherContext
+from app.auth.sign_in import SignIn
 from app.config import PROJECT_ROOT, AppMode
 from app.csrf import SESSION_TOKEN_KEY, csrf_context
 from app.domain.budget import AllowanceUse
@@ -105,6 +106,23 @@ def get_goal_templates(request: Request) -> dict[str, GoalTemplate]:
 
 def get_github_client(request: Request) -> GitHubClient:
     return request.app.state.github_client
+
+
+def get_imports_per_hour(request: Request) -> int | None:
+    """The most GitHub imports of one developer in an hour; None in local mode: no limit."""
+    return request.app.state.github_imports_per_hour
+
+
+ImportsPerHour = Annotated[int | None, Depends(get_imports_per_hour)]
+
+
+def get_sign_in(request: Request) -> SignIn:
+    """The sign-in service, on the hosted site only: tests replace it with one that asks a fake
+    issuer."""
+    return request.app.state.sign_in
+
+
+SignInService = Annotated[SignIn, Depends(get_sign_in)]
 
 
 def get_chat_models(request: Request) -> ChatModels:

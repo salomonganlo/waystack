@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from app.domain.path import MAX_HOURS_PER_WEEK, estimate_hours, weeks_for
 from app.domain.product_needs import PrioritySource
 from app.domain.profile import Level
+from app.domain.safe_input import whole_number
 
 MAX_RUNWAY_MONTHS = 60
 DAYS_PER_MONTH = 30
@@ -20,7 +21,7 @@ DEFAULT_BUFFER_WEEKS = {PrioritySource.MARKET_DEMAND: 8, PrioritySource.PRODUCT_
 """Job-search buffer (a job: market demand) or launch buffer (building: product needs)."""
 MAX_BUFFER_WEEKS = 52
 
-_DURATION = re.compile(r"(\d+)\s*(week|month)s?")
+_DURATION = re.compile(r"([0-9]+)\s*(week|month)s?")
 
 
 def parse_runway(text: str, today: date) -> date:
@@ -29,9 +30,10 @@ def parse_runway(text: str, today: date) -> date:
     match = _DURATION.fullmatch(text.strip().lower())
     if match is None:
         raise ValueError("Enter a duration such as 6 months or 10 weeks.")
-    count, unit = int(match[1]), match[2]
-    days = count * (7 if unit == "week" else DAYS_PER_MONTH)
-    if not 0 < days <= MAX_RUNWAY_MONTHS * DAYS_PER_MONTH:
+    most = MAX_RUNWAY_MONTHS * DAYS_PER_MONTH
+    count = whole_number(match[1], most=most) or 0
+    days = count * (7 if match[2] == "week" else DAYS_PER_MONTH)
+    if not 0 < days <= most:
         raise ValueError("Enter a duration such as 6 months or 10 weeks (up to 5 years).")
     return today + timedelta(days=days)
 

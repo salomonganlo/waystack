@@ -1,4 +1,5 @@
-"""JSON API: download everything of the developer, or delete it for good (#262)."""
+"""JSON API: sign out everywhere (#306), download everything of the developer, or delete it for
+good (#262)."""
 
 from typing import Annotated, Literal
 
@@ -6,8 +7,10 @@ from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
+from app import accounts
 from app.api.v1.dependencies import ApiAccountHolder
 from app.api.v1.problems import (
+    NOT_FOUND,
     RECENT_SIGN_IN_NEEDED,
     WRITE_PROBLEMS,
     ProblemError,
@@ -15,8 +18,9 @@ from app.api.v1.problems import (
     problem_responses,
 )
 from app.api.v1.schemas import RequestModel
+from app.auth.sign_in import SignInUnavailable
 from app.data_export import DataExport, export_data
-from app.web import CurrentTime, DbSession, EmailFingerprints, Graph
+from app.web import CurrentTime, DbSession, EmailFingerprints, Graph, SignInService
 from app.your_account import (
     CONFIRMATION,
     PROOF_NEEDED,
@@ -42,6 +46,35 @@ def export(
     """Everything Waystack holds of the developer, built now and kept nowhere."""
     response.headers["Cache-Control"] = "no-store"
     return export_data(session, graph, holder.developer, now=now)
+
+
+class SignedOut(BaseModel):
+    """Every session of the developer has ended, the one of this request included."""
+
+    sign_out_address: str | None = Field(
+        description="Send the browser here to end its session at the sign-in service too, else"
+        " it can sign in again without a password. None while that service does not answer."
+    )
+
+
+@router.delete(
+    "/sessions",
+    operation_id="sign_out_everywhere",
+    responses=problem_responses(*WRITE_PROBLEMS, NOT_FOUND),
+)
+async def sign_out_everywhere(
+    request: Request, session: DbSession, holder: ApiAccountHolder, service: SignInService
+) -> SignedOut:
+    """Sign the developer out in all their browsers. Not found in local mode, where nobody
+    signs in."""
+    if holder.signed_in is None:
+        raise ProblemError(NOT_FOUND, "Nobody signs in in local mode.")
+    await run_in_threadpool(accounts.sign_out_everywhere, session, holder.developer)
+    request.session.clear()
+    try:
+        return SignedOut(sign_out_address=await service.sign_out_address())
+    except SignInUnavailable:
+        return SignedOut(sign_out_address=None)
 
 
 class Deletion(RequestModel):

@@ -80,7 +80,7 @@ Built solo with Claude Code as the coding agent. The practice is written down an
 - **Market demand:** a role path ordered by job-post demand, with suggested skills outside your goal.
 - **Target companies:** up to five per roadmap, matched by name or by their job board address, with the skills their posts ask for.
 - **Product needs:** for a project goal, the path starts with what the first working version needs.
-- **Your data:** the "Your account" page downloads everything Waystack holds of you as one JSON file, or deletes it for good after a typed confirmation.
+- **Your data:** the "Your account" page downloads everything Waystack holds of you as one JSON file, or deletes it for good after a typed confirmation. On the hosted site it also signs you out in every browser.
 - **Small comforts:** a header deadline chip, gap forms that work without JavaScript, and a leave-page prompt when you have typed answers you have not sent.
 
 ### Coming next
