@@ -3,6 +3,7 @@
     raw = sign_in(session, person, fingerprints, now=now)  # AccountRefused: none for them
     developer = signed_in_developer(session, raw, now=now)  # None: not signed in
     sign_out(session, raw)
+    sign_out_everywhere(session, developer)
 
 `raw` is the random value of one session. Only the browser's cookie has it: the database keeps
 its SHA-256, and neither is ever logged.
@@ -199,6 +200,16 @@ def signed_in(session: Session, raw: str, *, now: datetime) -> SignedIn | None:
 def sign_out(session: Session, raw: str) -> None:
     """End the session: its value opens nothing from now on."""
     _end(session, col(WebSession.token_hash) == _hash(raw))
+    session.commit()
+
+
+def sign_out_everywhere(session: Session, developer: Developer) -> None:
+    """End every session of the developer, this one included. The account is locked first, as in
+    `sign_in`: a sign-in at the same moment is either ended too or a new one after this."""
+    session.exec(
+        select(Account.developer_id).where(Account.developer_id == developer.id).with_for_update()
+    ).first()
+    _end(session, col(WebSession.developer_id) == developer.id)
     session.commit()
 
 

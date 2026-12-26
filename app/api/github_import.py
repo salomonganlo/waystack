@@ -25,6 +25,7 @@ from app.github_import import (
     DetectedRow,
     ImportScan,
     Outcome,
+    TooManyImports,
     confirm_skills,
     detected_rows,
     scan_github,
@@ -44,9 +45,10 @@ from app.web import (
     MAX_ROW_ID,
     ConfiguredModels,
     CurrentRoadmaps,
+    CurrentTime,
     GitHub,
+    ImportsPerHour,
     Today,
-    release_connection,
     templates,
 )
 
@@ -91,6 +93,8 @@ async def import_from_github(
     request: Request,
     roadmaps: CurrentRoadmaps,
     github: GitHub,
+    per_hour: ImportsPerHour,
+    now: CurrentTime,
     username: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     username = username.strip()
@@ -98,8 +102,12 @@ async def import_from_github(
         return _render_detected(
             request, error=INVALID_USERNAME, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
         )
-    await run_in_threadpool(release_connection, roadmaps.session)  # read by the dependencies
-    scan = await scan_github(github, username)
+    try:
+        scan = await scan_github(roadmaps, github, username, per_hour=per_hour, now=now)
+    except TooManyImports as exc:
+        return _render_detected(
+            request, error=str(exc), status_code=status.HTTP_429_TOO_MANY_REQUESTS
+        )
     if scan.notice and not scan.repos:
         return _render_detected(request, error=scan.notice)  # 200: manual entry goes on
     return await run_in_threadpool(_render_scan, request, roadmaps, scan)

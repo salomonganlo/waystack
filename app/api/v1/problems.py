@@ -97,6 +97,11 @@ ENRICHMENT_USED_UP = ProblemKind(
 )
 
 
+TOO_MANY_IMPORTS = ProblemKind(
+    "too-many-imports", HTTPStatus.TOO_MANY_REQUESTS, "Too many GitHub imports in one hour"
+)
+
+
 class FieldError(BaseModel):
     """What is wrong with one part of the request."""
 

@@ -7,11 +7,15 @@ stored: a confirmed skill comes back from the client like a manual entry.
 
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
+from math import ceil
 
+from fastapi.concurrency import run_in_threadpool
+from sqlalchemy import case, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
-from sqlmodel import Session
+from sqlmodel import Session, col, or_, select
 
 from app.domain.github_import import (
     DetectedSkill,
@@ -24,7 +28,7 @@ from app.domain.github_import import (
 from app.domain.profile import SkillSource
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.github import GitHubClient, GitHubError
-from app.models import Developer, ProfileSkill
+from app.models import Account, Developer, ProfileSkill
 from app.roadmaps import Roadmaps
 from app.skill_profile import (
     ProfileError,
@@ -56,9 +60,61 @@ class ImportScan:
     causes: tuple[FailureCause, ...] = ()
 
 
-async def scan_github(github: GitHubClient, username: str) -> ImportScan:
-    """Read the public repositories of a valid `username`; a failure of GitHub is part of the
-    result, never raised."""
+IMPORT_WINDOW = timedelta(hours=1)
+
+
+class TooManyImports(Exception):
+    """The developer has used their imports of this hour; the message is written for them."""
+
+    def __init__(self, per_hour: int, wait: timedelta) -> None:
+        self.wait_seconds = max(1, ceil(wait.total_seconds()))
+        minutes = ceil(self.wait_seconds / 60)
+        super().__init__(
+            f"You can import from GitHub {_times(per_hour, 'time')} an hour. Try again in"
+            f" {_times(minutes, 'minute')}, or add your skills by hand."
+        )
+
+
+def _times(count: int, unit: str) -> str:
+    return f"{count} {unit}{'' if count == 1 else 's'}"
+
+
+def _count_import(session: Session, developer: Developer, per_hour: int, now: datetime) -> None:
+    """Count one import of a developer of the hosted site, or raise `TooManyImports`. One
+    conditional UPDATE decides, so imports at the same time cannot pass the limit together."""
+    since = col(Account.github_imports_since)
+    is_over = or_(since.is_(None), since <= now - IMPORT_WINDOW)
+    counted = session.exec(
+        update(Account)
+        .where(
+            col(Account.developer_id) == developer.id,
+            or_(is_over, col(Account.github_imports) < per_hour),
+        )
+        .values(
+            github_imports=case((is_over, 1), else_=col(Account.github_imports) + 1),
+            github_imports_since=case((is_over, now), else_=since),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if counted.rowcount != 1:
+        began = session.exec(select(since).where(Account.developer_id == developer.id)).one()
+        raise TooManyImports(per_hour, (began or now) + IMPORT_WINDOW - now)
+
+
+def _begin_import(roadmaps: Roadmaps, per_hour: int | None, now: datetime) -> None:
+    """Before the slow reading: count the import, and hold no connection meanwhile (D15)."""
+    if per_hour is not None:
+        _count_import(roadmaps.session, roadmaps.developer, per_hour, now)
+    roadmaps.session.commit()
+
+
+async def scan_github(
+    roadmaps: Roadmaps, github: GitHubClient, username: str, *, per_hour: int | None, now: datetime
+) -> ImportScan:
+    """Read the public repositories of a valid `username` for the developer; a failure of
+    GitHub is part of the result, never raised. `TooManyImports` when they had `per_hour`
+    imports this hour already; None is no limit (local mode)."""
+    await run_in_threadpool(_begin_import, roadmaps, per_hour, now)
     try:
         scan = await github.scan(username)
     except GitHubError as exc:

@@ -2,9 +2,8 @@
 not exist: the profile picker (`app/api/developers.py`) takes their place."""
 
 from dataclasses import dataclass
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.middleware.sessions import Session as CookieSession
@@ -30,20 +29,13 @@ from app.web import (
     EmailFingerprints,
     Graph,
     SessionDeveloper,
+    SignInService,
     WebSignedIn,
     open_home,
     templates,
 )
 
 router = APIRouter()
-
-
-def get_sign_in(request: Request) -> SignIn:
-    """The sign-in service: tests replace it with one that asks a fake issuer."""
-    return request.app.state.sign_in
-
-
-Service = Annotated[SignIn, Depends(get_sign_in)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +137,7 @@ def start_page(
 
 
 @router.get("/auth/login")
-async def login(request: Request, service: Service) -> Response:
+async def login(request: Request, service: SignInService) -> Response:
     """Send the browser to the sign-in service. Someone still signed in there comes straight
     back, with a new session; with `prove` in the query, only after they have shown there again
     who they are, and then to "Your account", which asks that before a deletion."""
@@ -167,7 +159,7 @@ async def login(request: Request, service: Service) -> Response:
 async def callback(
     request: Request,
     session: DbSession,
-    service: Service,
+    service: SignInService,
     fingerprints: EmailFingerprints,
     now: CurrentTime,
 ) -> Response:
@@ -209,13 +201,19 @@ async def callback(
 
 
 @router.post("/auth/logout")
-async def logout(request: Request, session: DbSession, service: Service) -> Response:
+async def logout(request: Request, session: DbSession, service: SignInService) -> Response:
     """End the session here, then the one at the sign-in service: else the next "Sign in" would
     sign the same person in without a question. Works without a session too ("Use another
     account")."""
     raw = request.session.get(WEB_SESSION_KEY)
     if isinstance(raw, str):
         await run_in_threadpool(accounts.sign_out, session, raw)
+    return await leave(request, service)
+
+
+async def leave(request: Request, service: SignIn) -> Response:
+    """Empty the cookie and send the browser to end its session at the sign-in service; the
+    sessions here have ended already."""
     request.session.clear()
     try:
         return _redirect(await service.sign_out_address())

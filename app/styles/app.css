@@ -3,3 +3,13 @@
 
 /* Only the Jinja2 templates use utility classes. */
 @source "../templates";
+
+/* htmx's own indicator styles (2.0.4), which it would inject as an inline <style>. */
+.htmx-indicator {
+  opacity: 0;
+}
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  opacity: 1;
+  transition: opacity 200ms ease-in;
+}

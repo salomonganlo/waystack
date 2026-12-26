@@ -19,11 +19,11 @@ from fastapi import FastAPI
 from jwt.api_jws import PyJWS
 from pydantic import SecretStr
 
-from app.api.accounts import get_sign_in
 from app.auth.sign_in import SignIn
 from app.auth.tokens import IssuerKeys
 from app.config import Settings
 from app.main import create_app
+from app.web import get_sign_in
 from tests.conftest import CsrfTestClient, isolated_settings
 from tests.unit.test_tokens import new_key, public_jwk
 

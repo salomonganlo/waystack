@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.api.v1.dependencies import ApiRoadmaps
 from app.api.v1.problems import (
     PROFILE_CHANGED,
+    TOO_MANY_IMPORTS,
     WRITE_PROBLEMS,
     ProblemError,
     invalid,
@@ -28,13 +29,14 @@ from app.github_import import (
     ImportScan,
     Outcome,
     ProfileChanged,
+    TooManyImports,
     confirm_skills,
     detected_rows,
     scan_github,
 )
 from app.roadmaps import Roadmaps
 from app.skill_profile import ProfileError, checked_custom_name, graph_skill_id, profile_rows
-from app.web import GitHub, release_connection
+from app.web import CurrentTime, GitHub, ImportsPerHour
 
 router = APIRouter(prefix="/profile/github-import", tags=["Skill profile"])
 
@@ -113,18 +115,31 @@ def _import_out(roadmaps: Roadmaps, scan: ImportScan) -> GitHubImportOut:
     )
 
 
-@router.post("", operation_id="detect_github_skills", responses=problem_responses(*WRITE_PROBLEMS))
+@router.post(
+    "",
+    operation_id="detect_github_skills",
+    responses=problem_responses(*WRITE_PROBLEMS, TOO_MANY_IMPORTS),
+)
 async def detect_github_skills(
-    roadmaps: ApiRoadmaps, github: GitHub, user: GitHubUser
+    roadmaps: ApiRoadmaps,
+    github: GitHub,
+    per_hour: ImportsPerHour,
+    now: CurrentTime,
+    user: GitHubUser,
 ) -> GitHubImportOut:
     """Detect skills in a user's public repositories, to confirm with
     `POST /api/v1/profile/github-import/confirmations`. When GitHub fails the answer is
-    still 200, with the cause in `failure`: skills can always be added by hand."""
+    still 200, with the cause in `failure`: skills can always be added by hand. The hosted
+    site limits the imports of one developer in an hour; `Retry-After` then says how many
+    seconds to wait."""
     username = user.username.strip()
     if not is_github_username(username):
         raise invalid("body.username", INVALID_USERNAME)
-    await run_in_threadpool(release_connection, roadmaps.session)  # read by the dependencies
-    scan = await scan_github(github, username)
+    try:
+        scan = await scan_github(roadmaps, github, username, per_hour=per_hour, now=now)
+    except TooManyImports as exc:
+        wait = {"Retry-After": str(exc.wait_seconds)}
+        raise ProblemError(TOO_MANY_IMPORTS, str(exc), headers=wait) from exc
     return await run_in_threadpool(_import_out, roadmaps, scan)
 
 
