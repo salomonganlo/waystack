@@ -47,6 +47,7 @@ from app.db import create_db_engine, earlier_file_notice
 from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
+from app.form_text import verify_form_text
 from app.github import PublicGitHubClient
 from app.hosting import NeverStoredMiddleware, UnsafeConfiguration, check_startup, served_hosts
 from app.kept_usage import Fingerprints
@@ -172,7 +173,7 @@ def create_app(
     app = FastAPI(
         title="Waystack",
         lifespan=lifespan,
-        dependencies=[Depends(verify_csrf)],
+        dependencies=[Depends(verify_form_text), Depends(verify_csrf)],
         # Without a schema there is no /docs or /redoc either: they are not public.
         openapi_url=None if hosted else "/openapi.json",
     )

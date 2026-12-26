@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from app.api.profile import render_profile, render_skill_list
 from app.domain.github_import import is_github_username
 from app.domain.profile import Level
+from app.domain.safe_input import whole_number
 from app.domain.skill_graph import SkillGraph
 from app.github_import import (
     INVALID_USERNAME,
@@ -40,6 +41,7 @@ from app.skill_profile import (
     profile_rows,
 )
 from app.web import (
+    MAX_ROW_ID,
     ConfiguredModels,
     CurrentRoadmaps,
     GitHub,
@@ -122,8 +124,9 @@ def _checked(
         name = checked_custom_name(graph, value)
         return Confirmation(rating, custom_name=name, add=add, replace=replace)
     except ProfileError as exc:
-        if kind == "id" and value.isdecimal() and int(value) in graph:
-            label = graph[int(value)].name
+        skill_id = whole_number(value, most=MAX_ROW_ID) if kind == "id" else None
+        if skill_id is not None and skill_id in graph:
+            label = graph[skill_id].name
         else:
             label = value or "A skill"
         raise ProfileError(f"{label}: {exc}") from exc
