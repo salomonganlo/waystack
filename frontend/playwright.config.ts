@@ -2,7 +2,9 @@ import { defineConfig, devices } from "@playwright/test";
 
 const PORT = 8011;
 const CI = Boolean(process.env.CI);
-const browser = CI ? {} : { channel: "chrome" }; // on your own machine, the Chrome it has
+// On your own machine, the Chrome it has. In CI the whole Chromium, not Playwright's smaller
+// headless one: `back.spec.ts` needs what a real browser does.
+const browser = { channel: CI ? "chromium" : "chrome" };
 
 export default defineConfig({
   testDir: "e2e",

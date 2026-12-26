@@ -57,10 +57,24 @@ test("a refused new profile says why, marks the field and keeps what was typed",
   await expectGoodPage(page);
 });
 
+test("the longest name fits on the screen", async ({ page }) => {
+  const name = "M".repeat(80);
+  await signInAsNew(page, name);
+  await page.goto("profile");
+  await signedInAs(page, name);
+  await expectGoodPage(page);
+
+  await switchDeveloper(page).click();
+  await expect(page.getByRole("button", { name })).not.toHaveCount(0);
+  await expectGoodPage(page);
+});
+
 test("nothing of one developer shows after switching to another (#207)", async ({ page }) => {
   await signInAsNew(page, "Maya Example");
   await page.goto("");
   await signedInAs(page, "Maya Example");
+  // Empty, but there: a screen reader only says what appears in a region that it knows.
+  await expect(page.getByRole("status").filter({ hasText: /^$/ })).toHaveCount(1);
   // A notice for Maya, and an answer for them that comes only once Leo is there.
   await page.route("**/api/v1/session/developer", (route) => route.fulfill({ status: 500 }), {
     times: 1,

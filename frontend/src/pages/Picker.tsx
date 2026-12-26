@@ -31,12 +31,13 @@ function Developers() {
                 <li key={id} className="flex items-center justify-between gap-4 py-3">
                   <Button
                     look="secondary"
+                    className="min-w-0 wrap-anywhere"
                     busy={choose.isPending}
                     onClick={() => choose.mutate({ data: { developer_id: id } })}
                   >
                     {display_name}
                   </Button>
-                  <small className={`min-w-0 break-words ${muted}`}>{email}</small>
+                  <small className={`min-w-0 wrap-anywhere ${muted}`}>{email}</small>
                 </li>
               ))}
             </ul>

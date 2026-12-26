@@ -104,7 +104,7 @@ jobs:
       - name: Install (exact lockfiles)
         run: |
           uv sync --frozen
-          npm ci
+          npm ci --ignore-scripts # no package runs code of its own here
 
       # The website's API client is generated from this file.
       - name: The committed API description is up to date
@@ -121,7 +121,7 @@ jobs:
 
       - name: Browser tests
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --no-shell chromium
           npm run e2e
 
   # The same suite on Postgres (#258): the migrations once into a template database, then a copy

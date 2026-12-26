@@ -42,6 +42,16 @@ test("an answer without content is undefined", async () => {
   expect(await request("/api/v1/x", { method: "DELETE" })).toBeUndefined();
 });
 
+test("a good answer that cannot be read is a failure with words to show", async () => {
+  for (const text of ["<h1>Hello</h1>", ""]) {
+    answerWith(() => new Response(text, { status: 200 }));
+
+    expect((await errorOf(request("/api/v1/x"))).message).toBe(
+      "Waystack gave an answer that this page can't read. Please try again.",
+    );
+  }
+});
+
 test("a refused field is found by its name, and its message can be shown", async () => {
   answerWith(
     problem(422, {

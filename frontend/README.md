@@ -16,10 +16,13 @@ React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile p
 | Unit tests: logic without a page | `src/**/*.test.ts` |
 | Browser tests | `e2e/<area>.spec.ts`, with `e2e/helpers.ts` |
 
+Packages are installed with `npm ci --ignore-scripts`: use `npm install --ignore-scripts` to add one.
+
 ## Rules
 
+- **No slow or paid work in a `GET`.** Every query on screen is read again after each change, when the window gets the focus back, and after a failure. An AI or search call belongs in a mutation.
 - **After a change, everything on screen is read again** (`src/api/queryClient.ts`), the header included, and the mutation is pending until then. So don't write an answer into the query cache: an old one could replace a newer one.
-- **Another developer means a new page load.** `App` sees that someone else is signed in, here or in another tab, and loads the site again, so no data, notice or late answer of the former developer is left (#207). Keep nothing of a developer in the browser's storage.
+- **Another developer means a new page load.** `App` sees that someone else is signed in, here or in another tab, and loads the site again, so no data, notice or late answer of the former developer is left (#207). A page that Back brings from the browser's memory is loaded again too (`main.tsx`). Keep nothing of a developer in the browser's storage.
 - **Read with `<Loaded query={…}>`**, which shows loading and failure; say yourself what an empty list means. Call the hook on its own line first.
 - **Write with `<Form>` and `<TextField name="…">`**: the name is the API's field name, so a refused field is marked by itself. What was typed stays.
 - **Nothing inline, nothing from elsewhere:** no inline script, no address of a third party. The hosted site's content policy refuses them.

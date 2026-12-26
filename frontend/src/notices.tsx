@@ -1,15 +1,7 @@
 /** The notice slot at the top of every page. It shows one notice, for one page: opening another
  * page drops it. Leaving a developer loads the site again (`App`), so none outlives them (#207). */
 
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, type ReactNode, useCallback, useContext, useReducer } from "react";
 import { Link, useLocation } from "react-router";
 import type { AiUnavailable, ModelSwitchOut } from "./api/generated/model";
 
@@ -47,11 +39,35 @@ export function aiNotice({ ai_unavailable, model_switch }: AiAnswer): Notice | n
 
 type Notify = (notice: Notice | null, page?: string) => void;
 
+interface Slot {
+  page: string;
+  /** Counts the pages opened, so that an answer knows whether its page is still the open one. */
+  visit: number;
+  kept: { notice: Notice; page: string } | null;
+}
+
+type SlotChange =
+  | { type: "opened"; page: string }
+  | { type: "notified"; notice: Notice | null; page?: string; from: number };
+
+export function slotReducer(slot: Slot, change: SlotChange): Slot {
+  if (change.type === "opened") {
+    const kept = slot.kept?.page === change.page ? slot.kept : null;
+    return { page: change.page, visit: slot.visit + 1, kept };
+  }
+  const { notice, page = slot.page, from } = change;
+  const late = from !== slot.visit;
+  // The page that sends it was left meanwhile: its notice is only for the page it names.
+  if (late && change.page !== slot.page) return slot;
+  return { ...slot, kept: notice && { notice, page } };
+}
+
 const NotifyContext = createContext<Notify | null>(null);
 const ShownContext = createContext<Notice | null>(null);
 
 /** `notify(notice)` shows it on this page, in place of any other; `notify(null)` clears the slot.
- * `notify(notice, "/roadmaps/3")` before going there shows it on that page. */
+ * `notify(notice, "/roadmaps/3")` before going there shows it on that page. Once the page that
+ * calls it was left, it does nothing. */
 export function useNotify(): Notify {
   const notify = useContext(NotifyContext);
   if (notify === null) throw new Error("useNotify() outside <Notices>");
@@ -60,18 +76,17 @@ export function useNotify(): Notify {
 
 export function Notices({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const [kept, setKept] = useState<{ notice: Notice; page: string } | null>(null);
+  const [slot, change] = useReducer(slotReducer, { page: pathname, visit: 0, kept: null });
+  // While rendering and not in an effect, so that the new page already notifies for itself.
+  if (slot.page !== pathname) change({ type: "opened", page: pathname });
+  const { visit, kept } = slot;
   const notify = useCallback<Notify>(
-    (notice, page = pathname) => setKept(notice && { notice, page }),
-    [pathname],
+    (notice, page) => change({ type: "notified", notice, page, from: visit }),
+    [visit],
   );
-  useEffect(() => {
-    setKept((now) => (now?.page === pathname ? now : null));
-  }, [pathname]);
-  const shown = useMemo(() => (kept?.page === pathname ? kept.notice : null), [kept, pathname]);
   return (
     <NotifyContext value={notify}>
-      <ShownContext value={shown}>{children}</ShownContext>
+      <ShownContext value={kept?.page === slot.page ? kept.notice : null}>{children}</ShownContext>
     </NotifyContext>
   );
 }
@@ -82,14 +97,14 @@ const TONES = {
   error: "border-red-200 bg-red-50 text-red-800",
 };
 
-/** Always on the page, so that a screen reader says what appears in it. */
+/** Always there for a screen reader (`sr-only` and not hidden), so that it says what appears. */
 export function NoticeSlot() {
   const notice = useContext(ShownContext);
   return (
     <div
       role="status"
       aria-live="polite"
-      className={`rounded-lg border px-4 py-3 text-sm empty:hidden ${TONES[notice?.tone ?? "info"]}`}
+      className={`rounded-lg border px-4 py-3 text-sm empty:sr-only ${TONES[notice?.tone ?? "info"]}`}
     >
       {notice && (
         <>

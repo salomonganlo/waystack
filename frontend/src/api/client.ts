@@ -39,6 +39,7 @@ export type ErrorType<_Problem> = ApiError;
 
 function wordsFor(status: number, kind: string, problem?: Problem): string {
   if (status === 0) return "Waystack does not answer. Check your connection and try again.";
+  if (status < 300) return "Waystack gave an answer that this page can't read. Please try again.";
   if (kind === "invalid-csrf-token") return "This page was out of date. Please try again.";
   if (problem?.errors?.length) return problem.errors.map(({ message }) => message).join(" ");
   if (problem?.detail) return problem.detail;
@@ -60,12 +61,14 @@ export async function request<T>(url: string, options: RequestInit = {}): Promis
     if (options.signal?.aborted) throw error; // nobody waits for it any more
     throw new ApiError(0);
   }
+  if (response.status === 204) return undefined as T;
   const body = parsed(text);
   if (!response.ok) throw new ApiError(response.status, body as Problem | undefined);
+  if (body === undefined) throw new ApiError(response.status);
   return body as T;
 }
 
-/** The JSON in `text`; undefined for an empty answer, or one that isn't from the app (a proxy's). */
+/** The JSON in `text`; undefined when it is none, as in a proxy's own answer. */
 function parsed(text: string): unknown {
   try {
     return JSON.parse(text);
