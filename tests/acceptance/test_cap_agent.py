@@ -381,6 +381,20 @@ def test_with_the_outage_switch_on_every_ai_call_fails_and_shows_the_notice(
     assert model.received == []  # failed at once, without calling the model
 
 
+def test_the_notice_of_a_free_text_goal_gives_each_reason_once(
+    outage_client: TestClient,
+) -> None:
+    create_developer(outage_client)
+    page = open_free_text_goal(outage_client)
+    use_resource_search(outage_client, FakeSearch(error=timeout_error()))
+
+    answer = enrich(outage_client, page)
+
+    assert "Reason: AI switched off; search unavailable." in notice(answer.text)
+    reopened = notice(outage_client.get(str(answer.url.path).split("/versions")[0]).text)
+    assert "Reason: AI switched off; search unavailable." in reopened
+
+
 def test_a_goal_template_needs_no_ai_and_shows_no_notice(client: TestClient) -> None:
     create_developer(client)
     response = client.post("/roadmaps", data={"template_id": "python-backend"})

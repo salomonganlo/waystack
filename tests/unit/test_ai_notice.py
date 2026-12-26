@@ -65,6 +65,20 @@ def test_the_same_reason_of_goal_and_version_shows_once() -> None:
     assert notice == Notice("same")
 
 
+@pytest.mark.parametrize(
+    "version_reason",
+    [
+        "AI switched off; search unavailable",
+        "3 of 7 steps kept their standard text (AI switched off)",
+        "your AI allowance for today is used up; it resets on 7 June (UTC); AI switched off",
+    ],
+)
+def test_a_goal_reason_the_version_reason_holds_shows_once(version_reason: str) -> None:
+    fell_back = goal(GoalSource.FALLBACK, "AI switched off")
+
+    assert ai_notice(fell_back, version(version_reason), None) == Notice(version_reason)
+
+
 def test_a_goal_that_fell_back_without_reason_still_shows_a_notice() -> None:
     assert ai_notice(goal(GoalSource.FALLBACK), version(), None) == Notice(None)
 

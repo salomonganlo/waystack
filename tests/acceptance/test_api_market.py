@@ -82,6 +82,15 @@ def test_a_role_roadmap_has_no_snapshot_before_the_first_check(client: TestClien
     assert search.searches == []
 
 
+def test_a_malformed_link_costs_one_post_and_not_the_market_check(client: TestClient) -> None:
+    url, search = with_market(client)
+    search.results[3]["url"] = "https://[boards.greenhouse.io/company3/jobs/3"
+
+    snapshot = client.post(f"{url}/market").json()["snapshot"]
+
+    assert len(snapshot["posts"]) == 25
+
+
 def test_a_market_check_is_stored_and_orders_the_path(client: TestClient, today: date) -> None:
     url, _ = with_market(client)
     use_chat_models(client, FakePostReader(by_post=demand_readings(26, DEMAND)))

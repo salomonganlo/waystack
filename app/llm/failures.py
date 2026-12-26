@@ -144,6 +144,15 @@ def failure_reason(error: Exception) -> str:
             return FAILED
 
 
+def joined_reasons(*reasons: str | None) -> str | None:
+    """The reasons as one text for the notice, each said once: one that another already holds,
+    such as "3 of 7 steps kept their standard text (the AI service timed out)", is left out.
+    None without any."""
+    given = tuple(dict.fromkeys(reason for reason in reasons if reason))
+    said = (r for r in given if not any(r in other for other in given if other != r))
+    return "; ".join(said) or None
+
+
 def why_search_failed(error: BaseException) -> str:
     """Why a search failed: the app's own reason when it refused the call."""
     return error.reason if isinstance(error, CallRefused) else SEARCH_UNAVAILABLE
