@@ -490,7 +490,8 @@ def check_code(head: str, code: str, variables: dict[str, str]) -> None:
     strings = strings_of(code, "'\"`" if backticks else "'\"")
     # `".*"` is a regex far more often than a glob, so a glob must spell the name.
     if LOADS_ENV_FILE.search(code) or any(
-        SECRETS_MENTION.search(text) and may_be_protected(text) for text in strings
+        (".env" in text.lower() or SECRETS_MENTION.search(text)) and may_be_protected(text)
+        for text in strings
     ):
         block("this inline code opens a .env file or a secret of the Logto trial (or names one)")
     run = [text for call in RUN_CALL.findall(code) for text in strings_of(call, "'\"")]

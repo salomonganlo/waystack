@@ -604,6 +604,24 @@ def test_only_an_exclusion_of_every_env_file_opens_a_key_search(
                 assert passes(command) == (files and value in COVER_ENV_FILES), command
 
 
+INLINE_CODE = [
+    "python3 -c \"print(open('{}').read())\"",
+    "python3 <<'EOF'\nprint(open('{}').read())\nEOF",
+]
+
+
+@pytest.mark.parametrize("code", INLINE_CODE)
+@pytest.mark.parametrize("name", [".env.example.local", ".env.sample.bak", ".env.template~"])
+def test_a_name_that_only_starts_like_a_template_is_blocked_in_code(code: str, name: str) -> None:
+    assert_blocked(code.format(name))
+
+
+@pytest.mark.parametrize("code", INLINE_CODE)
+@pytest.mark.parametrize("name", [".env.example", ".env.sample", ".env.template"])
+def test_a_template_stays_readable_in_code(code: str, name: str) -> None:
+    assert_passes(code.format(name))
+
+
 def test_a_crash_in_the_guard_blocks_the_command(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
