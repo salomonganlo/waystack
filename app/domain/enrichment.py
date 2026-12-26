@@ -11,12 +11,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import cast
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
 from app.domain.path import AI_HELP_NOTE
 from app.domain.resources import Resource
+from app.domain.safe_input import is_storable, web_address
 from app.domain.unusable_answer import UnusableAnswer
 
 MAX_STEP_TEXT = 400  # characters, for an objective, a checkpoint and a why-now
@@ -162,9 +162,6 @@ def _resource(result: object) -> Resource | None:
         return None
     title = " ".join(title.split())[:MAX_TITLE]
     url = url.strip()
-    parts = urlsplit(url)
-    if "\x00" in title + url:  # Postgres stores no NUL
-        return None
-    if not title or parts.scheme not in {"http", "https"} or not parts.netloc:
+    if not title or not is_storable(title + url) or web_address(url) is None:
         return None
     return Resource(title, url)

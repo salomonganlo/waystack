@@ -246,8 +246,38 @@ def test_invalid_github_usernames(username: str) -> None:
 
 @pytest.mark.parametrize(
     ("path", "content"),
-    [("pyproject.toml", "[project"), ("package.json", "{not json"), ("package.json", "[]")],
-    ids=["bad-toml", "bad-json", "json-list"],
+    [
+        ("pyproject.toml", "[project"),
+        ("package.json", "{not json"),
+        ("package.json", "[]"),
+        ("package.json", '{"dependencies": 1}'),
+        ("composer.json", '{"require": [{}]}'),
+        ("package.json", '{"dependencies":' * 100_000),
+        ("composer.json", "[" * 100_000),
+        ("pyproject.toml", "a = " + "[" * 100_000),
+        ("pyproject.toml", "a" + ".a" * 100_000 + " = 1"),
+        ("package.json", '{"dependencies": ' + "9" * 5000 + "}"),
+        ("pyproject.toml", "a = " + "9" * 5000),
+        ("pyproject.toml", "project = 1"),
+        ("pyproject.toml", "[project]\ndependencies = [1]"),
+        ("pyproject.toml", "[tool.poetry.group]\ndev = 1"),
+    ],
+    ids=[
+        "bad-toml",
+        "bad-json",
+        "json-list",
+        "json-number",
+        "json-list-of-objects",
+        "deep-json",
+        "deep-json-list",
+        "deep-toml",
+        "deep-toml-key",
+        "long-json-number",
+        "long-toml-number",
+        "toml-number",
+        "toml-requirement-number",
+        "toml-group-number",
+    ],
 )
 def test_a_malformed_manifest_only_counts_as_present(
     graph: SkillGraph, path: str, content: str

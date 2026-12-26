@@ -26,7 +26,8 @@ class NoChatModel(LookupError):
 
 
 class UnstorableAnswer(UnusableAnswer):
-    """A NUL character in the answer's text: Postgres stores none, and no real text has one."""
+    """A NUL character or half of a surrogate pair in the answer's text: no real text has one,
+    and the database stores none."""
 
 
 class NoStructuredAnswer(OutputParserException):

@@ -1,7 +1,7 @@
 """The public GitHub client over a fake HTTP layer (`httpx.MockTransport`): never the network."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -12,6 +12,8 @@ from pydantic import SecretStr
 from app.config import Settings
 from app.domain.github_import import FailureCause, Repo
 from app.github import (
+    MAX_API_BYTES,
+    MAX_MANIFEST_BYTES,
     GitHubError,
     GitHubScan,
     PublicGitHubClient,
@@ -210,6 +212,65 @@ def test_a_corrupt_compressed_repo_answer_leaves_only_that_repo_out() -> None:
 
     assert [repo.name for repo in result.repos] == ["readable"]
     assert result.failures == (FailureCause.OTHER,)
+
+
+class EndlessBody(httpx.AsyncByteStream):
+    """A body that never ends: it counts what was read of it."""
+
+    def __init__(self) -> None:
+        self.sent = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while self.sent < 50_000_000:  # far past every limit: a test must end
+            self.sent += 65_536
+            yield b" " * 65_536
+
+
+@pytest.mark.parametrize("status", [200, 403, 500])
+def test_an_answer_is_not_read_past_its_limit(status: int) -> None:
+    body = EndlessBody()
+
+    with pytest.raises(GitHubError):
+        scan(failing(httpx.Response(status, stream=body)))
+
+    assert body.sent <= MAX_API_BYTES + 65_536
+
+
+def test_a_manifest_is_not_read_past_its_limit_whatever_its_listed_size() -> None:
+    http = FakeGitHubHttp([repo_meta("shop-api")])
+    http.trees["shop-api"] = tree("package.json")
+    body = EndlessBody()
+    http.failures["/shop-api/main/package.json"] = httpx.Response(200, stream=body)
+
+    result = scan(http)
+
+    assert body.sent <= MAX_MANIFEST_BYTES + 65_536
+    assert result.failures == ()
+    assert result.repos[0].files == {"package.json": ""}  # its presence still counts
+
+
+def test_of_a_repo_with_too_many_files_the_root_is_read() -> None:
+    http = FakeGitHubHttp([repo_meta("huge")])
+    http.trees["huge"] = tree("pyproject.toml", "src")
+    http.raw[f"{RAW}/dev-example/huge/main/pyproject.toml"] = "[project]"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "recursive" in request.url.params:
+            return httpx.Response(200, stream=EndlessBody())
+        return http(request)
+
+    result = scan(handler)
+
+    assert result.failures == ()
+    assert result.repos[0].files == {"pyproject.toml": "[project]"}
+
+
+def test_no_answer_is_asked_for_compressed() -> None:
+    http = FakeGitHubHttp([repo_meta("shop-api")])
+
+    scan(http)
+
+    assert {request.headers["Accept-Encoding"] for request in http.requests} == {"identity"}
 
 
 def test_each_unread_repo_keeps_its_own_cause() -> None:

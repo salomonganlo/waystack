@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from app.domain.domains import domain_key
 from app.domain.gap import CustomSkillRef, SkillKey, TargetSkill
+from app.domain.safe_input import is_storable, web_address
 from app.domain.skill_graph import skill_name_key
 from app.domain.skill_matcher import SkillMatcher
 
@@ -218,9 +219,9 @@ def kept_posts(results: Iterable[object], *, min_score: float, today: date) -> l
         url, title = found.get("url"), found.get("title")
         if not (isinstance(url, str) and isinstance(title, str)):
             continue
-        if "\x00" in url + title:  # Postgres stores no NUL
+        if not is_storable(url + title):
             continue
-        if urlsplit(url).scheme not in ("http", "https"):  # it becomes a link on the page
+        if web_address(url) is None:  # it becomes a link on the page
             continue
         if (parsed := _company_and_title(url, title)) is None:
             continue
@@ -248,7 +249,7 @@ def _published(raw: object) -> date | None:
         pass
     try:
         return parsedate_to_datetime(raw).date()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # the last: a zone of a million hours
         return None
 
 
@@ -275,7 +276,9 @@ def _board_segment(url: str) -> str | None:
 def ats_board(url: str) -> str | None:
     """The company board `url` names, as its posts' URLs do; None off the ATS hosts or
     when it names no board."""
-    return _board_segment(url) if _site(url) in ATS_HOSTS else None
+    if web_address(url) is None or _site(url) not in ATS_HOSTS:
+        return None
+    return _board_segment(url)
 
 
 def _company_and_title(url: str, title: str) -> tuple[str, str] | None:
