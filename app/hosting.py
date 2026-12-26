@@ -12,6 +12,7 @@ from app.auth.logto import ISSUER_PATH
 from app.config import AppMode, Settings
 from app.domain.budget import DECIDED, Budget
 from app.llm.prices import model_price
+from app.website import ASSETS_PATH
 
 # Local mode answers only to these, on any port: `make dev`, and Docker's published port.
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
@@ -50,13 +51,13 @@ class UnsafeConfiguration(Exception):
 class NeverStoredMiddleware:
     """On the hosted site, tell browsers and proxies to keep no page or API answer: after a
     sign-out, the Back button must not show the developer's pages again. Plain ASGI; the
-    stylesheets and scripts under /static may be kept."""
+    stylesheets and scripts under /static, and the website's own, may be kept."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"].startswith("/static/"):
+        if scope["type"] != "http" or scope["path"].startswith(("/static/", f"{ASSETS_PATH}/")):
             await self.app(scope, receive, send)
             return
 

@@ -52,7 +52,10 @@ def test_the_project_has_no_misplaced_node_file() -> None:
     assert check.main() == 0
 
 
-@pytest.mark.parametrize("folder", ["node_modules", "dist", "build"])
+@pytest.mark.parametrize(
+    "folder",
+    ["node_modules", "dist", "build", "src/api/generated", "test-results", "playwright-report"],
+)
 def test_installed_and_built_frontend_files_are_ignored(folder: str) -> None:
     ignored = git(PROJECT_ROOT, "check-ignore", f"frontend/{folder}/x.js")
 

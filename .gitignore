@@ -13,8 +13,12 @@ dist/
 frontend/node_modules/
 frontend/dist/
 frontend/build/
+frontend/src/api/generated/
+frontend/test-results/
+frontend/playwright-report/
 # app data
 *.db
+*.db-*
 *.sqlite
 *.sqlite3
 # claude code: local only

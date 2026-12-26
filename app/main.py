@@ -7,6 +7,7 @@ import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI
@@ -56,6 +57,7 @@ from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
 from app.logs import set_up_logs
 from app.web import require_developer
+from app.website import WEBSITE_BUILD, website
 
 logger = logging.getLogger(__name__)
 
@@ -123,9 +125,10 @@ def create_app(
     settings: Settings | None = None,
     *,
     sign_in_transport: httpx.AsyncBaseTransport | None = None,
+    website_build: Path = WEBSITE_BUILD,
 ) -> FastAPI:
     """The app. `sign_in_transport` carries the requests to the sign-in service: tests give one
-    that answers itself."""
+    that answers itself. `website_build` is the folder of the built React website."""
     set_up_logs()
     settings = settings or Settings()
     check_startup(settings)
@@ -218,7 +221,8 @@ def create_app(
     ):
         # Every other page needs a signed-in developer: no route can forget it.
         app.include_router(pages.router, dependencies=[Depends(require_developer)])
-    install_api(app)
+    install_api(app, picker=not hosted)
+    app.include_router(website(website_build))
     your_account.answer_deleted_developers(app)
     return app
 

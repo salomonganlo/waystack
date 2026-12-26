@@ -67,15 +67,19 @@ def deadline_chip(
     )
 
 
-def site_header(
-    roadmaps: Roadmaps, today: date, current: NavItem | None = None
-) -> dict[str, SiteHeader]:
-    """Context for the header, with the active roadmap's deadline as last planned;
-    `current` is the nav item the page is."""
+def build_header(roadmaps: Roadmaps, today: date, current: NavItem | None = None) -> SiteHeader:
+    """The header, with the active roadmap's deadline as last planned."""
     roadmap = roadmaps.active()
     latest = roadmaps.latest_version(roadmap) if roadmap else None
     steps = latest.steps if latest else []
     developer = roadmaps.developer
     chip = deadline_chip(developer, roadmap, steps, today)
     has_skills = bool(roadmaps.profile_levels())
-    return {"site_header": SiteHeader(developer, roadmap, chip, current, has_skills)}
+    return SiteHeader(developer, roadmap, chip, current, has_skills)
+
+
+def site_header(
+    roadmaps: Roadmaps, today: date, current: NavItem | None = None
+) -> dict[str, SiteHeader]:
+    """Template context for the header; `current` is the nav item the page is."""
+    return {"site_header": build_header(roadmaps, today, current)}

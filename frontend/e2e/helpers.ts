@@ -1,0 +1,43 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page } from "@playwright/test";
+
+const API = "/api/v1";
+
+/** Change something through the API as the developer of `page`, to prepare a test. */
+export async function send<T>(page: Page, method: string, path: string, data?: object): Promise<T> {
+  const session = await (await page.request.get(`${API}/session`)).json();
+  const answer = await page.request.fetch(`${API}${path}`, {
+    method,
+    data,
+    headers: { "X-CSRF-Token": session.csrf_token },
+  });
+  expect(answer.ok(), `${method} ${path}: ${await answer.text()}`).toBe(true);
+  return answer.status() === 204 ? (undefined as T) : await answer.json();
+}
+
+export interface Developer {
+  id: number;
+  display_name: string;
+  email: string;
+}
+
+/** A new developer, signed in. All tests share one database, so their email is always new and
+ * nobody else's data may be counted. */
+export function signInAsNew(page: Page, name = "Maya Example"): Promise<Developer> {
+  return send(page, "POST", "/developers", { display_name: name, email: newEmail() });
+}
+
+export function newEmail(): string {
+  return `${crypto.randomUUID()}@example.com`;
+}
+
+/** What every page must be: no accessibility mistake that axe can find, and nothing wider than
+ * the screen. Call it in each state worth it: loaded, empty, refused. */
+export async function expectGoodPage(page: Page): Promise<void> {
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.html)])).toEqual([]);
+  const extra = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(extra, "pixels wider than the screen").toBe(0);
+}
