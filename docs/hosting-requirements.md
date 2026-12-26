@@ -60,8 +60,10 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] The MCP process runs from the website's image with another command,
       `uvicorn --factory app.mcp.hosted:serve --host 0.0.0.0 --port 8000`. It gets `APP_MODE=hosted`,
       `DATABASE_URL`, `OIDC_ISSUER` and `MCP_PUBLIC_URL` (its address, ending in `/mcp`), and none of the
-      AI, search, session or Logto secrets: it refuses to start without the first four and uses no other.
-      It starts after the migrations: it runs none. The proxy sends it `/mcp` and
+      AI, search, session or Logto secrets. It refuses to start without the first four. Of the optional
+      settings it also reads `SENTRY_*`, `DATABASE_BUSY_TIMEOUT_SECONDS`, `SKILL_GRAPH_PATH` and the
+      limits; give it the same values as the website. It never migrates the database, so it starts
+      after the website's migrations have run. The proxy sends it `/mcp` and
       `/.well-known/oauth-protected-resource/mcp` with the caller's `Host`; any other name gets a 400.
 - [ ] `PUBLIC_URL` is the website's address. A sign-in started under another allowed name moves there first.
 - [ ] The proxy's access log leaves out the query string of `/auth/callback`: it holds the sign-in

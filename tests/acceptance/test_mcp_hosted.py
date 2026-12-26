@@ -10,7 +10,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 from unittest.mock import patch
@@ -142,38 +143,41 @@ def shared_world(
                 service,
             )
             engine = engine_of(browser)
-            settings = hosted_settings(
-                url,
-                mcp_public_url=MCP_URL,
-                anthropic_api_key=SecretStr("test-key"),
-                openai_api_key=SecretStr("test-key"),
-                tavily_api_key=SecretStr("test-key"),
-            )
-            # A test database is SQLite, or public: tests/unit/test_hosting.py has the check.
-            with patch("app.mcp.hosted.check_mcp_startup"), _no_provider():
-                transport = httpx.MockTransport(service.answer_the_app)
-                app = create_hosted_app(settings, issuer_transport=transport)
+            with no_provider():
+                app = mcp_app(
+                    url,
+                    service.answer_the_app,
+                    anthropic_api_key=SecretStr("test-key"),
+                    openai_api_key=SecretStr("test-key"),
+                    tavily_api_key=SecretStr("test-key"),
+                )
                 with TestClient(app, base_url=MCP_SITE) as assistant:
                     yield World(first, second, service, assistant, app, engine, dump(engine))
 
 
-def _no_provider() -> Any:
+def mcp_app(
+    database_url: str, answer: Callable[[httpx.Request], httpx.Response], **settings: Any
+) -> Starlette:
+    """The MCP process on `database_url`, whose requests to the sign-in service get `answer`."""
+    # A test database is SQLite, or public: tests/unit/test_hosting.py has the check.
+    with patch("app.mcp.hosted.check_mcp_startup"):
+        return create_hosted_app(
+            hosted_settings(database_url, mcp_public_url=MCP_URL, **settings),
+            issuer_transport=httpx.MockTransport(answer),
+        )
+
+
+@contextmanager
+def no_provider() -> Generator[None]:
     """Whatever would build a chat model or a search fails."""
 
     def refuse(*_: Any, **__: Any) -> None:
         raise AssertionError("the MCP process configured an AI or search provider")
 
-    patched = pytest.MonkeyPatch()
-    for provider in (ChatModels, BaseChatModel, TavilySearch, TavilyExtract):
-        patched.setattr(provider, "__init__", refuse)
-
-    class Undone:
-        def __enter__(self) -> None: ...
-
-        def __exit__(self, *_: object) -> None:
-            patched.undo()
-
-    return Undone()
+    with pytest.MonkeyPatch.context() as patched:
+        for provider in (ChatModels, BaseChatModel, TavilySearch, TavilyExtract):
+            patched.setattr(provider, "__init__", refuse)
+        yield
 
 
 @pytest.fixture
@@ -266,10 +270,7 @@ def test_the_tool_itself_checks_the_write_permission_too(
 def test_a_token_is_not_refused_while_the_signing_keys_are_unknown(world: World) -> None:
     """A 401 would make people sign in again, which cannot help."""
     down = FakeSignInService(up=False)
-    settings = hosted_settings("sqlite://", mcp_public_url=MCP_URL)
-    with patch("app.mcp.hosted.check_mcp_startup"):
-        app = create_hosted_app(settings, issuer_transport=httpx.MockTransport(down.answer))
-    with TestClient(app, base_url=MCP_SITE) as assistant:
+    with TestClient(mcp_app("sqlite://", down.answer), base_url=MCP_SITE) as assistant:
         answer = assistant.post(
             "/mcp", json={}, headers={"Authorization": f"Bearer {world.token(world.second)}"}
         )
@@ -410,10 +411,15 @@ def test_a_completed_step_is_self_reported(world: World) -> None:
         assert latest is not None and latest.number == path["version"]
         (step,) = (step for step in latest.steps if step.skill == skill)
         assert step.status is StepStatus.DONE_SELF_REPORTED
+        new_id = step.id
 
-    again = world.call(world.second, "complete_step", **ids)
-    assert again["isError"] is True
-    assert "done already" in json.dumps(again)
+    done = dump(world.engine)
+    assert new_id != ids["step_id"]
+    for step_id in (ids["step_id"], new_id):
+        again = world.call(world.second, "complete_step", **{**ids, "step_id": step_id})
+        assert again["isError"] is True
+        assert "done already. Nothing changed" in json.dumps(again)
+    assert dump(world.engine) == done
 
 
 # --- Its use, its errors and its logs --------------------------------------------------------
@@ -470,13 +476,8 @@ def test_a_real_client_connects_over_http(world: World) -> None:
 
     async def use(mode: Any) -> tuple[set[str], Any]:
         # A manager runs once, so this app is not the fixture's.
-        with patch("app.mcp.hosted.check_mcp_startup"):
-            app = create_hosted_app(
-                hosted_settings(
-                    world.engine.url.render_as_string(hide_password=False), mcp_public_url=MCP_URL
-                ),
-                issuer_transport=httpx.MockTransport(world.service.answer_the_app),
-            )
+        database_url = world.engine.url.render_as_string(hide_password=False)
+        app = mcp_app(database_url, world.service.answer_the_app)
         async with (
             app.router.lifespan_context(app),
             httpx2.AsyncClient(

@@ -7,10 +7,12 @@ else it raises `ToolError`, whose message the assistant shows.
 """
 
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager
 from typing import Annotated, Any
 
 from mcp.server import MCPServer
+from mcp.server.auth.provider import TokenVerifier
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
@@ -42,14 +44,6 @@ Tools about a roadmap use the active one unless given a `roadmap_id` of `list_ro
 Waystack's own AI does not run here: help with a step yourself, and call `complete_step` only \
 when the developer says that the step is done."""
 
-REFUSED = {
-    Refusal.ALREADY_DONE: "This step is done already. Nothing changed.",
-    Refusal.STALE_STEP: (
-        "This step is not in the current path any more. Nothing changed: read the path again,"
-        " its steps have new IDs."
-    ),
-}
-
 # A view may add the baseline skill or store a re-planned path, as opening the page does: nothing
 # the developer decides changes, so assistants need not ask before each one.
 _READS = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -58,6 +52,7 @@ _COMPLETES = ToolAnnotations(
 )
 
 type FindDeveloper = Callable[[Session, str], Developer]
+type Lifespan = Callable[[MCPServer], AbstractAsyncContextManager[None]]
 
 RoadmapId = Annotated[
     int | None,
@@ -77,9 +72,12 @@ def create_server(
     graph: SkillGraph,
     limits: Limits,
     find_developer: FindDeveloper,
-    **options: Any,
+    *,
+    auth: AuthSettings | None = None,
+    token_verifier: TokenVerifier | None = None,
+    lifespan: Lifespan | None = None,
 ) -> MCPServer:
-    """The MCP server with its tools; `options` are those of `MCPServer`, such as its sign-in.
+    """The MCP server with its tools; the hosted one also checks tokens.
 
     The tools are plain functions, which the SDK runs in threads: the database session never
     waits on the event loop."""
@@ -88,7 +86,9 @@ def create_server(
         title="Waystack",
         instructions=INSTRUCTIONS,
         log_level=None,  # `app/logs.py` sets the logs up
-        **options,
+        auth=auth,
+        token_verifier=token_verifier,
+        lifespan=lifespan,
     )
 
     @contextmanager
@@ -149,11 +149,26 @@ def create_server(
             step = roadmaps.find_step(roadmap, step_id)
             if step is None:
                 raise ToolError("This roadmap has no such step. Read its path for the step IDs.")
-            if refusal := roadmaps.complete(step, StepStatus.DONE_SELF_REPORTED):
-                raise ToolError(REFUSED[refusal])
+            # `complete` alone takes a step of the current path that is done as a success.
+            refusal = roadmaps.can_complete(step) or roadmaps.complete(
+                step, StepStatus.DONE_SELF_REPORTED
+            )
+            if refusal:
+                raise _refused(refusal)
             return path_out(roadmaps, roadmap, get_today())
 
     return server
+
+
+def _refused(refusal: Refusal) -> ToolError:
+    match refusal:
+        case Refusal.ALREADY_DONE:
+            return ToolError("This step is done already. Nothing changed.")
+        case Refusal.STALE_STEP:
+            return ToolError(
+                "This step is not in the current path any more. Nothing changed: read the path"
+                " again, its steps have new IDs."
+            )
 
 
 def _needs(scope: str) -> dict[str, Any]:

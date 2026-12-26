@@ -100,10 +100,15 @@ def check_mcp_startup(settings: Settings) -> None:
     problems.extend(_database_problems(settings))
     problems.extend(_issuer_problems(settings))
     address = settings.mcp_public_url or ""
-    if not _is_public_https(address) or urlsplit(address).path != MCP_PATH:
+    # In lower case: tokens name this address, and are compared with it letter by letter.
+    if (
+        not _is_public_https(address)
+        or urlsplit(address).path != MCP_PATH
+        or address != address.lower()
+    ):
         problems.append(
-            "MCP_PUBLIC_URL must be https://, a full name and /mcp, with nothing after it,"
-            " e.g. https://api.waystack.example.com/mcp"
+            "MCP_PUBLIC_URL must be https://, a full name and /mcp, in lower case and with"
+            " nothing after it, e.g. https://api.waystack.example.com/mcp"
         )
     if problems:
         raise UnsafeConfiguration(problems)

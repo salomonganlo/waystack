@@ -15,6 +15,7 @@ from sqlmodel import Session, col, select
 
 from app.config import PROJECT_ROOT, Settings
 from app.domain.path import StepStatus
+from app.mcp.local import find_profile
 from app.models import LedgerEntry, PathVersion
 from tests.conftest import CsrfTestClient
 from tests.two_developers import engine_of
@@ -131,6 +132,15 @@ def test_a_profile_is_named_when_there_are_several(
     for named in ("bo example", "2"):
         chosen = talk(settings, tmp_path, profile, "--profile", named).structured_content
         assert chosen is not None and chosen["display_name"] == "Bo Example"
+
+
+def test_a_number_means_the_profile_of_that_number_before_a_name(client: CsrfTestClient) -> None:
+    for name in ("2", "Bo Example", "7"):
+        client.post("/developers", data={"display_name": name, "email": f"p{name[0]}@example.com"})
+
+    with Session(engine_of(client)) as session:
+        assert find_profile(session, "2").display_name == "Bo Example"
+        assert find_profile(session, "7").id == 3  # no profile has that number
 
 
 def test_without_a_goal_the_assistant_hears_what_to_do(

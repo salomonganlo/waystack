@@ -338,6 +338,7 @@ def test_the_mcp_process_needs_no_secret_but_the_databases() -> None:
                 "https://api.waystack.example.com:8000/mcp",
                 "https://*.example.com/mcp",
                 "https://localhost/mcp",
+                "https://API.waystack.example.com/mcp",  # tokens name it in one spelling only
             )
         ),
     ],

@@ -196,7 +196,7 @@ claude mcp add --transport stdio waystack -- uv run --directory /full/path/to/wa
 
 Run it in the project where you want Waystack, or add `--scope user` before `waystack` to have it in all of them. Then `/mcp` in Claude Code shows it as connected; ask "What is my next step in Waystack?".
 
-- It uses the same database as the app (`make db` first, or your `DATABASE_URL`), whether or not the app runs.
+- It uses the same database as the app (`make db` first, or your `DATABASE_URL`), whether or not the app runs. Starting it upgrades the database's schema, as starting the app does.
 - **Several profiles?** Add `--profile "Maya Python"`, or the number of the profile, at the end of the command. Without it, the assistant answers with the list of profiles to choose from.
 - A step completed this way is always recorded as self-reported, never as reviewed.
 - The MCP server never calls the AI or a search, whatever keys you have set: your assistant does the thinking.

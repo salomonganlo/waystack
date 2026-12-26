@@ -27,15 +27,17 @@ from app.models import Developer
 
 
 def find_profile(session: Session, wanted: str | None) -> Developer:
-    """The profile `wanted` names, by its name (in any case) or its number; without it, the only
-    one."""
+    """The profile `wanted` names, by its number or else its name (in any case); without it, the
+    only one."""
     profiles = session.exec(select(Developer).order_by(col(Developer.id))).all()
     if not profiles:
         raise ToolError("Waystack has no profile yet: open the app and create one.")
     matches = profiles
     if wanted is not None:
         name = wanted.strip().casefold()
-        matches = [p for p in profiles if name in (p.display_name.casefold(), str(p.id))]
+        matches = [p for p in profiles if str(p.id) == name] or [
+            p for p in profiles if p.display_name.casefold() == name
+        ]
     if len(matches) == 1:
         return matches[0]
     if wanted is None:
