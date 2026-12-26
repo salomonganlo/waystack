@@ -81,6 +81,7 @@ def test_the_guard_lets_a_temporary_database_through(tmp_path: Path) -> None:
 def test_the_database_files_are_ignored_by_git() -> None:
     ignored = (PROJECT_ROOT / ".gitignore").read_text().splitlines()
 
+    assert "deletions-*.jsonl" in ignored  # saved deletion records (#255)
     assert "*.db" in ignored  # covers waystack-dev.db and waystack-agent.db
 
 

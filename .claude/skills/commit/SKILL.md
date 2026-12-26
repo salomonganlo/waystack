@@ -1,11 +1,11 @@
 ---
 name: commit
-description: Create a git commit that follows this repo's rules — a clear message, no secrets, no history rewriting, session logs included. Use for every commit in this repo.
+description: Create a git commit that follows this repo's rules — a clear message, no secrets, no history rewriting. Use for every commit in this repo.
 ---
 
 # Commit
 
-1. `git status` and `git diff --cached` / `git diff`. Stage only related files by name (no `git add -A` of unknown files). Include any new files in `agent-logs/`.
+1. `git status` and `git diff --cached` / `git diff`. Stage only related files by name (no `git add -A` of unknown files). Leave new files in `agent-logs/` out: session logs are no longer published (D66).
 2. Does this commit carry out a real choice between options that is not recorded yet? Run `/decision` first and stage the entry in this commit or an earlier one.
 3. Message: imperative subject ≤ 72 chars, blank line, short body (why, not what), with the issue number. No Co-Authored-By; attribution is turned off in settings.
    ```

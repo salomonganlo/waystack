@@ -106,6 +106,11 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
         {"file_path": str(ROOT / "app/x.py"), "new_string": "api_key: SecretStr"},
         0,
     ),
+    # The generated secrets of the Logto trial (#255).
+    ("guard_secrets.py", BASH, {"command": "cat trials/logto/.local/secrets.json"}, 2),
+    ("guard_secrets.py", "Read", {"file_path": str(ROOT / "trials/logto/.local/x")}, 2),
+    ("guard_secrets.py", BASH, {"command": "cat trials/logto/README.md"}, 0),
+    ("guard_secrets.py", BASH, {"command": "grep -rn API_KEY . --exclude-dir='.*'"}, 2),
     # guard_git
     ("guard_git.py", BASH, {"command": "git rebase -i HEAD~2"}, 2),
     ("guard_git.py", BASH, {"command": "git -C . rebase main"}, 2),
@@ -128,6 +133,18 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_git.py", BASH, {"command": "git commit -m 'Keep force pushes out'"}, 0),
     ("guard_git.py", BASH, {"command": "git push origin --delete develop"}, 2),
     ("guard_git.py", BASH, {"command": "git push origin --delete old-branch"}, 2),
+    # The same through GitHub, and a push without its checks (#255).
+    ("guard_git.py", BASH, {"command": "gh pr merge 3 --merge --delete-branch"}, 2),
+    ("guard_git.py", BASH, {"command": "gh pr merge 3 --squash"}, 2),
+    ("guard_git.py", BASH, {"command": "gh pr merge 3 --merge"}, 0),
+    ("guard_git.py", BASH, {"command": "gh api -X DELETE repos/o/r/git/refs/heads/x"}, 2),
+    ("guard_git.py", BASH, {"command": "gh api -X PUT repos/o/r/pulls/3/merge -f merge_method=squash"}, 2),
+    ("guard_git.py", BASH, {"command": "gh release delete v0.0.4 --cleanup-tag"}, 2),
+    ("guard_git.py", BASH, {"command": "gh repo delete o/r --yes"}, 2),
+    ("guard_git.py", BASH, {"command": "git push --no-verify"}, 2),
+    ("guard_git.py", BASH, {"command": "gh pr close 3 --delete-branch"}, 2),
+    ("guard_git.py", BASH, {"command": "git config --unset core.hooksPath"}, 2),
+    ("guard_git.py", BASH, {"command": "git config core.hooksPath .githooks"}, 0),
     # guard_database (#258); tests/unit/test_guard_database.py has the variants.
     (
         "guard_database.py",
@@ -175,6 +192,16 @@ CASES: list[tuple[str, str, dict[str, object], int]] = [
     ("guard_database.py", BASH, {"command": "docker compose exec db psql -d waystack_scratch"}, 0),
     ("guard_database.py", BASH, {"command": "docker compose down -v"}, 2),
     ("guard_database.py", BASH, {"command": "docker compose down"}, 0),
+    # The developer's Docker data and SQLite file (#255).
+    ("guard_database.py", BASH, {"command": "make seed-docker"}, 2),
+    ("guard_database.py", BASH, {"command": "docker compose run --rm app python scripts/seed_demo.py --yes"}, 2),
+    ("guard_database.py", BASH, {"command": "make seed-docker-test"}, 0),
+    ("guard_database.py", BASH, {"command": "rm -f waystack-dev.db"}, 2),
+    ("guard_database.py", BASH, {"command": "sqlite3 waystack-dev.db 'delete from developer'"}, 2),
+    ("guard_database.py", BASH, {"command": "sqlite3 waystack-dev.db 'select 1'"}, 0),
+    ("guard_database.py", BASH, {"command": "rm -f waystack-agent.db"}, 0),
+    ("guard_database.py", BASH, {"command": "git clean -fdx"}, 2),
+    ("guard_database.py", BASH, {"command": "git clean -fd"}, 0),
     # guard_readonly
     (
         "guard_readonly.py",

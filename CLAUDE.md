@@ -50,7 +50,7 @@ Priority: the 5 capabilities → security and people's data → LLM failure hand
 - Test-first (`tdd` skill). Acceptance tests: `tests/acceptance/test_cap_<profile|gap|path|progress|agent>.py`. Mark an intentional red test `@pytest.mark.wip` (the Stop hook skips it; it runs the fast tests only when code changed since they last passed).
 - Look up FastAPI / LangChain / LangGraph / LangSmith / Pydantic APIs with context7 (`find-docs`) before writing code — they change often.
 - Before a pull request: `spec-reviewer` against the issue, and `python-idiom-reviewer` (or `code-review` / `simplify`) for the code. Before a release: `security-review` and `/capability-check`.
-- Commit with `/commit`. Session logs are exported and redacted into `agent-logs/` automatically; commit them. Before a release run `/export-logs`.
+- Commit with `/commit`. Session logs are no longer exported (D66): don't run `/export-logs` or commit new files in `agent-logs/` unless the user asks.
 
 ## Agent skills
 
