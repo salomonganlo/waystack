@@ -8,6 +8,7 @@ import secrets
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 from urllib.parse import parse_qs, unquote_plus, urlsplit
@@ -24,6 +25,7 @@ from app.auth.sign_in import SignIn
 from app.auth.tokens import IssuerKeys
 from app.config import Settings
 from app.main import create_app
+from app.website import WEBSITE_BUILD
 from tests.conftest import CsrfTestClient, isolated_settings
 from tests.unit.test_tokens import new_key, public_jwk
 
@@ -249,13 +251,16 @@ def hosted_settings(database_url: str, **changes: Any) -> Settings:
     return isolated_settings(**{**values, **changes})
 
 
-def hosted_app(database_url: str, service: FakeSignInService) -> FastAPI:
+def hosted_app(
+    database_url: str, service: FakeSignInService, website_build: Path = WEBSITE_BUILD
+) -> FastAPI:
     """The hosted site on a test database, with `service` as its sign-in service."""
     # A test database is SQLite, or public: hosted mode refuses both (tests/unit/test_hosting.py).
     with patch("app.main.check_startup"):
         app = create_app(
             hosted_settings(database_url),
             sign_in_transport=httpx.MockTransport(service.answer_the_app),
+            website_build=website_build,
         )
     sign_in = service.service()
     app.dependency_overrides[get_sign_in] = lambda: sign_in
