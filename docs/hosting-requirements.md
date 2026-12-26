@@ -2,7 +2,7 @@
 
 What must be true before Waystack opens to the public. Status: **draft**, from the public hosting
 grilling. Built so far: hosted mode (`APP_MODE=hosted`), its startup refusals, accounts with sign-in
-through Logto, and the download and deletion of someone's data; all of Logto's part tested with an
+through Logto, the download and deletion of someone's data, and the MCP process; all of Logto's part tested with an
 invented sign-in service only.
 
 Items marked *(estimate)* are starting values; the load test confirms or changes them.
@@ -13,7 +13,8 @@ Items marked *(estimate)* are starting values; the load test confirms or changes
 | --- | --- | --- |
 | Reverse proxy | HTTPS, request size and rate limits | Yes, ports 80 and 443 only |
 | Frontend | React + TypeScript website | Through the proxy |
-| API and MCP server | FastAPI; both use the same application logic | Through the proxy |
+| API | FastAPI | Through the proxy |
+| MCP server | A process of its own from the same image, with the same application logic | Through the proxy, on its own address |
 | Logto (open source, self-hosted) | GitHub, Google and email + password sign-in; OAuth for MCP clients | Sign-in address through the proxy; admin console private |
 | Postgres | One database for Waystack, one for Logto, separate users | No |
 | Backup job | Nightly encrypted copy to a different company | No |
@@ -56,6 +57,12 @@ Logto, Postgres and the MCP server have not been measured.
       proxy passes on the browser's `Host`: one that replaces it with `127.0.0.1`, as nginx does by
       default for `proxy_pass http://127.0.0.1:...`, would get past local mode's
       host check. A health check inside the container sends one of the allowed names as `Host`.
+- [ ] The MCP process runs from the website's image with another command,
+      `uvicorn --factory app.mcp.hosted:serve --host 0.0.0.0 --port 8000`. It gets `APP_MODE=hosted`,
+      `DATABASE_URL`, `OIDC_ISSUER` and `MCP_PUBLIC_URL` (its address, ending in `/mcp`), and none of the
+      AI, search, session or Logto secrets: it refuses to start without the first four and uses no other.
+      It starts after the migrations: it runs none. The proxy sends it `/mcp` and
+      `/.well-known/oauth-protected-resource/mcp` with the caller's `Host`; any other name gets a 400.
 - [ ] `PUBLIC_URL` is the website's address. A sign-in started under another allowed name moves there first.
 - [ ] The proxy's access log leaves out the query string of `/auth/callback`: it holds the sign-in
       code, which works once, for a short time, and only with Waystack's secret. The app's own access
@@ -88,6 +95,8 @@ Logto, Postgres and the MCP server have not been measured.
       the AI use stays with the old address too. Each verified address has its own allowance, so
       a changed one gives no more than a second sign-up would.
 - [ ] No users created by hand in the console: Logto calls any main email verified, a typed one included.
+- [ ] An **API resource** whose identifier is exactly `MCP_PUBLIC_URL`, with the permissions
+      `waystack:read` and `waystack:write`, for the assistants people connect.
 - [ ] A second application, of type **Machine-to-machine**, with which Waystack deletes the Logto user of
       someone who deletes their account. Its ID and secret in `LOGTO_MANAGEMENT_APP_ID` and
       `LOGTO_MANAGEMENT_APP_SECRET`. Its role has the fewest permissions the pinned version accepts:

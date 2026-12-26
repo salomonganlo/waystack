@@ -106,8 +106,11 @@ def _leave_out_values(context: ExceptionContext) -> None:
         wrapper.args = (str(wrapper.args[0]).replace(said, kept), *wrapper.args[1:])
 
 
-def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
-    """Create the engine and migrate its database to the latest revision (D11).
+def create_db_engine(
+    database_url: str, busy_timeout_seconds: float, *, migrate: bool = True
+) -> Engine:
+    """Create the engine and migrate its database to the latest revision (D11), unless another
+    process of the same release does.
 
     A write that finds its rows (Postgres) or the database (SQLite) locked by another waits
     up to `busy_timeout_seconds` for it, instead of failing at once (D15). A pooled
@@ -120,7 +123,8 @@ def create_db_engine(database_url: str, busy_timeout_seconds: float) -> Engine:
         pool_pre_ping=True,
     )
     try:
-        migrate_to_head(engine)
+        if migrate:
+            migrate_to_head(engine)
     except OperationalError as error:
         engine.dispose()
         if engine.dialect.name != "postgresql":

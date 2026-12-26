@@ -22,11 +22,14 @@ HOSTED_ONLY = (
     "oidc_issuer",
     "oidc_client_id",
     "oidc_client_secret",
+    "mcp_public_url",
     "logto_management_app_id",
     "logto_management_app_secret",
 )
 
 MIN_SESSION_SECRET_LENGTH = 32
+
+MCP_PATH = "/mcp"
 
 # A full public name such as waystack.example.com: no wildcard, scheme, port or IP address.
 _PUBLIC_NAME = re.compile(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", re.I)
@@ -86,18 +89,33 @@ def check_startup(settings: Settings) -> None:
         raise UnsafeConfiguration(problems)
 
 
+def check_mcp_startup(settings: Settings) -> None:
+    """The same for the hosted MCP process, which needs fewer settings than the website: it holds
+    no secret but the database's."""
+    problems: list[str] = []
+    if settings.app_mode is not AppMode.HOSTED:
+        problems.append(
+            "APP_MODE must be hosted: on your own machine, run `python -m app.mcp` instead"
+        )
+    problems.extend(_database_problems(settings))
+    problems.extend(_issuer_problems(settings))
+    address = settings.mcp_public_url or ""
+    if not _is_public_https(address) or urlsplit(address).path != MCP_PATH:
+        problems.append(
+            "MCP_PUBLIC_URL must be https://, a full name and /mcp, with nothing after it,"
+            " e.g. https://api.waystack.example.com/mcp"
+        )
+    if problems:
+        raise UnsafeConfiguration(problems)
+
+
 def served_hosts(settings: Settings) -> tuple[str, ...]:
     """The only `Host` names the app answers to, on any port."""
     return settings.allowed_hosts if settings.app_mode is AppMode.HOSTED else LOCAL_HOSTS
 
 
 def _hosted_problems(settings: Settings) -> list[str]:
-    problems: list[str] = []
-    if not _is_own_postgres(settings.database_url):
-        problems.append(
-            "DATABASE_URL must be the site's own postgresql:// address: not SQLite, nor a role,"
-            " password or database of the local server, which are public"
-        )
+    problems = _database_problems(settings)
     secret = settings.session_secret
     if secret is None or len(secret.get_secret_value().strip()) < MIN_SESSION_SECRET_LENGTH:
         problems.append(
@@ -127,6 +145,15 @@ def _hosted_problems(settings: Settings) -> list[str]:
     return problems
 
 
+def _database_problems(settings: Settings) -> list[str]:
+    if _is_own_postgres(settings.database_url):
+        return []
+    return [
+        "DATABASE_URL must be the site's own postgresql:// address: not SQLite, nor a role,"
+        " password or database of the local server, which are public"
+    ]
+
+
 def _budget_problems(budget: Budget) -> list[str]:
     """What is wrong with the hosted budget; an amount that is not set is the decided one."""
     year, month, day = budget.site_year, budget.site_month, budget.site_day
@@ -150,14 +177,18 @@ def _budget_problems(budget: Budget) -> list[str]:
     return problems
 
 
-def _sign_in_problems(settings: Settings) -> list[str]:
-    problems: list[str] = []
+def _issuer_problems(settings: Settings) -> list[str]:
     issuer = settings.oidc_issuer or ""
-    if not (_is_public_https(issuer) and issuer.endswith(ISSUER_PATH)):
-        problems.append(
-            "OIDC_ISSUER must be the issuer of a self-hosted Logto, on a public https:// name,"
-            f" e.g. https://auth.example.com{ISSUER_PATH}"
-        )
+    if _is_public_https(issuer) and issuer.endswith(ISSUER_PATH):
+        return []
+    return [
+        "OIDC_ISSUER must be the issuer of a self-hosted Logto, on a public https:// name,"
+        f" e.g. https://auth.example.com{ISSUER_PATH}"
+    ]
+
+
+def _sign_in_problems(settings: Settings) -> list[str]:
+    problems = _issuer_problems(settings)
     if not (settings.oidc_client_id or "").strip():
         problems.append("OIDC_CLIENT_ID must be set, to Waystack's ID at the sign-in service")
     secret = settings.oidc_client_secret
