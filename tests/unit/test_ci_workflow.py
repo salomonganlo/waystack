@@ -27,3 +27,10 @@ def test_ci_runs_the_self_test_of_the_guard_hooks() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
     assert re.search(r"^\s*run: uv run python scripts/selftest_hooks\.py\s*$", text, re.M)
+
+
+def test_ci_runs_the_suite_in_parallel() -> None:
+    """In one process it reached the job's time limit (#255)."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert re.search(r"^\s*run: uv run pytest -n 4\s*$", text, re.M)
