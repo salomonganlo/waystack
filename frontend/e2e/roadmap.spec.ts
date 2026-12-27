@@ -895,6 +895,52 @@ test("refused evidence says why and stays in the form", async ({ page }) => {
   await expect(evidence(page, "1. Git")).toHaveValue(" ".repeat(30));
 });
 
+test("evidence sent while another review runs says so, stays in the form and can be sent again", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  const detail = "Another review of this roadmap's evidence is still running.";
+  const answer = signal();
+  let running = true;
+  await page.route("**/steps/*/evidence", async (route) => {
+    if (route.request().method() !== "POST" || !running) return route.fallback();
+    await answer.given;
+    return route.fulfill({
+      status: 409,
+      contentType: "application/problem+json",
+      json: { type: "urn:waystack:problem:review-running", title: "Running", status: 409, detail },
+    });
+  });
+  await page.goto(`roadmaps/${id}`);
+  await expect(retryAi(page)).toBeVisible();
+  const git = step(page, "1. Git");
+  await evidence(page, "1. Git").fill(TYPED);
+  await git.getByLabel("Public link").fill("https://example.com/x");
+  await git.getByLabel("How did you use AI").fill("It explained a conflict.");
+
+  await page.getByRole("button", { name: "Submit for review" }).click();
+  await expect(retryAi(page)).toHaveAttribute("aria-disabled", "true"); // a review can re-plan
+  answer.give();
+
+  await expect(git.getByRole("alert")).toHaveText(detail);
+  await expect(retryAi(page)).not.toHaveAttribute("aria-disabled", "true");
+  await expect(evidence(page, "1. Git")).toHaveValue(TYPED);
+  await expect(git.getByLabel("Public link")).toHaveValue("https://example.com/x");
+  await expect(git.getByLabel("How did you use AI")).toHaveValue("It explained a conflict.");
+  await expectGoodPage(page);
+
+  const written = page.waitForResponse("**/path/enrichment");
+  await retryAi(page).click();
+  await written;
+  await expect(evidence(page, "1. Git")).toHaveValue(TYPED);
+
+  running = false;
+  await page.getByRole("button", { name: "Submit for review" }).click();
+  await expect(git.getByText("Not reviewed: AI unavailable")).toBeVisible();
+  await expect(git.getByRole("alert")).toHaveCount(0);
+  await expect(evidence(page, "1. Git")).toHaveValue("");
+});
+
 test("the last step done completes the roadmap", async ({ page }) => {
   const id = await newRoadmap(page);
   let path = await readPath(page, id);

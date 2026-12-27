@@ -299,8 +299,8 @@ def render_gap_view(
     """The roadmap page, or (for HTMX) only its gap view with the path, recomputed from
     stored data: a change since the last view is re-planned into a new path version.
 
-    With an `error`, the view shows it and answers `error_status`; a step's evidence
-    `feedback` with errors answers 422. With an `ai_unavailable_reason`, the AI
+    With an `error`, or a step's evidence `feedback` with errors, the view shows it and
+    answers `error_status`. With an `ai_unavailable_reason`, the AI
     unavailable notice is swapped out of band into the page's notice slot (with
     `review_incomplete` it says that the AI did review, without a part of the evidence); with
     `enriched_version` (this answers the enrichment request of that version number), the
@@ -397,11 +397,7 @@ def render_gap_view(
             "error_at_click": error_at_click,
             **site_header(roadmaps, today, NavItem.ROADMAP if roadmap.is_active else None),
         },
-        status_code=error_status
-        if error
-        else status.HTTP_422_UNPROCESSABLE_CONTENT
-        if feedback and feedback.errors
-        else status.HTTP_200_OK,
+        status_code=error_status if error or (feedback and feedback.errors) else status.HTTP_200_OK,
     )
 
 

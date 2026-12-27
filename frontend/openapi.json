@@ -6395,7 +6395,7 @@
           "Progress"
         ],
         "summary": "Submit Evidence",
-        "description": "Have the AI review evidence for a pending step of the current path. A `done` verdict\ncompletes the step as a self-report does. Every reviewed attempt is kept, even when the\nstep was completed or replaced during the review, which is then a conflict.",
+        "description": "Have the AI review evidence for a pending step of the current path. A `done` verdict\ncompletes the step as a self-report does. Every reviewed attempt is kept, even when the\nstep was completed or replaced during the review, which is then a conflict. A roadmap has\none review at a time: evidence sent during one is refused, and neither reviewed nor kept.",
         "operationId": "submit_evidence",
         "security": [
           {
@@ -6544,7 +6544,7 @@
             }
           },
           "409": {
-            "description": "The step is already done; or The step is from an earlier path version",
+            "description": "The step is already done; or The step is from an earlier path version; or Another review of the roadmap's evidence is running",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6562,6 +6562,13 @@
                     "value": {
                       "type": "urn:waystack:problem:stale-step",
                       "title": "The step is from an earlier path version",
+                      "status": 409
+                    }
+                  },
+                  "review-running": {
+                    "value": {
+                      "type": "urn:waystack:problem:review-running",
+                      "title": "Another review of the roadmap's evidence is running",
                       "status": 409
                     }
                   }
