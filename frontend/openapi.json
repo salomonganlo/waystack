@@ -2415,7 +2415,7 @@
           "Skill profile"
         ],
         "summary": "Get Skill Map",
-        "description": "The skill graph by where the developer stands, against their skill profile and the\nactive roadmap as it was last planned.",
+        "description": "The skill graph by where the developer stands, against their skill profile and the\nactive roadmap's path. Like reading the header, this first re-plans that path when the\nprofile or the gap changed.",
         "operationId": "get_skill_map",
         "responses": {
           "200": {
@@ -2888,7 +2888,7 @@
           "Goals and roadmaps"
         ],
         "summary": "List Roadmaps",
-        "description": "The developer's roadmaps, the latest updated first.",
+        "description": "The developer's roadmaps, the latest updated first. Like reading the header, this first\nre-plans the active one when the profile or the gap changed; the others show as they were\nlast planned.",
         "operationId": "list_roadmaps",
         "responses": {
           "200": {

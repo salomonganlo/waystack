@@ -1,5 +1,7 @@
 """JSON API: what the website's roadmap page shows beyond the gap and the path (#300)."""
 
+import re
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -139,22 +141,63 @@ def test_the_header_plans_a_path_that_was_never_read(client: TestClient, today: 
     assert client.get("/api/v1/header").json()["deadline"]["on_track"] is False
 
 
-@pytest.mark.parametrize("read", ["path", "deadline", "gap"])
-def test_reading_the_page_plans_the_first_path_and_asks_no_ai(
-    client: TestClient, read: str
+def test_opening_the_page_of_a_roadmap_in_the_background_plans_its_first_path(
+    client: TestClient,
+) -> None:
+    url = make_roadmap(client)
+    client.post(ROADMAPS, json={**PYTHON_BACKEND, "template_id": "data-engineer"})
+    assert listed(client)[url]["total"] == 0  # not the active one: planned when it is opened
+
+    steps = client.get(f"{url}/path").json()["steps"]
+
+    assert listed(client)[url]["total"] == len(steps) > 0
+
+
+def listed(client: TestClient) -> dict[str, dict[str, Any]]:
+    """The progress of each roadmap in the list, by its URL."""
+    return {f"{ROADMAPS}/{row['id']}": row["progress"] for row in client.get(ROADMAPS).json()}
+
+
+def mapped(client: TestClient) -> int:
+    """How many steps the skill map leads to."""
+    found = client.get("/api/v1/skill-map").json()
+    skills, steps = [*found["trees"], *found["custom_skills"]], 0
+    while skills:
+        skill = skills.pop()
+        skills.extend(skill.get("children", []))
+        steps += skill["step"] is not None
+    return steps
+
+
+@pytest.mark.parametrize("change", ["never planned", "gap", "profile"])
+@pytest.mark.parametrize(
+    "steps_of",
+    [
+        lambda client, url: listed(client)[url]["total"],
+        lambda client, url: mapped(client),
+        lambda client, url: client.get("/skill-map").text.count("#step-"),
+        lambda client, url: int(
+            re.findall(r"0 / (\d+) steps done", client.get("/profile").text)[0]
+        ),
+    ],
+    ids=["list", "skill map", "skill map page", "list on the page"],
+)
+def test_the_list_and_the_skill_map_are_current_even_when_read_before_the_path(
+    client: TestClient, change: str, steps_of: Callable[[TestClient, str], int]
 ) -> None:
     url = make_roadmap(client)
     model, search = working(client)
-    assert client.get(ROADMAPS).json()[0]["progress"]["total"] == 0
+    if change != "never planned":
+        assert len(client.get(f"{url}/path").json()["steps"]) == 7
+    if change == "gap":
+        client.post(f"{url}/gap/exclusions", json={"skill_id": DOCKER})
+    if change == "profile":
+        docker = {"skill_id": DOCKER, "level": "Expert", "years": 9}
+        assert client.post("/api/v1/profile/skills", json=docker).status_code == 201
 
-    # In whatever order the page's reads arrive.
-    for part in [read, "path", "gap", "deadline"]:
-        assert client.get(f"{url}/{part}").status_code == 200
+    steps = steps_of(client, url)
 
-    steps = client.get(f"{url}/path").json()["steps"]
-    assert steps
-    assert client.get(ROADMAPS).json()[0]["progress"]["total"] == len(steps)
-    assert f"#step-{len(steps)}" in client.get("/skill-map").text
+    assert steps == len(client.get(f"{url}/path").json()["steps"])
     assert (model.received, search.queries) == ([], [])
 
 

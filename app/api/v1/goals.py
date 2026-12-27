@@ -215,7 +215,9 @@ def list_known_domains() -> list[str]:
 
 @router.get("/roadmaps", operation_id="list_roadmaps")
 def list_roadmaps(roadmaps: ApiRoadmaps) -> list[RoadmapOut]:
-    """The developer's roadmaps, the latest updated first."""
+    """The developer's roadmaps, the latest updated first. Like reading the header, this first
+    re-plans the active one when the profile or the gap changed; the others show as they were
+    last planned."""
     return [RoadmapOut.of(row) for row in roadmap_rows(roadmaps)]
 
 
