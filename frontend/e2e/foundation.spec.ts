@@ -213,11 +213,11 @@ test("a page that is not here yet leads to the current one, for the same develop
   page,
 }) => {
   await signInAsNew(page, "Maya Example");
-  await page.goto("profile");
+  await page.goto("account");
 
   await page.getByRole("link", { name: "Open it in the current pages" }).click();
 
-  await expect(page).toHaveURL(/:\d+\/profile$/);
+  await expect(page).toHaveURL(/:\d+\/account$/);
   await expect(page.locator("[data-developer-name]")).toHaveText("Maya Example");
 });
 
