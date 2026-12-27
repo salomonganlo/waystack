@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useSearchSkills } from "../../api/generated";
 import { type GapItemOut, type GapOut, Level } from "../../api/generated/model";
+import { OneRequest } from "../../oneRequest";
 import { Button, Card, ErrorMessage, Form, muted, SelectField, TextField, Working } from "../../ui";
 import type { GapChanges } from "./gapChanges";
 import { Aside, Tag } from "./parts";
@@ -12,7 +13,7 @@ const HEAD = "border-b border-slate-200 text-xs tracking-wide text-slate-500 upp
 /** The skills to learn, those known already, and the developer's own changes to them. */
 export function GapCards({ gap, changes }: { gap: GapOut; changes: GapChanges }) {
   return (
-    <>
+    <OneRequest>
       <ToLearn items={gap.items} changes={changes} />
       <Covered items={gap.covered} />
       <Card id="excluded" title="Excluded by you">
@@ -35,7 +36,7 @@ export function GapCards({ gap, changes }: { gap: GapOut; changes: GapChanges })
         <Adjustments gap={gap} changes={changes} />
         <AddSkill changes={changes} />
       </Card>
-    </>
+    </OneRequest>
   );
 }
 

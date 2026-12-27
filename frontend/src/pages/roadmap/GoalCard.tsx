@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router";
-import { useListGoalTemplates, useSetTargetDomain } from "../../api/generated";
+import { useListGoalTemplates, useListKnownDomains, useSetTargetDomain } from "../../api/generated";
 import type { RoadmapOut, TargetSkillOut } from "../../api/generated/model";
 import { Button, buttonClass, Form, TextField } from "../../ui";
 import { Tag } from "./parts";
@@ -81,6 +81,8 @@ function Targets({ roadmap, targets }: { roadmap: RoadmapOut; targets: TargetSki
 
 function TargetDomain({ roadmap }: { roadmap: RoadmapOut }) {
   const save = useSetTargetDomain();
+  const known = useListKnownDomains();
+  const knownList = useId();
   // Null: as stored, which can be spelled another way than it was typed.
   const [typed, setTyped] = useState<string | null>(null);
   return (
@@ -98,12 +100,18 @@ function TargetDomain({ roadmap }: { roadmap: RoadmapOut }) {
       <TextField
         label="Target domain (optional; blank clears it)"
         name="target_domain"
+        list={knownList}
         maxLength={40}
         value={typed ?? roadmap.target_domain ?? ""}
         onChange={({ target }) => setTyped(target.value)}
         placeholder="e.g. fintech"
         autoComplete="off"
       />
+      <datalist id={knownList}>
+        {known.data?.map((domain) => (
+          <option key={domain} value={domain} />
+        ))}
+      </datalist>
       <Button type="submit" look="secondary">
         Save
       </Button>

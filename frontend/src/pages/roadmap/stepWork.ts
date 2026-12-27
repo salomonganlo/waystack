@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import type { SkillRef, StepOut } from "../../api/generated/model";
+import { useUnsaved } from "../../unsaved";
 import { skillKey } from "./words";
 
 /** What is typed as evidence for a step, under the API's field names. */
@@ -36,13 +37,13 @@ export interface Refusal {
 /** What the developer does on the steps, kept by skill and by the page: a re-plan can take a step
  * away, with its form, and bring it back. It is gone when the page is left. */
 export function useStepWork(steps: StepOut[]): StepWork {
-  // #299's guard goes here once it is merged: useUnsaved(some draft is not blank).
   const [drafts, setDrafts] = useState<Drafts>({});
   const [refusal, refuse] = useState<Refusal | null>(null);
   const type = useCallback<StepWork["type"]>((skill, change) => {
     const key = skillKey(skill);
     setDrafts((now) => ({ ...now, [key]: { skill, draft: change(now[key]?.draft ?? NO_DRAFT) } }));
   }, []);
+  useUnsaved(Object.values(drafts).some(({ draft }) => isTyped(draft)));
   return {
     draft: (skill) => drafts[skillKey(skill)]?.draft ?? NO_DRAFT,
     type,
@@ -52,13 +53,13 @@ export function useStepWork(steps: StepOut[]): StepWork {
   };
 }
 
+const isTyped = (draft: Draft) => Object.values(draft).some((text) => text.trim() !== "");
+
 export function unsentDrafts(drafts: Drafts, steps: StepOut[]): SkillDraft[] {
   const open = new Set(
     steps.filter(({ status }) => status === "pending").map(({ skill }) => skillKey(skill)),
   );
   return Object.entries(drafts)
-    .filter(
-      ([key, { draft }]) => !open.has(key) && Object.values(draft).some((text) => text.trim()),
-    )
+    .filter(([key, { draft }]) => !open.has(key) && isTyped(draft))
     .map(([, typed]) => typed);
 }

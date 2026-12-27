@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
-import type { PathOut, RoadmapOut } from "../src/api/generated/model";
-import { expectGoodPage, send, signInAsNew } from "./helpers";
+import type { PathOut } from "../src/api/generated/model";
+import { changesFrom, clickTwice, expectGoodPage, send, signInAsNew } from "./helpers";
 
 const [GIT, SQL, PYTHON] = [233, 92, 75];
 
@@ -104,25 +104,39 @@ test("a roadmap shows its gap, its path and what comes next, also with the AI of
   await expectGoodPage(page);
 });
 
-test("opening a new roadmap plans its first path, and the list, the header and the skill map follow", async ({
+test("a new roadmap has its steps in the list, the header and the skill map, whose links open them", async ({
   page,
 }) => {
-  const id = await newRoadmap(page);
+  await newRoadmap(page);
   await send(page, "PUT", "/profile/runway", { duration: "18 weeks" });
-  const listed = async () => {
-    const roadmaps = await send<RoadmapOut[]>(page, "GET", "/roadmaps");
-    return roadmaps.map(({ progress }) => progress.total);
-  };
-  expect(await listed()).toEqual([0]);
 
-  await page.goto(`roadmaps/${id}`);
+  // Nothing has read the path yet.
+  await page.goto("skill-map");
+  await expect(page.getByRole("link", { name: "Step 6", exact: true })).toBeVisible();
+  await expect(page.getByRole("banner")).toContainText("behind");
+  await page.goto("profile");
+  await expect(page.getByRole("main")).toContainText("0 / 7 steps done");
+
+  await page.getByRole("link", { name: "Skill map" }).click();
+  await page.getByRole("link", { name: "Step 7", exact: true }).focus();
+  await page.keyboard.press("Enter");
 
   await expect(steps(page).getByRole("heading")).toHaveCount(7);
-  await expect(page.getByRole("banner")).toContainText("behind");
-  expect(await listed()).toEqual([7]);
-  // The skill map of the current pages, until the website has its own.
-  await page.goto("/skill-map");
-  await expect(page.getByRole("link", { name: "Step 7", exact: true })).toBeVisible();
+  await expect(evidence(page, "7. ")).toBeVisible();
+  await expect(step(page, "7. ").locator("summary")).toBeFocused();
+  await expect(step(page, "7. ")).toBeInViewport();
+});
+
+test("after a change on the roadmap page the skill map is current", async ({ page }) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}`);
+  await page.getByRole("button", { name: "Exclude Docker" }).click();
+  await pathVersion(page, 2);
+
+  await page.getByRole("link", { name: "Skill map" }).click();
+
+  await expect(page.getByRole("link", { name: "Step 6", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Step 7", exact: true })).toHaveCount(0);
 });
 
 test("a goal in the developer's own words shows the skills it was matched to", async ({ page }) => {
@@ -153,6 +167,9 @@ test("the target domain is saved, and cleared by a blank one", async ({ page }) 
   await expect(field).toHaveValue("fintech"); // as Waystack stores it
   await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
   await expect(field).toBeFocused();
+  // Known ones are suggested.
+  const list = await field.getAttribute("list");
+  await expect(page.locator(`[id="${list}"] option[value="healthtech"]`)).toHaveCount(1);
 
   await field.fill("");
   await field.press("Enter");
@@ -472,6 +489,154 @@ test("a step that another tab replaced is not marked done, and the page keeps sa
   await page.getByRole("button", { name: "Mark as done (self-reported)" }).click();
   await expect(card(page, /^Summary/)).toContainText("Progress 1 / 8");
   await expect(refusal).toHaveCount(0);
+});
+
+// --- Leaving with typed evidence -------------------------------------------------------------------
+
+const question = (page: Page) => page.getByRole("dialog", { name: "Leave without saving?" });
+const stay = (page: Page) => page.getByRole("button", { name: "Stay on this page" });
+const TYPED = "I rebased a branch and solved a conflict.";
+
+test("leaving with typed evidence asks first: a link, Back and Switch developer", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  await page.goto("profile");
+  await page.getByRole("link", { name: "Python backend", exact: true }).click();
+  await pathVersion(page, 1);
+  await evidence(page, "1. Git").fill(TYPED);
+
+  for (const leave of [
+    () => page.getByRole("link", { name: "Skill map" }).click(),
+    () => page.goBack(),
+    () => page.getByRole("button", { name: "Switch developer" }).click(),
+  ]) {
+    await leave();
+    await expect(question(page)).toBeVisible();
+    await stay(page).click();
+    await expect(question(page)).toBeHidden();
+    await expect(page).toHaveURL(new RegExp(`/roadmaps/${id}$`));
+    await expect(evidence(page, "1. Git")).toHaveValue(TYPED);
+  }
+
+  await page.getByRole("link", { name: "Skill map" }).click();
+  await page.getByRole("button", { name: "Leave", exact: true }).click();
+  await expect(page).toHaveURL(/\/skill-map$/);
+});
+
+test("evidence whose step is gone is asked about too, and the re-plan itself never asks", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}`);
+  await evidence(page, "1. Git").fill(TYPED);
+
+  await page.getByRole("button", { name: "Exclude Git" }).click();
+  await pathVersion(page, 2);
+  await page.evaluate(() => {
+    window.location.hash = "#step-3";
+  });
+  await expect(step(page, "3. ").locator("summary")).toBeFocused();
+  await expect(question(page)).toBeHidden();
+
+  await page.getByRole("link", { name: "Skill map" }).click();
+  await expect(question(page)).toBeVisible();
+});
+
+test("nothing asks when no evidence is typed, or once it is sent or its step is done", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  const isLeftAtOnce = async () => {
+    await page.getByRole("link", { name: "Skill map" }).click();
+    await expect(page).toHaveURL(/\/skill-map$/);
+    await expect(question(page)).toBeHidden();
+    await page.goto(`roadmaps/${id}`);
+  };
+  await page.goto(`roadmaps/${id}`);
+  await evidence(page, "1. Git").fill("   ");
+  await isLeftAtOnce();
+
+  await evidence(page, "1. Git").fill(TYPED);
+  await page.getByRole("button", { name: "Submit for review" }).click();
+  await expect(evidence(page, "1. Git")).toHaveValue("");
+  await isLeftAtOnce();
+
+  await evidence(page, "1. Git").fill(TYPED);
+  await page.getByRole("button", { name: "Mark as done (self-reported)" }).click();
+  await expect(step(page, "1. Git")).toContainText("Done · self-reported");
+  await isLeftAtOnce();
+});
+
+// --- One request at a time ------------------------------------------------------------------------
+
+test("two clicks at once pay for one review and one AI text, and complete one step", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}`);
+  await expect(retryAi(page)).toBeVisible();
+  const git = (await readPath(page, id)).next_step_id;
+  const changes = changesFrom(page);
+
+  await clickTwice(retryAi(page));
+  await expect.poll(() => changes).toHaveLength(1);
+  await expect(retryAi(page)).toBeVisible();
+
+  await evidence(page, "1. Git").fill(TYPED);
+  await clickTwice(page.getByRole("button", { name: "Submit for review" }));
+  await expect(evidence(page, "1. Git")).toHaveValue("");
+  expect(changes).toEqual([
+    `POST /roadmaps/${id}/path/enrichment`,
+    `POST /roadmaps/${id}/steps/${git}/evidence`,
+  ]);
+
+  // Also when the two are different buttons of the form.
+  const markDone = page.getByRole("button", { name: "Mark as done (self-reported)" });
+  await evidence(page, "1. Git").fill(TYPED);
+  await expect(markDone).toBeEnabled();
+  await clickTwice(markDone, page.getByRole("button", { name: "Submit for review" }));
+  await expect(step(page, "1. Git")).toContainText("Done · self-reported");
+  await expect(retryAi(page)).toBeVisible();
+  expect(changes.slice(2)).toEqual([
+    `POST /roadmaps/${id}/steps/${git}/completion`,
+    `POST /roadmaps/${id}/path/enrichment`, // the new version's own
+  ]);
+});
+
+test("two clicks at once change the gap and the runway once", async ({ page }) => {
+  const id = await newRoadmap(page);
+  await send(page, "PUT", "/profile/runway", { duration: "20 weeks" });
+  await page.route("**/deadline", async (route) => {
+    const answer = await route.fetch();
+    const deadline = await answer.json();
+    Object.assign(deadline.runway, { stale: true });
+    await route.fulfill({ json: deadline });
+  });
+  await page.goto(`roadmaps/${id}`);
+  const changes = changesFrom(page, /\/path\/enrichment$/);
+
+  await clickTwice(
+    page.getByRole("button", { name: "Exclude Git" }),
+    page.getByRole("button", { name: "Exclude Docker" }),
+  );
+  await pathVersion(page, 2);
+  await expect(page.getByRole("button", { name: "Undo Git" })).toBeEnabled();
+  await clickTwice(
+    page.getByRole("button", { name: "Undo Git" }),
+    page.getByRole("button", { name: "Exclude Docker" }),
+  );
+  await pathVersion(page, 3);
+  const confirm = page.getByRole("button", { name: "Yes, 20 weeks from today" });
+  await clickTwice(confirm);
+  await expect.poll(() => changes).toHaveLength(3);
+  await expect(confirm).toBeEnabled();
+
+  expect(changes.map((change) => change.replace(/\d+/g, "N"))).toEqual([
+    "POST /roadmaps/N/gap/exclusions",
+    "DELETE /roadmaps/N/gap/adjustments/N",
+    "POST /profile/runway/confirmation",
+  ]);
 });
 
 // --- Progress -----------------------------------------------------------------------------------
