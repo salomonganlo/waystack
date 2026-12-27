@@ -106,6 +106,7 @@ test("nothing of one developer shows after switching to another (#207)", async (
   await signInAsNew(page, "Maya Example");
   await page.goto("");
   await signedInAs(page, "Maya Example");
+  await expect(page).toHaveURL(/\/profile$/); // the start page leads there, and drops its notices
   // Empty, but there: a screen reader only says what appears in a region that it knows.
   await expect(page.locator("main > div[role=status]")).toHaveText("");
   // A notice for Maya, and an answer for them that comes only once Leo is there.
