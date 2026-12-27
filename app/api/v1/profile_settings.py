@@ -70,6 +70,12 @@ class DomainExperienceOut(BaseModel):
         return cls(id=row.id, domain=row.domain, years=row.years)
 
 
+@router.get("/domain-choices", operation_id="list_domain_choices")
+def list_domain_choices() -> list[str]:
+    """The domains to offer wherever one is asked for; any other name is fine too."""
+    return list(DOMAINS)
+
+
 @router.get("/domains", operation_id="list_domains")
 def list_domains(roadmaps: ApiRoadmaps) -> list[DomainExperienceOut]:
     """The developer's domain experience, by domain."""

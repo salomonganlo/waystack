@@ -384,3 +384,13 @@ def test_settings_and_imports_are_each_developers_own(
     assert client.get(f"{PROFILE}/runway").json()["duration"] == "10 weeks"
     assert client.get(f"{PROFILE}/preferred-model").json()["preferred_model"] == "openai:gpt-x"
     assert profile_skills(client) == {PYTHON: ("Expert", 9, "manual")}
+
+
+def test_the_domains_to_offer_are_the_pages_own(client: TestClient) -> None:
+    create_developer(client)
+
+    offered = client.get(f"{PROFILE}/domain-choices").json()
+
+    assert offered[:2] == ["fintech", "healthtech"]
+    page = client.get("/profile").text
+    assert all(f'<option value="{domain}">' in page for domain in offered)

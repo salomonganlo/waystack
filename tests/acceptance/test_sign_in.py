@@ -98,6 +98,11 @@ def assert_signed_out(site: CsrfTestClient) -> None:
     assert (answer.status_code, answer.headers["Location"]) == (303, "/")
 
 
+def assert_nobody_signed_in(site: CsrfTestClient) -> None:
+    assert rows(site, WebSession) == []
+    assert site.get("/api/v1/session").json()["opens"] == "nothing"
+
+
 def assert_nobody(site: CsrfTestClient) -> None:
     assert_signed_out(site)
     assert rows(site, Developer) == rows(site, Account) == rows(site, WebSession) == []
@@ -799,3 +804,139 @@ def test_an_authorization_header_is_never_helped_by_the_cookie(
     assert page.headers["Location"] == "/"
     assert form.status_code == 403  # the pages take no tokens: their CSRF check stays
     assert site.get("/api/v1/profile").status_code == 200  # the cookie's session is untouched
+
+
+# --- From the React website: every way ends there again (#301) --------------------------------
+
+WEBSITE_PROBLEM = "/app/sign-in-problem/"
+
+
+def begin_on_website(site: CsrfTestClient, *, prove: bool = False) -> str:
+    link = "/auth/login?website=1" + ("&prove=1" if prove else "")
+    return site.get(link, follow_redirects=False).headers["Location"]
+
+
+def sign_in_on_website(
+    site: CsrfTestClient,
+    service: FakeSignInService,
+    claims: dict[str, Any] | None = None,
+    *,
+    prove: bool = False,
+) -> httpx2.Response:
+    address = service.authorize(begin_on_website(site, prove=prove), claims or ADA)
+    return site.get(address, follow_redirects=False)
+
+
+def assert_website_problem(answer: httpx2.Response, name: str) -> None:
+    assert (answer.status_code, answer.headers["Location"]) == (303, f"{WEBSITE_PROBLEM}{name}")
+
+
+def test_a_sign_in_that_the_website_started_ends_there(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    assert sign_in_on_website(site, service).headers["Location"] == "/app/"
+    proved = sign_in_on_website(site, service, prove=True)
+    assert proved.headers["Location"] == "/app/account#delete"
+    assert in_cookie(site).keys() == {"web_session"}
+
+    assert sign_in(site, service).headers["Location"] == "/"  # one that the pages started
+
+
+@pytest.mark.parametrize(
+    ("claims", "name"),
+    [
+        ({"email_verified": False}, "no-verified-email"),
+        ({"email": f"ada@{TEMPORARY}"}, "temporary-email"),
+    ],
+)
+def test_the_website_shows_why_an_email_is_refused(
+    site: CsrfTestClient, service: FakeSignInService, claims: dict[str, Any], name: str
+) -> None:
+    refused = sign_in_on_website(site, service, {**ADA, **claims})
+
+    assert_website_problem(refused, name)
+    assert "Set-Cookie" not in refused.headers
+    assert_nobody(site)
+
+
+def test_the_website_shows_that_an_account_was_deleted(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    sign_in_on_website(site, service, prove=True)
+    service.api_status = 500
+    site.post("/api/v1/account/deletion", json={"confirmation": "delete everything"})
+
+    assert_website_problem(sign_in_on_website(site, service), "account-deleted")
+
+
+@pytest.mark.parametrize(
+    ("changed", "name"),
+    [
+        ({"state": "of-another"}, "expired"),
+        ({"iss": "https://evil.example.com"}, "expired"),
+        ({"error": "access_denied"}, "cancelled"),
+        ({"code": "made-up"}, "expired"),
+    ],
+    ids=str,
+)
+def test_the_website_shows_a_callback_that_signs_nobody_in(
+    site: CsrfTestClient, service: FakeSignInService, changed: dict[str, str], name: str
+) -> None:
+    callback = httpx2.URL(service.authorize(begin_on_website(site))).copy_merge_params(changed)
+
+    refused = site.get(callback, follow_redirects=False)
+
+    assert_website_problem(refused, name)
+    assert "Set-Cookie" not in refused.headers
+
+
+def test_the_website_shows_that_the_service_is_down(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    service.up = False
+    assert_website_problem(site.get("/auth/login?website=1", follow_redirects=False), "unavailable")
+
+    service.up, service.now = True, service.now + 60
+    callback = service.authorize(begin_on_website(site))
+    service.token_status = 500
+    assert_website_problem(site.get(callback, follow_redirects=False), "unavailable")
+
+
+@pytest.mark.parametrize("path", ["/auth/logout", "/account/sign-out-everywhere"])
+def test_signing_out_on_the_website_comes_back_to_it_once(
+    site: CsrfTestClient, service: FakeSignInService, path: str
+) -> None:
+    """The sign-in service knows one address to send people back to: the pages' start."""
+    sign_in_on_website(site, service)
+
+    left = site.post(f"{path}?website=1", follow_redirects=False).headers["Location"]
+
+    assert query_of(left)["post_logout_redirect_uri"] == f"{SITE}/"
+    assert_nobody_signed_in(site)
+    back = site.get("/", follow_redirects=False)
+    assert (back.status_code, back.headers["Location"]) == (303, "/app/")
+    assert site.get("/", follow_redirects=False).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/auth/logout", "/account/sign-out-everywhere"])
+def test_the_website_says_when_someone_may_still_be_signed_in_at_the_service(
+    site: CsrfTestClient, service: FakeSignInService, path: str
+) -> None:
+    sign_in_on_website(site, service)
+    service.up, service.now = False, service.now + 3600
+
+    left = site.post(f"{path}?website=1", follow_redirects=False)
+
+    assert_website_problem(left, "still-signed-in-there")
+    assert rows(site, WebSession) == []
+
+
+def test_moving_to_the_websites_address_keeps_where_the_sign_in_started(
+    site: CsrfTestClient,
+) -> None:
+    link = f"https://www.{SITE_NAME}/auth/login?website=1&prove=1"
+
+    moved = site.get(link, follow_redirects=False).headers["Location"]
+
+    assert query_of(moved) == {"moved": "1", "prove": "1", "website": "1"}
+    assert moved.startswith(f"{SITE}/auth/login?")

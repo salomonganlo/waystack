@@ -1,6 +1,8 @@
-"""JSON API: sign out everywhere (#306), download everything of the developer, or delete it for
-good (#262)."""
+"""JSON API: "Your account": what it shows (#301), sign out everywhere (#306), download everything
+of the developer, or delete it for good (#262)."""
 
+from calendar import monthrange
+from datetime import UTC, date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request, Response
@@ -8,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app import accounts
+from app.accounts import PROOF_LASTS
 from app.api.v1.dependencies import ApiAccountHolder
 from app.api.v1.problems import (
     NOT_FOUND,
@@ -17,10 +20,19 @@ from app.api.v1.problems import (
     invalid,
     problem_responses,
 )
+from app.api.v1.profile_settings import AllowanceUseOut
 from app.api.v1.schemas import RequestModel
 from app.auth.sign_in import SignInUnavailable
 from app.data_export import DataExport, export_data
-from app.web import CurrentTime, DbSession, EmailFingerprints, Graph, SignInService
+from app.models import EmailRefusal
+from app.web import (
+    CurrentTime,
+    DbSession,
+    EmailFingerprints,
+    Graph,
+    SignInService,
+    own_allowance_use,
+)
 from app.your_account import (
     CONFIRMATION,
     PROOF_NEEDED,
@@ -33,6 +45,66 @@ from app.your_account import (
 )
 
 router = APIRouter(prefix="/account", tags=["Your account"])
+
+
+class DeletionRules(BaseModel):
+    """What deleting everything takes."""
+
+    confirmation: str = Field(description="The words to type.")
+    new_sign_in_needed: bool = Field(
+        description="First sign in again, at `/auth/login?prove=1`. Never in local mode."
+    )
+    minutes_after_sign_in: int = Field(description="How long that new sign-in allows it.")
+
+
+class AccountOut(BaseModel):
+    """What "Your account" shows, also to someone who may open nothing else."""
+
+    display_name: str
+    email: str | None = Field(description="The last one Waystack accepted.")
+    since: date | None = Field(description="The day (UTC) of the first sign-in, if people sign in.")
+    email_refusal: EmailRefusal | None = Field(
+        description="Why Waystack refuses the email of their last sign-in, so that only this"
+        " opens; null when everything does."
+    )
+    ai_allowance: list[AllowanceUseOut] = Field(
+        description="The month and the day; empty where no allowance applies."
+    )
+    usage_kept_until: date | None = Field(
+        description="Up to the end of this day (UTC), a deletion now keeps a coded fingerprint"
+        " of each email address that AI was used with this month. Null in local mode: none is"
+        " kept."
+    )
+    deletion: DeletionRules
+
+
+@router.get("", operation_id="get_account")
+def show_account(
+    request: Request,
+    session: DbSession,
+    holder: ApiAccountHolder,
+    now: CurrentTime,
+    response: Response,
+) -> AccountOut:
+    """Whose account this is, how much of the AI allowance is used, and what a deletion takes."""
+    response.headers["Cache-Control"] = "no-store"
+    developer, signed_in = holder.developer, holder.signed_in
+    today = now.astimezone(UTC).date()
+    month_end = today.replace(day=monthrange(today.year, today.month)[1])
+    used = own_allowance_use(request, session, developer)
+    return AccountOut(
+        display_name=developer.display_name,
+        email=signed_in.account.email if signed_in else developer.email,
+        since=signed_in.account.created_at.date() if signed_in else None,
+        email_refusal=signed_in.web_session.email_refusal if signed_in else None,
+        ai_allowance=[AllowanceUseOut.of(use) for use in used],
+        usage_kept_until=month_end if signed_in else None,
+        deletion=DeletionRules(
+            confirmation=CONFIRMATION,
+            new_sign_in_needed=needs_new_proof(holder, now),
+            minutes_after_sign_in=int(PROOF_LASTS.total_seconds() // 60),
+        ),
+    )
 
 
 @router.get("/export", operation_id="export_data")
