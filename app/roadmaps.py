@@ -96,6 +96,8 @@ from app.models import (
 )
 
 DEFAULT_LIMITS = Limits()
+PRIORITY_TRIES = 3
+"""How often a priority answer is planned again when another request was first."""
 
 
 class Refusal(StrEnum):
@@ -703,22 +705,31 @@ class Roadmaps:
         The answer took seconds, and the roadmap may ask about something else by now: unless
         it is `still_asked`, nothing is stored (#289). That is checked, and `before_commit`
         runs, in the write's transaction, right after it: no change of the roadmap commits in
-        between, on SQLite because the write has begun, on Postgres because of the lock."""
+        between, on SQLite because the write has begun, on Postgres because of the lock.
+
+        The answer and its path version are committed together: a page that re-planned between
+        the two would leave the reasons out. When another request stores the next version
+        first, both are written again on top of it."""
         self._expect_no_pending()
-        self._lock(Roadmap, roadmap.id)  # a company removed at once is seen, or waits
         table = type(row)
         values = row.model_dump(exclude={"id"})
-        self.session.exec(
-            insert_into(self.session, table)
-            .values(**values)
-            .on_conflict_do_update(index_elements=[col(table.roadmap_id)], set_=values)
-        )
-        self.session.refresh(roadmap)
-        if not still_asked():
-            self.session.rollback()
-            return self.current_path(roadmap)
-        before_commit()
-        self.session.commit()
+
+        def write() -> bool:
+            """Write the row, not committed yet; False when it is no longer asked about."""
+            self._baseline_skill()  # made if missing: before the lock, as a view does
+            self._lock(Roadmap, roadmap.id)  # a company removed at once is seen, or waits
+            self.session.exec(
+                insert_into(self.session, table)
+                .values(**values)
+                .on_conflict_do_update(index_elements=[col(table.roadmap_id)], set_=values)
+            )
+            self.session.expire_all()  # the answer read before this one is the old one
+            self.session.refresh(roadmap)
+            if not still_asked():
+                self.session.rollback()
+                return False
+            before_commit()
+            return True
 
         def shifts(gap: Gap) -> Shifts:
             moved = {
@@ -728,7 +739,15 @@ class Roadmaps:
             }
             return Shifts(reason, moved)
 
-        return self.current_path(roadmap, shifts=shifts)
+        for _ in range(PRIORITY_TRIES):
+            if not write():
+                return self.current_path(roadmap)
+            if version := self._planned_now(roadmap, shifts):
+                self.session.commit()  # the answer alone, when it changes nothing in the path
+                return version
+        if write():  # others were first each time: the answer was paid for, so keep it anyway
+            self.session.commit()
+        return self.current_path(roadmap)
 
     def _known_skills(self, gap: Gap) -> set[SkillKey]:
         """What a suggestion never offers: the goal's skills, the ones the developer
@@ -773,23 +792,25 @@ class Roadmaps:
                 )
                 return rank_weights(targets_ranked) if targets_ranked else None
 
-    def current_path(
-        self,
-        roadmap: Roadmap,
-        *,
-        shifts: Callable[[Gap], Shifts] | None = None,
-    ) -> PathVersion:
-        """The roadmap's latest path version, re-planned first against its gap now; `shifts`
-        is how a priority refresh (market demand or product needs) moved the gap's skills.
+    def _planned_now(
+        self, roadmap: Roadmap, shifts: Callable[[Gap], Shifts] | None = None
+    ) -> PathVersion | None:
+        """The latest path version, re-planned first against the gap now; None, with the session
+        rolled back, when a concurrent request stored the next version first. `shifts` is how a
+        priority refresh (market demand or product needs) moved the gap's skills.
 
         The version is read before the gap: a change that commits in between, with a version
         of its own, is then newer than the plan, which is dropped instead of undoing it."""
-        self._expect_no_pending()
         latest = self.latest_version(roadmap)
         gap = self.gap(roadmap)
-        version = self._replanned(
+        return self._replanned(
             roadmap, gap, based_on=latest, shifts=shifts(gap) if shifts else None
         )
+
+    def current_path(self, roadmap: Roadmap) -> PathVersion:
+        """The roadmap's latest path version, re-planned first against its gap now."""
+        self._expect_no_pending()
+        version = self._planned_now(roadmap)
         if version is None:  # a concurrent request stored the next version first: use theirs
             version = self.latest_version(roadmap)
             assert version is not None  # stored by that request
