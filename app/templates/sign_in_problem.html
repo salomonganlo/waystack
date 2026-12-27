@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{# A sign-in that did not work: what happened and what to do next (`app/api/accounts.py`). #}
+{# A sign-in or sign-out that did not work: what happened and what to do next (`app/api/accounts.py`). #}
 {% block title %}{{ problem.title }} · Waystack{% endblock %}
 {% block content %}
 <section class="{{ ui.card }} space-y-4">
@@ -12,6 +12,13 @@
       <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
       <button type="submit" class="{{ ui.button }}">Sign out and use another account</button>
     </form>
+    {% elif problem.refused_form %}
+    {% if has_token %}
+    <form method="post" action="{{ problem.refused_form }}">
+      <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+      <button type="submit" class="{{ ui.button }}">{{ problem.action }}</button>
+    </form>
+    {% endif %}
     {% else %}
     <a href="/auth/login" class="inline-block {{ ui.button }}">{{ problem.action }}</a>
     {% endif %}

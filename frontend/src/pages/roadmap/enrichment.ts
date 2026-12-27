@@ -2,8 +2,8 @@
  * asked for once per version, and after a failure only when the developer asks. The server has the
  * last word on what is paid for (D47, D57). */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { enrichPath } from "../../api/generated";
 import type { EnrichmentState, PathOut } from "../../api/generated/model";
@@ -27,10 +27,34 @@ export interface Enrichment {
   move: Move;
   /** The last request got no answer. */
   lost: boolean;
+  /** A change under way can make another path version, so nothing is asked for this one. */
+  held: boolean;
   ask: () => void;
 }
 
-export function useEnrichment(roadmapId: number, path: PathOut): Enrichment {
+/** Whether the market or the product needs are being checked. Their answer can change the order,
+ * which makes a new path version: text written before it would be paid for twice. */
+export function useChecking(first: boolean) {
+  const [checking, setChecking] = useState(first);
+  // The state is known after the next render, and an effect of this one may ask before it.
+  const now = useRef(first);
+  const onChecking = useCallback((is: boolean) => {
+    now.current = is;
+    setChecking(is);
+  }, []);
+  return { checking, now, onChecking };
+}
+
+export function useEnrichment(
+  roadmapId: number,
+  path: PathOut,
+  { checking, now }: Pick<ReturnType<typeof useChecking>, "checking" | "now">,
+): Enrichment {
+  const changing = useIsMutating({
+    predicate: ({ state }) =>
+      (state.variables as { roadmapId?: number } | undefined)?.roadmapId === roadmapId,
+  });
+  const held = checking || changing > 0;
   const notify = useNotify();
   const queries = useQueryClient();
   const askedByItself = useRef<number | null>(null);
@@ -55,15 +79,17 @@ export function useEnrichment(roadmapId: number, path: PathOut): Enrichment {
   });
 
   useEffect(() => {
+    if (held || now.current) return;
     if (move !== "ask" || askedByItself.current === version) return;
     askedByItself.current = version;
     mutate(version);
-  }, [move, version, mutate]);
+  }, [held, now, move, version, mutate]);
 
   usePathNotice(path, move === "offer" || move === "give up" || move === "nothing");
 
   return {
     move,
+    held,
     lost: error !== null && !refused && variables === version,
     ask: () => mutate(version),
   };

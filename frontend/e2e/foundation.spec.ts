@@ -212,18 +212,6 @@ test("opening a page moves the keyboard to its content", async ({ page }) => {
   await expect(page.getByRole("main")).toBeFocused();
 });
 
-test("a page that is not here yet leads to the current one, for the same developer", async ({
-  page,
-}) => {
-  await signInAsNew(page, "Maya Example");
-  await page.goto("account");
-
-  await page.getByRole("link", { name: "Open it in the current pages" }).click();
-
-  await expect(page).toHaveURL(/:\d+\/account$/);
-  await expect(page.locator("[data-developer-name]")).toHaveText("Maya Example");
-});
-
 test("an address that does not exist says so", async ({ page }) => {
   await signInAsNew(page);
 
@@ -259,7 +247,10 @@ test("the hosted site asks a visitor to sign in", async ({ page }) => {
   await onTheHostedSite(page, "nothing");
   await page.goto("roadmaps/3");
 
-  await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
+  await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+    "href",
+    "/auth/login?website=1",
+  );
   await expect(picker(page)).toBeHidden();
   await expectGoodPage(page);
 });

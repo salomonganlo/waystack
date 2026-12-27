@@ -87,6 +87,73 @@ def assert_signed_out(client: CsrfTestClient) -> None:
         assert client.get(path).status_code == 401
 
 
+# --- What the website's page shows (#301) ----------------------------------------------------
+
+
+def test_the_api_says_what_your_account_shows(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    app_of(site).dependency_overrides[get_now] = lambda: datetime(2030, 1, 31, 23, tzinfo=UTC)
+    sign_in(site, service)
+
+    shown = site.get(API)
+
+    assert shown.headers["Cache-Control"] == "no-store"
+    account = shown.json()
+    allowance = account.pop("ai_allowance")
+    assert allowance == site.get("/api/v1/profile/ai-allowance").json()["periods"]
+    assert [use["period"] for use in allowance] == ["month", "day"]
+    assert account == {
+        "display_name": "Ada Example",
+        "email": "ada@example.com",
+        "since": "2030-01-31",
+        "email_refusal": None,
+        "usage_kept_until": "2030-01-31",
+        "deletion": {
+            "confirmation": "delete everything",
+            "new_sign_in_needed": True,
+            "minutes_after_sign_in": 10,
+        },
+    }
+
+
+def test_the_api_says_when_a_new_sign_in_is_needed(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    sign_in(site, service, prove=True)
+    assert site.get(API).json()["deletion"]["new_sign_in_needed"] is False
+
+    later(site, timedelta(minutes=11))
+
+    assert site.get(API).json()["deletion"]["new_sign_in_needed"] is True
+
+
+@pytest.mark.parametrize(
+    ("now", "refusal"), [(TEMPORARY, "temporary"), (UNVERIFIED, "not verified")]
+)
+def test_the_api_says_why_only_the_account_opens(
+    site: CsrfTestClient, service: FakeSignInService, now: dict[str, Any], refusal: str
+) -> None:
+    sign_in(site, service)
+    sign_in(site, service, now)
+
+    account = site.get(API).json()
+
+    assert account["email_refusal"] == refusal
+    assert account["email"] == "ada@example.com"  # the one Waystack knows, not the refused one
+
+
+def test_a_local_profile_has_no_sign_in_to_show(local: CsrfTestClient) -> None:
+    assert local.get(API).status_code == 401
+    create_developer(local)
+
+    account = local.get(API).json()
+
+    assert account["since"] is account["email_refusal"] is account["usage_kept_until"] is None
+    assert account["deletion"]["new_sign_in_needed"] is False
+    assert account["email"].endswith("@example.com")
+
+
 # --- Download --------------------------------------------------------------------------------
 
 

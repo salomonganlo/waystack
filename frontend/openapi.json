@@ -6727,6 +6727,71 @@
         }
       }
     },
+    "/api/v1/account": {
+      "get": {
+        "tags": [
+          "Your account"
+        ],
+        "summary": "Show Account",
+        "description": "Whose account this is, how much of the AI allowance is used, and what a deletion takes.",
+        "operationId": "get_account",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No developer is signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-signed-in": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-signed-in",
+                      "title": "No developer is signed in",
+                      "status": 401
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-request": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-request",
+                      "title": "The request is not valid",
+                      "status": 422
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session-cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/account/export": {
       "get": {
         "tags": [
@@ -7039,6 +7104,86 @@
   },
   "components": {
     "schemas": {
+      "AccountOut": {
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email",
+            "description": "The last one Waystack accepted."
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since",
+            "description": "The day (UTC) of the first sign-in, if people sign in."
+          },
+          "email_refusal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EmailRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why Waystack refuses the email of their last sign-in, so that only this opens; null when everything does."
+          },
+          "ai_allowance": {
+            "items": {
+              "$ref": "#/components/schemas/AllowanceUseOut"
+            },
+            "type": "array",
+            "title": "Ai Allowance",
+            "description": "The month and the day; empty where no allowance applies."
+          },
+          "usage_kept_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Kept Until",
+            "description": "Up to the end of this day (UTC), a deletion now keeps a coded fingerprint of each email address that AI was used with this month. Null in local mode: none is kept."
+          },
+          "deletion": {
+            "$ref": "#/components/schemas/DeletionRules"
+          }
+        },
+        "type": "object",
+        "required": [
+          "display_name",
+          "email",
+          "since",
+          "email_refusal",
+          "ai_allowance",
+          "usage_kept_until",
+          "deletion"
+        ],
+        "title": "AccountOut",
+        "description": "What \"Your account\" shows, also to someone who may open nothing else."
+      },
       "AdjustmentKind": {
         "type": "string",
         "enum": [
@@ -7646,6 +7791,33 @@
         "title": "DeletionOut",
         "description": "The developer's data is gone from Waystack."
       },
+      "DeletionRules": {
+        "properties": {
+          "confirmation": {
+            "type": "string",
+            "title": "Confirmation",
+            "description": "The words to type."
+          },
+          "new_sign_in_needed": {
+            "type": "boolean",
+            "title": "New Sign In Needed",
+            "description": "First sign in again, at `/auth/login?prove=1`. Never in local mode."
+          },
+          "minutes_after_sign_in": {
+            "type": "integer",
+            "title": "Minutes After Sign In",
+            "description": "How long that new sign-in allows it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirmation",
+          "new_sign_in_needed",
+          "minutes_after_sign_in"
+        ],
+        "title": "DeletionRules",
+        "description": "What deleting everything takes."
+      },
       "DetectedSkillOut": {
         "properties": {
           "skill_id": {
@@ -7762,6 +7934,15 @@
         ],
         "title": "DomainYears",
         "description": "How long the developer has worked in a domain."
+      },
+      "EmailRefusal": {
+        "type": "string",
+        "enum": [
+          "not verified",
+          "temporary"
+        ],
+        "title": "EmailRefusal",
+        "description": "Why the hosted site opens nothing but \"Your account\" for someone who has an account."
       },
       "EnrichedPathOut": {
         "properties": {
@@ -10283,6 +10464,18 @@
             "title": "Needs Refresh",
             "description": "No snapshot yet, or one for another target domain or without a target company added since."
           },
+          "target_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Domain",
+            "description": "The roadmap's target domain, which the next check searches for."
+          },
           "minimum_posts": {
             "type": "integer",
             "title": "Minimum Posts",
@@ -10335,6 +10528,7 @@
           "model_switch",
           "search_on",
           "needs_refresh",
+          "target_domain",
           "minimum_posts",
           "minimum_is_default",
           "snapshot",
@@ -10376,6 +10570,18 @@
             "type": "boolean",
             "title": "Needs Refresh",
             "description": "No snapshot yet, or one for another target domain or without a target company added since."
+          },
+          "target_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Domain",
+            "description": "The roadmap's target domain, which the next check searches for."
           },
           "minimum_posts": {
             "type": "integer",
@@ -10427,6 +10633,7 @@
         "required": [
           "search_on",
           "needs_refresh",
+          "target_domain",
           "minimum_posts",
           "minimum_is_default",
           "snapshot",

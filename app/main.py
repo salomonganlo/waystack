@@ -242,6 +242,8 @@ def create_app(
     install_api(app, picker=not hosted)
     app.include_router(website(website_build))
     your_account.answer_deleted_developers(app)
+    if hosted:
+        accounts.answer_refused_sign_outs(app)
     return app
 
 

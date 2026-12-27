@@ -1,9 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useIsMutating, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
+import { getDeleteAccountMutationKey } from "./api/generated";
 import type { SessionOut } from "./api/generated/model";
 import { Layout } from "./layout/Layout";
 import { SiteHeader } from "./layout/SiteHeader";
+import { opensForEveryone } from "./pages/account/routes";
 import { Picker } from "./pages/Picker";
 import { Start } from "./pages/Start";
 import { SessionContext, sessionQuery } from "./session";
@@ -31,9 +33,11 @@ function SignedInAs({ session }: { session: SessionOut }) {
   const now = `${session.opens} ${session.developer?.id}`;
   const [atFirst] = useState(now);
   const changed = now !== atFirst;
+  // A deletion ends the session before it is answered, and then opens a page of its own.
+  const deleting = useIsMutating({ mutationKey: getDeleteAccountMutationKey() }) > 0;
   useEffect(() => {
-    if (changed) window.location.assign(import.meta.env.BASE_URL);
-  }, [changed]);
+    if (changed && !deleting) window.location.assign(import.meta.env.BASE_URL);
+  }, [changed, deleting]);
   if (changed) {
     return (
       <Layout>
@@ -54,6 +58,7 @@ function SignedInAs({ session }: { session: SessionOut }) {
 
 function Opened({ session }: { session: SessionOut }) {
   const { pathname } = useLocation();
+  if (opensForEveryone(pathname)) return <Outlet key={pathname} />;
   if (session.opens === "nothing") return session.mode === "hosted" ? <Start /> : <Picker />;
   if (session.opens === "account" && pathname !== "/account") {
     return <Navigate to="/account" replace />;
