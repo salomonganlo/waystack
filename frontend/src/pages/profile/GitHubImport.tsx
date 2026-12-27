@@ -33,7 +33,7 @@ export function GitHubImport() {
           detect.mutate({ data: { username } });
         }}
         error={detect.error}
-        busy={detect.isPending}
+        busy={detect.isPending || confirm.isPending}
         className="flex flex-wrap items-end gap-3"
       >
         <TextField
@@ -234,11 +234,14 @@ function DetectedSkill({ choice, onChange }: DetectedSkillProps) {
 
 function SuggestedRating({ choice, onChange }: DetectedSkillProps) {
   const { name } = choice.skill;
+  // The browser checks the fields of a form only: a rating that is not taken belongs to none.
+  const form = choice.taken ? undefined : "";
   return (
     <div className="flex flex-wrap items-end gap-3">
       <label className={labelClass}>
         Level
         <select
+          form={form}
           aria-label={`Level of ${name}`}
           value={choice.level}
           onChange={(event) => onChange({ ...choice, level: event.target.value as Level })}
@@ -253,6 +256,7 @@ function SuggestedRating({ choice, onChange }: DetectedSkillProps) {
         Years
         <input
           {...YEARS}
+          form={form}
           aria-label={`Years of ${name}`}
           value={choice.years}
           onChange={(event) => onChange({ ...choice, years: event.target.value })}

@@ -211,6 +211,82 @@ test("a skill in the profile keeps its rating unless the suggested one is chosen
   await expect(skillRow(page, "Rust")).toContainText("manual"); // who added it first
 });
 
+test("the suggested rating is chosen with the arrow keys, for its own skill only", async ({
+  page,
+}) => {
+  await signInAsNew(page);
+  const mine = [await addSkill(page, "Rust"), await addSkill(page, "Zig")];
+  await onGitHub(page, {
+    detected: ["Rust", "Zig"].map((name, index) => ({
+      ...newSkill(name),
+      level: "Expert",
+      profile_skill: mine[index],
+    })),
+  });
+  await page.goto("profile");
+  await importFromGitHub(page);
+  const rust = page.getByRole("group", { name: "Rust: keep your rating" });
+  const [keep, use] = [rust.getByLabel("Keep mine"), rust.getByLabel("Use suggested")];
+
+  await tabTo(page, keep);
+  await page.keyboard.press("ArrowDown");
+  await expect(use).toBeChecked();
+  await expect(use).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(keep).toBeChecked();
+  await page.keyboard.press("ArrowRight");
+  await expect(use).toBeChecked();
+  await tabTo(page, page.getByRole("button", { name: "Add the 1 selected skill" }).last());
+  await page.keyboard.press("Enter");
+
+  await expect(status(page, "1 skill updated with the suggested values.")).toBeFocused();
+  await expect(page.getByLabel("Level of Rust")).toHaveValue("Expert");
+  await expect(page.getByLabel("Level of Zig")).toHaveValue("Intermediate");
+});
+
+test("only the skills that are taken must have valid years", async ({ page }) => {
+  await signInAsNew(page);
+  await onGitHub(page, { detected: [newSkill("Rust"), newSkill("Zig")] });
+  await page.goto("profile");
+  await importFromGitHub(page);
+  const zig = page.getByRole("checkbox", { name: "Zig" });
+  const add = (count: string) => page.getByRole("button", { name: `Add the ${count}` }).first();
+  await page.getByLabel("Years of Zig").fill("");
+
+  await add("2 selected skills").click();
+  await expect(page.getByLabel("Years of Zig")).toBeFocused(); // the browser says what is missing
+  await zig.uncheck();
+  await add("1 selected skill").click();
+
+  await expect(status(page, "1 skill added to your profile.")).toBeVisible();
+  await expect(skillRow(page, "Rust")).toHaveCount(1);
+});
+
+test("another import waits until the chosen skills are added", async ({ page }) => {
+  await signInAsNew(page);
+  await onGitHub(page, { detected: [newSkill("Rust")] });
+  let addThem = () => {};
+  const mayAdd = new Promise<void>((resolve) => {
+    addThem = resolve;
+  });
+  await page.route("**/github-import/confirmations", async (route) => {
+    await mayAdd;
+    await route.continue();
+  });
+  await page.goto("profile");
+  await importFromGitHub(page);
+  const changes = changesFrom(page);
+
+  await page.getByRole("button", { name: "Add the 1 selected skill" }).first().click();
+  await expect(status(page, "Adding your skills…").first()).toBeVisible();
+  // `dispatchEvent`: a click that waits for the button to be enabled would wait for the answer.
+  await page.getByRole("button", { name: "Import" }).dispatchEvent("click");
+  addThem();
+
+  await expect(status(page, "1 skill added to your profile.")).toBeVisible();
+  expect(changes).toEqual(["POST /profile/github-import/confirmations"]);
+});
+
 test("a failed import says why, once, and skills can still be added by hand", async ({ page }) => {
   await signInAsNew(page);
   await page.goto("profile");
