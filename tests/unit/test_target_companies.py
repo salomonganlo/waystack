@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.domain.target_companies import match_length
+from app.domain.target_companies import BOARD_ERROR, checked_board, match_length
 
 
 @pytest.mark.parametrize(
@@ -22,3 +22,9 @@ def test_a_board_matches_a_company_by_the_same_key_or_a_prefix_of_four_character
     board: str, key: str, length: int
 ) -> None:
     assert match_length(board, key) == length
+
+
+def test_a_malformed_board_address_is_refused_in_our_own_words() -> None:
+    with pytest.raises(ValueError, match="Enter a job-board address") as refused:
+        checked_board("https://[boards.greenhouse.io/carelink")
+    assert str(refused.value) == BOARD_ERROR

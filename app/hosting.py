@@ -1,6 +1,8 @@
-"""Local or hosted: what each mode refuses to start with, and the host names it answers to."""
+"""Local or hosted: what each mode refuses to start with, the host names it answers to, and the
+headers of the hosted site."""
 
 import re
+from collections.abc import Mapping
 from urllib.parse import unquote, urlsplit
 
 from sqlalchemy.engine import make_url
@@ -66,6 +68,54 @@ class NeverStoredMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_unstored)
+
+
+def security_headers(sign_in_address: str, public_url: str) -> dict[str, str]:
+    """What tells browsers to load nothing but the site's own files and to show the site inside
+    no other. The pages have no inline script or `<style>`, only the bars' `style="width: …"`.
+    Signing out posts a form that is redirected to the sign-in service and back, and Chrome
+    holds redirects to `form-action` too."""
+    parts = urlsplit(sign_in_address)
+    policy = (
+        "default-src 'self'",
+        "style-src-attr 'unsafe-inline'",
+        "img-src 'self' data:",
+        "object-src 'none'",
+        "base-uri 'none'",
+        f"form-action 'self' {public_url} {parts.scheme}://{parts.netloc}",
+        "frame-ancestors 'none'",
+    )
+    return {
+        "Content-Security-Policy": "; ".join(policy),
+        # Two years, for this very name: the domain's other names are not ours to decide on.
+        "Strict-Transport-Security": "max-age=63072000",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+        "Cross-Origin-Opener-Policy": "same-origin",
+    }
+
+
+class SecurityHeadersMiddleware:
+    """Puts the same headers on every answer of the hosted site: pages, API, files and refusals.
+    Only the bare "Internal Server Error" of a crash, made outside all middleware, has none."""
+
+    def __init__(self, app: ASGIApp, headers: Mapping[str, str]) -> None:
+        self.app = app
+        self.headers = headers
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_secured(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message).update(self.headers)
+            await send(message)
+
+        await self.app(scope, receive, send_secured)
 
 
 def startup_problems(settings: Settings) -> list[str]:

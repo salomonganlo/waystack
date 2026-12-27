@@ -446,13 +446,27 @@ def test_no_error_ends_the_trying(
     assert "ada" not in caplog.text
 
 
-def run_for_a_moment(trying: SignInRemovals, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The app's background task, with many looks."""
+def run_for_a_moment(
+    trying: SignInRemovals,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    once: Callable[[], bool] = lambda: True,
+) -> None:
+    """The app's background task, with many looks: for a moment after `once` holds, however
+    long a slow machine takes to get there."""
     monkeypatch.setattr("app.account_deletion.LOOK_EVERY_SECONDS", 0.01)
 
     async def run() -> None:
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(trying.run(), 0.5)
+        running = asyncio.create_task(trying.run())
+        try:
+            for _ in range(6000):  # a minute: only a test that hangs ever waits for so long
+                if once():
+                    break
+                await asyncio.sleep(0.01)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(running, 0.5)
+        finally:
+            running.cancel()
 
     asyncio.run(run())
 
@@ -479,7 +493,7 @@ def test_a_refused_access_is_said_once_after_the_start_also_when_the_service_was
 ) -> None:
     users = FakeUsers(access=[SignInServiceUnavailable(), ManagementAccessRefused()])
 
-    run_for_a_moment(removals(engine, users, Clock()), monkeypatch)
+    run_for_a_moment(removals(engine, users, Clock()), monkeypatch, once=lambda: users.checks >= 2)
 
     assert users.checks == 2
     (said,) = errors(caplog)
@@ -494,7 +508,7 @@ def test_a_record_of_another_issuer_is_reported_and_never_asked_about(
     users = FakeUsers(issuer="https://new.example.com/oidc")
     trying = removals(engine, users, Clock(NOW + timedelta(days=1)))
 
-    run_for_a_moment(trying, monkeypatch)
+    run_for_a_moment(trying, monkeypatch, once=lambda: bool(errors(caplog)))
     assert len(errors(caplog)) == 1
     assert not asyncio.run(trying.attempt(ISSUER, "ada"))
 

@@ -150,18 +150,21 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 9. Enter a username that does not exist (e.g. `no-such-user-000000000`). Expected: "No public GitHub user has that username. Check the spelling, or add your skills by hand."
 
 - Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand." (plus "This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit." when none is set); offline "GitHub could not be reached or gave an unexpected answer. You can still add your skills by hand."; GitHub 5xx "GitHub had an error on its side. Try again later, or add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
+- Hosted site only: a sixth import within an hour gives "You can import from GitHub 5 times an hour. Try again in N minutes, or add your skills by hand." above the list. Local mode has no limit.
 - Partial import: the list, under a notice with the real causes, e.g. "3 of 12 repositories could not be read, so some skills may be missing: GitHub is limiting requests from this server (2); GitHub took too long to answer (1)."
 
-- [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, D3 + D13, D44
+- [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, #306, D3 + D13, D44
 
-### 1.4 Your account: download and delete
+### 1.4 Your account: sign out everywhere, download and delete
 
-1. As a developer you don't need any more, click the name in the header. Expected: "Your account", with "Download your data" above "Delete this profile".
+1. As a developer you don't need any more, click the name in the header. Expected: "Your account", with "Download your data" above "Delete this profile". There is no "Sign out everywhere": nobody signs in in local mode.
 2. Click "Download my data". Expected: a file `waystack-export-<date>.json` with your skills by name, every path version and every evidence attempt.
 3. Type `delete` and click "Delete this profile". Expected: "Nothing was deleted" and which words to type.
 4. Type `delete everything` and click again. Expected: "Your data is deleted"; the profile is gone from the picker, and the other profiles are as they were.
 
-- [ ] 1.4 passes · checks #262, D61
+- Hosted site only: sign in with two browsers, then click "Sign out everywhere" in one. Expected: both are signed out at their next page; someone else's browser is not. The second browser may still be known to the sign-in service, so "Sign in" there can work without a password.
+
+- [ ] 1.4 passes · checks #262, #306, D61
 
 ## 2. Gap analysis
 
@@ -656,3 +659,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
 | #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |
+| #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |

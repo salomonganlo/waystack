@@ -18,6 +18,8 @@ values that would change the first one's too. Also say:
 - an ID in the path: it is known by its name (`PATH_IDS`). Give a new name, or one used for two
   tables, with `ids={"row_id": Table}`;
 - `asks=True`: a valid request asks the AI or a search;
+- `sessions=True`: it is about web sessions, so it is not found in local mode, and its page may
+  lead to the sign-in service;
 - `project=True`: send it about the roadmap ordered by product needs.
 
 Every test below runs over the table, in local mode (developers of the profile picker) and on
@@ -107,6 +109,7 @@ class OwnData:
     query: Mapping[str, Any] | None = None
     project: bool = False
     asks: bool = False
+    sessions: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +176,7 @@ ROUTES: dict[str, Public | OwnData] = {
     "GET /skill-map": OwnData(),
     # Pages: Your account
     "GET /account": OwnData(),
+    "POST /account/sign-out-everywhere": OwnData(sessions=True),
     "GET /account/export": OwnData(),
     "POST /account/deletion": OwnData(form={"confirmation": "delete everything"}),
     # Pages: goals and roadmaps
@@ -220,6 +224,7 @@ ROUTES: dict[str, Public | OwnData] = {
     "PUT /api/v1/profile/preferred-model": OwnData(json={"preferred_model": MODELS[0].name}),
     "GET /api/v1/profile/ai-allowance": OwnData(),
     # JSON API: Your account
+    "DELETE /api/v1/account/sessions": OwnData(sessions=True),
     "GET /api/v1/account/export": OwnData(),
     "POST /api/v1/account/deletion": OwnData(json={"confirmation": "delete everything"}),
     # JSON API: goals and roadmaps
@@ -748,9 +753,18 @@ def test_a_valid_request_neither_shows_nor_changes_anothers_data(world: World, r
         asked = Outside.naming(second.marker, second.custom_skill)
         asked.answer(second.client)
 
-        answer = send(second.client, route, usable_ids(second, route), headers=headers)
+        answer = send(
+            second.client,
+            route,
+            usable_ids(second, route),
+            headers=headers,
+            follow_redirects=not how.sessions,  # the sign-in service is another site
+        )
 
-        assert answer.status_code < 400, f"not a valid request: {answer.text}"
+        if how.sessions and world.mode is AppMode.LOCAL:
+            assert answer.status_code == 404
+        else:
+            assert answer.status_code < 400, f"not a valid request: {answer.text}"
         assert bool(asked.was_sent()) == how.asks, (
             f"{route}: asks=True is for a route whose valid request asks the AI or a search,"
             " and this one must really ask"

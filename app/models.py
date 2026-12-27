@@ -122,6 +122,9 @@ class Account(SQLModel, table=True):
     created_at: datetime
     last_sign_in_at: datetime
     last_active_at: datetime  # at most a day behind
+    # GitHub imports in the hour that began at `github_imports_since` (`app/github_import.py`).
+    github_imports: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    github_imports_since: datetime | None = None
 
 
 class EmailRefusal(StrEnum):
