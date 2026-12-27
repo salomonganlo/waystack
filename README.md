@@ -138,7 +138,7 @@ Each main scenario has an interaction diagram (browser, route, domain, agent, LL
 
 **Hosted mode, not public yet:** accounts, with sign-in through a self-hosted Logto (GitHub, Google, or email and password).
 
-**Started:** a React + TypeScript website in [`frontend/`](frontend/README.md), which the app serves at `/app`. It has the profile picker, the header, your account and the hosted site's sign-in so far; its other pages lead to the HTMX pages, which stay the main ones until the website covers all five capabilities.
+**Started:** a React + TypeScript website in [`frontend/`](frontend/README.md), which the app serves at `/app`. It has the profile picker, the skill profile with its settings, the GitHub import and the goals, the skill map, the roadmap with its gap, path, progress and market, your account, and the hosted site's sign-in. The HTMX pages stay the main ones for now.
 
 **MCP server:** Waystack from an assistant such as Claude Code, on your own machine; see [Use it from an assistant](#use-it-from-an-assistant-mcp). The hosted one, with sign-in, is built but not public yet.
 

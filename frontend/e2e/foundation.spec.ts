@@ -86,28 +86,29 @@ test("another roadmap is another page: nothing on screen is kept from the one be
   page,
 }) => {
   await signInAsNew(page);
-  await page.goto("roadmaps/3");
-  const heading = page.getByRole("heading", { name: "Roadmap" });
-  await heading.evaluate((element) => element.setAttribute("data-of", "3"));
+  const open = (template_id: string) =>
+    send<{ id: number }>(page, "POST", "/roadmaps", { template_id });
+  const first = await open("python-backend");
+  const second = await open("data-engineer");
+  await page.goto(`roadmaps/${first.id}`);
+  await page.getByLabel("Add a skill to the gap").fill("Typed for the first");
 
-  await page.evaluate(() => {
-    history.pushState(null, "", "/app/roadmaps/4");
+  await page.evaluate((id) => {
+    history.pushState(null, "", `/app/roadmaps/${id}`);
     window.dispatchEvent(new PopStateEvent("popstate"));
-  });
+  }, second.id);
 
-  await expect(page.getByRole("link", { name: "Open it in the current pages" })).toHaveAttribute(
-    "href",
-    "/roadmaps/4",
-  );
-  await expect(heading).not.toHaveAttribute("data-of");
+  await expect(page.getByRole("heading", { name: "Data engineer", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Add a skill to the gap")).toHaveValue("");
 });
 
 test("nothing of one developer shows after switching to another (#207)", async ({ page }) => {
   await signInAsNew(page, "Maya Example");
   await page.goto("");
   await signedInAs(page, "Maya Example");
+  await expect(page).toHaveURL(/\/profile$/); // the start page leads there, and drops its notices
   // Empty, but there: a screen reader only says what appears in a region that it knows.
-  await expect(page.getByRole("status").filter({ hasText: /^$/ })).toHaveCount(1);
+  await expect(page.locator("main > div[role=status]")).toHaveText("");
   // A notice for Maya, and an answer for them that comes only once Leo is there.
   await page.route("**/api/v1/session/developer", (route) => route.fulfill({ status: 500 }), {
     times: 1,
@@ -166,8 +167,10 @@ test("an old CSRF token is refused, and trying again works", async ({ page }) =>
 
   await page.getByLabel("Display name").fill("Maya Example");
   await page.getByLabel("Email").fill(newEmail());
+  const newToken = page.waitForResponse("**/api/v1/session");
   await page.getByRole("button", { name: "Create profile" }).click();
   await expect(page.getByRole("alert")).toHaveText("This page was out of date. Please try again.");
+  await (await newToken).finished();
 
   await page.getByRole("button", { name: "Create profile" }).click();
   await signedInAs(page, "Maya Example");
@@ -207,21 +210,6 @@ test("opening a page moves the keyboard to its content", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Your account" })).toBeVisible();
   await expect(page).toHaveTitle("Your account · Waystack");
   await expect(page.getByRole("main")).toBeFocused();
-});
-
-test("a page that is not here yet leads to the current one, for the same developer", async ({
-  page,
-}) => {
-  await signInAsNew(page, "Maya Example");
-  const { id } = await send<{ id: number }>(page, "POST", "/roadmaps", {
-    template_id: "python-backend",
-  });
-  await page.goto(`roadmaps/${id}`);
-
-  await page.getByRole("link", { name: "Open it in the current pages" }).click();
-
-  await expect(page).toHaveURL(new RegExp(`:\\d+/roadmaps/${id}$`));
-  await expect(page.locator("[data-developer-name]")).toHaveText("Maya Example");
 });
 
 test("an address that does not exist says so", async ({ page }) => {

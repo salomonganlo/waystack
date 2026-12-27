@@ -176,6 +176,7 @@ def first_writes_together(
     *,
     pause_between_writes: float = 0.0,
     leads: Callable[[], bool] | None = None,
+    decides: Callable[[str], bool] = lambda _: True,
 ) -> Iterator[None]:
     """Hold each thread at its first write (or row lock, on Postgres) until all `threads` are
     at theirs: every one has then read what it needs before any has written. Each then waits a
@@ -183,7 +184,8 @@ def first_writes_together(
 
     `pause_between_writes` lets the threads take several locks in turn: a deadlock shows.
     `leads` says whether the calling thread writes first: the others then start their first
-    write while its transaction is open."""
+    write while its transaction is open. `decides` tells which of the leader's statements settles
+    who is first, when its first lock is on something that the others don't need."""
     together = threading.Barrier(threads, timeout=5)
     met = threading.local()
     leader_wrote = threading.Event()
@@ -200,8 +202,8 @@ def first_writes_together(
         elif writes:
             time.sleep(pause_between_writes)
 
-    def after_a_write(*_: object) -> None:
-        if getattr(met, "yes", False) and leads is not None and leads():
+    def after_a_write(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if getattr(met, "yes", False) and leads is not None and leads() and decides(statement):
             leader_wrote.set()
 
     def at_a_commit(_conn: object) -> None:

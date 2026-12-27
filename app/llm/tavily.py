@@ -16,7 +16,7 @@ from typing import cast
 from langchain_tavily import TavilyExtract, TavilySearch
 from langchain_tavily._utilities import TavilySearchAPIWrapper
 
-from app.config import Settings
+from app.config import TAVILY_API, Settings
 from app.domain.market import PostSearch
 from app.llm.paid_calls import (
     CallMeter,
@@ -29,13 +29,18 @@ from app.llm.prices import EXTRACT_CREDITS, FREE, SEARCH_CREDITS, credits_cost
 
 
 def _plain_key(settings: Settings) -> str | None:
-    """The Tavily key as plain text; None when no key is set.
+    """The Tavily key as plain text; None when no key is set. Any other address than Tavily's
+    own gets a stand-in, as the client sends some key with each call.
 
     langchain-tavily turns whatever key it is given into a string before wrapping it in
     its own `SecretStr`, so a `SecretStr` from us would reach Tavily as "**********" and
     every call would be refused (#181).
     """
-    return None if settings.tavily_api_key is None else settings.tavily_api_key.get_secret_value()
+    if settings.tavily_api_key is None:
+        return None
+    if settings.tavily_api_url != TAVILY_API:
+        return "not-the-key"
+    return settings.tavily_api_key.get_secret_value()
 
 
 async def _paid(
@@ -93,7 +98,12 @@ def build_link_reader(settings: Settings, meter: CallMeter) -> ReadLink | None:
     """A reader of one link through Tavily Extract; None when no Tavily key is set."""
     if (key := _plain_key(settings)) is None:
         return None
-    tool = TavilyExtract(tavily_api_key=key, extract_depth="basic", include_usage=True)
+    tool = TavilyExtract(
+        tavily_api_key=key,
+        api_base_url=settings.tavily_api_url,
+        extract_depth="basic",
+        include_usage=True,
+    )
 
     async def read_link(url: str) -> object:
         # The raw response, an `{"error": ...}` object, or a handled tool error as text:
@@ -117,6 +127,7 @@ def build_resource_search(settings: Settings, meter: CallMeter) -> SearchResourc
         return None
     tool = TavilySearch(
         tavily_api_key=key,
+        api_base_url=settings.tavily_api_url,
         max_results=SEARCH_RESULTS,
         topic="general",
         search_depth="basic",
@@ -149,7 +160,9 @@ def build_market_search(settings: Settings, meter: CallMeter) -> SearchPosts | N
     """
     if (key := _plain_key(settings)) is None:
         return None
-    wrapper = TavilySearchAPIWrapper.model_validate({"tavily_api_key": key})
+    wrapper = TavilySearchAPIWrapper.model_validate(
+        {"tavily_api_key": key, "api_base_url": settings.tavily_api_url}
+    )
 
     async def search(request: PostSearch) -> object:
         # The raw response; a failure raises, and `check_market` falls back.

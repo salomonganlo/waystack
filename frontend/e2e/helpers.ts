@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 const API = "/api/v1";
 
@@ -62,4 +62,25 @@ export async function recordText(page: Page, selector: string): Promise<() => Pr
     return seen;
   }, selector);
   return () => seen.evaluate((texts) => texts.slice(1));
+}
+
+/** Two clicks with nothing between them, not even a render: `second` may be another button. */
+export async function clickTwice(first: Locator, second = first): Promise<void> {
+  const other = await second.elementHandle();
+  await first.evaluate((button: HTMLElement, other) => {
+    button.click();
+    (other as HTMLElement).click();
+  }, other);
+}
+
+/** The changes that the page asks the API for from now on, such as "POST /roadmaps", without those
+ * that match `except`. */
+export function changesFrom(page: Page, except?: RegExp): string[] {
+  const changes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "GET") return;
+    const change = `${request.method()} ${request.url().split("/api/v1")[1]}`;
+    if (!except?.test(change)) changes.push(change);
+  });
+  return changes;
 }

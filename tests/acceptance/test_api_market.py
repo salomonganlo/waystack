@@ -8,9 +8,15 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlmodel import Session, select
 
+from app.domain.gap import Gap
 from app.domain.market import PostSearch
 from app.domain.product_needs import ProductNeedsAnswer
+from app.domain.replan import Shifts
+from app.models import MarketSnapshot, PathVersion, ProductNeeds, Roadmap
+from app.roadmaps import PRIORITY_TRIES, Roadmaps
 from tests.acceptance.test_api_free_text_goals import (
     AI_ERRORS,
     ANTHROPIC,
@@ -129,6 +135,72 @@ def test_a_market_check_is_stored_and_orders_the_path(client: TestClient, today:
     ]
     path = client.get(f"{url}/path").json()
     assert (path["version"], skill_ids(path["steps"])[0]) == (2, DOCKER)
+
+
+@pytest.mark.parametrize("source", ["market", "product-needs"])
+def test_a_page_read_as_soon_as_an_answer_is_stored_leaves_its_reasons_in_the_path(
+    client: TestClient, source: str
+) -> None:
+    """The header re-plans too: it must never find the answer without the path it gives."""
+    if source == "market":
+        url, _ = with_market(client)
+        use_chat_models(client, FakePostReader(by_post=demand_readings(26, DEMAND)))
+        table, reason = MarketSnapshot, "market demand"
+    else:
+        url = with_project(client)
+        use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["PostgreSQL"])))
+        table, reason = ProductNeeds, "product needs"
+    client.get(f"{url}/path")
+    engine = cast(FastAPI, client.app).state.engine
+    read: list[int] = []
+
+    def read_the_header(_: Session) -> None:
+        with Session(engine) as other:
+            stored = other.exec(select(table)).first()
+        if stored is not None and not read:
+            read.append(0)  # the requests below commit too
+            read[0] = client.get("/api/v1/header").status_code
+
+    event.listen(Session, "after_commit", read_the_header)
+    try:
+        assert client.post(f"{url}/{source}").status_code == 200
+    finally:
+        event.remove(Session, "after_commit", read_the_header)
+
+    assert read == [200]
+    path = client.get(f"{url}/path").json()
+    assert path["version"] == 2
+    assert any(reason in change["reason"] for change in path["changes"])
+
+
+def test_an_answer_that_never_plans_first_is_kept_without_its_reasons(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was paid for: another request that stores the next version each time costs only the
+    reasons, and the path still follows the answer."""
+    url, _ = with_market(client)
+    use_chat_models(client, FakePostReader(by_post=demand_readings(26, DEMAND)))
+    client.get(f"{url}/path")
+    planned_now, lost = Roadmaps._planned_now, []
+
+    def beaten(
+        self: Roadmaps, roadmap: Roadmap, shifts: Callable[[Gap], Shifts] | None = None
+    ) -> PathVersion | None:
+        if shifts is None:
+            return planned_now(self, roadmap)
+        lost.append(1)
+        self.session.rollback()
+        return None
+
+    monkeypatch.setattr(Roadmaps, "_planned_now", beaten)
+
+    assert client.post(f"{url}/market").status_code == 200
+
+    assert len(lost) == PRIORITY_TRIES
+    assert len(client.get(f"{url}/market").json()["snapshot"]["posts"]) == 26
+    path = client.get(f"{url}/path").json()
+    assert (path["version"], skill_ids(path["steps"])[0]) == (2, DOCKER)
+    assert not any("market demand" in change["reason"] for change in path["changes"])
 
 
 def test_a_stored_snapshot_stays_readable_without_a_search_key(client: TestClient) -> None:

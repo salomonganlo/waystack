@@ -324,9 +324,9 @@ def render_gap_view(
     before its first attempt; otherwise it offers a retry, so a failure never loops. Once
     its attempts are used up it does neither, and says that the standard text stays.
     """
+    version = roadmaps.current_path(roadmap)
     adjustments = roadmaps.adjustments(roadmap)
     gap = roadmaps.gap(roadmap, adjustments)
-    version = roadmaps.current_path(roadmap, gap)
     companies = roadmaps.target_companies(roadmap)
     suggestions = roadmaps.market_suggestions(roadmap, gap, companies)
     snapshot = roadmaps.market_snapshot(roadmap)

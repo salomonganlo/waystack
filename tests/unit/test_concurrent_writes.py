@@ -19,12 +19,13 @@ from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
 from app.domain.evidence import Review, Verdict
-from app.domain.gap import GapAdjustment
+from app.domain.gap import CustomSkillRef, GapAdjustment
 from app.domain.goal_interpretation import GoalTarget
 from app.domain.goal_templates import load_goal_templates
 from app.domain.market import CompanyPosts, MarketCheck, Post, SearchScope
 from app.domain.path import StepStatus
 from app.domain.profile import GoalType, Level
+from app.domain.replan import ChangeReason
 from app.domain.skill_graph import SkillGraph, load_skill_graph
 from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES, NamedCompany
 from app.evidence import PendingReview, start_review, store_review
@@ -51,6 +52,7 @@ from app.models import (
     Step,
     TargetCompany,
 )
+from app.models import GapAdjustment as StoredAdjustment
 from app.profile_settings import domain_rows, find_domain, remove_domain_experience, store_domain
 from app.roadmap_settings import set_project_description, set_target_domain
 from app.roadmaps import Refusal, Roadmaps
@@ -303,6 +305,43 @@ def test_a_company_removed_while_a_market_check_is_stored_leaves_no_posts(
     with Session(engine) as session:
         (snapshot,) = session.exec(select(MarketSnapshot))
         assert snapshot.company_posts == []
+
+
+@pytest.mark.parametrize("view_leads", [True, False])
+def test_a_ranking_stored_while_a_view_re_plans_is_kept_with_its_reasons(
+    engine: Engine, graph: SkillGraph, roadmap_id: int, view_leads: bool
+) -> None:
+    """The view stores version 2 for a change of the profile. The ranking then plans again, from
+    that version: the answer was paid for, and is never dropped for a lost race."""
+    docker, git = graph.find_by_name("Docker"), graph.find_by_name("Git")
+    assert docker is not None and git is not None
+    with Session(engine) as session:
+        roadmap = session.get_one(Roadmap, roadmap_id)
+        roadmap.goal_type = GoalType.PROJECT
+        rust = custom_skill_named(session, session.get_one(Developer, 1), graph, "Rust")
+        session.flush()
+        assert rust.id is not None
+        added = GapAdjustment.add(CustomSkillRef(rust.id), Level.BEGINNER)
+        session.add(StoredAdjustment.storing(roadmap_id, added))
+        session.commit()
+
+    def view(roadmaps: Roadmaps) -> None:
+        roadmaps.current_path(roadmaps.session.get_one(Roadmap, roadmap_id))
+
+    def store(roadmaps: Roadmaps) -> None:
+        roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
+        roadmaps.store_product_needs(roadmap, "Goal", [git.id, docker.id], TODAY)
+
+    order = (view, store) if view_leads else (store, view)
+    at_once(engine, graph, *order, in_order=True)
+
+    with Session(engine) as session:
+        (ranked,) = session.exec(select(ProductNeeds))
+        assert ranked.ranked() == [git.id, docker.id]
+        versions = session.exec(select(PathVersion).order_by(col(PathVersion.number))).all()
+        assert [version.steps[0].skill_id for version in versions] == [docker.id, docker.id, git.id]
+        reasons = {change.reason for version in versions for change in version.changes}
+        assert ChangeReason.NEEDS in reasons
 
 
 @pytest.mark.parametrize("change_leads", [True, False])

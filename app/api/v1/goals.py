@@ -20,8 +20,8 @@ from app.api.v1.problems import (
     invalid,
     problem_responses,
 )
-from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef
-from app.domain.domains import MAX_DOMAIN_NAME
+from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef, TargetSkillOut
+from app.domain.domains import DOMAINS, MAX_DOMAIN_NAME
 from app.domain.follow_ups import (
     MAX_QUESTION_LENGTH,
     MAX_QUESTIONS,
@@ -32,7 +32,7 @@ from app.domain.gap import SkillKey
 from app.domain.goal_templates import GoalTemplate
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.product_needs import PrioritySource, Purpose
-from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
+from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.goals import (
     ANSWER_ERRORS,
     RoadmapAnswers,
@@ -48,13 +48,6 @@ from app.utc import UtcDatetime
 from app.web import GoalTemplates, Today
 
 router = APIRouter(tags=["Goals and roadmaps"])
-
-
-class TargetSkillOut(BaseModel):
-    """A skill a goal requires, and how well."""
-
-    skill: SkillRef
-    level: Level
 
 
 class GoalTemplateOut(BaseModel):
@@ -214,9 +207,17 @@ def list_goal_templates(
     return [GoalTemplateOut.of(template, label) for template in goal_templates.values()]
 
 
+@router.get("/known-domains", operation_id="list_known_domains")
+def list_known_domains() -> list[str]:
+    """The domains to suggest where one is asked for; any other may be given too."""
+    return list(DOMAINS)
+
+
 @router.get("/roadmaps", operation_id="list_roadmaps")
 def list_roadmaps(roadmaps: ApiRoadmaps) -> list[RoadmapOut]:
-    """The developer's roadmaps, the latest updated first."""
+    """The developer's roadmaps, the latest updated first. Like reading the header, this first
+    re-plans the active one when the profile or the gap changed; the others show as they were
+    last planned."""
     return [RoadmapOut.of(row) for row in roadmap_rows(roadmaps)]
 
 

@@ -25,7 +25,8 @@ How to read it:
 - [10. Product needs and "job or build?"](#10-product-needs-and-job-or-build)
 - [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
 - [12. From an assistant (MCP)](#12-from-an-assistant-mcp)
-- [13. The new website (`/app`)](#13-the-new-website-app)
+- [13. The new website: gap, path and progress](#13-the-new-website-gap-path-and-progress)
+- [14. The new website: account, sign-in, settings and market](#14-the-new-website-account-sign-in-settings-and-market)
 - [Issue → scenario table](#issue--scenario-table)
 
 ## Quick tour (3 minutes)
@@ -107,6 +108,10 @@ Each gives the same fallback with a different reason (from `app/llm/failures.py`
 - Use a current Chromium or Firefox with the devtools Network tab open: htmx answers show there.
 - For **[no JS]** scenarios, turn JavaScript off for `127.0.0.1` in the browser's site settings, and back on afterwards.
 
+### 0.7 The new website
+
+`make website` builds it, and the app serves it at `/app`; with `make dev` it is also at <http://127.0.0.1:5173/app/>. It knows the same developer as the current pages. Where a scenario has a "New website" line, do it there too: once with the keyboard alone (Tab, Shift+Tab, Enter, Space, the arrow keys), and once at 375 px wide (devtools, device toolbar). Expected at 375 px: nothing is wider than the screen.
+
 ## 1. Skill profile
 
 Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; decisions D3 + D13, D14, D18, D44.
@@ -136,6 +141,8 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 7. Try years `1.5` or `51`. Expected: the browser refuses the field (`step="1"`, `max="50"`); nothing is stored.
 8. Click "Remove" on a row; reload. Expected: it is gone.
 
+- **New website:** `/app/profile`, the same steps. By keyboard: Tab to "Search" and type; Tab to the list and choose with the arrow keys; Tab to "Years of experience" and press Enter to add. A line under the button says what is in your profile now. In a row, Tab to the level, the years, "Save" and "Remove"; "… saved." or "… removed." shows under the list. A refused skill (step 6) says why above its own form, not above the table. At 375 px a skill takes three lines in place of a table row.
+
 - [ ] 1.2 passes · checks #2, #18, #19 (a crafted id gives 422, not reproducible by hand), #56, D14
 
 ### 1.3 Import from GitHub **[GitHub]**
@@ -154,6 +161,8 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 - Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand." (plus "This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit." when none is set); offline "GitHub could not be reached or gave an unexpected answer. You can still add your skills by hand."; GitHub 5xx "GitHub had an error on its side. Try again later, or add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
 - Hosted site only: a sixth import within an hour gives "You can import from GitHub 5 times an hour. Try again in N minutes, or add your skills by hand." above the list. Local mode has no limit.
 - Partial import: the list, under a notice with the real causes, e.g. "3 of 12 repositories could not be read, so some skills may be missing: GitHub is limiting requests from this server (2); GitHub took too long to answer (1)."
+
+- **New website:** `/app/profile`, the same steps. By keyboard: type the username and press Enter; Tab to a tick box and press Space; choose "Keep mine" or "Use suggested" with the arrow keys; Tab to "Add the N selected skills" and press Enter. The focus then goes to "N skills added to your profile.". The messages of steps 6 and 9 and of the failure variants show in the import part itself, each once.
 
 - [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, #306, D3 + D13, D44
 
@@ -247,6 +256,8 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 2. Expected: one card per tree of the skill graph with her skills: Python "Intermediate" (known), Git "Intermediate · done", SQL "Beginner → Intermediate" with a "Step 3" link; AI-assisted coding under "Outside the graph"; the trees with nothing known or needed folded under "Rest of the graph (N trees, nothing known or needed)".
 3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step (a later "Step N") lands on it and opens it; it stays open when the market or AI answer redraws the path, unless you fold it again. With JavaScript off it lands on the one-line summary, folded (#219).
 4. As Sam Newcomer (empty profile), expected: no "Skill map" link in the header; opening `/skill-map` says "Your map is empty for now. Add your skills to your skill profile to see where you stand."
+
+- **New website:** `/app/skill-map`, the same steps. By keyboard: Tab goes from link to link; Enter follows a "Step N" link, and Enter on "Rest of the graph" opens it. A step link opens that step on the roadmap page, with the focus on it. At 375 px the trees stand in one column.
 
 - [ ] 3.5 passes · checks #190, #219
 
@@ -560,6 +571,8 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 4. Open a page and click a header link without typing. Expected: no prompt.
 5. **[no JS]** Expected: no prompt and the forms work as before (the prompt is a small vendored script, progressive enhancement only).
 
+- **New website:** in `/app/profile`, with a goal typed or a question answered. A link, Back and "Switch developer" show the website's own "Leave without saving?": "Stay on this page" (or Esc) keeps what was typed. Closing the tab gets the browser's own question. After "Build my roadmap" nothing asks.
+
 - [ ] 11.4 passes · checks #187
 
 ## 12. From an assistant (MCP)
@@ -578,20 +591,39 @@ If it does not connect, run the part after `--` by itself: it says what is wrong
 
 - [ ] 12 passes · checks #302 (the hosted server: `tests/acceptance/test_mcp_hosted.py`)
 
-## 13. The new website (`/app`)
+## 13. The new website: gap, path and progress
+
+The roadmap page of the React website shows what the current page shows, so the scenarios of sections 2, 3, 4, 5 and 6 apply to it with the differences below. Build it once with `make website` (or use `make dev` and port 5173), choose the same demo developer at `/app/`, and open `/app/roadmaps/N` instead of `/roadmaps/N`. The market, the target companies and the product needs are not part of this section.
+
+Do each step twice: once with a wide window, and once at 375 px (devtools, device toolbar, width 375). Nothing may be wider than the screen; only the gap table scrolls sideways inside its card.
+
+**By keyboard alone:** Tab and Shift+Tab move, Enter opens a link, presses a button or sends a one-line field, Space or Enter opens and folds a step.
+
+1. **Gap (2.1 to 2.3).** Tab to "Exclude" in a gap row and press Enter. Expected: the skill moves to "Excluded by you", "What changed" shows under the "Add to gap" form, the header's deadline follows (with a runway set), and the next Tab goes on from "What changed". Undo it the same way. Add `Rust` with Enter in the field: it is emptied. "AI-assisted coding" has no button, and the line under the table says that it can't be excluded.
+2. **Path and versions (3.1 to 3.3).** Tab to a folded step, press Enter: it opens. The next step can be folded too. Open "Version history" and go through the versions with their links.
+3. **A link to a step (3.5).** Open `/app/roadmaps/N#step-5`. Expected: step 5 is open, in view and has the focus. Exclude an earlier skill: the same skill stays open under its new number. Fold it: it stays folded after the next change (#219).
+4. **Evidence typed while the path changes.** Type evidence in a folded step without sending it. In a second tab, complete the step before it, then come back. Expected: the path is the new one and your text is still there. Then exclude the skill you typed for: the text shows above the steps, and undoing the exclusion puts it back in its step. A header link, Back and "Switch developer" ask "Leave without saving?"; "Leave" drops the text.
+5. **AI off (0.4), 5.3 and 5.5.** Open a new roadmap. Expected: the notice at the top, the standard text, and "Retry AI". Submit evidence: the notice, "Not reviewed: AI unavailable" under the step, and an empty form. Tab to "Mark as done (self-reported)" and press Enter: the step folds as "Done · self-reported" and the next one opens.
+6. **[AI] Paid once (5.3).** Open a new roadmap in two tabs at once, with the Network tab open. Expected: both say "AI is writing your steps… you can keep working."; one `enrichment` request writes the text, and the other tab shows it a few seconds later by itself (there is no "Check again" here). Exclude a skill while the AI writes: the page never goes back to the older path.
+7. **A stale step (4.3).** As in 4.3, with two tabs, but do not go back to the window before you click (coming back reads the path again). Expected: the message shows at the step (above the steps when it left the path), and is still there after the AI's notice at the top.
+8. **Deadline (6, steps 3 to 11).** With a runway set, change the buffer with Enter in its field. Expected: the late steps, the badge at the top and the header follow together.
+
+- [ ] 13 passes · checks #300, #208, #219, #187
+
+## 14. The new website: account, sign-in, settings and market
 
 Issue #301; decision D69. The new website is not the main one yet. Do each scenario twice: once with the keyboard only (Tab, Shift+Tab, Enter, Space, arrow keys), and once in a window 375 px wide (devtools, device toolbar). Expected everywhere: you always see where the keyboard is, it never jumps back to the top of the page after an action, and nothing scrolls sideways.
 
-### 13.1 Your account
+### 14.1 Your account
 
 1. Open <http://127.0.0.1:8000/app/>, choose a profile you don't need any more, and open its name in the header. Expected: "Your account", then "Download your data" and "Delete this profile"; no "Sign out everywhere".
 2. Choose "Download my data". Expected: the same file as in 1.4.
 3. Type `delete` in the last field and press Enter. Expected: a message that names the words to type, and `delete` still in the field.
 4. Type `delete everything` and press Enter. Expected: "Your data is deleted". "Choose another profile" leads to the picker, without that profile.
 
-- [ ] 13.1 passes · checks #301
+- [ ] 14.1 passes · checks #301
 
-### 13.2 Sign-in and refusals, with an invented sign-in service
+### 14.2 Sign-in and refusals, with an invented sign-in service
 
 The hosted site runs on your own machine here; no account and no real address is needed.
 
@@ -607,19 +639,19 @@ The hosted site runs on your own machine here; no account and no real address is
 10. `https://down.example.com/app/`, "Sign in". Expected: "Signing in does not work right now". Open `/app/sign-in-problem/temporary-email` there and choose "Sign out and use another account". Expected: "You are signed out of Waystack", which says that the sign-in service may still know you.
 11. Sign in, open "Your account", and in devtools (Network) block requests to `/api/v1/session`, so that this tab does not notice what comes. Sign in again in a second tab, then choose "Sign out" in the first, stop blocking and reload. Expected: "You were not signed out", never a page of raw JSON; "Sign out" there works. The same for "Sign out everywhere".
 
-- [ ] 13.2 passes · checks #301, D69
+- [ ] 14.2 passes · checks #301, D69
 
-### 13.3 Settings
+### 14.3 Settings
 
-No page of the new website shows them yet: with the server of 13.2 running, open `https://127.0.0.1:8012/app/`, make a profile, then open `/app/parts/settings`.
+No page of the new website shows them yet: with the server of 14.2 running, open `https://127.0.0.1:8012/app/`, make a profile, then open `/app/parts/settings`.
 
 1. Do 6 (steps 1, 2 and 7) and 7 (steps 1 to 3) here. Expected: the same texts, and the header's runway follows at once.
 2. "Preferred model": choose "OpenAI · gpt-y". Expected: the folded card says so, also after a reload.
-3. There is no "AI allowance" card in local mode. On the hosted site of 13.2 the allowance is on "Your account", with two bars and their dates.
+3. There is no "AI allowance" card in local mode. On the hosted site of 14.2 the allowance is on "Your account", with two bars and their dates.
 
-- [ ] 13.3 passes · checks #301
+- [ ] 14.3 passes · checks #301
 
-### 13.4 Market demand, target companies and product needs
+### 14.4 Market demand, target companies and product needs
 
 No page of the new website shows them yet. On the same site, build a roadmap from "Python backend" on the HTMX pages (`https://127.0.0.1:8012/`), then open `/app/parts/market/1` (with your roadmap's number).
 
@@ -631,7 +663,7 @@ No page of the new website shows them yet. On the same site, build a roadmap fro
 6. Without a search key: the same role on `https://localhost:8012/`. Expected: the quiet line "Job market search is off: set TAVILY_API_KEY to turn it on.", no AI notice, and nothing to retry.
 7. A role in your own words, "Become an astronomer", on `https://127.0.0.1:8012/`. Expected: no market section at all.
 
-- [ ] 13.4 passes · checks #208, #301
+- [ ] 14.4 passes · checks #208, #301
 
 ## Issue → scenario table
 
@@ -732,6 +764,8 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
 | #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |
+| #299 | New website: skill profile, GitHub import, skill map, goals | 1.2, 1.3, 3.5, 11.4 (their "New website" lines) |
 | #302 | MCP server | 12 (the hosted one: `tests/acceptance/test_mcp_hosted.py`) |
-| #301 | New website: account, sign-in, settings, market | 13 (automated: `frontend/e2e/`) |
+| #301 | New website: account, sign-in, settings, market | 14 (automated: `frontend/e2e/`) |
 | #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |
+| #300 | New website: gap, path and progress | 13 |

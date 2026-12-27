@@ -198,7 +198,7 @@ def test_a_lost_race_is_stale_and_leaves_the_profile_unchanged(
 
 
 def test_current_path_uses_the_winners_version_when_another_request_stored_first(
-    engine: Engine, session: Session, graph: SkillGraph
+    engine: Engine, session: Session, graph: SkillGraph, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     roadmaps, roadmap = planned(session, graph, "Git", "Docker")
     git, docker = skill_id(graph, "Git"), skill_id(graph, "Docker")
@@ -208,6 +208,7 @@ def test_current_path_uses_the_winners_version_when_another_request_stored_first
         items=tuple(item for item in current.items if item.skill != git),
         excluded=(git,),
     )
+    monkeypatch.setattr(roadmaps, "gap", lambda _: ours)
 
     def other_request(*_: object) -> None:  # Docker leaves first: their version 2 wins
         with Session(engine) as other:
@@ -216,7 +217,7 @@ def test_current_path_uses_the_winners_version_when_another_request_stored_first
 
     event.listen(Session, "before_flush", other_request, once=True)
     try:
-        version = roadmaps.current_path(roadmap, ours)
+        version = roadmaps.current_path(roadmap)
     finally:
         event.remove(Session, "before_flush", other_request)
 
