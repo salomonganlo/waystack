@@ -3,17 +3,40 @@
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
-/** For a part whose buttons can disappear with what they act on: `keepFocus()` after the change
- * puts the keyboard on the part (its element gets `ref` and `tabIndex={-1}`), if its button is
- * gone. Else the keyboard would start again at the top of the page. */
+/** For a part whose buttons can disappear with what they act on: `keepFocus()` once the change is
+ * made puts the keyboard on the part (its element gets `ref` and `tabIndex={-1}`) when the button
+ * goes, however late that is. Else the keyboard would start again at the top of the page. Someone
+ * who went elsewhere meanwhile stays there. */
 export function useKeptFocus<T extends HTMLElement>(): [RefObject<T | null>, () => void] {
   const ref = useRef<T>(null);
+  const lastUsed = useRef<Node>(null); // what the person last went to or clicked
+  const stopWaiting = useRef(() => {});
+  useEffect(() => {
+    const note = ({ target }: Event) => {
+      if (target instanceof Node) lastUsed.current = target;
+    };
+    document.addEventListener("focusin", note, true);
+    document.addEventListener("click", note, true);
+    return () => {
+      document.removeEventListener("focusin", note, true);
+      document.removeEventListener("click", note, true);
+      stopWaiting.current();
+    };
+  }, []);
   const keepFocus = useCallback(() => {
-    // After the change is drawn: until then the button is still there.
-    requestAnimationFrame(() => {
+    const button = lastUsed.current;
+    const settle = () => {
+      if (button?.isConnected && lastUsed.current === button) return; // it is still there
+      changes.disconnect();
+      if (lastUsed.current !== button) return; // the person went elsewhere
       const { activeElement } = document;
       if (activeElement === null || activeElement === document.body) ref.current?.focus();
-    });
+    };
+    const changes = new MutationObserver(settle);
+    stopWaiting.current();
+    stopWaiting.current = () => changes.disconnect();
+    changes.observe(document, { childList: true, subtree: true });
+    settle();
   }, []);
   return [ref, keepFocus];
 }

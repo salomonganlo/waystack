@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
 const API = "/api/v1";
 
@@ -49,6 +49,16 @@ export async function readAgain(page: Page, address: string): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
   await (await answered).finished();
   await expect(page.getByRole("status").filter({ hasText: "Loading…" })).toHaveCount(0);
+}
+
+/** Reading `address` fails from now on, until the function it gives is called. */
+export async function refuseReads(page: Page, address: string): Promise<() => Promise<void>> {
+  const refuse = (route: Route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ status: 403, body: "" }) // not tried again, as a 500 would be
+      : route.fallback();
+  await page.route(address, refuse);
+  return () => page.unroute(address, refuse);
 }
 
 /** Notes every other text that the element shows from now on, however short; `[]` when none. */
