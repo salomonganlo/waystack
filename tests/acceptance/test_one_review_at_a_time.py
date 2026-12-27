@@ -1,11 +1,11 @@
-"""Evidence is reviewed, and paid for, once (#314, D71): while a review of a roadmap's evidence
+"""Evidence is reviewed, and paid for, once (#314, D70): while a review of a roadmap's evidence
 runs, another request is refused before the AI is asked, and keeps what was typed. The pages and
 the JSON API behave the same."""
 
 import asyncio
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from html import unescape
@@ -20,10 +20,12 @@ from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, select
 
 from app import evidence
+from app.api import evidence as page_routes
 from app.domain.evidence import ReviewAnswer, Verdict
+from app.domain.profile import Level, SkillSource
 from app.evidence import PendingReview, start_review
+from app.models import ProfileSkill, RunningCheck
 from app.models import Roadmap as StoredRoadmap
-from app.models import RunningCheck
 from app.roadmaps import Roadmaps
 from app.running_checks import Elsewhere
 from tests.acceptance.test_api_roadmaps import make_roadmap, problem_type
@@ -142,6 +144,81 @@ def test_the_page_gives_the_refused_evidence_back_in_its_form(
     assert evidence.REVIEW_RUNNING in unescape(form)
     for typed in OTHER_EVIDENCE.values():
         assert typed in unescape(form)
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "without JavaScript"])
+@pytest.mark.parametrize("position", [2, 1], ids=["another step", "the same step"])
+def test_a_refusal_shown_after_the_other_review_completed_its_step_keeps_the_evidence(
+    client: TestClient, headers: dict[str, str], position: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first review ends as done after the second request was refused and before its page is
+    made, so every step of that page has a new ID, and the reviewed step has no form."""
+    roadmap = Roadmap(client, make_roadmap(client).removeprefix(API), is_api=False)
+    first, sent_for = roadmap.step(1)["id"], roadmap.step(position)["id"]
+    refused, completed = threading.Event(), threading.Event()
+    start = page_routes.start_review
+
+    def refused_until_the_first_ends(*args: Any) -> object:
+        started = start(*args)
+        if isinstance(started, Elsewhere):
+            refused.set()
+            assert completed.wait(PATIENCE)
+        return started
+
+    monkeypatch.setattr(page_routes, "start_review", refused_until_the_first_ends)
+    url = f"{roadmap.url}/steps/{sent_for}/evidence"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sent: list[Future[httpx2.Response]] = []
+
+        def send_the_second() -> None:
+            sent.append(pool.submit(client.post, url, data=OTHER_EVIDENCE, headers=headers))
+            assert refused.wait(PATIENCE)
+
+        reviewed_while(client, send_the_second)
+        assert roadmap.submit(first).status_code == 200
+        completed.set()
+        answer = sent[0].result(PATIENCE)
+
+    assert answer.status_code == 409
+    page = unescape(answer.text)
+    assert page.count(evidence.REVIEW_RUNNING) == 1
+    form = page.partition('data-evidence-for="2"')[2].partition("</form>")[0]
+    unsent = page.partition("data-unsent-evidence")[2].partition("</section>")[0]
+    shown, not_shown = (form, unsent) if position == 2 else (unsent, form)
+    for text_shown in (evidence.REVIEW_RUNNING, *OTHER_EVIDENCE.values()):
+        assert text_shown in shown
+        assert text_shown not in not_shown
+
+
+@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "without JavaScript"])
+def test_invalid_evidence_sent_after_the_profile_changed_comes_back_with_its_error(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    """The change re-plans the path when the refusal is shown: the steps get new IDs."""
+    roadmap = Roadmap(client, make_roadmap(client).removeprefix(API), is_api=False)
+    steps = roadmap.path()["steps"]
+    with Session(cast(FastAPI, client.app).state.engine) as session:
+        known = ProfileSkill(
+            developer_id=session.get_one(StoredRoadmap, 1).developer_id,
+            skill_id=steps[3]["skill"]["skill_id"],
+            level=Level.EXPERT,
+            years=2,
+            source=SkillSource.MANUAL,
+        )
+        session.add(known)
+        session.commit()
+
+    answer = client.post(
+        f"{roadmap.url}/steps/{steps[1]['id']}/evidence",
+        data={**OTHER_EVIDENCE, "text": "Too short."},
+        headers=headers,
+    )
+
+    assert answer.status_code == 422
+    assert roadmap.step(2)["id"] != steps[1]["id"]
+    form = unescape(answer.text).partition('data-evidence-for="2"')[2].partition("</form>")[0]
+    for shown in ("Write 20 to 10,000 characters", "Too short.", OTHER_EVIDENCE["link"]):
+        assert shown in form
 
 
 def test_a_step_that_a_re_plan_gave_a_new_id_is_still_under_review(
@@ -293,6 +370,36 @@ def test_a_review_that_could_not_be_stored_frees_the_step(
             "complete",
             lambda self, *_: self.session.exec(text("SELECT * FROM no_such_table")),
         )
+        with pytest.raises(DBAPIError):
+            roadmap.submit()
+
+    assert roadmap.submit().status_code == 200
+
+
+@pytest.mark.parametrize("breaks", ["can_complete", "commit"])
+def test_an_error_just_after_the_claim_frees_the_step(
+    client: TestClient, roadmap: Roadmap, monkeypatch: pytest.MonkeyPatch, breaks: str
+) -> None:
+    use_chat_models(client, FakeChatModel(answer=DONE))
+    claim = evidence.claim_check
+
+    def claim_then_break(session: Session, *args: Any) -> object:
+        claimed = claim(session, *args)
+        left = [1]
+        owner: Any = Roadmaps if breaks == "can_complete" else session
+        real = getattr(owner, breaks)
+
+        def broken(*args: Any) -> object:
+            if left:
+                left.pop()
+                session.exec(text("SELECT * FROM no_such_table"))  # pyright: ignore
+            return real(*args)
+
+        monkeypatch.setattr(owner, breaks, broken)
+        return claimed
+
+    with monkeypatch.context() as patched:
+        patched.setattr(evidence, "claim_check", claim_then_break)
         with pytest.raises(DBAPIError):
             roadmap.submit()
 

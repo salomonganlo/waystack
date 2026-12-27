@@ -24,7 +24,7 @@ from app.llm.failures import AIResult
 from app.roadmap_page import EvidenceFeedback
 from app.roadmaps import Refusal, Roadmaps
 from app.running_checks import Elsewhere, ending_if_it_breaks
-from app.web import CurrentRoadmaps, Reviewer, RowId, Today, release_connection
+from app.web import CurrentRoadmaps, Reviewer, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/steps/{step_id}")
 
@@ -75,7 +75,7 @@ def _pending_review(
     back_in_the_form = partial(
         render_gap_view, request, roadmaps, roadmap, today, page=not is_htmx(request)
     )
-    typed = EvidenceFeedback(step_id, text, link, ai_use)
+    typed = EvidenceFeedback(step.skill, text, link, ai_use)
     try:
         pending = start_review(
             roadmaps, roadmap, step, {"text": text, "link": link, "ai_use": ai_use}
@@ -92,7 +92,6 @@ def _pending_review(
         return render_conflict(
             request, roadmaps, roadmap, today, pending, page=not is_htmx(request)
         )
-    release_connection(roadmaps.session)
     return pending
 
 
@@ -111,14 +110,13 @@ def _store_review(
         )
     # Without a verdict: the notice, and the step can still be self-reported.
     # An empty feedback: the step's form comes back blank and unpreserved (#152).
-    assert step.id is not None  # a stored step
     return render_gap_view(
         request,
         roadmaps,
         roadmap,
         today,
         page=not is_htmx(request),
-        feedback=EvidenceFeedback(step.id),
+        feedback=EvidenceFeedback(step.skill),
         ai_unavailable_reason=result.reason,
         review_incomplete=result.value.review is not None,
     )
