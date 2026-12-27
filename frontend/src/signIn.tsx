@@ -16,7 +16,7 @@ const ENDS = {
   everywhere: "/account/sign-out-everywhere",
 };
 
-interface SignOutFormProps {
+export interface SignOutFormProps {
   ends?: keyof typeof ENDS;
   look?: ButtonLook;
   children: ReactNode;

@@ -18,7 +18,7 @@ from sqlmodel import Session, select
 
 from app.auth.sign_in import MAX_PENDING_SECONDS
 from app.config import Settings
-from app.csrf import HEADER_NAME
+from app.csrf import FIELD_NAME, HEADER_NAME
 from app.domain.profile import MAX_DISPLAY_NAME
 from app.main import HOSTED_COOKIE
 from app.models import Account, Developer, WebSession
@@ -940,3 +940,79 @@ def test_moving_to_the_websites_address_keeps_where_the_sign_in_started(
 
     assert query_of(moved) == {"moved": "1", "prove": "1", "website": "1"}
     assert moved.startswith(f"{SITE}/auth/login?")
+
+
+# --- Signing out from a page that is older than the session -----------------------------------
+
+
+SIGN_OUTS = {
+    "/auth/logout": "sign-out-refused",
+    "/account/sign-out-everywhere": "sign-out-everywhere-refused",
+}
+
+
+@pytest.mark.parametrize("path", SIGN_OUTS)
+@pytest.mark.parametrize("token", [None, "an-older-token"])
+def test_a_sign_out_with_an_old_token_says_so_and_can_be_tried_again(
+    site: CsrfTestClient, service: FakeSignInService, path: str, token: str | None
+) -> None:
+    sign_in(site, service)
+    site.get("/profile")  # a page, whose token is of this session
+    cookie = in_cookie(site)
+    site.send_token = False
+
+    old = {FIELD_NAME: token} if token else {}
+    refused = site.post(path, data=old, follow_redirects=False)
+
+    assert_problem(refused, 403, "You were not signed out")
+    assert len(rows(site, WebSession)) == 1  # the check is as strict as ever
+    assert "set-cookie" not in refused.headers
+    assert in_cookie(site) == cookie
+    again = re.search(rf'action="{path}">\s*<input[^>]*value="([^"]+)"', refused.text)
+    assert again
+    left = site.post(path, data={FIELD_NAME: again[1]}, follow_redirects=False)
+    assert left.status_code == 303
+    assert rows(site, WebSession) == []
+
+
+@pytest.mark.parametrize(("path", "name"), SIGN_OUTS.items())
+def test_the_website_says_that_a_sign_out_was_refused(
+    site: CsrfTestClient, service: FakeSignInService, path: str, name: str
+) -> None:
+    sign_in_on_website(site, service)
+    site.send_token = False
+
+    refused = site.post(
+        f"{path}?website=1", data={FIELD_NAME: "an-older-token"}, follow_redirects=False
+    )
+
+    assert_website_problem(refused, name)
+    assert "set-cookie" not in refused.headers
+    assert len(rows(site, WebSession)) == 1
+
+
+@pytest.mark.parametrize("path", SIGN_OUTS)
+@pytest.mark.parametrize("website", ["", "?website=1"])
+def test_a_forged_sign_out_from_another_site_changes_no_cookie(
+    site: CsrfTestClient, service: FakeSignInService, path: str, website: str
+) -> None:
+    """The browser sends no cookie with it. A cookie in the answer would replace the one of the
+    session, and so sign the person out after all."""
+    sign_in(site, service)
+    stranger = another_browser(site)
+    stranger.send_token = False
+
+    refused = stranger.post(f"{path}{website}", follow_redirects=False)
+
+    assert refused.status_code == (303 if website else 403)
+    assert "set-cookie" not in refused.headers
+    assert f'action="{path}"' not in refused.text  # it has no token that would work
+    assert len(rows(site, WebSession)) == 1
+
+
+def test_an_htmx_sign_out_with_an_old_token_still_reloads_the_page(site: CsrfTestClient) -> None:
+    site.send_token = False
+
+    refused = site.post("/auth/logout", headers={"HX-Request": "true"})
+
+    assert (refused.status_code, refused.headers["HX-Refresh"]) == (403, "true")

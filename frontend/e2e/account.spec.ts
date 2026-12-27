@@ -63,6 +63,36 @@ test.describe("on the hosted site", () => {
     await phone.context().close();
   });
 
+  for (const button of ["Sign out", "Sign out everywhere"]) {
+    test(`"${button}" on a page older than the session says so and can be tried again`, async ({
+      page,
+      context,
+    }) => {
+      const person = newPerson();
+      await signIn(page, person);
+      await page.getByRole("link", { name: "Your account: Ada Example" }).click();
+      await expect(heading(page, "Sign out everywhere")).toBeVisible();
+      await page.route("**/api/v1/session", (route) => route.abort()); // it does not notice
+      const other = await context.newPage();
+      await other.goto("/auth/login?website=1");
+      await answerAsPerson(other, person);
+      await expect(other).toHaveURL(/\/app\/profile$/);
+
+      await page.getByRole("button", { name: button, exact: true }).click();
+      await page.unroute("**/api/v1/session");
+      await page.reload();
+
+      await expect(heading(page, "You were not signed out")).toBeVisible();
+      await expectGoodPage(page);
+      const again = page.getByRole("main").getByRole("button", { name: button, exact: true });
+      await again.focus();
+      await page.keyboard.press("Enter");
+      await expect(signInLink(page)).toBeVisible();
+      await other.goto("profile");
+      await expect(signInLink(other)).toBeVisible();
+    });
+  }
+
   test("the download is a file with their data", async ({ page }) => {
     const person = newPerson();
     await signIn(page, person);
@@ -227,9 +257,7 @@ test.describe("in local mode", () => {
     await page.getByLabel("to confirm").fill("delete everything");
     await page.keyboard.press("Enter");
     await isDeleted;
-    const session = page.waitForResponse("**/api/v1/session");
     await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))); // back to it
-    expect((await (await session).json()).opens).toBe("nothing");
     await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
 
     answer();

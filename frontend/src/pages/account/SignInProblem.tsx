@@ -1,6 +1,6 @@
 import { Link, useParams } from "react-router";
 import { useSession } from "../../session";
-import { SIGN_IN, SignOutForm } from "../../signIn";
+import { SIGN_IN, SignOutForm, type SignOutFormProps } from "../../signIn";
 import { buttonClass, Page } from "../../ui";
 import { NotFound } from "../NotFound";
 
@@ -10,7 +10,14 @@ interface Problem {
   /** What the button to a new sign-in says. Without one it offers to leave the sign-in service
    * too: else that signs the same person in again. */
   action?: string;
+  /** The sign-out that was refused: its button sends it again. */
+  signOut?: SignOutFormProps["ends"];
 }
+
+const SIGN_OUT_REFUSED = {
+  title: "You were not signed out",
+  text: "The page you came from was out of date, for example because you signed in or out in another tab since. So nothing was changed: please try again here.",
+};
 
 /** What happened and what to do, by the names and in the words of `app/api/accounts.py`. */
 const PROBLEMS: Readonly<Record<string, Problem>> = {
@@ -45,6 +52,8 @@ const PROBLEMS: Readonly<Record<string, Problem>> = {
     title: "You are signed out of Waystack",
     text: "The sign-in service does not answer, so you may still be signed in there. On a shared computer, close the browser, or sign out again in a few minutes.",
   },
+  "sign-out-refused": { ...SIGN_OUT_REFUSED, signOut: "here" },
+  "sign-out-everywhere-refused": { ...SIGN_OUT_REFUSED, signOut: "everywhere" },
 };
 
 /** A sign-in or sign-out that did not work. FastAPI sends the browser here. */
@@ -53,7 +62,7 @@ export function SignInProblem() {
   const { name = "" } = useParams();
   const problem = Object.hasOwn(PROBLEMS, name) ? PROBLEMS[name] : undefined;
   if (mode !== "hosted" || problem === undefined) return <NotFound />;
-  const { title, text, action } = problem;
+  const { title, text, action, signOut } = problem;
   return (
     <Page title={title}>
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -67,7 +76,13 @@ export function SignInProblem() {
               {action}
             </a>
           ) : (
-            <SignOutForm look="primary">Sign out and use another account</SignOutForm>
+            <SignOutForm look="primary" ends={signOut}>
+              {signOut === undefined
+                ? "Sign out and use another account"
+                : signOut === "here"
+                  ? "Sign out"
+                  : "Sign out everywhere"}
+            </SignOutForm>
           )}
           <Link to="/" className="text-sm font-medium text-indigo-700 hover:underline">
             Back to the start page

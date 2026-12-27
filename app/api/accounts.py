@@ -3,13 +3,15 @@ not exist: the profile picker (`app/api/developers.py`) takes their place."""
 
 from dataclasses import dataclass
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.exceptions import HTTPException
 from starlette.middleware.sessions import Session as CookieSession
 
 from app import accounts
 from app.accounts import AccountDeleted, NoVerifiedEmail, TemporaryEmail
+from app.api.v1.problems import http_error
 from app.auth.sign_in import (
     CALLBACK_PATH,
     MOVED,
@@ -20,7 +22,8 @@ from app.auth.sign_in import (
     SignInRefused,
     SignInUnavailable,
 )
-from app.csrf import csrf_token
+from app.csrf import SESSION_TOKEN_KEY, InvalidCsrfToken, csrf_token
+from app.htmx import is_htmx
 from app.web import (
     ACCOUNT_PAGE,
     PENDING_SIGN_IN_KEY,
@@ -53,6 +56,8 @@ class Problem:
     action: str = "Sign in again"
     other_account: bool = False
     """Offer to leave the sign-in service too: else it signs the same person in again."""
+    refused_form: str | None = None
+    """The address of a sign-out that was refused, to send again with `action`."""
 
 
 EXPIRED = Problem(
@@ -112,18 +117,46 @@ STILL_SIGNED_IN_THERE = Problem(
 )
 
 
+def _sign_out_refused(name: str, address: str, action: str) -> Problem:
+    return Problem(
+        name,
+        status.HTTP_403_FORBIDDEN,
+        "You were not signed out",
+        "The page you came from was out of date, for example because you signed in or out in"
+        " another tab since. So nothing was changed: please try again here.",
+        action=action,
+        refused_form=address,
+    )
+
+
+REFUSED_SIGN_OUTS = {
+    refused.refused_form: refused
+    for refused in (
+        _sign_out_refused("sign-out-refused", "/auth/logout", "Sign out"),
+        _sign_out_refused(
+            "sign-out-everywhere-refused", "/account/sign-out-everywhere", "Sign out everywhere"
+        ),
+    )
+}
+
+
 def _problem(request: Request, problem: Problem, *, website: bool) -> Response:
     if website:
         return _redirect(f"{WEBSITE_PATH}/sign-in-problem/{problem.name}")
     return templates.TemplateResponse(
-        request, "sign_in_problem.html", {"problem": problem}, status_code=problem.status
+        request,
+        "sign_in_problem.html",
+        # Without the cookie, the page's own CSRF token is no use.
+        {"problem": problem, "has_token": SESSION_TOKEN_KEY in request.session},
+        status_code=problem.status,
     )
 
 
 def _refused(request: Request, problem: Problem, *, website: bool = False) -> Response:
-    """The page for a callback that signs nobody in. It sets no cookie: the same callback may have
+    """The page for a request that changes nothing. It sets no cookie. The same callback may have
     arrived twice, and a cookie made from this request's would replace the session that the other
-    one has just opened."""
+    one has just opened. A sign-out forged by another site comes without the cookie, and a new one
+    would end the session after all."""
     page = _problem(request, problem, website=website)
     request.scope["session"] = CookieSession()  # unchanged, so `SessionMiddleware` sends nothing
     return page
@@ -243,3 +276,17 @@ async def leave(request: Request, service: SignIn) -> Response:
     if website:
         request.session[TO_WEBSITE_KEY] = True
     return _redirect(address)
+
+
+def answer_refused_sign_outs(app: FastAPI) -> None:
+    """A sign-out is a plain form, so what refuses its CSRF token is what the person sees: a page,
+    not the framework's JSON. The check itself is `verify_csrf`'s, and nothing is signed out."""
+    app.add_exception_handler(InvalidCsrfToken, _refused_token)
+
+
+async def _refused_token(request: Request, exc: Exception) -> Response:
+    assert isinstance(exc, HTTPException)
+    problem = REFUSED_SIGN_OUTS.get(request.url.path)
+    if problem is None or is_htmx(request):  # htmx loads the page again by itself
+        return await http_error(request, exc)
+    return _refused(request, problem, website=WEBSITE in request.query_params)

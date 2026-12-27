@@ -219,7 +219,7 @@ def is_api(request: Request) -> bool:
     return path == API_PREFIX or path.startswith(f"{API_PREFIX}/")
 
 
-async def _http_error(request: Request, exc: Exception) -> Response:
+async def http_error(request: Request, exc: Exception) -> Response:
     error = cast(HTTPException, exc)
     if not is_api(request):
         return await http_exception_handler(request, error)
@@ -261,7 +261,7 @@ async def _unexpected_error(request: Request, exc: Exception) -> Response:
 def install_problems(app: FastAPI) -> None:
     """Answer the API's errors as problems."""
     app.add_exception_handler(ProblemError, _problem_error)
-    app.add_exception_handler(HTTPException, _http_error)
+    app.add_exception_handler(HTTPException, http_error)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(DataError, _unstorable)
     app.add_exception_handler(Exception, _unexpected_error)
