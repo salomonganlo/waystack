@@ -124,7 +124,7 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 4. Add one skill and reload. Expected: no numbered steps; "Choose a goal" on top, then "Skill profile", then "Settings".
 5. Click "Switch developer" (back on the picker), create a profile with `python.dev@example.com`. Expected: "A profile with the email python.dev@example.com already exists: pick it from the list."
 6. Create one with a display name of 81 characters. Expected: "Display name must be 80 characters or fewer." (80 is accepted.)
-7. Pick "Maya Python". Expected: her skill profile with "Active roadmap" on top, and the header on every page, one row at desktop width: "My roadmap · Python backend" (her active roadmap's goal, once), "Skill profile" and "Skill map" links, then on the right the deadline chip (if she has a runway), "Maya Python" and "Switch developer". No "Next step" in the header. As Sam Newcomer (no roadmap, no skills): "Skill profile" only, plus the name and "Switch developer".
+7. Pick "Maya Python". Expected: her active roadmap, "Python backend", opens, and the header on every page, one row at desktop width: "My roadmap · Python backend" (her active roadmap's goal, once), "Skill profile" and "Skill map" links, then on the right the deadline chip (if she has a runway), "Maya Python" and "Switch developer". No "Next step" in the header. As Sam Newcomer (no roadmap, no skills): "Skill profile" only, plus the name and "Switch developer".
 8. Click "Waystack" (top left). Expected: her active roadmap (home is the active roadmap; the skill profile when there is none, as for Sam Newcomer).
 9. Click "Switch developer". Expected: back on "Choose your profile", signed out; `/profile` now shows the picker too. A model switch notice (5.8) that no page has shown yet is gone as well: the next developer never sees it (#207).
 
@@ -335,7 +335,7 @@ Run 5.1–5.6 twice: once **[AI]** with a key, once with `AI_OUTAGE=true` (0.4).
 6. With the AI still off, click "Retry AI". Expected: the notice again, template text, and resources are not searched again.
 7. Turn the AI back on and click "Retry AI" (or reload). Expected: AI text appears on the existing steps; resources are not searched again.
 8. Click "Retry AI" twice fast. Expected: one request.
-9. **AI off**, started with `MAX_ENRICHMENT_ATTEMPTS=2`: open a new roadmap and click "Retry AI" once. Expected: no "Retry AI" any more, and the notice and the path both say "AI was tried 2 times for this path version, so its standard text stays until the path changes." A reload does not ask again; excluding a skill makes a version that does.
+9. **AI off**, started with `MAX_ENRICHMENT_ATTEMPTS=2`: open a new roadmap and click "Retry AI" once. Expected: no "Retry AI" any more, the notice says "AI was tried 2 times for this path version, so its standard text stays until the path changes.", and the path "The AI was tried as often as it can be for this path version, so its standard text stays until the path changes." A reload does not ask again; excluding a skill makes a version that does.
    **No AI and no Tavily key** (`AI_OUTAGE` off, `MAX_ENRICHMENT_ATTEMPTS=2`): reload a new roadmap three times. Expected: "Retry AI" stays. Restart with a key and reload: the same path version gets its AI text.
 10. Started with `MAX_PATH_STEPS` one above the path's steps: add two custom skills. Expected: the second is refused with "This would take the path past its limit of … steps.", once, right under the "Add to gap" form; nothing shows at the top of the page. The same on a market or product needs suggestion ("Add to gap at Beginner"): the message shows in that suggestion's row.
 11. Open a new roadmap in several tabs at once, with and without a key. Expected: one tab asks, the others show its text a few seconds later by themselves, and no tab keeps the spinner once the answers are in. Stop the server while a tab shows the spinner: "The AI request got no answer.", with "Retry AI".
@@ -450,7 +450,7 @@ Issues #108, #109, #110, #141, #152, #155, #156; decisions D30, D33, D36, D37, D
 
 ### 8.1 Market panel **[Tavily]** (with **[AI]** for LLM counting)
 
-1. Open a role roadmap. Expected: "Market demand · recent remote job posts for …", first "Checking the job market…", then:
+1. Open a role roadmap. Expected: "Market demand" with "Recent remote job posts for …", first "Checking the job market…", then:
 2. "Searched … (…) on …: N posts kept." and either "Your path follows how often each skill is asked for." or "Your path keeps the template's priority."
 3. A table Skill / Required / Nice to have / Demand / Share with "Demand: required counts 1, nice to have ½. Share = demand ÷ posts."; "The N posts behind the numbers" lists company, title, site and date.
 4. "At a minimum of 20 posts, a skill seen in half of them has a margin of about ±… points (95% interval). … posts found: the highest minimum they reach is …."
@@ -515,7 +515,7 @@ Issue #112; decision D40.
 ### 10.1 A project goal
 
 1. As Sam Newcomer, free-text goal `Build an LLM agent that answers support tickets` (not the 5.1 text, so the two roadmaps are easy to tell apart in "My roadmaps"), "It is a" `project`. Click "Find the skills for this project", then on the questions page "Build my roadmap".
-2. Expected: "Product needs · what the first working version of your project cannot ship without", first "Ranking what your project needs first…". No market panel.
+2. Expected: "Product needs" with "What the first working version of your project cannot ship without.", first "Ranking what your project needs first…". No market panel.
 3. **[AI]** Expected: "Your path starts with these, most needed first; parents still come before their children." with the ranked list; the path follows it; "Your project also needs, outside your goal" with "Add to gap at Beginner".
 4. **[AI]** Change "Your project" text and click "Change it". Expected: a new ranking; What changed says "project description changed, product needs: moved from #X to #Y for your first version" (or "#N for your first version").
 5. Click "Rank product needs again". Expected: a new ranking.
