@@ -146,6 +146,8 @@ test.describe("on the hosted site", () => {
     const person = newPerson();
     await signIn(page, person);
     await page.getByRole("link", { name: "Your account: Ada Example" }).click();
+    // Chrome now and then cancels a download that is asked for while the page still loads.
+    await expect(page.getByText("No assistant is connected.")).toBeVisible();
 
     const [file] = await Promise.all([
       page.waitForEvent("download"),
