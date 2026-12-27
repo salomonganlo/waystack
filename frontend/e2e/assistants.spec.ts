@@ -146,7 +146,10 @@ test.describe("on the hosted site", () => {
     await expect(row(page, "helper.example.com")).toHaveCount(0);
     expect(changes).toHaveLength(1);
 
-    await clickTwice(removeButton(page, "other.example.org"));
+    // The row goes at once; the other buttons wait until the list is read again.
+    const other = removeButton(page, "other.example.org");
+    await expect(other).not.toHaveAttribute("aria-disabled", "true");
+    await clickTwice(other);
     await expect(card(page).getByText("No assistant is connected.")).toBeVisible();
     expect(changes).toHaveLength(2);
   });
