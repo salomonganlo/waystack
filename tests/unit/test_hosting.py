@@ -1,11 +1,13 @@
 """Hosted mode refuses to start with an unsafe configuration, and names every problem at once."""
 
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
@@ -28,6 +30,7 @@ SAFE: dict[str, Any] = {
     "oidc_issuer": "https://auth.example.com/oidc",
     "oidc_client_id": "waystack-web",
     "oidc_client_secret": SecretStr("test-secret"),
+    "mcp_public_url": "https://api.waystack.example.com/mcp",
     "logto_management_app_id": "waystack-server",
     "logto_management_app_secret": SecretStr("test-secret"),
 }
@@ -304,3 +307,84 @@ def test_check_env_reports_what_the_app_would_refuse(
 
     assert check_env() != 0
     assert "SESSION_SECRET" in capsys.readouterr().err
+
+
+MCP_SETTINGS = ("app_mode", "database_url", "oidc_issuer", "mcp_public_url")
+
+
+def mcp_settings(**changes: Any) -> Settings:
+    return isolated_settings(**{**{name: SAFE[name] for name in MCP_SETTINGS}, **changes})
+
+
+def test_the_mcp_process_needs_no_secret_but_the_databases() -> None:
+    hosting.check_mcp_startup(mcp_settings())
+
+
+@pytest.mark.parametrize(
+    ("changes", "name"),
+    [
+        ({"app_mode": "local"}, "APP_MODE"),
+        ({"database_url": "sqlite:///waystack.db"}, "DATABASE_URL"),
+        ({"oidc_issuer": "http://auth.example.com/oidc"}, "OIDC_ISSUER"),
+        ({"oidc_issuer": None}, "OIDC_ISSUER"),
+        *(
+            ({"mcp_public_url": address}, "MCP_PUBLIC_URL")
+            for address in (
+                None,
+                "http://api.waystack.example.com/mcp",
+                "https://api.waystack.example.com",
+                "https://api.waystack.example.com/mcp/",
+                "https://api.waystack.example.com/mcp?a=b",
+                "https://api.waystack.example.com:8000/mcp",
+                "https://*.example.com/mcp",
+                "https://localhost/mcp",
+                "https://API.waystack.example.com/mcp",  # tokens name it in one spelling only
+            )
+        ),
+    ],
+)
+def test_the_mcp_process_refuses_an_unsafe_setting(changes: dict[str, Any], name: str) -> None:
+    with pytest.raises(UnsafeConfiguration) as refused:
+        hosting.check_mcp_startup(mcp_settings(**changes))
+
+    assert str(refused.value).count("\n- ") == 1
+    assert f"\n- {name} " in str(refused.value)
+
+
+def start_mcp(tmp_path: Path, port: int, **environment: str) -> subprocess.Popen[str]:
+    """The documented command, in a folder without an env file."""
+    return subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "--factory", "app.mcp.hosted:serve", f"--port={port}"],
+        cwd=tmp_path,
+        env={"PYTHONPATH": str(PROJECT_ROOT), **environment},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+def test_the_mcp_process_starts_and_asks_for_a_token(tmp_path: Path) -> None:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    process = start_mcp(tmp_path, port, **{name.upper(): SAFE[name] for name in MCP_SETTINGS})
+    try:
+        assert process.stdout is not None
+        started = any("Uvicorn running" in line for line in process.stdout)
+        assert started
+        answer = httpx.post(
+            f"http://127.0.0.1:{port}/mcp", headers={"Host": "api.waystack.example.com"}
+        )
+        assert answer.status_code == 401
+    finally:
+        process.terminate()
+        process.communicate(timeout=30)
+
+
+def test_a_refused_mcp_process_prints_the_message_alone(tmp_path: Path) -> None:
+    process = start_mcp(tmp_path, 0, APP_MODE="hosted")
+    printed, _ = process.communicate(timeout=60)
+
+    assert process.returncode != 0
+    assert "MCP_PUBLIC_URL" in printed
+    assert "Traceback" not in printed

@@ -457,6 +457,51 @@ def test_a_downgrade_refuses_to_forget_an_unfinished_deletion(engine: Engine) ->
         assert connection.execute(text("SELECT token_hash FROM web_session")).all() == [("kept",)]
 
 
+def test_accounts_already_refused_stay_refused_for_assistants(engine: Engine) -> None:
+    """`5f60d411b5e2` takes the refusal from the newest web session of each account."""
+    sessions = {
+        1: [("2026-12-20", "NULL"), ("2026-12-25", "'TEMPORARY'")],
+        2: [("2026-12-25", "NULL"), ("2026-12-20", "'NOT_VERIFIED'")],
+        3: [("2026-12-25", "'NOT_VERIFIED'")],
+        4: [],
+    }
+    with engine.begin() as connection:
+        command.upgrade(_config(connection), "65ba80f083b4")
+        for owner, rows in sessions.items():
+            connection.execute(
+                text(f"INSERT INTO developer (id, display_name) VALUES ({owner}, 'Ada')")
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO account (developer_id, issuer, subject, email, email_verified_at,"
+                    f" created_at, last_sign_in_at, last_active_at) VALUES ({owner}, 'i',"
+                    f" 's{owner}', 'ada{owner}@example.com', '2026-12-01', '2026-12-01',"
+                    " '2026-12-25', '2026-12-25')"
+                )
+            )
+            for created_at, refusal in rows:
+                connection.execute(
+                    text(
+                        "INSERT INTO web_session (token_hash, developer_id, created_at,"
+                        " last_used_at, expires_at, email_refusal) VALUES"
+                        f" ('{owner} {created_at}', {owner}, '{created_at}', '{created_at}',"
+                        f" '2027-01-25', {refusal})"
+                    )
+                )
+
+        command.upgrade(_config(connection), "5f60d411b5e2")
+
+        stored = connection.execute(
+            text("SELECT developer_id, email_refusal FROM account ORDER BY developer_id")
+        )
+        assert [tuple(row) for row in stored] == [
+            (1, "TEMPORARY"),
+            (2, None),
+            (3, "NOT_VERIFIED"),
+            (4, None),
+        ]
+
+
 def test_the_ledger_and_the_running_checks_are_added_to_a_database_in_use(engine: Engine) -> None:
     """Upgrading from the revision before them, and going back, changes no stored row."""
     before, added = "7275257c78e0", "644cb4f3cda0"

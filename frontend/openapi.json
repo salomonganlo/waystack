@@ -7744,7 +7744,7 @@
           "sessions"
         ],
         "title": "ExportedAccount",
-        "description": "The keyed fingerprint of the email is not exported: it only repeats the email."
+        "description": "The keyed fingerprint of the email is not exported: it only repeats the email. Nor is\nwhether the email of the last sign-in was refused: \"Your account\" says so."
       },
       "ExportedAdjustment": {
         "properties": {
