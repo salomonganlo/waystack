@@ -11,26 +11,40 @@ import {
   type JobPostOut,
   type MarketOut,
   type MarketSnapshotOut,
+  type RoadmapOut,
   type TargetCompanyOut,
 } from "../../api/generated/model";
 import { DomainField } from "../../DomainField";
 import { shortDay } from "../../dates";
 import { useKeptFocus } from "../../focus";
-import { useNothingHere } from "../../nothingHere";
-import { Button, Card, ErrorMessage, Form, Loaded, muted, TextField, Working } from "../../ui";
-import { CheckAgain, Suggestions, useCheckNotice, useOwnCheck } from "./checks";
-import type { OrderedRoadmap } from "./Market";
+import { TypedForm } from "../../TypedForm";
+import { Button, Card, ErrorMessage, Loaded, muted, TextField, Working } from "../../ui";
+import {
+  CheckAgain,
+  type OnChecking,
+  Suggestions,
+  useCheckNotice,
+  useOwnCheck,
+  useSaysChecking,
+} from "./checks";
+import { skillKey } from "./words";
 
 const MAX_COMPANIES = 5;
 
+interface MarketDemandProps {
+  roadmap: RoadmapOut;
+  onChecking: OnChecking;
+}
+
 /** How often recent job posts ask for the skills of a role, and the target companies. */
-export function MarketDemand({ roadmap }: { roadmap: OrderedRoadmap }) {
+export function MarketDemand({ roadmap, onChecking }: MarketDemandProps) {
   const market = useGetMarket(roadmap.id);
-  // A role in the developer's own words, without a template: the job market is not searched.
-  if (useNothingHere(market, "no-market")) return null;
+  useSaysChecking(market.data ? null : market.isPending, onChecking);
   return (
     <Card title="Market demand" id="market">
-      <Loaded query={market}>{(data) => <Demand roadmap={roadmap} market={data} />}</Loaded>
+      <Loaded query={market}>
+        {(data) => <Demand roadmap={roadmap} market={data} onChecking={onChecking} />}
+      </Loaded>
     </Card>
   );
 }
@@ -41,7 +55,7 @@ function subjectOf({ target_domain, target_companies }: MarketOut): string {
   return JSON.stringify([target_domain, target_companies.map(({ id }) => id)]);
 }
 
-function Demand({ roadmap, market }: { roadmap: OrderedRoadmap; market: MarketOut }) {
+function Demand({ roadmap, market, onChecking }: MarketDemandProps & { market: MarketOut }) {
   const { id: roadmapId, goal } = roadmap;
   const { search_on, needs_refresh, minimum_posts, snapshot } = market;
   const { target_domain, target_companies } = market;
@@ -50,6 +64,7 @@ function Demand({ roadmap, market }: { roadmap: OrderedRoadmap; market: MarketOu
   const subject = search_on && needs_refresh ? subjectOf(market) : null;
   const starts = useOwnCheck(subject, roadmapId, check.mutate, () => setClicked(false));
   const byItself = starts || (check.isPending && !clicked);
+  useSaysChecking(starts || check.isPending, onChecking);
   // Only the answer of the check knows that a company's own search failed.
   const failed = new Set(
     check.data?.target_companies
@@ -106,7 +121,7 @@ function Demand({ roadmap, market }: { roadmap: OrderedRoadmap; market: MarketOu
           </summary>
           <ul className="mt-2 divide-y divide-slate-100 text-sm">
             {snapshot.posts.map((post) => (
-              <li key={post.url} className="flex flex-wrap items-baseline gap-2 py-1.5">
+              <li key={postKey(post)} className="flex flex-wrap items-baseline gap-2 py-1.5">
                 <span className="font-medium wrap-anywhere text-slate-900">{post.company}</span>
                 <Post post={post} />
               </li>
@@ -175,7 +190,8 @@ function Searched({ snapshot, minimum, offer }: SearchedProps) {
 function Minimum({ roadmapId, market }: { roadmapId: number; market: MarketOut }) {
   const change = useSetMarketMinimum();
   return (
-    <Form
+    <TypedForm
+      showsStored
       onSubmit={({ posts }) => change.mutate({ roadmapId, data: { posts: Number(posts) } })}
       error={change.error}
       busy={change.isPending}
@@ -195,7 +211,7 @@ function Minimum({ roadmapId, market }: { roadmapId: number; market: MarketOut }
       <Button type="submit" look="secondary">
         Change it
       </Button>
-    </Form>
+    </TypedForm>
   );
 }
 
@@ -216,7 +232,7 @@ function Skills({ snapshot }: { snapshot: MarketSnapshotOut }) {
         </thead>
         <tbody className="divide-y divide-slate-100">
           {snapshot.skills.map(({ skill, required, nice_to_have, demand, percent }) => (
-            <tr key={skill.skill_id ?? `custom ${skill.custom_skill_id}`}>
+            <tr key={skillKey(skill)}>
               <td className={`${cell} font-medium wrap-anywhere text-slate-900`}>{skill.label}</td>
               <td className={cell}>{required}</td>
               <td className={cell}>{nice_to_have}</td>
@@ -232,6 +248,9 @@ function Skills({ snapshot }: { snapshot: MarketSnapshotOut }) {
     </div>
   );
 }
+
+/** A search keeps one post per company and title; one address can be the page of several. */
+const postKey = ({ company, title }: JobPostOut) => JSON.stringify([company, title]);
 
 /** Its words come from the web: always plain text. */
 function Post({ post }: { post: JobPostOut }) {
@@ -311,9 +330,7 @@ function Companies({ roadmapId, market, companies }: CompaniesProps) {
         </div>
       )}
       {companies.length < MAX_COMPANIES && (
-        <Form
-          // Empty again for the next company.
-          key={companies.length}
+        <TypedForm
           onSubmit={({ name = "", domain, board }) =>
             add.mutate(
               { roadmapId, data: { name, domain: domain || null, board: board || null } },
@@ -343,7 +360,7 @@ function Companies({ roadmapId, market, companies }: CompaniesProps) {
           <Button type="submit" look="secondary">
             Add company
           </Button>
-        </Form>
+        </TypedForm>
       )}
     </div>
   );
@@ -384,7 +401,7 @@ function Company({ roadmapId, company, onRemoved }: CompanyProps) {
       {posts.length > 0 && (
         <ul className="mt-1 space-y-1">
           {posts.map((post) => (
-            <li key={post.url}>
+            <li key={postKey(post)}>
               <Post post={post} />
             </li>
           ))}

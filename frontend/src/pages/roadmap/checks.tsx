@@ -56,6 +56,17 @@ export function useOwnCheck(
   return subject !== null && subject !== begun;
 }
 
+/** Told whether a check runs, is about to start, or is not known yet to be needed. */
+export type OnChecking = (checking: boolean) => void;
+
+/** Tells it before the page's own effects run: React runs those of a child first. Null: another
+ * part, inside this one, says it. */
+export function useSaysChecking(checking: boolean | null, onChecking: OnChecking): void {
+  useEffect(() => {
+    if (checking !== null) onChecking(checking);
+  }, [checking, onChecking]);
+}
+
 interface CheckAgainProps {
   roadmapId: number;
   check: Check;
@@ -102,7 +113,7 @@ export function Suggestions({ roadmapId, title, offers }: SuggestionsProps) {
           <ul className="mt-2 divide-y divide-slate-100 text-sm">
             {offers.map(({ skill, about }) => (
               <Suggestion
-                key={skill.skill_id ?? skill.name}
+                key={skill.skill_id === null ? `named ${skill.name}` : skill.skill_id}
                 roadmapId={roadmapId}
                 skill={skill}
                 about={about}

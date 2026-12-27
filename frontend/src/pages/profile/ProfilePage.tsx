@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { useLocation } from "react-router";
 import { useGetProfile, useListRoadmaps } from "../../api/generated";
 import type { ProfileOut, RoadmapOut } from "../../api/generated/model";
-import { buttonClass, Loaded, muted, Page } from "../../ui";
+import { Loaded, Page } from "../../ui";
 import { GoalCard } from "./GoalCard";
+import { ProfileSettings } from "./ProfileSettings";
 import { RoadmapsCard } from "./RoadmapsCard";
 import { SkillsCard } from "./SkillsCard";
 
@@ -33,29 +33,7 @@ function Profile({ profile, roadmaps }: { profile: ProfileOut; roadmaps: Roadmap
       <GoalCard active={roadmaps.find(({ is_active }) => is_active)} isSecondStep={firstSteps} />
       {roadmaps.length > 0 && <RoadmapsCard roadmaps={roadmaps} />}
       {!firstSteps && <SkillsCard title="Skill profile" skills={profile.skills} />}
-      <Settings />
+      <ProfileSettings />
     </>
-  );
-}
-
-/** Domains, runway, AI model and allowance. `ProfileSettings.tsx` (#301) takes this place, with the
- * `?open=runway#runway` and `?open=model#model-picker` that links to this page use. */
-function Settings() {
-  const { search, hash } = useLocation();
-  return (
-    <section aria-labelledby="settings-heading">
-      <h2 id="settings-heading" className="mb-4 text-lg font-semibold text-slate-900">
-        Settings
-      </h2>
-      <p className={`mb-3 ${muted}`}>
-        Domain experience, runway, preferred model and AI allowance are not in the new website yet.
-      </p>
-      <a
-        href={`/profile${search}${hash || "#settings-heading"}`}
-        className={`inline-block ${buttonClass("secondary")}`}
-      >
-        Open your settings in the current pages
-      </a>
-    </section>
   );
 }

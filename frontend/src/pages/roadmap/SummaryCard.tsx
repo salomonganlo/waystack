@@ -1,11 +1,19 @@
 import { Link } from "react-router";
-import type { DeadlineOut, PathOut } from "../../api/generated/model";
+import type { DeadlineOut, PathOut, RoadmapOut } from "../../api/generated/model";
+import { orderOf } from "./Market";
 import { DeadlineStatus } from "./parts";
 
 const JUMP = "rounded px-2 py-1 font-medium text-indigo-700 hover:bg-indigo-50";
 
+interface SummaryCardProps {
+  roadmap: RoadmapOut;
+  path: PathOut;
+  deadline: DeadlineOut;
+}
+
 /** Where the developer stands, and the way to each card below. */
-export function SummaryCard({ path, deadline }: { path: PathOut; deadline: DeadlineOut }) {
+export function SummaryCard({ roadmap, path, deadline }: SummaryCardProps) {
+  const order = orderOf(roadmap);
   const { done, total } = path.progress;
   const next = path.steps.find(({ id }) => id === path.next_step_id);
   return (
@@ -39,6 +47,11 @@ export function SummaryCard({ path, deadline }: { path: PathOut; deadline: Deadl
         <Link to="#path" className={JUMP}>
           Path
         </Link>
+        {order && (
+          <Link to={`#${order.id}`} className={JUMP}>
+            {order.name}
+          </Link>
+        )}
         {path.version > 1 && (
           <Link to="#version-history" className={JUMP}>
             History

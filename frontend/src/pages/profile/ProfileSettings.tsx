@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { type ReactNode, useEffect } from "react";
 import { useSearchParams } from "react-router";
 import {
   useAddDomain,
@@ -18,6 +18,7 @@ import { DomainField } from "../../DomainField";
 import { shortDay } from "../../dates";
 import { useKeptFocus, useNamedInAddress } from "../../focus";
 import { useNothingHere } from "../../nothingHere";
+import { TypedForm } from "../../TypedForm";
 import { Button, ErrorMessage, Form, fieldClass, Loaded, muted, TextField } from "../../ui";
 import { AllowanceUse, allowanceSummary } from "../account/AllowanceUse";
 
@@ -77,24 +78,13 @@ function unfold(card: HTMLDetailsElement): void {
   card.open = true;
 }
 
-/** Around a form: `clear()` puts back what its fields began with, or what is stored by now. The
- * keyboard stays where it is. */
-function useClearedForm<T extends HTMLElement = HTMLDivElement>(): [
-  RefObject<T | null>,
-  () => void,
-] {
-  const around = useRef<T>(null);
-  return [around, () => around.current?.querySelector("form")?.reset()];
-}
-
 // --- Domain experience ----------------------------------------------------------------------
 
 const inYears = (years: number) => `${years} year${years === 1 ? "" : "s"}`;
 
 function Domains() {
   const domains = useListDomains();
-  const [form, clearForm] = useClearedForm();
-  const add = useAddDomain({ mutation: { onSuccess: clearForm } });
+  const add = useAddDomain();
   const [list, keepFocus] = useKeptFocus<HTMLDivElement>();
   const summary = domains.data?.map(({ domain, years }) => `${domain} (${inYears(years)})`);
   return (
@@ -122,20 +112,18 @@ function Domains() {
           </div>
         )}
       </Loaded>
-      <div ref={form}>
-        <Form
-          onSubmit={({ domain = "", years = "" }) =>
-            add.mutate({ data: { domain, years: Number(years) } })
-          }
-          error={add.error}
-          busy={add.isPending}
-          className="flex flex-wrap items-end gap-3"
-        >
-          <DomainField label="Domain" name="domain" required placeholder="e.g. healthtech" />
-          <YearsField defaultValue={1} />
-          <Button type="submit">Add domain</Button>
-        </Form>
-      </div>
+      <TypedForm
+        onSubmit={({ domain = "", years = "" }) =>
+          add.mutate({ data: { domain, years: Number(years) } })
+        }
+        error={add.error}
+        busy={add.isPending}
+        className="flex flex-wrap items-end gap-3"
+      >
+        <DomainField label="Domain" name="domain" required placeholder="e.g. healthtech" />
+        <YearsField defaultValue={1} />
+        <Button type="submit">Add domain</Button>
+      </TypedForm>
     </SettingsCard>
   );
 }
@@ -160,14 +148,11 @@ function Domain({ row, onRemoved }: { row: DomainExperienceOut; onRemoved: () =>
   const { id, domain, years } = row;
   const rate = useRateDomain();
   const remove = useRemoveDomain({ mutation: { onSuccess: onRemoved } });
-  const [form, showStored] = useClearedForm<HTMLLIElement>();
-  // Other years can also come from adding the domain again.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: when the stored years change
-  useEffect(showStored, [years]);
   return (
-    <li ref={form} className="py-3">
+    <li className="py-3">
       <ErrorMessage error={remove.error} />
-      <Form
+      <TypedForm
+        showsStored
         onSubmit={(typed) => rate.mutate({ domainId: id, data: { years: Number(typed.years) } })}
         error={rate.error}
         busy={rate.isPending}
@@ -188,7 +173,7 @@ function Domain({ row, onRemoved }: { row: DomainExperienceOut; onRemoved: () =>
         >
           Remove
         </Button>
-      </Form>
+      </TypedForm>
     </li>
   );
 }
@@ -200,8 +185,7 @@ function Runway() {
   const none = useNothingHere(query, "not-found");
   const runway = none ? undefined : query.data;
   const [part, keepFocus] = useKeptFocus<HTMLDivElement>();
-  const [form, clearForm] = useClearedForm();
-  const set = useSetRunway({ mutation: { onSuccess: clearForm } });
+  const set = useSetRunway();
   const clear = useClearRunway({ mutation: { onSuccess: keepFocus } });
   return (
     <SettingsCard
@@ -235,26 +219,24 @@ function Runway() {
           </Loaded>
         )}
       </div>
-      <div ref={form}>
-        <Form
-          onSubmit={({ duration = "" }) => set.mutate({ data: { duration } })}
-          error={set.error}
-          busy={set.isPending}
-          className="flex flex-wrap items-end gap-3"
-        >
-          <TextField
-            label={`${runway ? "Change it" : "Runway"} (a duration from today)`}
-            name="duration"
-            required
-            maxLength={20}
-            autoComplete="off"
-            placeholder="e.g. 6 months or 10 weeks"
-          />
-          <Button type="submit" look="secondary">
-            Save runway
-          </Button>
-        </Form>
-      </div>
+      <TypedForm
+        onSubmit={({ duration = "" }) => set.mutate({ data: { duration } })}
+        error={set.error}
+        busy={set.isPending}
+        className="flex flex-wrap items-end gap-3"
+      >
+        <TextField
+          label={`${runway ? "Change it" : "Runway"} (a duration from today)`}
+          name="duration"
+          required
+          maxLength={20}
+          autoComplete="off"
+          placeholder="e.g. 6 months or 10 weeks"
+        />
+        <Button type="submit" look="secondary">
+          Save runway
+        </Button>
+      </TypedForm>
       {runway && (
         <div>
           <ErrorMessage error={clear.error} />

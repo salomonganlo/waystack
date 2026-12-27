@@ -4,20 +4,37 @@ import {
   useSetProjectDescription,
 } from "../../api/generated";
 import type { ProductNeedsOut } from "../../api/generated/model";
-import { Button, Card, ErrorMessage, Form, Loaded, TextField, Working } from "../../ui";
-import { CheckAgain, Suggestions, useCheckNotice, useOwnCheck } from "./checks";
+import { TypedForm } from "../../TypedForm";
+import { Button, Card, ErrorMessage, Loaded, TextField, Working } from "../../ui";
+import {
+  CheckAgain,
+  type OnChecking,
+  Suggestions,
+  useCheckNotice,
+  useOwnCheck,
+  useSaysChecking,
+} from "./checks";
+import { skillKey } from "./words";
+
+interface ProductNeedsProps {
+  roadmapId: number;
+  onChecking: OnChecking;
+}
 
 /** What the first working version of the project can't ship without, ranked by AI. */
-export function ProductNeeds({ roadmapId }: { roadmapId: number }) {
+export function ProductNeeds({ roadmapId, onChecking }: ProductNeedsProps) {
   const needs = useGetProductNeeds(roadmapId);
+  useSaysChecking(needs.data ? null : needs.isPending, onChecking);
   return (
     <Card title="Product needs" id="product-needs">
-      <Loaded query={needs}>{(data) => <Needs roadmapId={roadmapId} needs={data} />}</Loaded>
+      <Loaded query={needs}>
+        {(data) => <Needs roadmapId={roadmapId} needs={data} onChecking={onChecking} />}
+      </Loaded>
     </Card>
   );
 }
 
-function Needs({ roadmapId, needs }: { roadmapId: number; needs: ProductNeedsOut }) {
+function Needs({ roadmapId, needs, onChecking }: ProductNeedsProps & { needs: ProductNeedsOut }) {
   const { description, ranked_for, needs_refresh, ranking, suggestions } = needs;
   const { clicked, setClicked, onSuccess } = useCheckNotice();
   const check = useRefreshProductNeeds({ mutation: { onSuccess } });
@@ -26,6 +43,7 @@ function Needs({ roadmapId, needs }: { roadmapId: number; needs: ProductNeedsOut
     setClicked(false),
   );
   const byItself = starts || (check.isPending && !clicked);
+  useSaysChecking(starts || check.isPending, onChecking);
   const again = (label: string) => (
     <CheckAgain
       roadmapId={roadmapId}
@@ -53,7 +71,8 @@ function Needs({ roadmapId, needs }: { roadmapId: number; needs: ProductNeedsOut
           {again("Rank them again")}
         </div>
       )}
-      <Form
+      <TypedForm
+        showsStored
         onSubmit={(typed) =>
           describe.mutate({ roadmapId, data: { description: typed.description ?? "" } })
         }
@@ -73,7 +92,7 @@ function Needs({ roadmapId, needs }: { roadmapId: number; needs: ProductNeedsOut
         <Button type="submit" look="secondary">
           Change it
         </Button>
-      </Form>
+      </TypedForm>
       {ranking.length > 0 ? (
         <div>
           <p className="text-sm text-slate-700">
@@ -81,8 +100,8 @@ function Needs({ roadmapId, needs }: { roadmapId: number; needs: ProductNeedsOut
             children.
           </p>
           <ol className="mt-2 list-decimal space-y-1 pl-6 text-sm text-slate-900">
-            {ranking.map(({ skill_id, custom_skill_id, label }) => (
-              <li key={skill_id ?? `custom ${custom_skill_id}`}>{label}</li>
+            {ranking.map((skill) => (
+              <li key={skillKey(skill)}>{skill.label}</li>
             ))}
           </ol>
         </div>

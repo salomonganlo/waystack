@@ -1,6 +1,14 @@
 import { expect, type Page, test } from "@playwright/test";
 import type { PathOut } from "../src/api/generated/model";
-import { changesFrom, clickTwice, expectGoodPage, send, signInAsNew } from "./helpers";
+import {
+  afterNextFrames,
+  changesFrom,
+  clickTwice,
+  expectGoodPage,
+  send,
+  signal,
+  signInAsNew,
+} from "./helpers";
 
 const [GIT, SQL, PYTHON] = [233, 92, 75];
 
@@ -41,15 +49,6 @@ const evidence = (page: Page, name: string) =>
 const aiOff = (page: Page) => page.getByText(/Reason: AI switched off/);
 const retryAi = (page: Page) => page.getByRole("button", { name: "Retry AI" });
 
-/** A promise and the function that keeps it. */
-function signal(): { given: Promise<void>; give: () => void } {
-  let give = () => {};
-  const given = new Promise<void>((resolve) => {
-    give = resolve;
-  });
-  return { given, give };
-}
-
 /** Keeps back the first answer from `url`. Not with the `times` option of `page.route()`: once its
  * last route is used up, Playwright lets go of what is still kept back. */
 async function holdFirst(page: Page, url: string) {
@@ -66,12 +65,6 @@ async function holdFirst(page: Page, url: string) {
   });
   return { taken: taken.given, release: released.give, answered: answered.given };
 }
-
-/** Until the page has drawn twice, so that what it does in its next frame is done. */
-const afterNextFrames = (page: Page) =>
-  page.evaluate(
-    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-  );
 
 // --- What the page shows ------------------------------------------------------------------------
 
@@ -776,7 +769,7 @@ test("two clicks at once change the gap and the runway once", async ({ page }) =
     await route.fulfill({ json: deadline });
   });
   await page.goto(`roadmaps/${id}`);
-  const changes = changesFrom(page, /\/path\/enrichment$/);
+  const changes = changesFrom(page, /\/(path\/enrichment|market)$/);
 
   await clickTwice(
     page.getByRole("button", { name: "Exclude Git" }),
@@ -979,7 +972,8 @@ test("an old runway asks whether it still holds", async ({ page }) => {
 
 // --- The AI's text, which is paid for ---------------------------------------------------------------
 
-/** An AI that writes the steps when `write` is called. Counts what the page asks for. */
+/** An AI that writes the steps when `write` is called. Counts what the page asks for. The market is
+ * not checked: its search fails here, which is another notice (`market.spec.ts`). */
 async function fakeAi(page: Page, id: number, { open = true } = {}) {
   const { given, give } = signal();
   const ai = { asked: 0, state: open ? "open" : "running", write: give };
@@ -992,6 +986,10 @@ async function fakeAi(page: Page, id: number, { open = true } = {}) {
     ...step,
     text_source: "ai",
     objective: `AI objective ${step.position}`,
+  });
+  await page.route("**/market", async (route) => {
+    const market = await send<object>(page, "GET", `/roadmaps/${id}/market`);
+    await route.fulfill({ json: { ...market, search_on: false } });
   });
   await page.route("**/path", async (route) => route.fulfill({ json: await show() }));
   await page.route("**/path/enrichment", async (route) => {

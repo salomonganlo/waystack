@@ -5,14 +5,13 @@
 One server on 127.0.0.1:8012, over HTTPS with a certificate of its own, as the hosted site's cookie
 needs. It answers by the name it is asked under:
 
-- `waystack.example.com`: the hosted site, with the built website;
+- `waystack.example.com`: the hosted site;
 - `auth.example.com`: its invented sign-in service, with the pages a person sees there;
 - `down.example.com`: a hosted site whose sign-in service does not answer;
 - `127.0.0.1`: local mode with an invented job market and AI;
-- `localhost`: local mode without a search key, with the AI switched off.
+- `localhost`: the same without a search key.
 
-The last two serve the tests' own build of the website, with a page for each part that no page of
-the website holds yet (`frontend/e2e/parts/`). Nothing here reaches the network, and every database
+All of them show the built website. Nothing here reaches the network, and every database
 is new and goes with the server. A request can move the clock with the header `X-Test-Later`.
 """
 
@@ -37,10 +36,12 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from pydantic import SecretStr
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.config import PROJECT_ROOT, ModelChoice
+from app.config import ModelChoice
+from app.domain.enrichment import ChangeSummary, StepText
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.product_needs import ProductNeedsAnswer
 from app.llm.factory import ChatModels
+from app.llm.tavily import SearchPosts
 from app.main import create_app
 from app.web import get_chat_models, get_market_search, get_now, get_resource_search, get_today
 from tests.conftest import (
@@ -57,8 +58,8 @@ from tests.hosted import SITE_NAME, FakeSignInService, hosted_app
 PORT = 8012
 AUTH_NAME = "auth.example.com"
 DOWN_NAME = "down.example.com"
-PARTS_BUILD = PROJECT_ROOT / "frontend" / "e2e" / "parts" / "dist"
 
+GIT, FASTAPI, POSTGRESQL, DOCKER = 233, 430, 14, 13  # of the skill graph
 DEMAND = {"Docker": 21, "Redis": 16}
 
 
@@ -141,36 +142,56 @@ def local_app(folder: Path, name: str, **settings: Any) -> FastAPI:
             session_secret=SecretStr(FAKE_SESSION_KEY),
             **settings,
         ),
-        website_build=PARTS_BUILD,
     )
     app.dependency_overrides[get_today] = moved_today
     app.dependency_overrides[get_resource_search] = lambda: None
-    app.dependency_overrides[get_market_search] = lambda: None
     return app
 
 
-def app_with_market_and_ai(folder: Path) -> FastAPI:
-    """Its job market fails for the domain "gaming" and for the company "Nocturne"."""
-    app = local_app(folder, "with-market")
-    search = FakeMarketSearch(
+def invented_ai() -> ChatModels:
+    model = FakePostReader(
+        by_post=demand_readings(26, DEMAND),
+        answers=[
+            ProductNeedsAnswer(needs=["Docker", "PostgreSQL", "Stripe"]),
+            StepText(
+                objective="Use it in a small project.",
+                checkpoint="Build one thing with it.",
+                why_now="The next steps need it.",
+                ai_tip="Ask your assistant to review it.",
+            ),
+            ChangeSummary(summary="Your path has a new order."),
+        ],
+        by_prompt={
+            "astronomer": GoalInterpretation(
+                targets=[SuggestedTarget(custom_skill="Telescopes", level="Beginner")]
+            ),
+            "booking app": GoalInterpretation(
+                targets=[
+                    SuggestedTarget(skill_id=skill, level="Intermediate", priority=priority)
+                    for priority, skill in enumerate((GIT, FASTAPI, POSTGRESQL, DOCKER), 1)
+                ]
+            ),
+        },
+    )
+    choices = tuple(ModelChoice(provider="openai", model=f"gpt-{letter}") for letter in "xy")
+    return ChatModels((model, model), choices=choices)
+
+
+def app_with_ai(folder: Path, name: str, search: SearchPosts | None) -> FastAPI:
+    app = local_app(folder, name)
+    models = invented_ai()
+    app.dependency_overrides[get_market_search] = lambda: search
+    app.dependency_overrides[get_chat_models] = lambda: models
+    return app
+
+
+def job_market() -> FakeMarketSearch:
+    """It fails for the domain "gaming" and for the company "Nocturne"."""
+    return FakeMarketSearch(
         job_post_results(26, DEMAND),
         by_query={"CareLink": hiring_page_results("CareLink", 2, ["Docker"])},
         errors_by_query={name: httpx.ConnectError("down") for name in ("gaming", "Nocturne")},
     )
-    model = FakePostReader(
-        by_post=demand_readings(26, DEMAND),
-        answers=[ProductNeedsAnswer(needs=["Docker", "PostgreSQL", "Stripe"])],
-        by_prompt={
-            "astronomer": GoalInterpretation(
-                targets=[SuggestedTarget(custom_skill="Telescopes", level="Beginner")]
-            )
-        },
-    )
-    choices = tuple(ModelChoice(provider="openai", model=f"gpt-{letter}") for letter in "xy")
-    models = ChatModels((model, model), choices=choices)
-    app.dependency_overrides[get_market_search] = lambda: search
-    app.dependency_overrides[get_chat_models] = lambda: models
-    return app
 
 
 def all_sites(folder: Path) -> dict[str, FastAPI]:
@@ -187,8 +208,8 @@ def all_sites(folder: Path) -> dict[str, FastAPI]:
         SITE_NAME: hosted,
         AUTH_NAME: sign_in_pages(service),
         DOWN_NAME: down,
-        "127.0.0.1": app_with_market_and_ai(folder),
-        "localhost": local_app(folder, "without-keys", ai_outage=True),
+        "127.0.0.1": app_with_ai(folder, "with-market", job_market()),
+        "localhost": app_with_ai(folder, "without-search", None),
     }
 
 

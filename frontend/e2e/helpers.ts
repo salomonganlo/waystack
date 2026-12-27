@@ -84,3 +84,18 @@ export function changesFrom(page: Page, except?: RegExp): string[] {
   });
   return changes;
 }
+
+/** A promise and the function that keeps it. */
+export function signal(): { given: Promise<void>; give: () => void } {
+  let give = () => {};
+  const given = new Promise<void>((resolve) => {
+    give = resolve;
+  });
+  return { given, give };
+}
+
+/** Until the page has drawn twice, so that what it does in its next frame is done. */
+export const afterNextFrames = (page: Page) =>
+  page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );

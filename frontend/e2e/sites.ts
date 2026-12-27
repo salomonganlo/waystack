@@ -11,8 +11,8 @@ export const HOSTED_WITHOUT_SERVICE = {
 };
 /** Local mode with an invented job market and AI. */
 export const WITH_MARKET = { baseURL: "https://127.0.0.1:8012/app/", ignoreHTTPSErrors: true };
-/** Local mode without a search key, with the AI switched off. */
-export const WITHOUT_KEYS = { baseURL: "https://localhost:8012/app/", ignoreHTTPSErrors: true };
+/** The same without a search key. */
+export const WITHOUT_SEARCH = { baseURL: "https://localhost:8012/app/", ignoreHTTPSErrors: true };
 
 export interface Person {
   /** Who it is at the sign-in service: "broken-…" gets an error there, "stuck-…" can't be deleted. */

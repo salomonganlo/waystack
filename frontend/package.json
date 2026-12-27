@@ -33,7 +33,6 @@
     "check": "biome check && orval && tsc",
     "test": "vitest run",
     "build": "orval && tsc && vite build",
-    "build:parts": "vite build e2e/parts --config e2e/parts/vite.config.ts --logLevel warn",
     "e2e": "playwright test"
   }
 }

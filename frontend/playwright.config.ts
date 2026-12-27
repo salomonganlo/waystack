@@ -58,7 +58,7 @@ export default defineConfig({
     // The hosted site with an invented sign-in service, and local mode with an invented job
     // market and AI: `tests/website_sites.py` says which name is what.
     {
-      command: "npm --prefix frontend run build:parts && uv run python -m tests.website_sites",
+      command: "uv run python -m tests.website_sites",
       cwd: "..",
       url: "https://127.0.0.1:8012/app/",
       ignoreHTTPSErrors: true,

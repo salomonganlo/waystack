@@ -1,9 +1,17 @@
 import { expect, type Page, test } from "@playwright/test";
-import { expectGoodPage, readAgain, recordText, send, signInAsNew } from "./helpers";
+import {
+  changesFrom,
+  clickTwice,
+  expectGoodPage,
+  readAgain,
+  recordText,
+  send,
+  signal,
+  signInAsNew,
+} from "./helpers";
 import { HOSTED, letTimePass, newPerson, signIn, WITH_MARKET } from "./sites";
 
-// Until the profile page shows the settings: a page of the tests' own (`parts/main.tsx`).
-const SETTINGS = "parts/settings";
+const SETTINGS = "profile";
 
 /** A card by its title; it is folded until its first line is clicked. */
 const card = (page: Page, title: string) =>
@@ -20,6 +28,7 @@ test("domains are added, changed and removed, by keyboard", async ({ page }) => 
   await firstLine(page, "Domain experience").focus();
   await page.keyboard.press("Enter");
   await expect(domains.getByText("No domain experience yet.")).toBeVisible();
+  await expect(domains.locator('option[value="fintech"]')).toBeAttached();
 
   await domains.getByLabel("Domain", { exact: true }).fill("healthtech");
   await page.keyboard.press("Tab");
@@ -51,6 +60,93 @@ test("domains are added, changed and removed, by keyboard", async ({ page }) => 
   await page.keyboard.press("Enter");
   await expect(firstLine(page, "Domain experience")).toHaveText("Domain experience · none yet");
   await expect(page.locator("body")).not.toBeFocused(); // the keyboard stays in the card
+});
+
+test("typed settings are asked about until they are saved", async ({ page }) => {
+  await signInAsNew(page);
+  await page.goto(SETTINGS);
+  const question = page.getByRole("dialog", { name: "Leave without saving?" });
+  const leave = () => page.getByRole("link", { name: "Your account: Maya Example" }).click();
+  for (const [title, label, text] of [
+    ["Domain experience", "Domain", "healthtech"],
+    ["Runway", "(a duration from today)", "10 weeks"],
+  ] as const) {
+    await firstLine(page, title).click();
+    const field = card(page, title).getByLabel(label, { exact: label === "Domain" });
+    await field.fill(text);
+    await leave();
+    await expect(question).toBeVisible();
+    await page.getByRole("button", { name: "Stay on this page" }).click();
+    await field.press("Enter");
+    await expect(field).toHaveValue("");
+  }
+
+  await leave();
+  await expect(page).toHaveURL(/\/account$/);
+});
+
+test("typed settings are let go as soon as they are saved, while the page is read again", async ({
+  page,
+}) => {
+  await signInAsNew(page);
+  await page.goto(SETTINGS);
+  const domains = card(page, "Domain experience");
+  const domain = domains.getByLabel("Domain", { exact: true });
+  await firstLine(page, "Domain experience").click();
+  await domain.fill("healthtech");
+  await domain.press("Enter");
+  const years = domains.getByLabel("Years in healthtech");
+  await expect(years).toHaveValue("1");
+  // From here on, reading the page again takes long.
+  const [reading, late] = [signal(), signal()];
+  await page.route("**/profile/runway", async (route) => {
+    reading.give();
+    await late.given;
+    await route.fallback().catch(() => {}); // the page may not wait any more
+  });
+
+  await domain.fill("fintech");
+  await domain.press("Enter");
+  await reading.given;
+  await expect(domain).toHaveValue("");
+  await years.fill("7");
+  await years.press("Enter");
+  await expect(firstLine(page, "Domain experience")).toContainText("healthtech (7 years)");
+  await expect(years).toHaveValue("7");
+
+  await page.getByRole("link", { name: "Your account: Maya Example" }).click();
+  await expect(page).toHaveURL(/\/account$/);
+  late.give();
+});
+
+test("two clicks at once change a setting once", async ({ page }) => {
+  await signInAsNew(page);
+  await page.goto(SETTINGS);
+  await firstLine(page, "Domain experience").click();
+  await firstLine(page, "Runway").click();
+  const changes = changesFrom(page);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+  await card(page, "Domain experience").getByLabel("Domain", { exact: true }).fill("healthtech");
+  await clickTwice(button("Add domain"));
+  await expect(button("Remove healthtech")).toBeVisible();
+  await clickTwice(button("Save healthtech"), button("Remove healthtech"));
+  await expect(button("Save healthtech")).toBeEnabled();
+  await clickTwice(button("Remove healthtech"));
+  await expect(button("Remove healthtech")).toBeHidden();
+  await card(page, "Runway").getByRole("textbox").fill("10 weeks");
+  await clickTwice(button("Save runway"));
+  await expect(button("Clear runway")).toBeVisible();
+  await clickTwice(button("Clear runway"));
+  await expect(button("Clear runway")).toBeHidden();
+
+  expect(changes.map((change) => change.replace(/\d+$/, "N"))).toEqual([
+    "POST /profile/domains",
+    "PUT /profile/domains/N",
+    "DELETE /profile/domains/N",
+    "PUT /profile/runway",
+    "DELETE /profile/runway",
+  ]);
 });
 
 test("a refused runway says why and keeps what was typed; a set one reaches the header", async ({
