@@ -99,3 +99,9 @@ export const afterNextFrames = (page: Page) =>
   page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
+
+/** Stays when leaving asks. The page takes no key until the question is gone. */
+export async function stayOnPage(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Stay on this page" }).click();
+  await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toBeHidden();
+}

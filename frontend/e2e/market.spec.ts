@@ -9,6 +9,7 @@ import {
   send,
   signal,
   signInAsNew,
+  stayOnPage,
 } from "./helpers";
 import { WITH_MARKET, WITHOUT_SEARCH } from "./sites";
 
@@ -587,7 +588,7 @@ test.describe("what is typed for the market", () => {
     await expect(company).toHaveValue("CareLink");
     await leave(page);
     await expect(question(page)).toBeVisible();
-    await page.getByRole("button", { name: "Stay on this page" }).click();
+    await stayOnPage(page);
     await expect(company).toHaveValue("CareLink");
 
     await company.press("Enter");
@@ -605,7 +606,7 @@ test.describe("what is typed for the market", () => {
     await domain.fill("fintech");
     await leave(page);
     await expect(question(page)).toBeVisible();
-    await page.getByRole("button", { name: "Stay on this page" }).click();
+    await stayOnPage(page);
 
     await domain.press("Enter");
     await expect(market(page).getByText("in fintech", { exact: false }).first()).toBeVisible();
@@ -625,7 +626,7 @@ test.describe("what is typed for the market", () => {
     await project.fill("A shop for bicycles");
     await leave(page);
     await expect(question(page)).toBeVisible();
-    await page.getByRole("button", { name: "Stay on this page" }).click();
+    await stayOnPage(page);
 
     const ranked = page.waitForResponse(
       (answer) => answer.request().method() === "POST" && answer.url().endsWith("/product-needs"),

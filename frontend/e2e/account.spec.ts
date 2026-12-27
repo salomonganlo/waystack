@@ -1,5 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
-import { changesFrom, clickTwice, expectGoodPage, newEmail, signInAsNew } from "./helpers";
+import {
+  changesFrom,
+  clickTwice,
+  expectGoodPage,
+  newEmail,
+  signInAsNew,
+  stayOnPage,
+} from "./helpers";
 import { answerAsPerson, HOSTED, letTimePass, newPerson, signIn } from "./sites";
 
 const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
@@ -316,7 +323,7 @@ test.describe("in local mode", () => {
     await words.fill("delete everything");
     await page.getByRole("link", { name: "Skill profile" }).click();
     await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toBeVisible();
-    await page.getByRole("button", { name: "Stay on this page" }).click();
+    await stayOnPage(page);
     const asked: string[] = [];
     page.on("dialog", (dialog) => {
       asked.push(dialog.type());

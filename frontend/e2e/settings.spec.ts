@@ -8,6 +8,7 @@ import {
   send,
   signal,
   signInAsNew,
+  stayOnPage,
 } from "./helpers";
 import { HOSTED, letTimePass, newPerson, signIn, WITH_MARKET } from "./sites";
 
@@ -76,7 +77,7 @@ test("typed settings are asked about until they are saved", async ({ page }) => 
     await field.fill(text);
     await leave();
     await expect(question).toBeVisible();
-    await page.getByRole("button", { name: "Stay on this page" }).click();
+    await stayOnPage(page);
     await field.press("Enter");
     await expect(field).toHaveValue("");
   }
