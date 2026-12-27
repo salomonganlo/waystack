@@ -203,6 +203,8 @@ Run it in the project where you want Waystack, or add `--scope user` before `way
 - The MCP server never calls the AI or a search, whatever keys you have set: your assistant does the thinking.
 - To take it away: `claude mcp remove waystack`.
 
+On the hosted site (not public yet), an assistant connects over the internet with your permission instead. "Your account" on the new website then lists each connected assistant, with its first and last use. "Remove access" ends its access from its next call on; to use it again, connect it again.
+
 ## Tests and checks
 
 No network and no keys needed: the tests use fakes for the LLM, Tavily and GitHub.
