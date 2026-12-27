@@ -23,6 +23,13 @@ def test_ci_checks_where_node_files_live() -> None:
     assert re.search(r"^\s*run: python3 scripts/check_node_files\.py\s*$", text, re.M)
 
 
+def test_ci_checks_that_the_websites_api_description_is_up_to_date() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    command = r"uv run python \.\./scripts/export_openapi\.py --check"
+    assert re.search(rf"^\s*run: {command}\s*$", text, re.M)
+
+
 def test_ci_runs_the_self_test_of_the_guard_hooks() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 

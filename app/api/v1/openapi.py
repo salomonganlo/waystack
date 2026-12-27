@@ -9,7 +9,7 @@ from app.api.v1.dependencies import session_cookie
 from app.api.v1.problems import API_PREFIX, Problem
 from app.csrf import HEADER_NAME, SAFE_METHODS
 
-CSRF_SCHEME = "CSRF token"
+CSRF_SCHEME = "csrf-token"
 
 
 def document_api(app: FastAPI) -> None:
@@ -30,8 +30,8 @@ def document_api(app: FastAPI) -> None:
             "in": "header",
             "name": HEADER_NAME,
             "description": (
-                "The session's token, which every write sends: the `content` of"
-                ' `<meta name="csrf-token">` in the source of any Waystack page.'
+                "The session's token, which every write sends: the `csrf_token` of"
+                f" `GET {API_PREFIX}/session`."
             ),
         }
         for path, operations in schema["paths"].items():

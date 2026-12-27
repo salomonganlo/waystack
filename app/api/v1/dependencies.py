@@ -25,7 +25,7 @@ from app.web import (
 
 session_cookie = APIKeyCookie(
     name="session",
-    scheme_name="Session cookie",
+    scheme_name="session-cookie",
     description=(
         "The signed cookie of the Waystack pages, set by choosing a developer there, or on the"
         " hosted site by signing in (its name is then `__Host-session`); the browser sends it by"
@@ -62,6 +62,13 @@ def _not_signed_in(request: Request) -> ProblemError:
     return ProblemError(
         NOT_SIGNED_IN, _how_to_sign_in(request), headers={"WWW-Authenticate": "APIKey"}
     )
+
+
+def cookie_only(request: Request, _cookie: Annotated[str | None, Security(session_cookie)]) -> None:
+    """For routes that answer without a developer, about the browser's session or to change it: a
+    request with an `Authorization` header is judged by that alone (ADR 0006), so 401."""
+    if "authorization" in request.headers:
+        raise _not_signed_in(request)
 
 
 def api_account_holder(

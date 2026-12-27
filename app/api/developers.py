@@ -5,14 +5,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
-from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 
-from app.domain.profile import MAX_DISPLAY_NAME
+from app.developers import DeveloperRefused, all_developers, create_developer, open_as
 from app.models import Developer
 from app.web import (
-    SESSION_KEY,
     DbSession,
     Graph,
     RowId,
@@ -25,30 +22,6 @@ from app.web import (
 router = APIRouter()
 
 
-class NewDeveloper(BaseModel):
-    display_name: Annotated[str, Field(min_length=1, max_length=MAX_DISPLAY_NAME)]
-    email: EmailStr
-
-    @field_validator("display_name", mode="before")
-    @classmethod
-    def strip_name(cls, value: str) -> str:
-        return value.strip()
-
-    @field_validator("email", mode="before")
-    @classmethod
-    def normalise_email(cls, value: str) -> str:
-        return value.strip().lower()
-
-
-ERROR_MESSAGES = {
-    ("display_name", "string_too_short"): "Display name is required.",
-    ("display_name", "string_too_long"): (
-        f"Display name must be {MAX_DISPLAY_NAME} characters or fewer."
-    ),
-    ("email", None): "Enter a valid email address.",
-}
-
-
 def _render_picker(
     request: Request,
     session: Session,
@@ -57,20 +30,16 @@ def _render_picker(
     form: dict[str, str] | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
-    developers = session.exec(
-        select(Developer).order_by(col(Developer.display_name), col(Developer.id))
-    ).all()
     return templates.TemplateResponse(
         request,
         "picker.html",
-        {"developers": developers, "error": error, "form": form},
+        {"developers": all_developers(session), "error": error, "form": form},
         status_code=status_code,
     )
 
 
 def _open_profile(request: Request, developer: Developer) -> RedirectResponse:
-    forget_developer(request)  # another one may still be signed in
-    request.session[SESSION_KEY] = developer.id
+    open_as(request, developer)
     return RedirectResponse("/profile", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -86,41 +55,22 @@ def profile_picker(request: Request, session: DbSession, graph: Graph) -> Respon
 
 
 @router.post("/developers")
-def create_developer(
+def create(
     request: Request,
     session: DbSession,
     display_name: Annotated[str, Form()] = "",
     email: Annotated[str, Form()] = "",
 ) -> Response:
-    form = {"display_name": display_name, "email": email}
-
-    def refuse(error: str) -> HTMLResponse:
+    try:
+        developer = create_developer(session, display_name, email)
+    except DeveloperRefused as refused:
         return _render_picker(
             request,
             session,
-            error=error,
-            form=form,
+            error=str(refused),
+            form={"display_name": display_name, "email": email},
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-
-    try:
-        new = NewDeveloper.model_validate(form)
-    except ValidationError as exc:
-        error = exc.errors()[0]
-        field = str(error["loc"][0])
-        return refuse(ERROR_MESSAGES.get((field, error["type"])) or ERROR_MESSAGES[(field, None)])
-
-    taken = f"A profile with the email {new.email} already exists: pick it from the list."
-    if session.exec(select(Developer).where(Developer.email == new.email)).first():
-        return refuse(taken)
-    developer = Developer(display_name=new.display_name, email=new.email)
-    session.add(developer)
-    try:
-        session.commit()
-    except IntegrityError:  # a concurrent request took the email
-        session.rollback()
-        return refuse(taken)
-    session.refresh(developer)
     return _open_profile(request, developer)
 
 

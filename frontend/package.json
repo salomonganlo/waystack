@@ -1,0 +1,38 @@
+{
+  "name": "waystack-website",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": "^24.12.0"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.108.10",
+    "react": "19.3",
+    "react-dom": "19.3",
+    "react-router": "8.5"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@biomejs/biome": "2.6",
+    "@playwright/test": "1.66",
+    "@tailwindcss/vite": "4.3",
+    "@types/node": "^24.19.5",
+    "@types/react": "19.3",
+    "@types/react-dom": "19.3",
+    "@vitejs/plugin-react": "6.4",
+    "orval": "8.55",
+    "tailwindcss": "4.3",
+    "typescript": "7.1",
+    "vite": "8.4",
+    "vitest": "5.1"
+  },
+  "scripts": {
+    "generate": "orval",
+    "dev": "orval && vite",
+    "check": "biome check && orval && tsc",
+    "test": "vitest run",
+    "build": "orval && tsc && vite build",
+    "e2e": "playwright test"
+  }
+}
