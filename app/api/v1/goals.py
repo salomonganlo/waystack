@@ -21,7 +21,7 @@ from app.api.v1.problems import (
     problem_responses,
 )
 from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef
-from app.domain.domains import MAX_DOMAIN_NAME
+from app.domain.domains import DOMAINS, MAX_DOMAIN_NAME
 from app.domain.follow_ups import (
     MAX_QUESTION_LENGTH,
     MAX_QUESTIONS,
@@ -212,6 +212,12 @@ def list_goal_templates(
     ]
     label = roadmaps.labeller(skills)
     return [GoalTemplateOut.of(template, label) for template in goal_templates.values()]
+
+
+@router.get("/known-domains", operation_id="list_known_domains")
+def list_known_domains() -> list[str]:
+    """The domains to suggest where one is asked for; any other may be given too."""
+    return list(DOMAINS)
 
 
 @router.get("/roadmaps", operation_id="list_roadmaps")

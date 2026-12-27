@@ -2409,6 +2409,71 @@
         ]
       }
     },
+    "/api/v1/skill-map": {
+      "get": {
+        "tags": [
+          "Skill profile"
+        ],
+        "summary": "Get Skill Map",
+        "description": "The skill graph by where the developer stands, against their skill profile and the\nactive roadmap as it was last planned.",
+        "operationId": "get_skill_map",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillMapOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No developer is signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-signed-in": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-signed-in",
+                      "title": "No developer is signed in",
+                      "status": 401
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-request": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-request",
+                      "title": "The request is not valid",
+                      "status": 422
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session-cookie": []
+          }
+        ]
+      }
+    },
     "/api/v1/profile/github-import": {
       "post": {
         "tags": [
@@ -2698,6 +2763,75 @@
                   },
                   "type": "array",
                   "title": "Response List Goal Templates"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No developer is signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-signed-in": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-signed-in",
+                      "title": "No developer is signed in",
+                      "status": 401
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-request": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-request",
+                      "title": "The request is not valid",
+                      "status": 422
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session-cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/known-domains": {
+      "get": {
+        "tags": [
+          "Goals and roadmaps"
+        ],
+        "summary": "List Known Domains",
+        "description": "The domains to suggest where one is asked for; any other may be given too.",
+        "operationId": "list_known_domains",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "title": "Response List Known Domains"
                 }
               }
             }
@@ -9801,6 +9935,134 @@
         "title": "Level",
         "description": "How well a developer knows a skill, lowest first."
       },
+      "MapCustomSkillOut": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/SkillState",
+            "description": "`to learn` or `done` by a step of the active roadmap, `known` when it is in the skill profile, else `not needed`; the first that applies."
+          },
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In the skill profile, if it is there."
+          },
+          "target_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Of the step that closes it, if any."
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step",
+            "description": "The position of that step in the active roadmap."
+          },
+          "skill": {
+            "$ref": "#/components/schemas/SkillRef"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "level",
+          "target_level",
+          "step",
+          "skill"
+        ],
+        "title": "MapCustomSkillOut",
+        "description": "A custom skill: it is outside the skill graph."
+      },
+      "MapSkillOut": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/SkillState",
+            "description": "`to learn` or `done` by a step of the active roadmap, `known` when it is in the skill profile, else `not needed`; the first that applies."
+          },
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In the skill profile, if it is there."
+          },
+          "target_level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Level"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Of the step that closes it, if any."
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step",
+            "description": "The position of that step in the active roadmap."
+          },
+          "skill_id": {
+            "type": "integer",
+            "title": "Skill Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "examples": [
+              "FastAPI"
+            ]
+          },
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/MapSkillOut"
+            },
+            "type": "array",
+            "title": "Children",
+            "description": "By name."
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "level",
+          "target_level",
+          "step",
+          "skill_id",
+          "name",
+          "children"
+        ],
+        "title": "MapSkillOut",
+        "description": "A skill of the skill graph, with the skills below it."
+      },
       "MarketCheckOut": {
         "properties": {
           "ai_unavailable": {
@@ -11481,6 +11743,30 @@
         "title": "SignedOut",
         "description": "Every session of the developer has ended, the one of this request included."
       },
+      "SkillCounts": {
+        "properties": {
+          "known": {
+            "type": "integer",
+            "title": "Known"
+          },
+          "to_learn": {
+            "type": "integer",
+            "title": "To Learn"
+          },
+          "done": {
+            "type": "integer",
+            "title": "Done"
+          }
+        },
+        "type": "object",
+        "required": [
+          "known",
+          "to_learn",
+          "done"
+        ],
+        "title": "SkillCounts",
+        "description": "How many skills, custom ones included, are in each state."
+      },
       "SkillDemandOut": {
         "properties": {
           "skill": {
@@ -11516,6 +11802,57 @@
         ],
         "title": "SkillDemandOut",
         "description": "How often the posts ask for a skill of the goal."
+      },
+      "SkillMapOut": {
+        "properties": {
+          "active_roadmap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeaderRoadmap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the skills to learn are for; without one, skills are only known or not needed."
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SkillCounts"
+          },
+          "trees": {
+            "items": {
+              "$ref": "#/components/schemas/MapSkillOut"
+            },
+            "type": "array",
+            "title": "Trees",
+            "description": "The trees with a skill that is known, to learn or done, by name."
+          },
+          "rest": {
+            "items": {
+              "$ref": "#/components/schemas/MapSkillOut"
+            },
+            "type": "array",
+            "title": "Rest",
+            "description": "The other trees, by name."
+          },
+          "custom_skills": {
+            "items": {
+              "$ref": "#/components/schemas/MapCustomSkillOut"
+            },
+            "type": "array",
+            "title": "Custom Skills"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active_roadmap",
+          "counts",
+          "trees",
+          "rest",
+          "custom_skills"
+        ],
+        "title": "SkillMapOut",
+        "description": "The whole skill graph, by where the developer stands."
       },
       "SkillRef": {
         "properties": {
@@ -11572,6 +11909,16 @@
         ],
         "title": "SkillSource",
         "description": "Who first added a profile skill: set at creation and never changed after (#28)."
+      },
+      "SkillState": {
+        "type": "string",
+        "enum": [
+          "known",
+          "to learn",
+          "done",
+          "not needed"
+        ],
+        "title": "SkillState"
       },
       "StepOut": {
         "properties": {

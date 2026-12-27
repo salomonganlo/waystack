@@ -18,6 +18,7 @@ from app.api.v1 import (
     profile_settings,
     roadmap_settings,
     session,
+    skill_map,
     your_account,
 )
 from app.api.v1.dependencies import api_account_holder, api_developer
@@ -46,6 +47,7 @@ def install_api(app: FastAPI, *, picker: bool) -> None:
     router.include_router(header.router)
     router.include_router(profile.router)
     router.include_router(profile_settings.router)
+    router.include_router(skill_map.router)
     router.include_router(github_import.router)
     router.include_router(goals.router)
     router.include_router(free_text_goals.router)
