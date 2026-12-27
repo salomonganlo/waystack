@@ -106,6 +106,13 @@ class Developer(SQLModel, table=True):
     runway_set_on: date | None = None
 
 
+class EmailRefusal(StrEnum):
+    """Why the hosted site opens nothing but "Your account" for someone who has an account."""
+
+    NOT_VERIFIED = "not verified"
+    TEMPORARY = "temporary"
+
+
 class Account(SQLModel, table=True):
     """How a developer signs in on the hosted site (#260): one for each developer, found by
     `issuer` and `subject` only, never by the email."""
@@ -121,17 +128,12 @@ class Account(SQLModel, table=True):
     email_verified_at: datetime  # when a sign-in first brought this email as verified
     created_at: datetime
     last_sign_in_at: datetime
-    last_active_at: datetime  # at most a day behind
+    last_active_at: datetime  # at most a day behind, assistants included
     # GitHub imports in the hour that began at `github_imports_since` (`app/github_import.py`).
     github_imports: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     github_imports_since: datetime | None = None
-
-
-class EmailRefusal(StrEnum):
-    """Why the hosted site opens nothing but "Your account" for someone who has an account."""
-
-    NOT_VERIFIED = "not verified"
-    TEMPORARY = "temporary"
+    # As of the last sign-in; assistants get nothing while it is set. A browser has its session's.
+    email_refusal: EmailRefusal | None = Field(default=None, sa_type=stored_as_text(EmailRefusal))
 
 
 class WebSession(SQLModel, table=True):

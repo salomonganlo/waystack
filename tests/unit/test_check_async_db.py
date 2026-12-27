@@ -65,6 +65,23 @@ def test_a_plain_def_route_and_an_undecorated_async_function_are_left_alone() ->
     assert problems(source) == []
 
 
+def test_an_async_mcp_tool_is_reported_even_if_it_awaits() -> None:
+    source = """
+        @server.tool(title="Read the gap")
+        async def get_gap() -> str:
+            return await gap()
+
+        @server.tool()
+        def get_path() -> str:
+            return "path"
+    """
+
+    assert problems(source) == [
+        "app/api/x.py:3: async tool `get_gap`: make it a plain `def` (the MCP SDK runs it in"
+        " a thread)."
+    ]
+
+
 FIX_A = (
     "move the DB work into a sync helper and call it with"
     " `await run_in_threadpool(helper, session, ...)`."

@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: SecretStr | None = None
+    # Hosted mode only: the address assistants connect to (`app/mcp/hosted.py`), which their
+    # tokens must be issued for.
+    mcp_public_url: str | None = None
     # Hosted mode only: Waystack's machine-to-machine application there, used for nothing but
     # deleting someone who deletes their account (#262).
     logto_management_app_id: str | None = None
