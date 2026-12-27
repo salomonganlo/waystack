@@ -186,6 +186,14 @@ def test_the_file_and_the_api_hold_the_same_data(
     assert same.json() | {"exported_at": 0} == data | {"exported_at": 0}
 
 
+@pytest.mark.parametrize("path", ["/account/export", f"{API}/export", API])
+def test_no_browser_keeps_a_local_profiles_data(local: CsrfTestClient, path: str) -> None:
+    """The hosted site says so of every answer; local mode only of these."""
+    create_developer(local)
+
+    assert local.get(path).headers["Cache-Control"] == "no-store"
+
+
 def test_the_file_holds_no_session_value_or_hash(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:

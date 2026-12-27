@@ -451,6 +451,23 @@ def test_a_failed_ranking_keeps_the_earlier_one_and_says_so(
     assert client.get(f"{url}/path").json() == path
 
 
+def test_needs_ranked_by_another_model_than_the_preferred_one_say_so(client: TestClient) -> None:
+    url = with_project(client)
+    use_chat_models(
+        client,
+        FakeChatModel(answer=ProductNeedsAnswer(needs=["FastAPI"])),
+        FakeChatModel(error=server_error()),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    client.put("/api/v1/profile/preferred-model", json={"preferred_model": OPENAI.name})
+
+    needs = client.post(f"{url}/product-needs").json()
+
+    assert needs["ai_unavailable"] is None
+    assert needs["model_switch"]["first"]["name"] == OPENAI.name
+    assert needs["model_switch"]["answered_by"]["name"] == ANTHROPIC.name
+
+
 def test_a_new_project_description_asks_for_a_new_ranking(client: TestClient) -> None:
     url = with_project(client)
     model = FakeChatModel(answer=ProductNeedsAnswer(needs=["FastAPI"]))

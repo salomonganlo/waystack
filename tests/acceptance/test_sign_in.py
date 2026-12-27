@@ -19,11 +19,11 @@ from sqlmodel import Session, select
 from app.api.accounts import Problem
 from app.auth.sign_in import MAX_PENDING_SECONDS
 from app.config import PROJECT_ROOT, Settings
-from app.csrf import FIELD_NAME, HEADER_NAME
+from app.csrf import FIELD_NAME, HEADER_NAME, SESSION_TOKEN_KEY
 from app.domain.profile import MAX_DISPLAY_NAME
 from app.main import HOSTED_COOKIE
 from app.models import Account, Developer, WebSession
-from app.web import get_now
+from app.web import PENDING_SIGN_IN_KEY, WEB_SESSION_KEY, get_now
 from tests.conftest import CsrfTestClient
 from tests.hosted import (
     ADA,
@@ -314,6 +314,26 @@ def test_a_stolen_cookie_is_worth_nothing_after_the_sign_out(
     assert_signed_out(thief)
 
 
+def test_a_browser_whose_session_ended_elsewhere_forgets_it(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    """Only the CSRF token and a sign-in under way in another tab stay."""
+    sign_in(site, service)
+    elsewhere = another_browser(site)
+    elsewhere.cookies.set(HOSTED_COOKIE, site.cookies[HOSTED_COOKIE], domain=SITE_NAME)
+    elsewhere.post("/auth/logout", follow_redirects=False)
+    token, callback = site.session_token(), service.authorize(begin(site), BO)
+    assert WEB_SESSION_KEY in in_cookie(site)
+
+    answer = site.get("/account/export", follow_redirects=False)
+
+    assert (answer.status_code, answer.headers["Location"]) == (303, "/")
+    assert in_cookie(site).keys() == {SESSION_TOKEN_KEY, PENDING_SIGN_IN_KEY}
+    assert site.session_token() == token
+    site.get(callback, follow_redirects=False)
+    assert name_of(site) == "Bo Example"
+
+
 def test_no_page_is_kept_for_the_back_button(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
@@ -531,6 +551,7 @@ def test_a_sign_in_that_took_too_long_starts_again(
     monkeypatch.setattr("app.auth.sign_in.time.time", lambda: later)
 
     assert_problem(site.get(callback, follow_redirects=False), EXPIRED)
+    assert "/oidc/token" not in service.requests  # refused here, whatever the service would say
 
 
 @pytest.mark.parametrize("target", ["https://evil.example.com", "//evil.example.com", "/profile"])

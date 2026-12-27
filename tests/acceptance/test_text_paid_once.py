@@ -6,15 +6,17 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlmodel import Session, col, select
 
 from app.domain.enrichment import ChangeSummary
 from app.domain.market import PostSearch
 from app.domain.product_needs import ProductNeedsAnswer
-from app.models import PathVersion
+from app.models import Developer, PathVersion, Roadmap
 from app.roadmaps import Roadmaps
 from tests.acceptance.test_ai_call_limits import set_attempts
 from tests.acceptance.test_cap_agent import (
@@ -226,6 +228,22 @@ def test_of_two_re_plans_while_the_ai_writes_only_the_last_is_enriched(role: Vis
     assert role.told == [WAIT, WAIT]
     assert_all_written(role.write(), 3)
     assert role.paid() == (STEPS + 1, STEPS + 1, 1)
+
+
+def test_a_version_that_has_a_later_one_gets_no_paid_attempt(role: Visit) -> None:
+    """A request can read the current version just before a re-plan makes the next one."""
+    path_of(role.client, role.roadmap)
+    role.order()
+    app = cast(FastAPI, role.client.app)
+    with Session(app.state.engine) as session:
+        first, second = session.exec(select(PathVersion).order_by(col(PathVersion.number))).all()
+        developer = session.get_one(
+            Developer, session.get_one(Roadmap, first.roadmap_id).developer_id
+        )
+        roadmaps = Roadmaps(session, app.state.skill_graph, developer)
+
+        assert roadmaps.claim_enrichment(first) is None
+        assert roadmaps.claim_enrichment(second) == 1
 
 
 def test_a_new_target_domain_while_the_ai_writes_pays_for_no_step_twice(role: Visit) -> None:

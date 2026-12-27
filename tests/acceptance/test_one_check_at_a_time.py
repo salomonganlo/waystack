@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import httpx2
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import Field
@@ -192,6 +192,10 @@ def test_a_waiting_request_says_too_what_the_first_one_could_not_do(
     assert reason_of(other.json()) == reason_of(first.json())
 
 
+def templates(client: TestClient) -> Any:
+    return cast(FastAPI, client.app).state.goal_templates
+
+
 def held(
     client: TestClient, roadmap_client: RoadmapClient, brief_of: Callable[[Roadmaps, Roadmap], Any]
 ) -> None:
@@ -210,10 +214,9 @@ def held(
 def test_a_market_check_that_gives_up_waiting_says_so(
     client: TestClient, role: RoadmapClient
 ) -> None:
-    templates = cast(FastAPI, client.app).state.goal_templates
     role.name_company("CareLink", "")
 
-    held(client, role, lambda roadmaps, roadmap: roadmaps.market_brief(roadmap, templates))
+    held(client, role, lambda roadmaps, roadmap: roadmaps.market_brief(roadmap, templates(client)))
     answer = role.check_market()
 
     assert STILL_RUNNING in str(reason_of(answer.json()))
@@ -227,6 +230,31 @@ def test_a_ranking_that_gives_up_waiting_says_so(
     held(client, project, Roadmaps.needs_brief)
 
     assert STILL_RUNNING in str(reason_of(project.rank_needs().json()))
+
+
+def test_a_waiting_request_holds_no_connection(
+    client: TestClient,
+    role: RoadmapClient,
+    project: RoadmapClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asked at the start of each wait, and the wait ends there: no clock decides."""
+    state = cast(FastAPI, client.app).state
+    connections: list[int] = []
+
+    async def is_disconnected(_: Request) -> bool:
+        connections.append(state.engine.pool.checkedout())
+        return True
+
+    monkeypatch.setattr(Request, "is_disconnected", is_disconnected)
+    held(client, role, lambda roadmaps, roadmap: roadmaps.market_brief(roadmap, templates(client)))
+    held(client, project, Roadmaps.needs_brief)
+    state.llm_deadline_seconds = 60.0
+
+    answers = [role.check_market(), project.rank_needs()]
+
+    assert [STILL_RUNNING in str(reason_of(answer.json())) for answer in answers] == [True, True]
+    assert connections == [0, 0]
 
 
 def broken_once(monkeypatch: pytest.MonkeyPatch, store: str) -> None:
