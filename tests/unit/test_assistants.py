@@ -33,6 +33,7 @@ CALLER = Caller(
     client_id="https://assistant.example.com/client.json",
     grant_id="grant-1",
     issued_at=NOW - timedelta(minutes=1),
+    is_first=True,
 )
 
 

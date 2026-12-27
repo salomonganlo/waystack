@@ -34,6 +34,7 @@ class Caller:
     client_id: str
     grant_id: str = field(repr=False)
     issued_at: datetime
+    is_first: bool  # its approval has just brought the token; False if refreshed, or not known
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,9 +73,10 @@ def assistant_name(client_id: str) -> str:
 
 def admit(session: Session, caller: Caller, *, now: datetime) -> bool:
     """Whether the developer has not removed this assistant, or has let it in again since. Someone
-    without an account that an assistant can use is let through: the tool says what to do."""
+    without an account that an assistant can use is let through: the tool says what to do. While
+    their email is refused, approvals are noted all the same, so that a removal ends them."""
     found = session.exec(
-        select(Account.developer_id, Account.email_refusal, AssistantApproval)
+        select(Account.developer_id, AssistantApproval)
         .outerjoin(
             AssistantApproval,
             and_(
@@ -86,10 +88,10 @@ def admit(session: Session, caller: Caller, *, now: datetime) -> bool:
     ).first()
     if found is None:
         return True
-    developer_id, email_refusal, joined = found
+    developer_id, joined = found
     approval = cast(AssistantApproval | None, joined)  # an outer join
     if approval is None:
-        return email_refusal is not None or _first_use(session, developer_id, caller, now)
+        return _first_use(session, developer_id, caller, now)
     if approval.removed_at is not None:
         return False
     if approval.last_used_at <= now - TOUCH_EVERY:
@@ -107,19 +109,21 @@ def admit(session: Session, caller: Caller, *, now: datetime) -> bool:
 
 
 def _first_use(session: Session, developer_id: int, caller: Caller, now: datetime) -> bool:
-    """Note an approval that is new here. A token made before the assistant was removed belongs to
-    an approval from before too: it is noted as removed, so that its later tokens are refused."""
+    """Note an approval that is new here. Once the developer has removed the assistant, only a first
+    token made since shows that they let it in again. Any other may come from an approval of before:
+    that one is noted as removed, so that its later tokens are refused too."""
     if not _lock(session, developer_id):
         return True  # deleted meanwhile
     of_client = (
         col(AssistantApproval.developer_id) == developer_id,
         col(AssistantApproval.client_id) == caller.client_id,
     )
-    removed_at = session.exec(
+    last_removed_at = session.exec(
         select(AssistantApproval.removed_at)
-        .where(*of_client, col(AssistantApproval.removed_at) >= caller.issued_at)
+        .where(*of_client, col(AssistantApproval.removed_at).is_not(None))
         .order_by(col(AssistantApproval.removed_at).desc())
     ).first()
+    is_new = last_removed_at is None or (caller.is_first and caller.issued_at > last_removed_at)
     session.exec(
         insert_into(session, AssistantApproval)
         .values(
@@ -128,7 +132,7 @@ def _first_use(session: Session, developer_id: int, caller: Caller, now: datetim
             grant_id=caller.grant_id,
             first_used_at=now,
             last_used_at=now,
-            removed_at=removed_at,
+            removed_at=None if is_new else last_removed_at,
         )
         .on_conflict_do_nothing(index_elements=["developer_id", "grant_id"])
     )

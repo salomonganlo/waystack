@@ -62,9 +62,15 @@ NO_ACCOUNT = (
     " website, which opens one or says what is wrong, then ask again."
 )
 NO_GRANT = (
-    "A valid access token names no client or no grant, so it was refused: without them, removing an"
-    " assistant could not work. Check Logto's custom token claims (docs/hosting-requirements.md)."
+    "A valid access token does not say which approval it comes from, so it was refused: every"
+    " assistant is, until Logto's custom token claims are set up (docs/hosting-requirements.md)."
 )
+NO_GRANT_TYPE = (
+    "A valid access token does not say whether it was refreshed, so an assistant whose access was"
+    " removed cannot be connected again: Logto's custom token claims need the whole script of"
+    " docs/hosting-requirements.md."
+)
+ODD_CLIENT = "A valid access token was refused: its client_id is missing, too long or odd."
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +86,7 @@ class AssistantTokens:
         self._resource = resource
         self._issuer = issuer
         self._engine = engine
+        self._said = set[str]()
 
     async def verify_token(self, token: str) -> AccessToken | None:
         """What the token says, or None (401). `SigningKeysUnavailable` goes on to
@@ -88,15 +95,21 @@ class AssistantTokens:
             verified = await self._verifier.verify(token)
         except InvalidToken:
             return None
-        if verified.client_id is None or verified.grant_id is None:
-            logger.error(NO_GRANT)
+        if verified.grant_id is None:
+            self._say_once(logging.ERROR, NO_GRANT)
             return None
+        if verified.client_id is None:
+            self._say_once(logging.WARNING, ODD_CLIENT)
+            return None
+        if verified.is_first is None:
+            self._say_once(logging.ERROR, NO_GRANT_TYPE)
         caller = Caller(
             issuer=self._issuer,
             subject=verified.subject,
             client_id=verified.client_id,
             grant_id=verified.grant_id,
             issued_at=verified.issued_at,
+            is_first=verified.is_first is True,
         )
         # A 401, unlike a tool's error, has the assistant ask the person to connect it again.
         if not await run_in_threadpool(self._admits, caller):
@@ -108,6 +121,12 @@ class AssistantTokens:
             resource=self._resource,  # the verifier takes no other audience
             subject=verified.subject,
         )
+
+    def _say_once(self, level: int, message: str) -> None:
+        """Every call would repeat it: the first one of this process is enough."""
+        if message not in self._said:
+            self._said.add(message)
+            logger.log(level, message)
 
     def _admits(self, caller: Caller) -> bool:
         with Session(self._engine) as session:

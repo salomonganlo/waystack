@@ -109,16 +109,28 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] An **API resource** whose identifier is exactly `MCP_PUBLIC_URL`, with the permissions
       `waystack:read` and `waystack:write`, for the assistants people connect.
 - [ ] **Custom token claims** for user access tokens (ADR 0007), exactly this script. Without it, Waystack
-      refuses every assistant and logs an `ERROR` of `app.mcp.hosted`:
+      refuses every assistant:
 
       ```js
-      const getCustomJwtClaims = async ({ token }) => ({ waystack_grant: token.grantId });
+      const getCustomJwtClaims = async ({ token }) => ({
+        waystack_grant: token.grantId,
+        waystack_grant_type: token.gty,
+      });
       ```
+
+- [ ] An alert on `ERROR` log lines of `app.mcp.hosted`: this script is missing or not whole. The MCP process
+      says so at the first call it concerns, once per start, so one assistant is connected right after each
+      release and each change in Logto.
+- [ ] The clocks of Waystack's and Logto's servers are synchronised (NTP). Waystack compares when Logto made a
+      token with when the assistant was removed. With Logto's clock ahead, a token made just before the
+      removal can pass for a later one, and every new token is refused from 5 seconds on; with it behind,
+      an assistant connected again soon after its removal is refused, and must be connected once more.
 
 - [ ] Assistants connect as "dynamic apps", by the address of their description. No assistant is registered
       by hand: it could not be connected again after its access was removed, until Logto ended its grant.
-- [ ] Tried with a real Logto and an invented account (#257, #305): an access token holds `client_id` and
-      `waystack_grant`; both stay the same after a refresh; connecting the same assistant again in the
+- [ ] Tried with a real Logto and an invented account (#257, #305): an access token holds `client_id`,
+      `waystack_grant` and `waystack_grant_type`, which is `authorization_code` at first and
+      `authorization_code refresh_token` after a refresh, while the other two stay the same; connecting the same assistant again in the
       same browser gives another `waystack_grant`; after "Remove access" the grant is gone in Logto too,
       and the assistant asks to be connected again, which works.
 - [ ] A second application, of type **Machine-to-machine**, with which Waystack deletes the Logto user of
@@ -129,6 +141,9 @@ Logto, Postgres and the MCP server have not been measured.
       - on **1.47.0**, `all` of that API: this version refuses any other token. The secret can then change
         everything in Logto, so it is guarded like the database password, and the role is reduced to
         those three after the upgrade. Waystack asks for `all` too and gets what the role has.
+        With `delete:users` alone, deletions work and nothing is reported at the start, but Logto is never
+        told of a removed assistant: each removal logs a `WARNING` of `app.your_account`, and Waystack
+        still refuses the assistant.
 - [ ] Tried with a real Logto and an invented account: "Sign in again to delete" asks for the password
       again although the browser is signed in, for social sign-in too, and the deletion removes the user.
       If Logto does not ask or does not say when (`auth_time`), Waystack refuses and nobody can delete.
@@ -229,10 +244,15 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 
 **Before a restore, stop the hourly saving**, or it saves the old database's records as if they were the
 newest. **After the restore, before the site opens again**, because the backup brings back people who have
-deleted their account since:
+deleted their account since, and assistants whose access they have removed since:
 
 1. Restore both databases. Visitors stay out, but Waystack's server can reach Logto.
-2. Start the app once, so that it brings the database up to date.
+2. Start the app once, so that it brings the database up to date, but not the MCP process. In Waystack's
+   database, end the access of every assistant; the MCP process may start an hour after the old Logto
+   stopped, when no token from before the restore is valid any more (longer if Logto's tokens for the API live
+   longer than its usual hour). People then connect their assistants
+   again, and the public notice about the restore says so:
+   `UPDATE assistant_approval SET removed_at = CURRENT_TIMESTAMP WHERE removed_at IS NULL`
 3. `uv run python scripts/deletion_records.py --apply <newest copy>`, with the site's own `APP_MODE`,
    `SESSION_SECRET` and `OIDC_ISSUER`. It only shows whom it would delete. An empty or incomplete file is
    refused: take the copy before it.

@@ -226,6 +226,7 @@ def _assistant(marker: str) -> dict[str, str]:
     return {
         "client_id": f"https://assistant.example.com/{marker}.json",
         "waystack_grant": f"{marker} grant",
+        "waystack_grant_type": "authorization_code",
     }
 
 

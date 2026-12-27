@@ -2,6 +2,7 @@
 MCP process are the real apps on one database; the sign-in service is invented."""
 
 import logging
+import re
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -11,10 +12,11 @@ from typing import Any, cast
 import httpx2
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, event, text
 from sqlmodel import Session, select
 from starlette.testclient import TestClient
 
+from app.config import PROJECT_ROOT
 from app.csrf import HEADER_NAME
 from app.models import AssistantApproval
 from tests.acceptance.test_cap_profile import create_developer
@@ -31,6 +33,7 @@ from tests.unit.test_tokens import sign
 
 API = "/api/v1/account"
 CLIENT = "https://assistant.example.com/oauth/client.json"
+REFRESHED = "authorization_code refresh_token"
 OTHER_CLIENT = "https://helper.example.org/client"
 BO = {**ADA, "sub": "bo", "name": "Bo Example", "email": "bo@example.com"}
 LIST_TOOLS = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -53,7 +56,12 @@ class World:
     def approve(self, subject: str = "ada", client: str = CLIENT) -> dict[str, Any]:
         """The developer lets an assistant in, at the sign-in service: what its tokens say."""
         self.approvals += 1
-        return {"sub": subject, "client_id": client, "waystack_grant": f"grant-{self.approvals}"}
+        return {
+            "sub": subject,
+            "client_id": client,
+            "waystack_grant": f"grant-{self.approvals}",
+            "waystack_grant_type": "authorization_code",
+        }
 
     def token(self, approval: dict[str, Any], *, age: int = 0, **changes: Any) -> str:
         """A token of the approval, made `age` seconds ago."""
@@ -282,7 +290,43 @@ def test_an_unused_approval_from_before_the_removal_stays_out(world: World) -> N
     world.move_back(timedelta(minutes=5))
 
     assert world.is_refused(unused, age=600)
-    assert world.is_refused(unused)  # refreshed meanwhile
+    assert world.is_refused(unused)
+    assert listed(world.ada) == []
+
+
+@pytest.mark.parametrize("grant_type", [REFRESHED, None, 7])
+def test_an_approval_first_seen_by_a_refreshed_token_after_a_removal_stays_out(
+    world: World, grant_type: Any
+) -> None:
+    """It may be from before the removal: nobody knows, so it must be given again."""
+    world.use(world.approve())
+    unused = world.approve()
+    world.service.up = False  # so its grant goes on
+    remove_only(world.ada)
+    world.move_back(timedelta(minutes=5))
+
+    assert world.is_refused(unused, waystack_grant_type=grant_type)
+    assert world.is_refused(unused)
+    assert listed(world.ada) == []
+
+    world.use(world.approve())
+    of_bo = {**world.approve("bo"), "waystack_grant_type": grant_type}
+    world.use(of_bo)  # who removed nothing
+
+
+def test_an_approval_used_while_the_email_is_refused_is_removed_too(world: World) -> None:
+    world.use(world.approve())
+    sign_in(world.ada, world.service, {**ADA, "email_verified": False})
+    meanwhile = world.approve()
+    assert world.call(world.token(meanwhile)).json()["result"]["isError"] is True
+    world.service.api_status = 500  # so its grant goes on
+    remove_only(world.ada)
+    world.move_back(timedelta(minutes=5))
+
+    sign_in(world.ada, world.service)
+
+    assert world.is_refused(meanwhile)
+    assert world.is_refused(meanwhile, waystack_grant_type=REFRESHED)
     assert listed(world.ada) == []
 
 
@@ -333,8 +377,6 @@ def test_someone_whose_email_is_refused_can_still_remove_an_assistant(world: Wor
     sign_in(world.ada, world.service, {**ADA, "email_verified": False})
 
     remove_only(world.ada)
-    unknown = world.approve()
-    assert world.call(world.token(unknown)).json()["result"]["isError"] is True
     assert listed(world.ada) == []
 
     sign_in(world.ada, world.service)
@@ -354,23 +396,52 @@ def test_local_mode_has_no_connected_assistants(client: CsrfTestClient) -> None:
 @pytest.mark.parametrize(
     "claims",
     [
-        {"client_id": None},
         {"waystack_grant": None},
         {"waystack_grant": ""},
         {"waystack_grant": 7},
         {"waystack_grant": "x" * 256},
-        {"client_id": "https://assistant.example.com/\x00"},
-        {"client_id": "x" * 2049},
     ],
 )
 def test_a_token_that_does_not_name_its_approval_is_refused(
     world: World, claims: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     """Else a removed assistant could come back with it."""
-    assert world.is_refused(world.approve() | claims)
+    for _ in range(3):
+        assert world.is_refused(world.approve() | claims)
 
     assert listed(world.ada) == []
-    assert "custom token claims" in caplog.text  # the operator hears of it
+    (said,) = said_by_the_mcp_process(caplog)  # the operator hears of it, once
+    assert said.levelno == logging.ERROR
+    assert "custom token claims" in said.getMessage()
+
+
+def said_by_the_mcp_process(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.name == "app.mcp.hosted"]
+
+
+def test_the_operator_hears_of_a_script_without_the_grant_type(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    for _ in range(3):
+        world.use(world.approve() | {"waystack_grant_type": None})
+
+    (said,) = said_by_the_mcp_process(caplog)
+    assert said.levelno == logging.ERROR
+    assert "custom token claims" in said.getMessage()
+
+
+@pytest.mark.parametrize("client", [None, "", 7, "https://assistant.example.com/\x00", "x" * 2049])
+def test_an_odd_client_is_refused_and_is_not_the_scripts_fault(
+    world: World, client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    for _ in range(3):
+        assert world.is_refused(world.approve() | {"client_id": client})
+
+    assert listed(world.ada) == []
+    (said,) = said_by_the_mcp_process(caplog)
+    assert said.levelno == logging.WARNING  # anyone can cause it: no alert
+    assert "client_id" in said.getMessage()
+    assert "custom token claims" not in said.getMessage()
 
 
 # --- The download and the deletion -------------------------------------------------------------
@@ -406,6 +477,31 @@ def test_deleting_the_account_deletes_its_assistants(world: World) -> None:
         (left,) = session.exec(select(AssistantApproval)).all()
     assert left.grant_id == of_bo["waystack_grant"]
     assert "Sign in on the Waystack website" in world.call(world.token(mine)).text
+
+
+# --- After a restored backup --------------------------------------------------------------------
+
+
+def test_the_restore_step_ends_all_access_until_people_connect_again(world: World) -> None:
+    """A removal made since the backup is lost with it, so the operator removes everything: the
+    statement is the one in docs/hosting-requirements.md."""
+    known, unused = world.approve(), world.approve()
+    of_bo = world.approve("bo")
+    for each in (known, of_bo):
+        world.use(each)
+    guide = (PROJECT_ROOT / "docs" / "hosting-requirements.md").read_text(encoding="utf-8")
+    (statement,) = re.findall(r"`(UPDATE assistant_approval [^`]+)`", guide)
+
+    with world.engine.begin() as connection:
+        connection.execute(text(statement))
+
+    assert listed(world.ada) == listed(world.bo) == []
+    for each in (known, of_bo):
+        assert world.is_refused(each)
+        assert world.is_refused(each, waystack_grant_type=REFRESHED)
+    assert world.is_refused(unused, waystack_grant_type=REFRESHED)
+    world.move_back(timedelta(minutes=5))
+    world.use(world.approve())
 
 
 # --- The sign-in service is told too -----------------------------------------------------------
