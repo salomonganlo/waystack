@@ -86,20 +86,20 @@ test("another roadmap is another page: nothing on screen is kept from the one be
   page,
 }) => {
   await signInAsNew(page);
-  await page.goto("roadmaps/3");
-  const heading = page.getByRole("heading", { name: "Roadmap" });
-  await heading.evaluate((element) => element.setAttribute("data-of", "3"));
+  const open = (template_id: string) =>
+    send<{ id: number }>(page, "POST", "/roadmaps", { template_id });
+  const first = await open("python-backend");
+  const second = await open("data-engineer");
+  await page.goto(`roadmaps/${first.id}`);
+  await page.getByLabel("Add a skill to the gap").fill("Typed for the first");
 
-  await page.evaluate(() => {
-    history.pushState(null, "", "/app/roadmaps/4");
+  await page.evaluate((id) => {
+    history.pushState(null, "", `/app/roadmaps/${id}`);
     window.dispatchEvent(new PopStateEvent("popstate"));
-  });
+  }, second.id);
 
-  await expect(page.getByRole("link", { name: "Open it in the current pages" })).toHaveAttribute(
-    "href",
-    "/roadmaps/4",
-  );
-  await expect(heading).not.toHaveAttribute("data-of");
+  await expect(page.getByRole("heading", { name: "Data engineer", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Add a skill to the gap")).toHaveValue("");
 });
 
 test("nothing of one developer shows after switching to another (#207)", async ({ page }) => {

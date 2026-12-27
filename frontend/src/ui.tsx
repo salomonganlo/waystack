@@ -7,6 +7,8 @@ import {
   createContext,
   type InputHTMLAttributes,
   type ReactNode,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
   useContext,
   useId,
 } from "react";
@@ -24,7 +26,15 @@ export function Page({ title, children }: { title?: string; children: ReactNode 
   );
 }
 
-export function Card({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
+export function Card({
+  title,
+  id,
+  children,
+}: {
+  title: ReactNode;
+  id?: string;
+  children: ReactNode;
+}) {
   const heading = useId();
   return (
     <section
@@ -127,19 +137,57 @@ interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
   name: string;
 }
 
-export function TextField({ label, name, ...rest }: TextFieldProps) {
+const LABEL = "flex flex-col gap-1 text-sm font-medium text-slate-700";
+const FIELD =
+  "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500";
+
+/** What a field with this name shows after a refusal. */
+function useField(name: string) {
   const { fields, messageId } = useContext(FormContext);
   const refused = name in fields;
+  return {
+    name,
+    "aria-invalid": refused || undefined,
+    "aria-describedby": refused ? messageId : undefined,
+    className: FIELD,
+  };
+}
+
+export function TextField({ label, name, ...rest }: TextFieldProps) {
   return (
-    <label className="flex flex-col gap-1 text-sm font-medium text-slate-700">
+    <label className={LABEL}>
       {label}
-      <input
-        name={name}
-        aria-invalid={refused || undefined}
-        aria-describedby={refused ? messageId : undefined}
-        className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500"
-        {...rest}
-      />
+      <input {...useField(name)} {...rest} />
+    </label>
+  );
+}
+
+interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+  label: string;
+  name: string;
+}
+
+export function TextArea({ label, name, ...rest }: TextAreaProps) {
+  return (
+    <label className={LABEL}>
+      {label}
+      <textarea {...useField(name)} {...rest} />
+    </label>
+  );
+}
+
+interface SelectFieldProps extends SelectHTMLAttributes<HTMLSelectElement> {
+  label: string;
+  name: string;
+  /** The `<option>`s. */
+  children: ReactNode;
+}
+
+export function SelectField({ label, name, ...rest }: SelectFieldProps) {
+  return (
+    <label className={LABEL}>
+      {label}
+      <select {...useField(name)} {...rest} />
     </label>
   );
 }
