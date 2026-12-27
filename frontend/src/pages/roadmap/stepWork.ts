@@ -36,8 +36,8 @@ export interface Refusal {
 }
 
 /** What the developer does on the steps, kept by the page. A draft is kept by skill, as only one
- * step of a skill is to do: a re-plan can take a step
- * away, with its form, and bring it back. It is gone when the page is left. */
+ * step of a skill is to do: a re-plan can take a step away, with its form, and bring it back. It is
+ * gone when the page is left. */
 export function useStepWork(steps: StepOut[]): StepWork {
   const [drafts, setDrafts] = useState<Drafts>({});
   const [refusal, refuse] = useState<Refusal | null>(null);
