@@ -732,9 +732,7 @@ def test_a_write_gives_up_on_a_lock_when_its_wait_is_over(engine: Engine, roadma
 
 
 def test_a_nul_character_is_refused_not_an_error(client: TestClient) -> None:
-    form = {"display_name": "Ada\x00", "email": "ada@example.com"}
-
-    assert client.post("/developers", data=form).status_code == 422
+    assert create_developer(client, "Ada\x00").status_code == 422
 
 
 def test_the_json_api_answers_a_nul_character_as_a_problem(client: TestClient) -> None:

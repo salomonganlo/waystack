@@ -1,6 +1,5 @@
 import asyncio
 import os
-import re
 import socket
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
@@ -57,32 +56,11 @@ FAKE_SESSION_KEY = "test-key"
 LOCAL_URL = "http://localhost"  # local mode refuses the test client's own `testserver`
 
 
-# A slow request shows it is working (#188): the element that sends it drops a second
-# request and disables buttons while it runs, and its indicator (the next `data-busy`
-# element) shows a spinner and a line of text.
-
-
-def opening_tags(page: str, marker: str) -> list[str]:
-    """Every opening tag of `page` that carries `marker` (an attribute or `name="value"`)."""
-    return re.findall(rf"<[a-z]+\b[^>]*{marker}[^>]*>", page)
-
-
-def busy_text(page: str, tag: str) -> str:
-    """The text of the first busy indicator after the opening `tag` in `page`, with its
-    spinner checked."""
-    after = page[page.index(tag) + len(tag) :]
-    found = re.search(r"\sdata-busy(?=[\s>=])(.*?)\sdata-busy-text[^>]*>([^<]*)<", after, re.S)
-    assert found is not None, f"no busy indicator after {tag}"
-    assert "animate-spin" in found.group(1)
-    return found.group(2)
-
-
 TODAY = date(2026, 12, 7)
-TOKEN_META = re.compile(r'<meta name="csrf-token" content="([^"]+)"')
 
 
 class CsrfTestClient(TestClient):
-    """Sends the session's token, read from the page the app renders, with every
+    """Sends the session's token, read as the website reads it, with every
     state-changing request: the check stays on, as in a browser. A request that sets the
     token header itself is sent as it is; `send_token=False` sends none."""
 
@@ -96,15 +74,13 @@ class CsrfTestClient(TestClient):
         """The session cookie, under its name in local mode or on the hosted site."""
         return self.cookies.get("session") or self.cookies.get(HOSTED_COOKIE)
 
-    def page_token(self) -> str:
-        """The token of the current session, as the layout shows it; refetched only when
-        the session cookie has changed since."""
+    def session_token(self) -> str:
+        """The token of the current session; refetched only when the session cookie has
+        changed since."""
         cookie = self.session_cookie
         if self._token is None or cookie is None or self._token[0] != cookie:
-            match = TOKEN_META.search(self.get("/").text)
-            if match is None:
-                raise LookupError("the page carries no CSRF token")
-            self._token = (self.session_cookie, match.group(1))
+            token = self.get("/api/v1/session").json()["csrf_token"]
+            self._token = (self.session_cookie, token)
         return self._token[1]
 
     def request(  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -112,7 +88,7 @@ class CsrfTestClient(TestClient):
     ) -> httpx2.Response:
         headers: dict[str, str] = dict(kwargs.pop("headers", None) or {})
         if self.send_token and method.upper() not in SAFE_METHODS and HEADER_NAME not in headers:
-            headers[HEADER_NAME] = self.page_token()
+            headers[HEADER_NAME] = self.session_token()
         return super().request(method, url, headers=headers, **kwargs)
 
 

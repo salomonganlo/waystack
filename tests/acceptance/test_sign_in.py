@@ -277,7 +277,7 @@ def test_nothing_from_before_the_sign_in_lives_on(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
     """Session fixation: whoever knew the cookie or its CSRF token has nothing after it."""
-    old_token = site.page_token()
+    old_token = site.session_token()
     old_cookie = site.cookies[HOSTED_COOKIE]
 
     sign_in(site, service)

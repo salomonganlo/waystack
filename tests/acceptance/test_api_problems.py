@@ -55,9 +55,9 @@ def test_every_operation_refuses_a_caller_without_a_developer(client: TestClient
 def test_a_write_without_the_token_is_refused_and_changes_nothing(
     bare_client: CsrfTestClient,
 ) -> None:
-    token = {HEADER_NAME: bare_client.page_token()}
-    form = {"display_name": "Ada", "email": "ada@example.com"}
-    bare_client.post("/developers", data=form, headers=token)
+    token = {HEADER_NAME: bare_client.session_token()}
+    ada = {"display_name": "Ada", "email": "ada@example.com"}
+    bare_client.post("/api/v1/developers", json=ada, headers=token)
 
     refused = bare_client.post("/api/v1/profile/skills", json=SKILL)
 
@@ -243,17 +243,6 @@ def test_an_unexpected_failure_answers_the_same_shape_and_tells_nothing(
         "title": "Internal Server Error",
         "status": 500,
     }
-
-
-def test_page_errors_keep_their_own_shape(client: TestClient) -> None:
-    create_developer(client)
-
-    missing = client.get("/roadmaps/999")
-    invalid = client.get("/roadmaps/0")
-
-    assert (missing.status_code, missing.json()) == (404, {"detail": "No such roadmap."})
-    assert invalid.status_code == 422
-    assert isinstance(invalid.json()["detail"], list)
 
 
 def test_every_operation_is_documented_with_its_id_and_problems(client: TestClient) -> None:

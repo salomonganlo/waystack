@@ -1,5 +1,5 @@
 """An answer belongs to the question that was asked (#289): what the developer changes while a
-market search or a product needs ranking runs. The pages and the JSON API behave the same."""
+market search or a product needs ranking runs."""
 
 import asyncio
 from collections.abc import Callable
@@ -24,23 +24,16 @@ from tests.conftest import (
     use_market_search,
 )
 
-API = "/api/v1"
-HTMX = {"HX-Request": "true"}
-
 
 @dataclass(frozen=True, slots=True)
-class Surface:
-    """One way to use a roadmap: its pages, or the JSON API. `roadmap` is `/roadmaps/{id}`."""
+class RoadmapClient:
+    """One roadmap, over the JSON API. `url` is `/api/v1/roadmaps/{id}`."""
 
     client: TestClient
-    roadmap: str
-    is_api: bool
+    url: str
 
     def _send(self, method: str, path: str, body: dict[str, Any] | None = None) -> httpx2.Response:
-        if self.is_api:
-            response = self.client.request(method, f"{API}{self.roadmap}{path}", json=body)
-        else:
-            response = self.client.request(method, f"{self.roadmap}{path}", data=body, headers=HTMX)
+        response = self.client.request(method, f"{self.url}{path}", json=body)
         assert response.status_code < 300, response.text
         return response
 
@@ -48,49 +41,34 @@ class Surface:
         return self._send("POST", "/market")
 
     def aim_at(self, domain: str) -> None:
-        if self.is_api:
-            self._send("PUT", "/target-domain", {"target_domain": domain})
-        else:
-            self._send("POST", "/target-domain", {"domain": domain})
+        self._send("PUT", "/target-domain", {"target_domain": domain})
 
     def name_company(self, name: str, board: str) -> None:
         self._send("POST", "/target-companies", {"name": name, "board": board})
 
     def remove_company(self, company_id: int) -> None:
-        if self.is_api:
-            self._send("DELETE", f"/target-companies/{company_id}")
-        else:
-            self._send("POST", f"/target-companies/{company_id}/delete")
+        self._send("DELETE", f"/target-companies/{company_id}")
 
     def rank_needs(self) -> httpx2.Response:
         return self._send("POST", "/product-needs")
 
     def describe(self, description: str) -> None:
-        if self.is_api:
-            self._send("PUT", "/product-needs/description", {"description": description})
-        else:
-            self._send("POST", "/description", {"description": description})
+        self._send("PUT", "/product-needs/description", {"description": description})
 
     def stored(self, what: str) -> dict[str, Any]:
-        """What is stored now, as the API reads it."""
-        return self.client.get(f"{API}{self.roadmap}/{what}").json()
-
-
-@pytest.fixture(params=[False, True], ids=["pages", "api"])
-def is_api(request: pytest.FixtureRequest) -> bool:
-    return request.param
+        """What is stored now."""
+        return self._send("GET", f"/{what}").json()
 
 
 @pytest.fixture
-def role(client: TestClient, is_api: bool) -> Surface:
+def role(client: TestClient) -> RoadmapClient:
     """A role roadmap aimed at fintech."""
-    url = make_roadmap(client, target_domain="fintech")
-    return Surface(client, url.removeprefix(API), is_api)
+    return RoadmapClient(client, make_roadmap(client, target_domain="fintech"))
 
 
 @pytest.fixture
-def project(client: TestClient, is_api: bool) -> Surface:
-    return Surface(client, with_project(client).removeprefix(API), is_api)
+def project(client: TestClient) -> RoadmapClient:
+    return RoadmapClient(client, with_project(client))
 
 
 def once(change: Callable[[], object]) -> Callable[[], object]:
@@ -128,7 +106,7 @@ def post_companies(market: dict[str, Any]) -> set[str]:
 
 
 def test_a_search_that_ends_before_the_new_domains_search_is_not_data_for_the_new_domain(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     search_that_runs(client, "fintech", lambda: role.aim_at("healthtech"))
 
@@ -146,7 +124,7 @@ def test_a_search_that_ends_before_the_new_domains_search_is_not_data_for_the_ne
 
 
 def test_a_search_that_ends_after_the_new_domains_search_does_not_replace_its_data(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     def change() -> None:
         role.aim_at("healthtech")
@@ -165,7 +143,7 @@ def test_a_search_that_ends_after_the_new_domains_search_does_not_replace_its_da
 
 
 def test_a_search_for_the_domain_the_roadmap_aims_at_again_is_stored(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     def there_and_back() -> None:
         role.aim_at("healthtech")
@@ -180,7 +158,7 @@ def test_a_search_for_the_domain_the_roadmap_aims_at_again_is_stored(
 
 
 def test_an_earlier_snapshot_stays_when_the_domain_changed_during_a_check(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     search_that_runs(client, "nothing", lambda: None)
     role.check_market()
@@ -194,7 +172,7 @@ def test_an_earlier_snapshot_stays_when_the_domain_changed_during_a_check(
 
 
 def test_a_company_named_again_with_another_job_board_does_not_get_the_old_boards_posts(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     role.name_company("Medly", "oldboard")
     (old,) = role.stored("market")["target_companies"]
@@ -235,7 +213,7 @@ class RanksWhile(FakeChatModel):
 
 @pytest.mark.parametrize("ranked_during", [False, True], ids=["ends first", "ends last"])
 def test_a_ranking_is_kept_only_for_the_description_it_was_asked_about(
-    client: TestClient, project: Surface, ranked_during: bool
+    client: TestClient, project: RoadmapClient, ranked_during: bool
 ) -> None:
     def change() -> None:
         project.describe("A shop")

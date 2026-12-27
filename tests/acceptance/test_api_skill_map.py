@@ -27,7 +27,7 @@ def without_children(node: dict[str, Any]) -> dict[str, Any]:
 
 def test_the_map_says_where_the_developer_stands_on_each_skill(client: TestClient) -> None:
     roadmap = open_python_backend(client)  # knows Python, SQL, some Git, and Rust
-    complete(client, client.get(roadmap).text, 1)  # Git: Beginner → Intermediate
+    complete(client, roadmap, 1)  # Git: Beginner → Intermediate
 
     response = client.get(SKILL_MAP)
 

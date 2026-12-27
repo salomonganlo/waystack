@@ -17,10 +17,10 @@ from app.config import PROJECT_ROOT, Settings
 from app.domain.path import StepStatus
 from app.mcp.local import find_profile
 from app.models import LedgerEntry, PathVersion
+from tests.acceptance.test_cap_gap import choose_template
+from tests.acceptance.test_cap_profile import PYTHON, add_graph_skill, create_developer
 from tests.conftest import CsrfTestClient
 from tests.two_developers import engine_of
-
-PROFILE = {"display_name": "Ada Example", "email": "ada@example.com"}
 
 
 def environment(settings: Settings, **more: str) -> dict[str, str]:
@@ -64,9 +64,9 @@ def error_of(result: CallToolResult) -> str:
 def test_an_assistant_reads_everything_and_completes_a_step(
     client: CsrfTestClient, settings: Settings, tmp_path: Path
 ) -> None:
-    client.post("/developers", data=PROFILE)
-    client.post("/profile/skills", data={"skill_id": "75", "level": "Advanced", "years": "3"})
-    client.post("/roadmaps", data={"template_id": "python-backend"})
+    create_developer(client)
+    add_graph_skill(client, PYTHON, "Advanced", 3)
+    choose_template(client)
 
     async def conversation(assistant: Client) -> dict[str, Any]:
         async def ask(tool: str, **arguments: Any) -> Any:
@@ -119,8 +119,8 @@ def test_a_profile_is_named_when_there_are_several(
 
     assert "open the app and create one" in error_of(talk(settings, tmp_path, profile))
 
-    client.post("/developers", data=PROFILE)
-    client.post("/developers", data={"display_name": "Bo Example", "email": "bo@example.com"})
+    create_developer(client)
+    create_developer(client, "Bo Example", "bo@example.com")
 
     unnamed = error_of(talk(settings, tmp_path, profile))
     assert "Waystack has several profiles" in unnamed
@@ -136,7 +136,7 @@ def test_a_profile_is_named_when_there_are_several(
 
 def test_a_number_means_the_profile_of_that_number_before_a_name(client: CsrfTestClient) -> None:
     for name in ("2", "Bo Example", "7"):
-        client.post("/developers", data={"display_name": name, "email": f"p{name[0]}@example.com"})
+        create_developer(client, name, f"p{name[0]}@example.com")
 
     with Session(engine_of(client)) as session:
         assert find_profile(session, "2").display_name == "Bo Example"
@@ -146,7 +146,7 @@ def test_a_number_means_the_profile_of_that_number_before_a_name(client: CsrfTes
 def test_without_a_goal_the_assistant_hears_what_to_do(
     client: CsrfTestClient, settings: Settings, tmp_path: Path
 ) -> None:
-    client.post("/developers", data=PROFILE)
+    create_developer(client)
 
     async def gap(assistant: Client) -> CallToolResult:
         return await assistant.call_tool("get_gap", {})

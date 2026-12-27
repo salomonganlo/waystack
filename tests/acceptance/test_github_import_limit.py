@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -21,7 +20,6 @@ from tests.conftest import CsrfTestClient, FakeGitHub
 from tests.hosted import ADA, FakeSignInService, hosted_app, hosted_browser, sign_in
 
 PER_HOUR = 5
-API = "/api/v1/profile/github-import"
 BO = {**ADA, "sub": "bo", "name": "Bo Example", "email": "bo@example.com"}
 START = datetime(2030, 1, 7, 9, tzinfo=UTC)
 
@@ -52,26 +50,20 @@ def site(database_url: str) -> Iterator[Hosted]:
         yield Hosted(first, service)
 
 
-def api_import(client: TestClient) -> httpx2.Response:
-    return client.post(API, json={"username": "dev-example"})
-
-
-def test_a_sixth_import_in_an_hour_is_refused_on_the_page_and_in_the_api(site: Hosted) -> None:
+def test_a_sixth_import_in_an_hour_is_refused_with_the_time_to_wait(site: Hosted) -> None:
     ada = site.browser(dict(ADA))
     for _ in range(PER_HOUR - 1):
         assert import_github(ada).status_code == 200
     site.at(timedelta(minutes=19, seconds=30))
-    assert api_import(ada).status_code == 200
+    assert import_github(ada).status_code == 200
     asked = len(site.github.usernames)
 
-    page, answer = import_github(ada), api_import(ada)
+    answer = import_github(ada)
 
     words = (
         "You can import from GitHub 5 times an hour. Try again in 41 minutes,"
         " or add your skills by hand."
     )
-    assert page.status_code == 429
-    assert words in page.text
     assert (answer.status_code, answer.headers["Retry-After"]) == (429, "2430")
     problem = answer.json()
     assert problem["type"] == "urn:waystack:problem:too-many-imports"

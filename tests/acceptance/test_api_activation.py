@@ -11,7 +11,7 @@ from tests.acceptance.test_api_roadmaps import (
     make_roadmap,
     problem_type,
 )
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 
 
 def active_roadmaps(client: TestClient) -> list[int]:
@@ -61,5 +61,5 @@ def test_another_developers_roadmap_cannot_be_made_active(client: TestClient) ->
 
     assert (response.status_code, problem_type(response)) == (404, "not-found")
     assert active_roadmaps(client) == own
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert active_roadmaps(client) == theirs

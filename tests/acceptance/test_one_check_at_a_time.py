@@ -1,13 +1,11 @@
 """A reload or a second tab during a market check or a product needs ranking does not pay for
-it again: it waits and shows the same result (#261, D58). The pages and the JSON API behave
-the same."""
+it again: it waits and shows the same result (#261, D58)."""
 
 import asyncio
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from html import unescape
 from typing import Any, cast
 
 import httpx2
@@ -25,9 +23,8 @@ from app.domain.product_needs import ProductNeedsAnswer
 from app.models import Developer, Roadmap
 from app.roadmaps import Roadmaps
 from app.running_checks import claim_check
-from tests.acceptance.test_cap_agent import NOTICE, notice
-from tests.acceptance.test_changed_while_searching import Surface
-from tests.acceptance.test_changed_while_searching import is_api as is_api
+from tests.acceptance.test_cap_agent import reason_of
+from tests.acceptance.test_changed_while_searching import RoadmapClient
 from tests.acceptance.test_changed_while_searching import project as project
 from tests.acceptance.test_changed_while_searching import role as role
 from tests.conftest import (
@@ -105,7 +102,7 @@ def market_answered_while(
 
 
 def test_a_second_request_during_a_market_check_shows_its_result_without_searching_again(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     second = SecondRequest(role.check_market)
     searches = market_answered_while(client, second)
@@ -116,15 +113,13 @@ def test_a_second_request_during_a_market_check_shows_its_result_without_searchi
     assert len(searches) == ONE_SEARCH
     for answer in (first, other):
         assert "company1" in answer.text
-        assert NOTICE not in answer.text
-        assert "could not be checked yet" not in answer.text
+        assert answer.json()["ai_unavailable"] is None
     assert role.stored("path")["version"] == 2  # planned once for the market
-    if role.is_api:
-        assert other.json() == first.json()
+    assert other.json() == first.json()
 
 
 def test_a_second_request_after_a_failed_check_makes_its_own(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     second = SecondRequest(role.check_market)
     searches = market_answered_while(client, second, failures=ONE_SEARCH)
@@ -136,7 +131,9 @@ def test_a_second_request_after_a_failed_check_makes_its_own(
     assert len(searches) == 2 * ONE_SEARCH
 
 
-def test_a_check_after_an_answered_one_searches_again(client: TestClient, role: Surface) -> None:
+def test_a_check_after_an_answered_one_searches_again(
+    client: TestClient, role: RoadmapClient
+) -> None:
     search = FakeMarketSearch(job_post_results(25, {"Docker": 25}))
     use_market_search(client, search)
 
@@ -147,7 +144,7 @@ def test_a_check_after_an_answered_one_searches_again(client: TestClient, role: 
 
 
 def test_a_second_request_during_a_ranking_shows_its_result_without_asking_again(
-    client: TestClient, project: Surface
+    client: TestClient, project: RoadmapClient
 ) -> None:
     second = SecondRequest(project.rank_needs)
     model = RankingMeanwhile(answer=ProductNeedsAnswer(needs=["Docker"]), second=second)
@@ -156,15 +153,14 @@ def test_a_second_request_during_a_ranking_shows_its_result_without_asking_again
     first, other = project.rank_needs(), second.answer()
 
     assert len(model.asked) == 1
-    assert NOTICE not in other.text
+    assert other.json()["ai_unavailable"] is None
     assert project.stored("product-needs")["needs_refresh"] is False
-    if project.is_api:
-        assert other.json() == first.json()
-        assert other.json()["ranking"]
+    assert other.json() == first.json()
+    assert other.json()["ranking"]
 
 
 def test_a_second_ranking_after_a_failed_one_asks_itself(
-    client: TestClient, project: Surface
+    client: TestClient, project: RoadmapClient
 ) -> None:
     second = SecondRequest(project.rank_needs)
     model = RankingMeanwhile(answer=ProductNeedsAnswer(needs=["Docker"]), second=second, failures=1)
@@ -183,15 +179,8 @@ def test_a_second_ranking_after_a_failed_one_asks_itself(
 STILL_RUNNING = "another request is still at it; try again in a minute"
 
 
-def notice_or_reason(answer: httpx2.Response, surface: Surface) -> str:
-    """The reason as the surface shows it; empty without one."""
-    if surface.is_api:
-        return (answer.json()["ai_unavailable"] or {}).get("reason", "")
-    return unescape(notice(answer.text)) if 'id="ai-notice"' in answer.text else ""
-
-
 def test_a_waiting_request_says_too_what_the_first_one_could_not_do(
-    client: TestClient, role: Surface
+    client: TestClient, role: RoadmapClient
 ) -> None:
     second = SecondRequest(role.check_market)
     market_answered_while(client, second)
@@ -199,17 +188,17 @@ def test_a_waiting_request_says_too_what_the_first_one_could_not_do(
 
     first, other = role.check_market(), second.answer()
 
-    assert "counted by keyword match" in notice_or_reason(first, role)
-    assert notice_or_reason(other, role) == notice_or_reason(first, role)
+    assert "counted by keyword match" in str(reason_of(first.json()))
+    assert reason_of(other.json()) == reason_of(first.json())
 
 
 def held(
-    client: TestClient, surface: Surface, brief_of: Callable[[Roadmaps, Roadmap], Any]
+    client: TestClient, roadmap_client: RoadmapClient, brief_of: Callable[[Roadmaps, Roadmap], Any]
 ) -> None:
-    """Another request holds the claim of the surface's check, and never ends it."""
+    """Another request holds the claim of the roadmap's check, and never ends it."""
     app = cast(FastAPI, client.app)
     with Session(app.state.engine) as session:
-        roadmap = session.get_one(Roadmap, int(surface.roadmap.rsplit("/", 1)[1]))
+        roadmap = session.get_one(Roadmap, int(roadmap_client.url.rsplit("/", 1)[1]))
         developer = session.get_one(Developer, roadmap.developer_id)
         roadmaps = Roadmaps(session, app.state.skill_graph, developer)
         brief = brief_of(roadmaps, roadmap)
@@ -218,21 +207,26 @@ def held(
     app.state.llm_deadline_seconds = 0.05
 
 
-def test_a_market_check_that_gives_up_waiting_says_so(client: TestClient, role: Surface) -> None:
+def test_a_market_check_that_gives_up_waiting_says_so(
+    client: TestClient, role: RoadmapClient
+) -> None:
     templates = cast(FastAPI, client.app).state.goal_templates
     role.name_company("CareLink", "")
 
     held(client, role, lambda roadmaps, roadmap: roadmaps.market_brief(roadmap, templates))
     answer = role.check_market()
 
-    assert STILL_RUNNING in notice_or_reason(answer, role)
-    assert "could not be searched" not in answer.text  # nobody knows yet
+    assert STILL_RUNNING in str(reason_of(answer.json()))
+    (company,) = answer.json()["target_companies"]
+    assert company["status"] == "pending"  # nobody knows yet
 
 
-def test_a_ranking_that_gives_up_waiting_says_so(client: TestClient, project: Surface) -> None:
+def test_a_ranking_that_gives_up_waiting_says_so(
+    client: TestClient, project: RoadmapClient
+) -> None:
     held(client, project, Roadmaps.needs_brief)
 
-    assert STILL_RUNNING in notice_or_reason(project.rank_needs(), project)
+    assert STILL_RUNNING in str(reason_of(project.rank_needs().json()))
 
 
 def broken_once(monkeypatch: pytest.MonkeyPatch, store: str) -> None:
@@ -249,7 +243,7 @@ def broken_once(monkeypatch: pytest.MonkeyPatch, store: str) -> None:
 
 
 def test_a_market_check_that_could_not_be_stored_lets_the_next_one_run_at_once(
-    client: TestClient, role: Surface, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, role: RoadmapClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     use_market_search(client, FakeMarketSearch(job_post_results(25, {"Docker": 25})))
     broken_once(monkeypatch, "store_market")
@@ -264,7 +258,7 @@ def test_a_market_check_that_could_not_be_stored_lets_the_next_one_run_at_once(
 
 
 def test_a_ranking_that_could_not_be_stored_lets_the_next_one_run_at_once(
-    client: TestClient, project: Surface, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, project: RoadmapClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     use_chat_models(client, FakeChatModel(answer=ProductNeedsAnswer(needs=["Docker"])))
     broken_once(monkeypatch, "store_product_needs")

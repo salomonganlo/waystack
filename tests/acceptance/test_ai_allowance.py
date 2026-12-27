@@ -1,4 +1,4 @@
-"""How much of their AI allowance a developer has used, on the profile page and in the API, and
+"""How much of their AI allowance a developer has used, and
 what error reporting is told when the site's budget runs out (#261)."""
 
 import json
@@ -24,18 +24,12 @@ from tests.hosted import ADA
 from tests.unit.test_error_reporting import FAKE_DSN
 
 ALLOWANCE = "/api/v1/profile/ai-allowance"
-OF_THE_ADDRESS = "It belongs to your email address, so earlier use with it counts too."
 
 
 def shares(client: CsrfTestClient) -> dict[str, int]:
     answer = client.get(ALLOWANCE)
     assert answer.status_code == 200, answer.text
     return {use["period"]: use["percent_used"] for use in answer.json()["periods"]}
-
-
-def card(client: CsrfTestClient) -> str | None:
-    found = re.search(r'<details id="ai-allowance".*?</details>', client.get("/profile").text, re.S)
-    return found and re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", found[0]))
 
 
 def test_each_developer_sees_only_their_own_use_in_percent(site: Site) -> None:
@@ -45,15 +39,7 @@ def test_each_developer_sees_only_their_own_use_in_percent(site: Site) -> None:
 
     assert shares(ada) == {"month": 20, "day": 35}
     assert shares(bo) == {"month": 0, "day": 0}
-    page = card(ada)
-    assert page is not None
-    assert "35% used today" in page
-    assert "20% used" in page
-    assert "AI can also pause for everyone when the site's budget is used up." in page
-    assert OF_THE_ADDRESS in page
-    assert "Starts again on" in page
-    assert not re.search(r"USD|\$|0\.\d", page)  # a percentage, not money
-    assert "0% used" in (card(bo) or "")
+    assert not re.search(r"USD|\$|0\.\d", ada.get(ALLOWANCE).text)  # a percentage, not money
     resets = {use["period"]: use["resets_on"] for use in ada.get(ALLOWANCE).json()["periods"]}
     now = ledger.clock()
     assert resets == {
@@ -66,12 +52,12 @@ def test_a_new_account_after_a_deletion_shows_the_use_it_took_over(site: Site) -
     ada = site.browser_of(dict(ADA), prove=True)
     ledger = site._app.state.ledger  # pyright: ignore[reportPrivateUsage]
     ledger.reserve(PaidCall("x", "p", "m", Decimal("0.07")), AIRequest(site.id_of(dict(ADA))))
-    assert ada.post("/account/deletion", data={"confirmation": "delete everything"}).is_success
+    confirmed = {"confirmation": "delete everything"}
+    assert ada.post("/api/v1/account/deletion", json=confirmed).is_success
 
     again = site.browser_of({**ADA, "sub": "ada-again"})
 
     assert shares(again) == {"month": 20, "day": 35}
-    assert "35% used today" in (card(again) or "")
     assert shares(site.browser_of(BO)) == {"month": 0, "day": 0}
 
 
@@ -83,16 +69,13 @@ def test_local_mode_without_an_allowance_shows_nothing(client: CsrfTestClient) -
     create_developer(client)
 
     assert shares(client) == {}
-    assert card(client) is None
 
 
-def test_a_local_allowance_belongs_to_the_profile_not_to_an_address(start: Start) -> None:
+def test_a_local_profile_can_have_an_allowance_too(start: Start) -> None:
     client = start(ai_allowance_day_usd="0.20").client
     create_developer(client)
 
-    page = card(client)
-    assert page is not None and "0% used today" in page
-    assert OF_THE_ADDRESS not in page
+    assert shares(client) == {"day": 0}
 
 
 def test_the_owner_gets_one_event_that_says_nothing_about_the_request(

@@ -33,7 +33,7 @@ from tests.acceptance.test_api_roadmaps import (
     skill_ids,
 )
 from tests.acceptance.test_cap_gap import DOCKER, FASTAPI, GIT, POSTGRESQL, REDIS
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 from tests.conftest import (
     FakeChatModel,
     FakeMarketSearch,
@@ -519,7 +519,7 @@ def test_another_developers_roadmaps_are_not_found_and_stay_as_they_are(
 
     assert (search.searches, model.received) == ([], [])  # nothing was paid for
     assert [c["name"] for c in client.get(f"{own}/target-companies").json()] == ["Pulsewise"]
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(url).json() == role
     assert client.get(f"{url}/target-companies").json() == [company]
 

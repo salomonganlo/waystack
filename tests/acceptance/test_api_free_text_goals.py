@@ -22,7 +22,7 @@ from tests.acceptance.test_api_roadmaps import (
     skill_ids,
 )
 from tests.acceptance.test_cap_gap import FASTAPI
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 from tests.conftest import (
     CsrfTestClient,
     FakeChatModel,
@@ -333,5 +333,5 @@ def test_questions_and_goals_use_only_the_callers_own_data(client: TestClient) -
     assert asked["existing_roadmap_id"] is None
     assert "Python: Advanced" not in "\n".join(model.received)
     assert [f"{ROADMAPS}/{r['id']}" for r in client.get(ROADMAPS).json()] == [own]
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(url).json()["is_active"] is True
