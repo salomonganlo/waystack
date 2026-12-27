@@ -26,7 +26,7 @@ ASSETS_PATH = "/assets"
 """Files named by a hash of their content: a new build gives a changed file another name."""
 WEBSITE_BUILD = PROJECT_ROOT / "frontend" / "dist"
 FORMER_PATH = "/app"
-"""Where the website was while the HTMX pages still had these addresses."""
+"""Where the website was until it replaced the server's own pages (#304)."""
 
 PAGES = (
     "/",

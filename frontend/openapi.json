@@ -7403,7 +7403,7 @@
           "label": {
             "type": "string",
             "title": "Label",
-            "description": "As the pages show it.",
+            "description": "As the website shows it.",
             "examples": [
               "OpenAI · gpt-x"
             ]
@@ -10797,7 +10797,7 @@
           "message": {
             "type": "string",
             "title": "Message",
-            "description": "All of it in words, as the pages say it."
+            "description": "All of it in words."
           }
         },
         "type": "object",
@@ -12693,7 +12693,7 @@
     "securitySchemes": {
       "session-cookie": {
         "type": "apiKey",
-        "description": "The signed cookie of the Waystack pages, set by choosing a developer there, or on the hosted site by signing in (its name is then `__Host-session`); the browser sends it by itself. A request with an `Authorization` header is judged by that header alone, and no token is accepted yet.",
+        "description": "The signed cookie of the Waystack website, set by choosing a developer there, or on the hosted site by signing in (its name is then `__Host-session`); the browser sends it by itself. A request with an `Authorization` header is judged by that header alone, and no token is accepted yet.",
         "in": "cookie",
         "name": "session"
       },

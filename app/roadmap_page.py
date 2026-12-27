@@ -1,14 +1,13 @@
-"""The roadmap page, built from loaded data: the AI unavailable notice and the page's
-template context. Pure: no request, no session (D20 loads, this builds)."""
+"""What the roadmap page shows, built from loaded data: the deadline, the market panel, the
+product needs, the adjustments, the reasons of a path change and the AI unavailable notice.
+Pure: no request, no session (D20 loads, this builds)."""
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
-from typing import Any
 
 from app.domain.domains import domain_key
-from app.domain.enrichment import EnrichmentState
 from app.domain.gap import AdjustmentKind, CustomSkillRef, Gap, GapItem, SkillKey
 from app.domain.market import (
     NICE_WEIGHT,
@@ -29,7 +28,6 @@ from app.domain.market import (
 from app.domain.path import Forecast, forecast
 from app.domain.product_needs import Need, NeedsView, PrioritySource
 from app.domain.profile import GoalSource, Level
-from app.domain.progress import Progress, next_step
 from app.domain.replan import ChangeReason
 from app.domain.runway import (
     DeadlineLine,
@@ -41,51 +39,18 @@ from app.domain.runway import (
     runway_status,
 )
 from app.domain.skill_graph import SkillGraph
-from app.domain.target_companies import company_key, shared_domain
+from app.domain.target_companies import company_key
 from app.llm.failures import joined_reasons
 from app.models import (
     Developer,
-    EvidenceSubmission,
     GapAdjustment,
     MarketSnapshot,
     PathChange,
     PathVersion,
     Roadmap,
-    RoadmapTarget,
     Step,
     TargetCompany,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class GapRow:
-    """A gap item (or an already covered skill) as the roadmap page shows it."""
-
-    item: GapItem
-    label: str
-
-
-@dataclass(frozen=True, slots=True)
-class StepRow:
-    """A step of the path as the roadmap page shows it."""
-
-    step: Step
-    label: str
-    is_next: bool
-    attempts: Sequence[EvidenceSubmission] = ()  # newest first
-    after_deadline: bool = False  # ends after the learning deadline
-    deadline_line_above: bool = False  # the first late step: the deadline line sits above it
-
-
-@dataclass(frozen=True, slots=True)
-class EvidenceFeedback:
-    """What the evidence form of one step shows after a refused submission."""
-
-    step_id: int
-    text: str = ""
-    link: str = ""
-    ai_use: str = ""
-    errors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,14 +60,6 @@ class ChangeRow:
     change: PathChange
     label: str
     reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class GoalTargetRow:
-    """A target skill of a free-text goal, as the roadmap page lists it."""
-
-    target: RoadmapTarget
-    label: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -526,167 +483,13 @@ def attempts_used_up(version: PathVersion) -> str:
     )
 
 
-def ai_notice(
-    goal: Roadmap,
-    version: PathVersion | None,
-    request_reason: str | None,
-    stays: str | None = None,
-) -> Notice | None:
-    """The notice the page shows, or None. One source wins, never the sum of all:
-
-    1. the request's own reason, when it has one;
-    2. else the goal's reason (only if the goal fell back to a template) followed by the
-       `version`'s (given only where the page shows its enrichment state), each once;
-       a goal that fell back, or a version whose standard text `stays`, shows the notice
-       even with no reason in hand;
-    3. else no notice.
-    """
-    if request_reason:
-        return Notice(request_reason)
+def ai_notice(goal: Roadmap, version: PathVersion, stays: str | None = None) -> Notice | None:
+    """The notice the page shows, or None: the goal's reason, only if the goal fell back to a
+    template, followed by the version's, each once. A goal that fell back, or a version whose
+    standard text `stays`, shows the notice even with no reason in hand."""
     goal_fell_back = goal.goal_source is GoalSource.FALLBACK
     goal_reason = goal.ai_unavailable_reason if goal_fell_back else None
-    version_reason = version.ai_unavailable_reason if version else None
-    reasons = joined_reasons(goal_reason, version_reason)
+    reasons = joined_reasons(goal_reason, version.ai_unavailable_reason)
     if not (goal_fell_back or reasons or stays):
         return None
     return Notice(reasons, stays)
-
-
-def roadmap_page_context(
-    *,
-    developer: Developer,
-    roadmap: Roadmap,
-    gap: Gap,
-    adjustments: Sequence[GapAdjustment],
-    version: PathVersion,
-    attempts: Mapping[SkillKey, Sequence[EvidenceSubmission]],
-    version_numbers: list[int],
-    graph: SkillGraph,
-    goal_template_name: str | None,
-    label: Callable[[SkillKey], str],
-    today: date,
-    page: bool = False,
-    error: str | None = None,
-    refused_suggestion: str | None = None,
-    feedback: EvidenceFeedback | None = None,
-    ai_unavailable_reason: str | None = None,
-    review_incomplete: bool = False,
-    enriched_version: int | None = None,
-    enrichment_state: EnrichmentState = EnrichmentState.OPEN,
-    market_snapshot: MarketSnapshot | None = None,
-    market_posts: Sequence[Post] = (),
-    market_minimum: int = 20,
-    market_searchable: bool = False,
-    market_search_on: bool = True,
-    market_suggestions: Sequence[MarketSuggestion] = (),
-    product_needs: NeedsView | None = None,
-    auto_needs: bool = False,
-    target_companies: Sequence[TargetCompany] = (),
-    company_groups: Sequence[CompanyPosts] = (),
-    ask_market: bool = False,
-    companies_searched: bool = True,
-) -> dict[str, Any]:
-    """The template context of the roadmap page (`page`) or of its gap view alone.
-
-    The notice shows the version's enrichment state only on the page or in the answer to an
-    enrichment request (of version number `enriched_version`); an `ai_unavailable_reason`
-    of the request overrides it and swaps the notice into the page's slot out of band.
-    A `refused_suggestion` that is no longer offered has no row to show the `error` in: it is
-    dropped, and the error shows under the gap form.
-    """
-    steps = version.steps
-    upcoming = next_step(steps)
-    deadline = roadmap_deadline(developer, roadmap, steps, today)
-    first_late = next((step for step in steps if step.id in deadline.late_step_ids), None)
-
-    def rows(items: tuple[GapItem, ...]) -> list[GapRow]:
-        return [GapRow(item, label(item.skill)) for item in items]
-
-    stays = attempts_used_up(version) if enrichment_state is EnrichmentState.USED_UP else None
-    notice = (
-        ai_notice(roadmap, version, ai_unavailable_reason, stays)
-        if page or enriched_version is not None
-        else ai_notice(roadmap, None, ai_unavailable_reason)
-    )
-    companies = company_rows(
-        target_companies, company_groups if companies_searched else None, label
-    )
-    suggestions = suggestion_rows(market_suggestions, graph, label)
-    needs = None if product_needs is None else needs_panel(product_needs, graph, label)
-    offered = {row.name for row in (*suggestions, *(needs.suggestions if needs else ()))}
-    return {
-        "developer": developer,
-        "roadmap": roadmap,
-        "gap_rows": rows(gap.items),
-        "covered_rows": rows(gap.covered),
-        "excluded": [(skill, label(skill)) for skill in gap.excluded],
-        "adjustments": adjustment_rows(adjustments, gap, label),
-        "step_rows": [
-            StepRow(
-                step,
-                label(step.skill),
-                step is upcoming,
-                attempts.get(step.skill, ()),
-                step.id in deadline.late_step_ids,
-                step is first_late,
-            )
-            for step in steps
-        ],
-        "progress": Progress.of(steps),
-        "version": version,
-        "change_rows": change_rows(version, graph, label),
-        "upcoming_step": upcoming,
-        "next_label": label(upcoming.skill) if upcoming else None,
-        "version_numbers": version_numbers,
-        **(
-            {}
-            if roadmap.goal_source is GoalSource.TEMPLATE
-            else {
-                "goal_target_rows": [GoalTargetRow(t, label(t.skill)) for t in roadmap.targets],
-                "goal_template_name": goal_template_name,
-            }
-        ),
-        "forecast": path_forecast(roadmap, steps, today, deadline.date),
-        "deadline": deadline,
-        "market": market_panel(
-            roadmap,
-            market_snapshot,
-            market_posts,
-            market_minimum,
-            [*gap.items, *gap.covered],
-            label,
-            today,
-            searchable=market_searchable,
-            search_on=market_search_on,
-            new_companies=any(row.status is CompanyStatus.PENDING for row in companies),
-        ),
-        "market_suggestions": suggestions,
-        "target_companies": companies,
-        "shared_domain": shared_domain(
-            (company.domain for company in target_companies), roadmap.target_domain
-        ),
-        "auto_market": page or ask_market,
-        "needs": needs,
-        "auto_needs": auto_needs,
-        "levels": list(Level),
-        "skill_names": sorted({skill.name for skill in graph}, key=str.casefold),
-        "error": error,
-        "refused_suggestion": refused_suggestion if refused_suggestion in offered else None,
-        "header_oob": not page,
-        "feedback": feedback,
-        "ai_unavailable": notice is not None,
-        "ai_unavailable_reason": notice.reason if notice else None,
-        "ai_review_incomplete": review_incomplete,
-        "ai_text_stays": notice.stays if notice else None,
-        "ai_notice_oob": enriched_version is not None or bool(ai_unavailable_reason),
-        "enrichment_state": enrichment_state,
-        "enrichment_used_up": stays,
-        # While the enrichment runs, an answer that redraws the path brings the request's own
-        # element back, and htmx keeps the one in place. The answer to that request must not:
-        # the kept element has fired, and would show its spinner for good.
-        "auto_enrich": page
-        or (
-            version.number != enriched_version
-            and (enrichment_state is EnrichmentState.RUNNING or not version.enrichment_tried)
-        ),
-    }

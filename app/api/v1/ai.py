@@ -14,6 +14,7 @@ from app.agent.path_enrichment import EnricherContext
 from app.api.v1.dependencies import ApiDeveloper
 from app.api.v1.paths import AiUnavailable
 from app.config import ModelChoice
+from app.llm.asking import ask_for
 from app.llm.factory import ChatModels
 from app.llm.failures import AIResult, model_switch_notice
 from app.llm.switches import recorded_switches
@@ -22,22 +23,22 @@ from app.web import (
     ConfiguredModels,
     GoalTemplates,
     Graph,
-    get_enricher_context,
     get_link_reader,
     get_llm_deadline_seconds,
-    get_market_context,
     get_market_search,
-    get_planner_context,
-    get_request_chat_models,
     get_resource_search,
-    get_reviewer_context,
 )
 
 
 async def api_chat_models(developer: ApiDeveloper, chat_models: ConfiguredModels) -> ChatModels:
-    """The configured models, the preferred one of the API's developer first; the request's
-    paid calls are that developer's."""
-    return await get_request_chat_models(developer, chat_models)
+    """The configured models in this request's order: the developer's preferred model first. Its
+    model switches are the request's own (`app.llm.switches`), not its state.
+
+    Every AI-backed request comes through here, so its paid calls are the developer's from here
+    on. `async`, because a thread could not set that for the route; it reads only loaded data."""
+    assert developer.id is not None  # a stored developer
+    ask_for(developer.id)
+    return chat_models.preferring(developer.preferred_model)
 
 
 ApiChatModels = Annotated[ChatModels, Depends(api_chat_models)]
@@ -48,13 +49,27 @@ MarketSearch = Annotated[SearchPosts | None, Depends(get_market_search)]
 def api_planner(
     chat_models: ApiChatModels, graph: Graph, goal_templates: GoalTemplates, deadline: Deadline
 ) -> PlannerContext:
-    return get_planner_context(chat_models, graph, goal_templates, deadline)
+    return PlannerContext(
+        chat_models=chat_models,
+        skill_graph=graph,
+        goal_templates=goal_templates,
+        deadline_seconds=deadline,
+    )
 
 
 def api_marketer(
-    request: Request, chat_models: ApiChatModels, search: MarketSearch, deadline: Deadline
+    request: Request,
+    chat_models: ApiChatModels,
+    search: MarketSearch,
+    deadline: Deadline,
 ) -> MarketContext:
-    return get_market_context(request, chat_models, search, deadline)
+    return MarketContext(
+        search=search,
+        chat_models=chat_models,
+        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline,
+        min_score=request.app.state.market_min_score,
+    )
 
 
 def api_enricher(
@@ -63,7 +78,12 @@ def api_enricher(
     search: Annotated[SearchResources | None, Depends(get_resource_search)],
     deadline: Deadline,
 ) -> EnricherContext:
-    return get_enricher_context(request, chat_models, search, deadline)
+    return EnricherContext(
+        chat_models=chat_models,
+        search=search,
+        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline,
+    )
 
 
 def api_reviewer(
@@ -72,7 +92,12 @@ def api_reviewer(
     read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
     deadline: Deadline,
 ) -> ReviewerContext:
-    return get_reviewer_context(request, chat_models, read_link, deadline)
+    return ReviewerContext(
+        chat_models=chat_models,
+        read_link=read_link,
+        link_timeout_seconds=request.app.state.tavily_timeout_seconds,
+        deadline_seconds=deadline,
+    )
 
 
 ApiPlanner = Annotated[PlannerContext, Depends(api_planner)]
@@ -85,7 +110,7 @@ class ChatModelOut(BaseModel):
     """A configured chat model."""
 
     name: str = Field(description="What to send to prefer it.", examples=["openai:gpt-x"])
-    label: str = Field(description="As the pages show it.", examples=["OpenAI · gpt-x"])
+    label: str = Field(description="As the website shows it.", examples=["OpenAI · gpt-x"])
 
     @classmethod
     def of(cls, choice: ModelChoice) -> Self:
@@ -98,7 +123,7 @@ class ModelSwitchOut(BaseModel):
     first: ChatModelOut
     reason: str = Field(description="Why the first model failed, in words fit to show.")
     answered_by: ChatModelOut
-    message: str = Field(description="All of it in words, as the pages say it.")
+    message: str = Field(description="All of it in words.")
 
 
 class AiAnswer(BaseModel):

@@ -8,7 +8,7 @@ Postgres, or the file `waystack-dev.db`. `--configured-database` resets whatever
 `--keep-sqlite-file` (`make dev`) leaves a `waystack-dev.db` that exists as it is: it may hold
 data from before Postgres, and only `make seed` asks to reset it.
 
-The seeds go through the app itself (its routes and completion code), so they stay valid
+The seeds go through the app itself (its JSON API and completion code), so they stay valid
 as the app changes. Nothing here calls the LLM, Tavily or GitHub: the chat models and
 Tavily are switched off for the run, and goal templates plan without the AI.
 """
@@ -25,6 +25,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
+from app.api.v1.problems import API_PREFIX
 from app.config import Settings
 from app.csrf import verify_csrf
 from app.db import SQLITE_FILE, DatabaseUnavailable, connect_args, new_engine, not_plainly_local
@@ -113,23 +114,24 @@ def _delete_database_files(database: str) -> None:
 
 def _create_developer(client: TestClient, name: str, email: str) -> None:
     """Make the developer and sign in as them."""
-    response = client.post("/developers", data={"display_name": name, "email": email})
-    response.raise_for_status()
+    new = {"display_name": name, "email": email}
+    client.post(f"{API_PREFIX}/developers", json=new).raise_for_status()
 
 
 def _add_skill(client: TestClient, graph: SkillGraph, name: str, level: str, years: int) -> None:
     skill = graph.find_by_name(name)
     assert skill is not None, f"{name} is not in the skill graph"
-    data = {"skill_id": str(skill.id), "level": level, "years": str(years)}
-    client.post("/profile/skills", data=data).raise_for_status()
+    rated = {"skill_id": skill.id, "level": level, "years": years}
+    client.post(f"{API_PREFIX}/profile/skills", json=rated).raise_for_status()
 
 
-def _choose_goal(client: TestClient, template_id: str, **answers: str) -> str:
-    """The goal template's roadmap, made and opened; returns its page path."""
-    data = {"template_id": template_id, "hours_per_week": "8", "preferred_format": "hands-on"}
-    response = client.post("/roadmaps", data=data | answers)
-    response.raise_for_status()
-    return response.url.path
+def _choose_goal(client: TestClient, template_id: str, *, hours_per_week: int = 8) -> str:
+    """The goal template's roadmap, made and with its first path; returns its address."""
+    answers = {"hours_per_week": hours_per_week, "preferred_format": "hands-on"}
+    chosen = client.post(f"{API_PREFIX}/roadmaps", json={"template_id": template_id} | answers)
+    roadmap = f"{API_PREFIX}/roadmaps/{chosen.raise_for_status().json()['id']}"
+    client.get(f"{roadmap}/path").raise_for_status()
+    return roadmap
 
 
 def _python_developer(client: TestClient, engine: Engine, graph: SkillGraph) -> None:
@@ -138,16 +140,14 @@ def _python_developer(client: TestClient, engine: Engine, graph: SkillGraph) -> 
     _add_skill(client, graph, "Python", "Intermediate", 3)
     _add_skill(client, graph, "Git", "Beginner", 2)
     _add_skill(client, graph, "SQL", "Beginner", 1)
-    page = _choose_goal(client, "python-backend")
-    client.get(page).raise_for_status()  # the redirect already made version 1; shows the page works
-    roadmap_id = int(page.rsplit("/", 1)[1])
+    address = _choose_goal(client, "python-backend")
     with Session(engine) as session:
-        roadmap = session.get_one(Roadmap, roadmap_id)
+        roadmap = session.get_one(Roadmap, int(address.rpartition("/")[2]))
         roadmaps = Roadmaps(session, graph, session.get_one(Developer, roadmap.developer_id))
         _record_reviewed_step(roadmaps, roadmap)
         step = _next_pending_step(roadmaps, roadmap)
         step_id = step.id
-    client.post(f"/roadmaps/{roadmap_id}/steps/{step_id}/completion").raise_for_status()
+    client.post(f"{address}/steps/{step_id}/completion").raise_for_status()
 
 
 def _next_pending_step(roadmaps: Roadmaps, roadmap: Roadmap) -> Step:
@@ -190,12 +190,12 @@ def _frontend_developer(client: TestClient, graph: SkillGraph) -> None:
     assert docker is not None
     # Docker joins the gap first: only a skill in the gap can be excluded.
     added = {"name": "Docker", "level": "Beginner"}
-    client.post(f"{react}/additions", data=added).raise_for_status()
-    client.post(f"{react}/exclusions", data={"skill_id": str(docker.id)}).raise_for_status()
+    client.post(f"{react}/gap/additions", json=added).raise_for_status()
+    client.post(f"{react}/gap/exclusions", json={"skill_id": docker.id}).raise_for_status()
     added = {"name": "Rust", "level": "Beginner"}
-    client.post(f"{react}/additions", data=added).raise_for_status()
-    client.get(react).raise_for_status()  # the page replans after the adjustments
-    _choose_goal(client, "ai-engineer", hours_per_week="5")  # active; version 1 only
+    client.post(f"{react}/gap/additions", json=added).raise_for_status()
+    client.get(f"{react}/path").raise_for_status()  # re-planned after the adjustments
+    _choose_goal(client, "ai-engineer", hours_per_week=5)  # active; version 1 only
 
 
 def main(argv: Sequence[str] | None = None, settings: Settings | None = None) -> int:

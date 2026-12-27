@@ -92,8 +92,9 @@ def test_the_partial_indexes_of_the_models_stay_partial_on_postgres() -> None:
 
 
 def test_a_row_id_beyond_a_postgres_integer_is_refused_not_an_error(client: TestClient) -> None:
+    create_developer(client)
     assert MAX_ROW_ID == 2_147_483_647
-    assert client.post(f"/developers/{MAX_ROW_ID + 1}/select").status_code == 422
+    assert client.delete(f"/api/v1/profile/skills/{MAX_ROW_ID + 1}").status_code == 422
 
 
 def test_text_the_database_cannot_store_is_refused_without_showing_it(client: TestClient) -> None:
@@ -104,7 +105,7 @@ def test_text_the_database_cannot_store_is_refused_without_showing_it(client: Te
 
     cast(FastAPI, client.app).dependency_overrides[get_session] = refused
 
-    response = client.get("/", headers={"accept": "text/html"})
+    response = client.get("/account/export", headers={"accept": "text/html"})
 
     assert response.status_code == 422
     assert "private words" not in response.text

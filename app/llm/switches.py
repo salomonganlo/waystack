@@ -1,7 +1,7 @@
 """The model switches of one request (#98, D25): which model answered instead of the first.
 
-A request opens `switch_scope()`; `ChatModels.ask` records a switch in it and the page's
-notice slot reads `recorded_switches()`. The list lives in a context variable, like the
+A request opens `switch_scope()`; `ChatModels.ask` records a switch in it and the
+answer's `model_switch` reads `recorded_switches()`. The list lives in a context variable, like the
 overall deadline (D17), so it cannot be shared across requests: a call outside any scope
 (the app-level `ChatModels` used directly) records nothing, and a later request starts empty.
 The scope shares one list with the request's threadpool work, which runs in a copy of the

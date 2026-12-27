@@ -471,7 +471,7 @@ def system_python_is_before_3_10() -> bool:
         ["check_skill_ids.py", "--base", "HEAD"],
         # The hook runs it with the project's Python (the app has 3.12 syntax), but the
         # script itself stays 3.9-safe: here on a route file 3.9 can parse.
-        ["check_async_db.py", "app/api/evidence.py"],
+        ["check_async_db.py", "app/api/v1/evidence.py"],
     ],
     ids=lambda args: args[0],
 )

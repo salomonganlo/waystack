@@ -1,7 +1,6 @@
 """Who calls the JSON API, and what is bound to them.
 
-`api_developer` answers 401 without one; who it is, is said in one place for the pages and the
-API (`get_session_developer` in `app/web.py`).
+`api_developer` answers 401 without one; who it is, `get_session_developer` in `app/web.py` says.
 """
 
 from typing import Annotated
@@ -27,7 +26,7 @@ session_cookie = APIKeyCookie(
     name="session",
     scheme_name="session-cookie",
     description=(
-        "The signed cookie of the Waystack pages, set by choosing a developer there, or on the"
+        "The signed cookie of the Waystack website, set by choosing a developer there, or on the"
         " hosted site by signing in (its name is then `__Host-session`); the browser sends it by"
         " itself. A request with an `Authorization` header is judged by that header alone, and"
         " no token is accepted yet."

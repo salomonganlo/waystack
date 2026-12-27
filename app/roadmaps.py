@@ -188,16 +188,6 @@ class Roadmaps:
             )
         ).one_or_none()
 
-    def version_numbers(self, roadmap: Roadmap) -> list[int]:
-        """The numbers of the roadmap's path versions, latest first."""
-        return list(
-            self.session.exec(
-                select(PathVersion.number)
-                .where(PathVersion.roadmap_id == roadmap.id)
-                .order_by(col(PathVersion.number).desc())
-            ).all()
-        )
-
     def attempts(self, roadmap: Roadmap) -> dict[SkillKey, list[EvidenceSubmission]]:
         """The roadmap's evidence attempts by skill, newest first."""
         attempts: dict[SkillKey, list[EvidenceSubmission]] = {}
@@ -667,7 +657,7 @@ class Roadmaps:
         """Drop from the `snapshot` just written the posts of companies no longer named as they
         were `searched`: removed, or named again with another job board (#170). Read inside the
         snapshot's write transaction, so no change commits in between. A group names its
-        company: it is found by its name key, as the page finds it."""
+        company: it is found by its name key, as the market panel finds it."""
         match_keys = {company_key(company.name): company.key for company in searched}
         named = {
             name_key

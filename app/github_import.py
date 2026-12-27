@@ -1,7 +1,7 @@
 """Import from GitHub: the skills a public username's repositories point at, and adding the
 ones the developer confirms.
 
-The application logic that the pages and the JSON API share. Nothing read from GitHub is
+The application logic, without HTTP. Nothing read from GitHub is
 stored: a confirmed skill comes back from the client like a manual entry.
 """
 
@@ -42,7 +42,7 @@ from app.skill_profile import (
 
 MAX_CONFIRMED_SKILLS = 200
 """The skills one confirmation may hold: room for the whole skill graph and as many custom
-skills. The page posts up to 4 fields for each, and a form may hold 1,000."""
+skills."""
 
 INVALID_USERNAME = (
     "Enter a valid GitHub username: up to 39 letters, digits or single hyphens,"

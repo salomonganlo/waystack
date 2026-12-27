@@ -1,7 +1,7 @@
 """The settings of a skill profile that re-plan nothing: domain experience and the preferred
 model. (The runway is on `Roadmaps`.)
 
-The application logic that the pages and the JSON API share.
+The application logic, without HTTP.
 """
 
 from sqlalchemy.exc import IntegrityError

@@ -1,16 +1,14 @@
 """CSRF protection (D18): a per-session token, checked on every state-changing request.
 
-The token lives in the signed session cookie. Pages carry it: a hidden `csrf_token` field
-in plain forms, and an `X-CSRF-Token` header on every htmx request (set once in the base
-layout). The token is a secret of the session: it is never logged or stored in the DB.
+The token lives in the signed session cookie, and `GET /api/v1/session` tells it to the website.
+That sends it in the `X-CSRF-Token` header, or in the hidden `csrf_token` field of its two plain
+forms, which sign out. The token is a secret of the session: it is never logged or stored in the DB.
 """
 
 import secrets
 from typing import Annotated
 
 from fastapi import Header, HTTPException, Request, status
-
-from app.htmx import is_htmx
 
 SESSION_TOKEN_KEY = "csrf_token"
 HEADER_NAME = "X-CSRF-Token"
@@ -33,15 +31,6 @@ def csrf_token(request: Request) -> str:
     return token
 
 
-def csrf_context(request: Request) -> dict[str, str]:
-    """Template context processor: the token and the names it travels under, in every template."""
-    return {
-        "csrf_token": csrf_token(request),
-        "csrf_header": HEADER_NAME,
-        "csrf_field": FIELD_NAME,
-    }
-
-
 def has_form(request: Request) -> bool:
     """Whether the body is a form to Starlette, which reads the media type in any case."""
     content_type = request.headers.get("content-type", "")
@@ -62,9 +51,8 @@ async def verify_csrf(
     header_token: Annotated[str | None, Header(alias=HEADER_NAME, include_in_schema=False)] = None,
 ) -> None:
     """App-wide dependency: a state-changing request must send the session's token, in the
-    header (htmx, any body) or the form field (plain forms). It declares no body, so a
-    route may take JSON. A refused htmx request asks the page to reload, which brings a
-    fresh token (the session cookie may be gone, e.g. after a restart without a secret)."""
+    header (any body) or the form field (plain forms). It declares no body, so a route may
+    take JSON."""
     if request.method in SAFE_METHODS:
         return
     if request.url.path.startswith(TOKEN_PREFIX) and "authorization" in request.headers:
@@ -77,5 +65,4 @@ async def verify_csrf(
         and secrets.compare_digest(sent.encode(), expected.encode())
     ):
         return
-    headers = {"HX-Refresh": "true"} if is_htmx(request) else None
-    raise InvalidCsrfToken(status.HTTP_403_FORBIDDEN, "Missing or invalid CSRF token.", headers)
+    raise InvalidCsrfToken(status.HTTP_403_FORBIDDEN, "Missing or invalid CSRF token.")

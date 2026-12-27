@@ -113,7 +113,6 @@ def test_setup_runs_the_steps_in_order() -> None:
             "uv sync",
             "git config core.hooksPath .githooks",
             "scripts/check_env.py",
-            "scripts/build_css.py",
             "scripts/start_database.py",
             "scripts/migrate.py",
         ],
@@ -139,7 +138,6 @@ def test_dev_prepares_then_seeds_then_serves_without_migrating() -> None:
         lines,
         [
             "uv sync",
-            "scripts/build_css.py",
             "scripts/start_database.py",
             "scripts/seed_demo.py",
             "fastapi dev",

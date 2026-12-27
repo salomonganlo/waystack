@@ -1,7 +1,7 @@
 """Goals: the answers a roadmap is made with, roadmaps made from goal templates and from
 free-text goals, and the list of a developer's roadmaps.
 
-The application logic that the pages and the JSON API share.
+The application logic, without HTTP.
 """
 
 from collections.abc import Iterable

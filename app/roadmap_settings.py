@@ -1,7 +1,7 @@
 """What a developer sets on one roadmap: its target domain, the buffer before the runway's
 end, the fewest job posts the market needs, and a building roadmap's project description.
 
-The application logic that the pages and the JSON API share. A refused text raises
+The application logic, without HTTP. A refused text raises
 `ValueError` with the message to show; each caller checks the numbers as it reads them.
 """
 

@@ -280,7 +280,7 @@ def path_out(roadmaps: Roadmaps, roadmap: Roadmap, today: date) -> PathOut:
     forecast = path_forecast(roadmap, version.steps, today, deadline)
     enrichment = roadmaps.enrichment_state(version)
     stays = attempts_used_up(version) if enrichment is EnrichmentState.USED_UP else None
-    notice = ai_notice(roadmap, version, None, stays)
+    notice = ai_notice(roadmap, version, stays)
     return PathOut(
         **dict(_version_out(roadmaps, version)),
         next_step_id=upcoming.id if upcoming else None,

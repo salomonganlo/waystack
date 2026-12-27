@@ -1,6 +1,5 @@
 # syntax=docker/dockerfile:1
-# Node builds the website (served at /app) and stays out of the image. The pages' Tailwind
-# stylesheet is committed (app/static/css/app.css).
+# Node builds the website, which the app serves, and stays out of the image.
 FROM node:24-slim AS website
 WORKDIR /website
 COPY frontend/package.json frontend/package-lock.json ./

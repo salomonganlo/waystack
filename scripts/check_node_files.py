@@ -4,8 +4,7 @@
     python3 scripts/check_node_files.py
 
 Fails on a package.json, a lockfile or a JavaScript/TypeScript source outside frontend/, and on
-an installed node_modules anywhere, tracked or about to be. The plain browser scripts of the
-HTMX pages (app/static/js/*.js, htmx included) are allowed: nothing builds them.
+an installed node_modules anywhere, tracked or about to be.
 Standard library only.
 """
 
@@ -17,7 +16,6 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = "frontend"
-PAGE_SCRIPTS = PurePosixPath("app/static/js")
 NAMES = {
     "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
     "bun.lock", "bun.lockb",
@@ -29,7 +27,7 @@ def misplaced(name: str) -> bool:
     path = PurePosixPath(name)
     if "node_modules" in path.parts:
         return True
-    if path.parts[0] == FRONTEND or (path.parent == PAGE_SCRIPTS and path.suffix == ".js"):
+    if path.parts[0] == FRONTEND:
         return False
     return path.name in NAMES or path.suffix.lower() in SOURCES
 

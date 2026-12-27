@@ -1,19 +1,19 @@
 # The website
 
-React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile picker, the header, the skill profile with its settings, the GitHub import and the goals, the skill map, the roadmap (gap, path, progress, market and product needs), "Your account" and the hosted site's sign-in problems. The HTMX pages stay the main ones for now.
+React + TypeScript, served by FastAPI at `/` (ADR 0003). It has the profile picker, the header, the skill profile with its settings, the GitHub import and the goals, the skill map, the roadmap (gap, path, progress, market and product needs), "Your account" and the hosted site's sign-in problems.
 
-`make dev` starts it at <http://127.0.0.1:5173/app/> and reloads it as you edit. `make website` builds it into `dist/`. `make test-website` runs all its checks. You need Node 24.
+`make dev` starts it at <http://127.0.0.1:5173/> and reloads it as you edit. `make website` builds it into `dist/`. `make test-website` runs all its checks. You need Node 24.
 
 ## Where things go
 
 | What | Where |
 | --- | --- |
-| A page | `src/pages/<area>/`, and its address in that folder's `routes.tsx`. |
+| A page | `src/pages/<area>/`, and its address in that folder's `routes.tsx` and in `PAGES` of `app/website.py`, which answers 404 at any other. |
 | Reading and changing data | the generated hooks: `import { useGetProfile } from "../../api/generated"`. After a change to `app/api/v1/`, run `make openapi` and commit `openapi.json`. The generated files are not committed. |
 | Who is signed in, local or hosted | `useSession()` |
-| Cards, buttons, forms, loading and errors | `src/ui.tsx`. They look as `app/templates/_ui.html`. |
+| Cards, buttons, forms, loading and errors | `src/ui.tsx`. |
 | A notice | `useNotify()` with `aiNotice(answer)`, in `src/notices.tsx` |
-| Signing in and out | `src/signIn.tsx`: FastAPI's own addresses, asked to come back to this website |
+| Signing in and out | `src/signIn.tsx`: FastAPI's own addresses, which come back to this website |
 | Dates and durations as text | `src/dates.ts` |
 | Where the keyboard goes when a row or a button disappears | `src/focus.ts` |
 | An expected "there is none" that stays quiet while it is read again | `useNothingHere()` in `src/nothingHere.ts` |

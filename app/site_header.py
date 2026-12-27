@@ -1,24 +1,14 @@
-"""The header of every signed-in page (#186, #225): the nav (the active roadmap once, by its
-goal), the deadline chip and the developer. Built on each render from stored data, never
+"""What the header of every signed-in page shows (#186, #225): the active roadmap, the deadline
+chip and whether there is a skill map. Built on each render from stored data, never
 stored itself."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from enum import StrEnum
 
 from app.models import Developer, Roadmap, Step
 from app.roadmap_page import path_forecast, roadmap_deadline
 from app.roadmaps import Roadmaps
-
-
-class NavItem(StrEnum):
-    """A nav item a page can be: marked `aria-current="page"` there."""
-
-    ROADMAP = "roadmap"
-    PROFILE = "profile"
-    SKILL_MAP = "skill-map"
-    ACCOUNT = "account"
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +27,6 @@ class SiteHeader:
     developer: Developer
     active: Roadmap | None  # linked as "My roadmap", named by its goal
     chip: DeadlineChip | None
-    current: NavItem | None
     has_skills: bool  # the skill map is linked once the profile has a skill
 
 
@@ -67,7 +56,7 @@ def deadline_chip(
     )
 
 
-def build_header(roadmaps: Roadmaps, today: date, current: NavItem | None = None) -> SiteHeader:
+def build_header(roadmaps: Roadmaps, today: date) -> SiteHeader:
     """The header, with the active roadmap's deadline as last planned."""
     roadmap = roadmaps.active()
     latest = roadmaps.latest_version(roadmap) if roadmap else None
@@ -75,11 +64,4 @@ def build_header(roadmaps: Roadmaps, today: date, current: NavItem | None = None
     developer = roadmaps.developer
     chip = deadline_chip(developer, roadmap, steps, today)
     has_skills = bool(roadmaps.profile_levels())
-    return SiteHeader(developer, roadmap, chip, current, has_skills)
-
-
-def site_header(
-    roadmaps: Roadmaps, today: date, current: NavItem | None = None
-) -> dict[str, SiteHeader]:
-    """Template context for the header; `current` is the nav item the page is."""
-    return {"site_header": build_header(roadmaps, today, current)}
+    return SiteHeader(developer, roadmap, chip, has_skills)

@@ -1,4 +1,4 @@
-"""Shared web plumbing: templates and the request-scoped dependencies."""
+"""Shared web plumbing: the request-scoped dependencies."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -6,82 +6,28 @@ from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Path, Request, status
-from fastapi.responses import RedirectResponse
-from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine
 from sqlmodel import Session
 
 from app import accounts
 from app.accounts import SignedIn
-from app.agent.evidence_review import ReviewerContext
-from app.agent.graph import PlannerContext
-from app.agent.market import MarketContext
-from app.agent.path_enrichment import EnricherContext
 from app.auth.sign_in import SignIn
-from app.config import PROJECT_ROOT, AppMode
-from app.csrf import SESSION_TOKEN_KEY, csrf_context
+from app.config import AppMode
+from app.csrf import SESSION_TOKEN_KEY
 from app.domain.budget import AllowanceUse
-from app.domain.domains import DOMAINS
-from app.domain.evidence import MAX_AI_USE
 from app.domain.goal_templates import GoalTemplate
 from app.domain.limits import Limits
 from app.domain.skill_graph import SkillGraph
 from app.github import GitHubClient
-from app.htmx import is_htmx
 from app.kept_usage import Fingerprints
 from app.ledger import Ledger
-from app.llm.asking import ask_for
 from app.llm.factory import ChatModels
-from app.llm.failures import model_switch_notice
-from app.llm.switches import recorded_switches
 from app.llm.tavily import ReadLink, SearchPosts, SearchResources
 from app.models import Developer
-from app.roadmaps import Roadmaps
-
-_SWITCH_FLASH_KEY = "model_switch_flash"
-
-
-def flash_model_switch(request: Request) -> None:
-    """Carry this request's model switch notice across a redirect: kept in the session, shown
-    by the next page that renders and then cleared (#99). Never stored on a roadmap (D23)."""
-    switches = recorded_switches()
-    if switches:
-        request.session[_SWITCH_FLASH_KEY] = model_switch_notice(switches[0])
-
-
-def model_switch_context(request: Request) -> dict[str, object]:
-    """Template context processor: the request's model switch notice, if a model other than
-    the first of its order answered, else the one flashed by the request that redirected here.
-    `model_switch_oob`: an HTMX response swaps it into the notice slot. Never stored: it
-    reads only what AI calls recorded, once."""
-    switches = recorded_switches()
-    flashed = request.session.pop(_SWITCH_FLASH_KEY, None)
-    text = model_switch_notice(switches[0]) if switches else flashed
-    return {
-        "model_switch": text,
-        "model_switch_oob": bool(text and is_htmx(request)),
-    }
-
-
-def domain_context(request: Request) -> dict[str, object]:
-    """The fixed domain list, which every domain field offers, and the evidence form's
-    limit on the AI-use answer."""
-    return {"domain_choices": DOMAINS, "max_ai_use": MAX_AI_USE}
 
 
 def is_hosted(request: Request) -> bool:
     return request.app.state.app_mode is AppMode.HOSTED
-
-
-def mode_context(request: Request) -> dict[str, bool]:
-    """Whether this is the hosted site, where people sign out instead of switching developer."""
-    return {"hosted": is_hosted(request)}
-
-
-templates = Jinja2Templates(
-    directory=PROJECT_ROOT / "app" / "templates",
-    context_processors=[csrf_context, model_switch_context, domain_context, mode_context],
-)
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -188,7 +134,6 @@ SESSION_KEY = "developer_id"
 WEB_SESSION_KEY = "web_session"
 ACCOUNT_PAGE = "/account"
 PENDING_SIGN_IN_KEY = "sign_in"  # a sign-in this browser started (`app/auth/sign_in.py`)
-TO_WEBSITE_KEY = "to_website"  # signed out on the React website: the start page leads there once
 
 
 def get_current_developer_id(request: Request) -> int | None:
@@ -239,29 +184,6 @@ def get_session_developer(
 SessionDeveloper = Annotated[Developer | None, Depends(get_session_developer)]
 
 
-def signed_out(request: Request, *, forget: bool = True) -> HTTPException:
-    """What a page answers without a developer: back to the start page or the picker."""
-    if forget and "authorization" not in request.headers:  # else it says nothing of the cookie
-        forget_developer(request)
-    if is_hosted(request) and is_htmx(request):
-        # Leave the page: htmx would follow a redirect and put the start page inside it.
-        return HTTPException(status.HTTP_401_UNAUTHORIZED, headers={"HX-Redirect": "/"})
-    return HTTPException(status.HTTP_303_SEE_OTHER, headers={"Location": "/"})
-
-
-def require_developer(
-    request: Request, developer: SessionDeveloper, signed_in: WebSignedIn
-) -> Developer:
-    """The signed-in developer; without one, back to the start page or the picker."""
-    if developer is None:
-        # A session that only opens "Your account" stays: the start page leads there.
-        raise signed_out(request, forget=signed_in is None)
-    return developer
-
-
-CurrentDeveloper = Annotated[Developer, Depends(require_developer)]
-
-
 @dataclass(frozen=True, slots=True)
 class AccountHolder:
     """Whose data "Your account" downloads and deletes."""
@@ -281,7 +203,15 @@ def get_account_holder(developer: SessionDeveloper, signed_in: WebSignedIn) -> A
 SessionAccountHolder = Annotated[AccountHolder | None, Depends(get_account_holder)]
 
 
+def signed_out(request: Request) -> HTTPException:
+    """What an address outside the JSON API answers without a developer: the start page."""
+    if "authorization" not in request.headers:  # else it says nothing of the cookie
+        forget_developer(request)
+    return HTTPException(status.HTTP_303_SEE_OTHER, headers={"Location": "/"})
+
+
 def require_account_holder(request: Request, holder: SessionAccountHolder) -> AccountHolder:
+    """Whose data the browser itself downloads; without anyone, it goes to the start page."""
     if holder is None:
         raise signed_out(request)
     return holder
@@ -298,19 +228,6 @@ def get_limits(request: Request) -> Limits:
 ConfiguredLimits = Annotated[Limits, Depends(get_limits)]
 
 
-def get_roadmaps(
-    session: DbSession,
-    graph: Graph,
-    developer: CurrentDeveloper,
-    limits: ConfiguredLimits,
-) -> Roadmaps:
-    """The roadmap module bound to the signed-in developer, on the request's session."""
-    return Roadmaps(session, graph, developer, limits)
-
-
-CurrentRoadmaps = Annotated[Roadmaps, Depends(get_roadmaps)]
-
-
 def own_allowance_use(
     request: Request, session: Session, developer: Developer
 ) -> list[AllowanceUse]:
@@ -318,90 +235,3 @@ def own_allowance_use(
     assert developer.id is not None  # a stored developer
     ledger: Ledger = request.app.state.ledger
     return ledger.allowance_use(session, developer.id)
-
-
-def open_home(session: Session, graph: SkillGraph, developer: Developer) -> RedirectResponse:
-    """To the developer's active roadmap, else their skill profile."""
-    active = Roadmaps(session, graph, developer).active()
-    home = "/profile" if active is None else f"/roadmaps/{active.id}"
-    return RedirectResponse(home, status_code=status.HTTP_303_SEE_OTHER)
-
-
-async def get_request_chat_models(
-    developer: CurrentDeveloper,
-    chat_models: Annotated[ChatModels, Depends(get_chat_models)],
-) -> ChatModels:
-    """The configured models in this request's order: the developer's preferred model
-    first. Its model switches are the request's own (`app.llm.switches`), not its state.
-
-    Every AI-backed request comes through here, so its paid calls are the developer's from here
-    on. `async`, because a thread could not set that for the route; it reads only loaded data."""
-    assert developer.id is not None  # a stored developer
-    ask_for(developer.id)
-    return chat_models.preferring(developer.preferred_model)
-
-
-RequestChatModels = Annotated[ChatModels, Depends(get_request_chat_models)]
-
-
-def get_planner_context(
-    chat_models: RequestChatModels,
-    skill_graph: Annotated[SkillGraph, Depends(get_skill_graph)],
-    goal_templates: Annotated[dict[str, GoalTemplate], Depends(get_goal_templates)],
-    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
-) -> PlannerContext:
-    return PlannerContext(
-        chat_models=chat_models,
-        skill_graph=skill_graph,
-        goal_templates=goal_templates,
-        deadline_seconds=deadline_seconds,
-    )
-
-
-def get_reviewer_context(
-    request: Request,
-    chat_models: RequestChatModels,
-    read_link: Annotated[ReadLink | None, Depends(get_link_reader)],
-    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
-) -> ReviewerContext:
-    return ReviewerContext(
-        chat_models=chat_models,
-        read_link=read_link,
-        link_timeout_seconds=request.app.state.tavily_timeout_seconds,
-        deadline_seconds=deadline_seconds,
-    )
-
-
-def get_enricher_context(
-    request: Request,
-    chat_models: RequestChatModels,
-    search: Annotated[SearchResources | None, Depends(get_resource_search)],
-    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
-) -> EnricherContext:
-    return EnricherContext(
-        chat_models=chat_models,
-        search=search,
-        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
-        deadline_seconds=deadline_seconds,
-    )
-
-
-def get_market_context(
-    request: Request,
-    chat_models: RequestChatModels,
-    search: Annotated[SearchPosts | None, Depends(get_market_search)],
-    deadline_seconds: Annotated[float, Depends(get_llm_deadline_seconds)],
-) -> MarketContext:
-    return MarketContext(
-        search=search,
-        chat_models=chat_models,
-        search_timeout_seconds=request.app.state.tavily_timeout_seconds,
-        deadline_seconds=deadline_seconds,
-        min_score=request.app.state.market_min_score,
-    )
-
-
-Planner = Annotated[PlannerContext, Depends(get_planner_context)]
-Reviewer = Annotated[ReviewerContext, Depends(get_reviewer_context)]
-Enricher = Annotated[EnricherContext, Depends(get_enricher_context)]
-Marketer = Annotated[MarketContext, Depends(get_market_context)]

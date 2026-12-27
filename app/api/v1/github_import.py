@@ -167,7 +167,7 @@ class ChosenSkill(Rating):
         return self
 
     def as_confirmation(self, graph: SkillGraph, location: str) -> Confirmation:
-        """This choice by the rules the pages apply too."""
+        """This choice by the rules of `app/skill_profile.py`."""
         field = "name" if self.skill_id is None else "skill_id"
         try:
             if self.skill_id is not None:

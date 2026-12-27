@@ -1,6 +1,6 @@
 """The developer's own changes to a roadmap's gap: which skill is meant, and what may change.
 
-The application logic that the pages and the JSON API share. `Roadmaps` stores an addition
+The application logic, without HTTP. `Roadmaps` stores an addition
 and undoes an adjustment, both within the path's step limit.
 """
 
