@@ -138,7 +138,11 @@ function AiText({ enrichment: { move, lost, held, ask } }: { enrichment: Enrichm
     case "wait":
       return (
         <div className="mb-4">
-          <Working>AI is writing your steps… you can keep working.</Working>
+          <Working>
+            {move === "ask" && held
+              ? "AI writes your steps next… you can keep working."
+              : "AI is writing your steps… you can keep working."}
+          </Working>
         </div>
       );
     case "offer":

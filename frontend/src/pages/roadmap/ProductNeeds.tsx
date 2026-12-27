@@ -39,7 +39,7 @@ function Needs({ roadmapId, needs, onChecking }: ProductNeedsProps & { needs: Pr
   const { clicked, setClicked, onSuccess } = useCheckNotice();
   const check = useRefreshProductNeeds({ mutation: { onSuccess } });
   const describe = useSetProjectDescription();
-  const starts = useOwnCheck(needs_refresh ? description : null, roadmapId, check.mutate, () =>
+  const starts = useOwnCheck(needs_refresh ? [description] : null, roadmapId, check.mutate, () =>
     setClicked(false),
   );
   const byItself = starts || (check.isPending && !clicked);

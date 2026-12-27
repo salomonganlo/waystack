@@ -129,6 +129,26 @@ test.describe("with a job market and AI", () => {
     await expect.poll(() => checks.length).toBe(2);
   });
 
+  test("removing a company after a failed search pays for no other one", async ({ page }) => {
+    await signInAsNew(page);
+    const { id } = await roleRoadmap(page, { target_domain: "gaming" });
+    for (const name of ["Alpha", "Beta"]) {
+      await send(page, "POST", `/roadmaps/${id}/target-companies`, { name });
+    }
+    const checks = changesFrom(page, /enrichment$|target-companies\/\d+$/);
+    await open(page, id);
+    await expect(market(page).getByText("The job market could not be checked yet.")).toBeVisible();
+
+    await market(page).getByRole("button", { name: "Remove Alpha" }).click();
+    await expect(market(page).getByText("Alpha")).toBeHidden();
+    await readAgain(page, `**/api/v1/roadmaps/${id}/market`);
+    expect(checks).toEqual([`POST /roadmaps/${id}/market`]);
+
+    await market(page).getByLabel("Company (up to 5)").fill("Gamma"); // a new one is searched
+    await page.keyboard.press("Enter");
+    await expect.poll(() => checks.filter((check) => check.endsWith("/market")).length).toBe(2);
+  });
+
   test("another target domain is checked by itself", async ({ page }) => {
     await signInAsNew(page);
     const { id } = await roleRoadmap(page);
@@ -438,6 +458,10 @@ test.describe("the AI's step texts are paid for once", () => {
       await expect(firstStep(page)).toBeVisible();
       await afterNextFrames(page);
       expect(asked).toEqual([]);
+      await expect(
+        page.getByText("AI writes your steps next… you can keep working."),
+      ).toBeVisible();
+      await expect(page.getByText("AI is writing your steps")).toBeHidden(); // it does not yet
 
       check.answer();
 
@@ -612,6 +636,25 @@ test.describe("what is typed for the market", () => {
     await expect(market(page).getByText("in fintech", { exact: false }).first()).toBeVisible();
     await expect(domain).toHaveValue("fintech");
     await leave(page);
+    await expect(page).toHaveURL(/\/profile$/);
+  });
+
+  test("a typed target domain that another button stores is not asked about", async ({ page }) => {
+    await signInAsNew(page);
+    const { id } = await roleRoadmap(page);
+    for (const name of ["Alpha", "Beta"]) {
+      await send(page, "POST", `/roadmaps/${id}/target-companies`, { name, domain: "healthtech" });
+    }
+    await open(page, id);
+    await expect(refresh(page)).toBeVisible();
+    const domain = page.getByLabel(/^Target domain/);
+    await domain.fill("healthtech");
+
+    await market(page).getByRole("button", { name: "Use healthtech as target domain" }).click();
+    await expect(market(page).getByText("for Python backend in healthtech")).toBeVisible();
+    await expect(refresh(page)).toBeVisible();
+    await leave(page);
+
     await expect(page).toHaveURL(/\/profile$/);
   });
 
