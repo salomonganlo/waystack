@@ -46,6 +46,9 @@ MAX_CODE_LENGTH = 4096
 MOVED = "moved"
 PROVE = "prove"
 """In the query of the login page: the person has to prove again who they are."""
+WEBSITE = "website"
+"""In the query of the login page and of a sign-out: the React website sent them, so they get
+back to it. Only this yes or no, never an address: nobody can choose where a sign-in leads."""
 
 
 class SignInError(Exception):
@@ -68,11 +71,13 @@ class PendingSignIn(BaseModel):
     verifier: str
     started_at: float
     prove: bool = False  # the service must ask who they are, even when it knows
+    website: bool = False  # started on the React website: it ends there
 
     @classmethod
-    def new(cls, *, prove: bool = False) -> Self:
+    def new(cls, *, prove: bool = False, website: bool = False) -> Self:
         return cls(
             prove=prove,
+            website=website,
             state=secrets.token_urlsafe(32),
             nonce=secrets.token_urlsafe(32),
             verifier=secrets.token_urlsafe(48),
@@ -146,10 +151,12 @@ class SignIn:
         self._client_secret = client_secret
         self._callback = f"{public_url}{CALLBACK_PATH}"
 
-    async def start(self, *, prove: bool = False) -> tuple[str, PendingSignIn]:
+    async def start(
+        self, *, prove: bool = False, website: bool = False
+    ) -> tuple[str, PendingSignIn]:
         """Where to send the browser, and what to keep for its callback. With `prove`, the
         service asks who they are even when it knows, and says when they answered."""
-        pending = PendingSignIn.new(prove=prove)
+        pending = PendingSignIn.new(prove=prove, website=website)
         address = await self._endpoint("authorization_endpoint")
         parameters = {
             "response_type": "code",
@@ -202,9 +209,10 @@ class SignIn:
         }
         return str(httpx.URL(address).copy_merge_params(parameters))
 
-    def login_page(self, *, prove: bool = False) -> str:
-        """The website's own login page. The query says that the browser was already moved."""
-        return f"{self.public_url}/auth/login?{MOVED}=1" + (f"&{PROVE}=1" if prove else "")
+    def login_page(self, *, prove: bool = False, website: bool = False) -> str:
+        """The site's own login page. The query says that the browser was already moved."""
+        asked = [MOVED, *([PROVE] if prove else []), *([WEBSITE] if website else [])]
+        return f"{self.public_url}/auth/login?" + "&".join(f"{name}=1" for name in asked)
 
     def is_at_home(self, host: str) -> bool:
         """Whether a `Host` header names the website's own address. The port does not count, as

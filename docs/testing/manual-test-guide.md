@@ -26,6 +26,7 @@ How to read it:
 - [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
 - [12. From an assistant (MCP)](#12-from-an-assistant-mcp)
 - [13. The new website: gap, path and progress](#13-the-new-website-gap-path-and-progress)
+- [14. The new website: account, sign-in, settings and market](#14-the-new-website-account-sign-in-settings-and-market)
 - [Issue → scenario table](#issue--scenario-table)
 
 ## Quick tour (3 minutes)
@@ -594,7 +595,7 @@ If it does not connect, run the part after `--` by itself: it says what is wrong
 
 ## 13. The new website: gap, path and progress
 
-The roadmap page of the React website shows what the current page shows, so the scenarios of sections 2, 3, 4, 5 and 6 apply to it with the differences below. Build it once with `make website` (or use `make dev` and port 5173), choose the same demo developer at `/app/`, and open `/app/roadmaps/N` instead of `/roadmaps/N`. The market, the target companies and the product needs are not part of this section.
+The roadmap page of the React website shows what the current page shows, so the scenarios of sections 2, 3, 4, 5 and 6 apply to it with the differences below. Build it once with `make website` (or use `make dev` and port 5173), choose the same demo developer at `/app/`, and open `/app/roadmaps/N` instead of `/roadmaps/N`. The market, the target companies and the product needs are in 14.4.
 
 Do each step twice: once with a wide window, and once at 375 px (devtools, device toolbar, width 375). Nothing may be wider than the screen; only the gap table scrolls sideways inside its card.
 
@@ -610,6 +611,63 @@ Do each step twice: once with a wide window, and once at 375 px (devtools, devic
 8. **Deadline (6, steps 3 to 11).** With a runway set, change the buffer with Enter in its field. Expected: the late steps, the badge at the top and the header follow together.
 
 - [ ] 13 passes · checks #300, #208, #219, #187
+
+## 14. The new website: account, sign-in, settings and market
+
+Issue #301; decision D69. The new website is not the main one yet. Do each scenario twice: once with the keyboard only (Tab, Shift+Tab, Enter, Space, arrow keys), and once in a window 375 px wide (devtools, device toolbar). Expected everywhere: you always see where the keyboard is, it never jumps back to the top of the page after an action, and nothing scrolls sideways.
+
+### 14.1 Your account
+
+1. Open <http://127.0.0.1:8000/app/>, choose a profile you don't need any more, and open its name in the header. Expected: "Your account", then "Download your data" and "Delete this profile"; no "Sign out everywhere".
+2. Choose "Download my data". Expected: the same file as in 1.4.
+3. Type `delete` in the last field and press Enter. Expected: a message that names the words to type, and `delete` still in the field.
+4. Type `delete everything` and press Enter. Expected: "Your data is deleted". "Choose another profile" leads to the picker, without that profile.
+
+- [ ] 14.1 passes · checks #301
+
+### 14.2 Sign-in and refusals, with an invented sign-in service
+
+The hosted site runs on your own machine here; no account and no real address is needed.
+
+1. In a terminal: `npm --prefix frontend run build`, then `uv run python -m tests.website_sites`. It is silent, and stops with Ctrl+C.
+2. Start a separate Chrome that finds the invented names there and accepts their certificate. On a Mac: `open -na "Google Chrome" --args --user-data-dir="$(mktemp -d)" --ignore-certificate-errors --host-resolver-rules="MAP *.example.com:443 127.0.0.1:8012"`. Open `https://waystack.example.com/app/`.
+3. "Sign in", then on the invented service: person `ada`, email `ada@example.com`, "Continue". Expected: the skill profile, with "Ada Example" in the header. "Sign out" leads back to the start page of `/app`.
+4. "Sign in", then "Cancel". Expected: "You are not signed in", with "Sign in again".
+5. Sign in as `broken-1`. Expected: "Signing in does not work right now", with "Try again".
+6. Sign in as `bob`, `bob@example.com`, with "Not verified" ticked. Expected: "Waystack needs a verified email". As `cleo`, with any address at the temporary-email domain `mailinator.com`. Expected: "Waystack does not accept temporary email addresses". "Sign out and use another account" leads to the start page.
+7. Sign in as `ada` with an address at `mailinator.com`. Expected: only "Your account", with the reason, and no menu; `https://waystack.example.com/app/profile` leads back to it. Download and delete still work.
+8. As `ada` with `ada@example.com`, under "Delete your account": "Sign in again to delete". Expected: the invented service asks again, then the page opens at the deletion, now with its field. Type `delete everything`. Expected: "Your data is deleted … and so is your account at the sign-in service."
+9. The same as `stuck-1`, `stuck@example.com`. Expected: "Your sign-in account is still being removed". Sign in as `stuck-1` again: "This account was deleted".
+10. `https://down.example.com/app/`, "Sign in". Expected: "Signing in does not work right now". Open `/app/sign-in-problem/temporary-email` there and choose "Sign out and use another account". Expected: "You are signed out of Waystack", which says that the sign-in service may still know you.
+11. Sign in, open "Your account", and in devtools (Network) block requests to `/api/v1/session`, so that this tab does not notice what comes. Sign in again in a second tab, then choose "Sign out" in the first, stop blocking and reload. Expected: "You were not signed out", never a page of raw JSON; "Sign out" there works. The same for "Sign out everywhere".
+
+- [ ] 14.2 passes · checks #301, D69
+
+### 14.3 Settings
+
+With the server of 14.2 running, open `https://127.0.0.1:8012/app/` and make a profile. The settings are at the end of the skill profile.
+
+1. Do 6 (steps 1, 2 and 7) and 7 (steps 1 to 3) here. Expected: the same texts, and the header's runway follows at once.
+2. "Preferred model": choose "OpenAI · gpt-y". Expected: the folded card says so, also after a reload.
+3. There is no "AI allowance" card in local mode. On the hosted site of 14.2 the allowance is on "Your account", with two bars and their dates.
+
+4. Under "Domain experience", type `healthtech` and don't save. Choose "Your account" in the header. Expected: "Leave without saving?"; after "Stay on this page" the text is still there.
+
+- [ ] 14.3 passes · checks #301
+
+### 14.4 Market demand, target companies and product needs
+
+On the same site (`https://127.0.0.1:8012/app/`), set the runway to `50 weeks` and build a roadmap from "Python backend". "Market" in the summary leads to the section.
+
+1. The first time, "Checking the job market…" shows, then the numbers. Expected: the path above starts with Docker, and the header's deadline follows it (#208), with no reload. In devtools (Network) one request to `path/enrichment` goes out, after the one to `market`.
+2. Set "Minimum posts" to `40`. Expected: "Your path keeps the template's priority.", and the path starts with Git again.
+3. "Add to gap at Beginner" at Redis. Expected: Redis joins the path, and the header and the summary both say "behind".
+4. Add the company `CareLink`. Expected: "2 current posts". Add `Nocturne`. Expected: the AI notice, and "could not search its hiring pages" in its row only.
+5. A project goal, "A booking app with a FastAPI backend". Expected: "Product needs" in place of the market, and a path that starts with Docker.
+6. Without a search key: the same role on `https://localhost:8012/app/`. Expected: the quiet line "Job market search is off: set TAVILY_API_KEY to turn it on.", no AI notice, and nothing to retry.
+7. A role in your own words, "Become an astronomer", on `https://127.0.0.1:8012/app/`. Expected: no market section at all, and no "Market" in the summary.
+
+- [ ] 14.4 passes · checks #208, #301
 
 ## Issue → scenario table
 
@@ -712,5 +770,6 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |
 | #299 | New website: skill profile, GitHub import, skill map, goals | 1.2, 1.3, 3.5, 11.4 (their "New website" lines) |
 | #302 | MCP server | 12 (the hosted one: `tests/acceptance/test_mcp_hosted.py`) |
+| #301 | New website: account, sign-in, settings, market | 14 (automated: `frontend/e2e/`) |
 | #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |
 | #300 | New website: gap, path and progress | 13 |

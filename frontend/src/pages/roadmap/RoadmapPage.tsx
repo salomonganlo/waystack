@@ -3,10 +3,11 @@ import { useGetDeadline, useGetGap, useGetPath, useGetRoadmap } from "../../api/
 import type { DeadlineOut, GapOut, PathOut, RoadmapOut } from "../../api/generated/model";
 import { Loaded, Page } from "../../ui";
 import { NotFound } from "../NotFound";
-import { useEnrichment } from "./enrichment";
+import { useChecking, useEnrichment } from "./enrichment";
 import { GapCards } from "./GapCards";
 import { GoalCard } from "./GoalCard";
 import { useGapChanges } from "./gapChanges";
+import { Market, orderOf } from "./Market";
 import { useOpenSteps } from "./openSteps";
 import { PathCard } from "./PathCard";
 import { SummaryCard } from "./SummaryCard";
@@ -64,7 +65,8 @@ interface RoadmapProps {
 }
 
 function Roadmap({ roadmap, gap, path, deadline }: RoadmapProps) {
-  const enrichment = useEnrichment(roadmap.id, path);
+  const { onChecking, ...check } = useChecking(orderOf(roadmap) !== null);
+  const enrichment = useEnrichment(roadmap.id, path, check);
   const openSteps = useOpenSteps(path.steps);
   const work = useStepWork(path.steps);
   const { underGap, place, expect } = useWhatChanged(path.version, gap);
@@ -74,7 +76,7 @@ function Roadmap({ roadmap, gap, path, deadline }: RoadmapProps) {
   return (
     <>
       <GoalCard roadmap={roadmap} targets={gap.targets} />
-      <SummaryCard path={path} deadline={deadline} />
+      <SummaryCard roadmap={roadmap} path={path} deadline={deadline} />
       {!underGap && whatChanged}
       <GapCards gap={gap} changes={changes} />
       {underGap && whatChanged}
@@ -87,8 +89,7 @@ function Roadmap({ roadmap, gap, path, deadline }: RoadmapProps) {
         work={work}
         expect={expect}
       />
-      {/* #301 puts Market.tsx here: the market demand of a role, or the product needs of a project,
-          with its link in SummaryCard. A role typed as free text without a template has neither. */}
+      <Market roadmap={roadmap} onChecking={onChecking} />
       <VersionHistory roadmapId={roadmap.id} latest={path.version} />
     </>
   );

@@ -188,6 +188,7 @@ SESSION_KEY = "developer_id"
 WEB_SESSION_KEY = "web_session"
 ACCOUNT_PAGE = "/account"
 PENDING_SIGN_IN_KEY = "sign_in"  # a sign-in this browser started (`app/auth/sign_in.py`)
+TO_WEBSITE_KEY = "to_website"  # signed out on the React website: the start page leads there once
 
 
 def get_current_developer_id(request: Request) -> int | None:

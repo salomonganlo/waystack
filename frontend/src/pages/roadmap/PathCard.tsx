@@ -132,7 +132,7 @@ export function PathCard({
 }
 
 /** What the AI is doing for the text of the steps. */
-function AiText({ enrichment: { move, lost, ask } }: { enrichment: Enrichment }) {
+function AiText({ enrichment: { move, lost, held, ask } }: { enrichment: Enrichment }) {
   switch (move) {
     case "ask":
     case "wait":
@@ -145,7 +145,7 @@ function AiText({ enrichment: { move, lost, ask } }: { enrichment: Enrichment })
       return (
         <p className="mb-4 flex flex-wrap items-center gap-2 text-sm text-slate-500">
           {lost ? "The AI request got no answer." : "Some AI additions could not be made."}
-          <Button look="secondary" onClick={ask}>
+          <Button look="secondary" busy={held} onClick={ask}>
             Retry AI
           </Button>
         </p>

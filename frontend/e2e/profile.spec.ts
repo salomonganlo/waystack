@@ -587,7 +587,7 @@ test("the roadmaps are listed, switched, and a ready-made goal reopens its own",
 // --- One request at a time ------------------------------------------------------------------
 
 /** The roadmap page asks for the AI's text by itself once it is open. */
-const AI_TEXT = /\/path\/enrichment$/;
+const AI_TEXT = /\/(path\/enrichment|market)$/;
 
 test("two clicks at once ask about a goal once, and make one roadmap", async ({ page }) => {
   await signInAsNew(page);
