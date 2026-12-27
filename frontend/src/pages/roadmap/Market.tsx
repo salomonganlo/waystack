@@ -3,7 +3,7 @@ import { MarketDemand } from "./MarketDemand";
 import { ProductNeeds } from "./ProductNeeds";
 
 /** What this part needs of the roadmap: a `RoadmapOut` has it. */
-export type OrderedRoadmap = Pick<RoadmapOut, "id" | "goal" | "target_domain" | "priority_source">;
+export type OrderedRoadmap = Pick<RoadmapOut, "id" | "goal" | "priority_source">;
 
 /** What orders the roadmap's path: the job market with its target companies, or the needs of the
  * project. It checks by itself what was not checked yet. An answer that changes the order brings

@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { expectGoodPage, send, signInAsNew } from "./helpers";
+import { expectGoodPage, readAgain, recordText, send, signInAsNew } from "./helpers";
 import { WITH_MARKET, WITHOUT_KEYS } from "./sites";
 
 // Until the roadmap page shows the market: a page of the tests' own (`parts/main.tsx`).
@@ -146,6 +146,56 @@ test.describe("with a job market and AI", () => {
 
     await expect(market(page).getByText("Python backend fintech remote")).toBeVisible();
   });
+
+  for (const late of ["the roadmap", "the market"]) {
+    test(`a new target domain is checked once, also when ${late} is read late`, async ({
+      page,
+    }) => {
+      await signInAsNew(page);
+      const { id } = await roleRoadmap(page);
+      for (const name of ["Alpha", "Beta"]) {
+        await send(page, "POST", `/roadmaps/${id}/target-companies`, { name, domain: "gaming" });
+      }
+      await send(page, "POST", `/roadmaps/${id}/market`);
+      await open(page, id);
+      await expect(refresh(page)).toBeVisible();
+      const checks: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST") checks.push(request.url());
+      });
+      // Held back until the other one is on screen.
+      const address = `**/api/v1/roadmaps/${id}${late === "the market" ? "/market" : ""}`;
+      let release = () => {};
+      const mayAnswer = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route(address, async (route) => {
+        if (route.request().method() === "GET") await mayAnswer;
+        await route.continue();
+      });
+      const other = `**/api/v1/roadmaps/${id}${late === "the market" ? "" : "/market"}`;
+      const read = page.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === other.slice(2),
+      );
+      const checked = page.waitForResponse(
+        (response) => response.request().method() === "POST" && response.url().endsWith("/market"),
+      );
+
+      await market(page).getByRole("button", { name: "Use gaming as target domain" }).click();
+      await (await read).finished();
+      if (late === "the roadmap") await checked; // the market alone says what to check
+      release();
+      await checked;
+
+      await expect(aiNotice(page)).toBeVisible();
+      await expect(market(page).getByRole("button", { name: "Refresh market data" })).toBeVisible();
+      await expect(market(page).getByText("in gaming", { exact: false }).first()).toBeVisible();
+      await readAgain(page, `**/api/v1/roadmaps/${id}/market`);
+      expect(checks).toHaveLength(1);
+    });
+  }
 
   test("the minimum sample decides whether the market orders the path", async ({ page }) => {
     await signInAsNew(page);
@@ -297,6 +347,10 @@ test.describe("with a job market and AI", () => {
     await send(page, "POST", `/roadmaps/${id}/product-needs`);
     await open(page, id);
     const project = needs(page).getByLabel("Your project");
+    let ranked = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST") ranked += 1;
+    });
     const { asked, answer } = await heldBack(page, "**/product-needs");
 
     await project.fill("A shop for bicycles");
@@ -309,6 +363,8 @@ test.describe("with a job market and AI", () => {
       needs(page).getByRole("button", { name: "Rank product needs again" }),
     ).toBeVisible();
     await expect(project).toHaveValue("A shop for bicycles");
+    await readAgain(page, `**/api/v1/roadmaps/${id}/product-needs`);
+    expect(ranked).toBe(1);
   });
 
   test("a role in one's own words has no market section", async ({ page }) => {
@@ -325,6 +381,10 @@ test.describe("with a job market and AI", () => {
     await expect(page.getByRole("status").filter({ hasText: "Loading…" })).toBeHidden();
     await expect(market(page)).toBeHidden();
     await expect(page.getByRole("alert")).toBeHidden();
+
+    const changes = await recordText(page, "#market");
+    await readAgain(page, `**/api/v1/roadmaps/${id}/market`);
+    expect(await changes()).toEqual([]); // not even for a moment
   });
 });
 

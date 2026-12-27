@@ -10016,6 +10016,18 @@
             "title": "Needs Refresh",
             "description": "No snapshot yet, or one for another target domain or without a target company added since."
           },
+          "target_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Domain",
+            "description": "The roadmap's target domain, which the next check searches for."
+          },
           "minimum_posts": {
             "type": "integer",
             "title": "Minimum Posts",
@@ -10068,6 +10080,7 @@
           "model_switch",
           "search_on",
           "needs_refresh",
+          "target_domain",
           "minimum_posts",
           "minimum_is_default",
           "snapshot",
@@ -10109,6 +10122,18 @@
             "type": "boolean",
             "title": "Needs Refresh",
             "description": "No snapshot yet, or one for another target domain or without a target company added since."
+          },
+          "target_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Domain",
+            "description": "The roadmap's target domain, which the next check searches for."
           },
           "minimum_posts": {
             "type": "integer",
@@ -10160,6 +10185,7 @@
         "required": [
           "search_on",
           "needs_refresh",
+          "target_domain",
           "minimum_posts",
           "minimum_is_default",
           "snapshot",

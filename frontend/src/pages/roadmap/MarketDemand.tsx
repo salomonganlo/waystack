@@ -16,6 +16,7 @@ import {
 import { DomainField } from "../../DomainField";
 import { shortDay } from "../../dates";
 import { useKeptFocus } from "../../focus";
+import { useNothingHere } from "../../nothingHere";
 import { Button, Card, ErrorMessage, Form, Loaded, muted, TextField, Working } from "../../ui";
 import { CheckAgain, Suggestions, useCheckNotice, useOwnCheck } from "./checks";
 import type { OrderedRoadmap } from "./Market";
@@ -26,7 +27,7 @@ const MAX_COMPANIES = 5;
 export function MarketDemand({ roadmap }: { roadmap: OrderedRoadmap }) {
   const market = useGetMarket(roadmap.id);
   // A role in the developer's own words, without a template: the job market is not searched.
-  if (market.error?.kind === "no-market") return null;
+  if (useNothingHere(market, "no-market")) return null;
   return (
     <Card title="Market demand" id="market">
       <Loaded query={market}>{(data) => <Demand roadmap={roadmap} market={data} />}</Loaded>
@@ -34,17 +35,19 @@ export function MarketDemand({ roadmap }: { roadmap: OrderedRoadmap }) {
   );
 }
 
-/** What a check is for: the target domain and the companies. */
-function subjectOf({ target_domain }: OrderedRoadmap, { target_companies }: MarketOut): string {
+/** What a check is for: the target domain and the companies. All from the one answer that also says
+ * whether a check is needed: the roadmap's own can come later, and would start a second one. */
+function subjectOf({ target_domain, target_companies }: MarketOut): string {
   return JSON.stringify([target_domain, target_companies.map(({ id }) => id)]);
 }
 
 function Demand({ roadmap, market }: { roadmap: OrderedRoadmap; market: MarketOut }) {
-  const { id: roadmapId, goal, target_domain } = roadmap;
-  const { search_on, needs_refresh, minimum_posts, snapshot, target_companies } = market;
+  const { id: roadmapId, goal } = roadmap;
+  const { search_on, needs_refresh, minimum_posts, snapshot } = market;
+  const { target_domain, target_companies } = market;
   const { clicked, setClicked, onSuccess } = useCheckNotice();
   const check = useRefreshMarket({ mutation: { onSuccess } });
-  const subject = search_on && needs_refresh ? subjectOf(roadmap, market) : null;
+  const subject = search_on && needs_refresh ? subjectOf(market) : null;
   const starts = useOwnCheck(subject, roadmapId, check.mutate, () => setClicked(false));
   const byItself = starts || (check.isPending && !clicked);
   // Only the answer of the check knows that a company's own search failed.

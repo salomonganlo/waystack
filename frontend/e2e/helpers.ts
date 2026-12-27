@@ -41,3 +41,25 @@ export async function expectGoodPage(page: Page): Promise<void> {
   );
   expect(extra, "pixels wider than the screen").toBe(0);
 }
+
+/** The page reads its data again, as when someone comes back to it; done when `address` has
+ * answered and is drawn. */
+export async function readAgain(page: Page, address: string): Promise<void> {
+  const answered = page.waitForResponse(address);
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await (await answered).finished();
+  await expect(page.getByRole("status").filter({ hasText: "Loading…" })).toHaveCount(0);
+}
+
+/** Notes every other text that the element shows from now on, however short; `[]` when none. */
+export async function recordText(page: Page, selector: string): Promise<() => Promise<string[]>> {
+  const seen = await page.evaluateHandle((selector) => {
+    const text = () => document.querySelector(selector)?.textContent ?? "";
+    const seen = [text()];
+    new MutationObserver(() => {
+      if (seen.at(-1) !== text()) seen.push(text());
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    return seen;
+  }, selector);
+  return () => seen.evaluate((texts) => texts.slice(1));
+}
