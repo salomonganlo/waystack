@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useSearchSkills } from "../../api/generated";
 import { type GapItemOut, type GapOut, Level } from "../../api/generated/model";
 import { Button, Card, ErrorMessage, Form, muted, SelectField, TextField, Working } from "../../ui";
@@ -194,18 +195,22 @@ function Adjustments({ gap, changes }: { gap: GapOut; changes: GapChanges }) {
 
 function AddSkill({ changes }: { changes: GapChanges }) {
   const skills = useSearchSkills();
+  const [typed, setTyped] = useState("");
   return (
     <>
       <Form
-        onSubmit={({ name = "", level }) => changes.add(name, level as Level)}
+        onSubmit={({ name = "", level }) =>
+          changes.add(name, level as Level, () => setTyped((now) => (now === name ? "" : now)))
+        }
         error={changes.addError}
         busy={changes.pending}
         className="flex flex-wrap items-end gap-3"
       >
         <TextField
-          key={changes.added}
           label="Add a skill to the gap"
           name="name"
+          value={typed}
+          onChange={({ target }) => setTyped(target.value)}
           required
           maxLength={60}
           list="gap-skill-names"

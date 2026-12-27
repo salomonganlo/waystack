@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router";
 import { useConfirmRunway, useSetBuffer } from "../../api/generated";
 import type { BufferOut, DeadlineOut, RunwayOut, ShortfallOut } from "../../api/generated/model";
@@ -71,17 +72,22 @@ function RunwayCheck({ runway }: { runway: RunwayOut }) {
 
 function BufferForm({ roadmapId, buffer }: { roadmapId: number; buffer: BufferOut }) {
   const save = useSetBuffer();
+  const [typed, setTyped] = useState<string | null>(null); // null: as stored
   const launch = buffer.kind === "launch";
   return (
     <div className="mt-2">
       <Form
-        onSubmit={({ weeks }) => save.mutate({ roadmapId, data: { weeks: Number(weeks) } })}
+        onSubmit={({ weeks }) =>
+          save.mutate(
+            { roadmapId, data: { weeks: Number(weeks) } },
+            { onSuccess: () => setTyped((now) => (now === weeks ? null : now)) },
+          )
+        }
         error={save.error}
         busy={save.isPending}
         className="flex flex-wrap items-end gap-3"
       >
         <TextField
-          key={buffer.weeks}
           label={`${launch ? "Launch buffer" : "Job-search buffer"} (weeks)`}
           name="weeks"
           type="number"
@@ -89,7 +95,8 @@ function BufferForm({ roadmapId, buffer }: { roadmapId: number; buffer: BufferOu
           max={52}
           step={1}
           required
-          defaultValue={buffer.weeks}
+          value={typed ?? buffer.weeks}
+          onChange={({ target }) => setTyped(target.value)}
         />
         <Button type="submit" look="secondary">
           Change it

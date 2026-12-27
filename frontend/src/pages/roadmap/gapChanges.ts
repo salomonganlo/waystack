@@ -1,5 +1,4 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import { useAddGapSkill, useExcludeGapSkill, useUndoGapAdjustment } from "../../api/generated";
 import type { Level, SkillRef } from "../../api/generated/model";
 import type { Expect } from "./whatChangedPlace";
@@ -14,10 +13,7 @@ export function useGapChanges(roadmapId: number, expect: Expect) {
       return queries.invalidateQueries();
     },
   };
-  const [added, setAdded] = useState(0);
-  const add = useAddGapSkill({
-    mutation: { ...mutation, onSuccess: () => setAdded((count) => count + 1) },
-  });
+  const add = useAddGapSkill({ mutation });
   const exclude = useExcludeGapSkill({ mutation });
   const undo = useUndoGapAdjustment({ mutation });
   const pending = add.isPending || exclude.isPending || undo.isPending;
@@ -30,14 +26,12 @@ export function useGapChanges(roadmapId: number, expect: Expect) {
 
   return {
     pending,
-    /** Counts the skills added, to empty the form after each. */
-    added,
     addError: add.error,
     /** Why the last exclusion or undo was refused. */
     error: exclude.error ?? undo.error,
-    add(name: string, level: Level) {
+    add(name: string, level: Level, onAdded: () => void) {
       start();
-      add.mutate({ roadmapId, data: { name, level } });
+      add.mutate({ roadmapId, data: { name, level } }, { onSuccess: onAdded });
     },
     exclude({ skill_id, custom_skill_id }: SkillRef) {
       start();

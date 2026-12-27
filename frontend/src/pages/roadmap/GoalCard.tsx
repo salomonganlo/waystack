@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router";
 import { useListGoalTemplates, useSetTargetDomain } from "../../api/generated";
 import type { RoadmapOut, TargetSkillOut } from "../../api/generated/model";
@@ -80,25 +81,26 @@ function Targets({ roadmap, targets }: { roadmap: RoadmapOut; targets: TargetSki
 
 function TargetDomain({ roadmap }: { roadmap: RoadmapOut }) {
   const save = useSetTargetDomain();
+  // Null: as stored, which can be spelled another way than it was typed.
+  const [typed, setTyped] = useState<string | null>(null);
   return (
     <Form
       onSubmit={({ target_domain = "" }) =>
-        save.mutate({
-          roadmapId: roadmap.id,
-          data: { target_domain: target_domain.trim() || null },
-        })
+        save.mutate(
+          { roadmapId: roadmap.id, data: { target_domain: target_domain.trim() || null } },
+          { onSuccess: () => setTyped((now) => (now === target_domain ? null : now)) },
+        )
       }
       error={save.error}
       busy={save.isPending}
       className="flex flex-wrap items-end gap-3"
     >
       <TextField
-        // A saved domain can be spelled another way than it was typed.
-        key={roadmap.target_domain}
         label="Target domain (optional; blank clears it)"
         name="target_domain"
         maxLength={40}
-        defaultValue={roadmap.target_domain ?? ""}
+        value={typed ?? roadmap.target_domain ?? ""}
+        onChange={({ target }) => setTyped(target.value)}
         placeholder="e.g. fintech"
         autoComplete="off"
       />
