@@ -167,6 +167,7 @@ def test_the_header_leads_to_the_page_and_the_page_to_the_file(
     assert page.headers["Cache-Control"] == "no-store"
     assert "ada@example.com" in page.text
     assert page.text.index('href="/account/export"') < page.text.index('id="delete"')
+    assert "your connected assistants, and your AI use" in page.text
 
     file = site.get("/account/export")
     assert file.headers["Content-Type"] == "application/json"
@@ -365,6 +366,7 @@ def test_the_page_says_before_the_deletion_what_is_kept(
 
     page = site.get("/account").text
 
+    assert "evidence, the list of your connected assistants, and your account at" in page
     for outside in ("AI providers", "Tavily", "outside our server"):
         assert outside in page
     assert "up to ten weeks, backups included" in page
@@ -546,6 +548,8 @@ def test_a_local_profile_is_deleted_after_the_typed_words(local: CsrfTestClient)
     assert "Delete this profile" in page
     assert "sign-in service" not in page
     assert "fingerprint" not in page
+    assert "assistants" not in page
+    assert "paths and evidence." in page
     assert local.post("/account/deletion", data={"confirmation": "no"}).status_code == 422
 
     gone = local.post("/account/deletion", data=CONFIRMED)

@@ -73,8 +73,9 @@ function Shown({ account }: { account: AccountOut }) {
       <Card title="Download your data" id="download">
         <p className={text}>
           One file with everything Waystack holds about you: your skill profile, goals, every
-          version of your paths, your evidence with its reviews, and your AI use. It is a JSON file,
-          which any text editor opens. It is made when you ask for it, and Waystack keeps no copy.
+          version of your paths, your evidence with its reviews,{" "}
+          {signsIn && "your connected assistants, "}and your AI use. It is a JSON file, which any
+          text editor opens. It is made when you ask for it, and Waystack keeps no copy.
         </p>
         <a href="/account/export" download className={`inline-block ${buttonClass()}`}>
           Download my data
@@ -136,9 +137,10 @@ function Deletion({ account, signsIn }: { account: AccountOut; signsIn: boolean 
           <p>
             This deletes everything of{" "}
             <strong className={`${strong} wrap-anywhere`}>{display_name}</strong> at once: the skill
-            profile, custom skills, roadmaps, paths and evidence
-            {signsIn && ", and your account at the sign-in service"}.{" "}
-            <strong className={strong}>Nobody can bring it back.</strong> Download your data first
+            profile, custom skills, roadmaps, paths{signsIn ? ", " : " and "}evidence
+            {signsIn &&
+              ", the list of your connected assistants, and your account at the sign-in service"}
+            . <strong className={strong}>Nobody can bring it back.</strong> Download your data first
             if you may want it later.
           </p>
           <p>

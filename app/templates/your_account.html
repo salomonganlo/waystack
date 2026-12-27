@@ -40,13 +40,13 @@
 {% endif %}
 <section id="download" class="{{ ui.card }}">
   <h2 class="{{ ui.heading }}">Download your data</h2>
-  <p class="mb-4 max-w-2xl text-sm text-slate-700">One file with everything Waystack holds about you: your skill profile, goals, every version of your paths, your evidence with its reviews, and your AI use. It is a JSON file, which any text editor opens. It is made when you ask for it, and Waystack keeps no copy.</p>
+  <p class="mb-4 max-w-2xl text-sm text-slate-700">One file with everything Waystack holds about you: your skill profile, goals, every version of your paths, your evidence with its reviews, {{ "your connected assistants, " if account else "" }}and your AI use. It is a JSON file, which any text editor opens. It is made when you ask for it, and Waystack keeps no copy.</p>
   <a href="/account/export" download class="inline-block {{ ui.button }}">Download my data</a>
 </section>
 <section id="delete" class="{{ ui.card }}">
   <h2 class="{{ ui.heading }}">{{ "Delete your account" if account else "Delete this profile" }}</h2>
   <div class="mb-4 max-w-2xl space-y-2 text-sm text-slate-700">
-    <p>This deletes everything of <strong class="font-semibold text-slate-900">{{ developer.display_name }}</strong> at once: the skill profile, custom skills, roadmaps, paths and evidence{{ ", and your account at the sign-in service" if account else "" }}. <strong class="font-semibold text-slate-900">Nobody can bring it back.</strong> Download your data first if you may want it later.</p>
+    <p>This deletes everything of <strong class="font-semibold text-slate-900">{{ developer.display_name }}</strong> at once: the skill profile, custom skills, roadmaps, paths{{ ", evidence, the list of your connected assistants, and your account at the sign-in service" if account else " and evidence" }}. <strong class="font-semibold text-slate-900">Nobody can bring it back.</strong> Download your data first if you may want it later.</p>
     <p data-already-sent>What was already sent out for your AI and search results is not deleted by this: goals, evidence and descriptions at the AI providers, and search terms at Tavily. Their own rules say how long they keep it.</p>
     {% if account %}<p>Encrypted backups and the sign-in service's own logs hold traces for up to 30 days. A note of which sign-in account was deleted stays for up to ten weeks, backups included, also in a copy outside our server, so that no restored backup brings you back. The cost of the AI calls made for you stays in the site's total, without your name.</p>
     <p data-kept-usage>If you used AI this month, Waystack keeps a coded fingerprint of each email address you used it with, which does not show the address, with the cost of those calls until the end of {{ month }} (UTC); backups can hold it for up to 30 days more. So signing up again with the same address does not give a new AI allowance.</p>{% endif %}
