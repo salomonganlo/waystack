@@ -172,9 +172,11 @@ def _roadmap_targets(roadmaps: Roadmaps, plan: GoalPlan) -> list[RoadmapTarget]:
 
 
 def roadmap_rows(roadmaps: Roadmaps) -> list[RoadmapRow]:
-    """The developer's roadmaps, the latest updated first, as they were last planned: the
-    list re-plans nothing. Path version ids grow with time, so the latest version with the
+    """The developer's roadmaps, the latest updated first. The active one is re-planned first
+    when the profile or the gap changed, as for the header; the others show as they were last
+    planned. Path version ids grow with time, so the latest version with the
     highest id is the latest update; a roadmap never planned counts as its creation."""
+    roadmaps.replan_active()
     stored = roadmaps.session.exec(
         select(Roadmap).where(Roadmap.developer_id == roadmaps.developer.id)
     ).all()

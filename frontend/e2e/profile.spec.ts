@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
-import { expectGoodPage, send, signInAsNew } from "./helpers";
+import { changesFrom, clickTwice, expectGoodPage, send, signInAsNew } from "./helpers";
 
 /** Goes to `target` with the Tab key alone, as someone without a mouse does. */
 async function tabTo(page: Page, target: Locator): Promise<void> {
@@ -24,6 +24,25 @@ const addSkill = (page: Page, name: string, level = "Intermediate") =>
   send(page, "POST", "/profile/custom-skills", { name, level, years: 2 });
 const makeRoadmap = (page: Page, template_id: string) =>
   send<{ id: number }>(page, "POST", "/roadmaps", { template_id });
+
+test("the page is sound while the skill graph loads", async ({ page }) => {
+  await signInAsNew(page);
+  let load = () => {};
+  const loaded = new Promise<void>((resolve) => {
+    load = resolve;
+  });
+  await page.route(/\/api\/v1\/skills(\?|$)/, async (route) => {
+    await loaded;
+    await route.fallback();
+  });
+  await page.goto("profile");
+  await expect(page.getByLabel("Search")).toBeVisible();
+  await expectGoodPage(page);
+
+  load();
+  await expect(page.getByRole("option", { name: "Next.js" })).toHaveCount(1);
+  await expectGoodPage(page);
+});
 
 // --- 1.2 Add, edit and remove skills --------------------------------------------------------
 
@@ -275,7 +294,7 @@ test("another import waits until the chosen skills are added", async ({ page }) 
   });
   await page.goto("profile");
   await importFromGitHub(page);
-  const changes = changesFrom(page);
+  const changes = changesFrom(page, AI_TEXT);
 
   await page.getByRole("button", { name: "Add the 1 selected skill" }).first().click();
   await expect(status(page, "Adding your skills…").first()).toBeVisible();
@@ -567,29 +586,13 @@ test("the roadmaps are listed, switched, and a ready-made goal reopens its own",
 
 // --- One request at a time ------------------------------------------------------------------
 
-/** Two clicks with nothing between them, not even a render: `second` may be another button. */
-async function clickTwice(first: Locator, second = first): Promise<void> {
-  const other = await second.elementHandle();
-  await first.evaluate((button: HTMLElement, other) => {
-    button.click();
-    (other as HTMLElement).click();
-  }, other);
-}
-
-/** The changes that the page asks the API for from now on, such as "POST /roadmaps". */
-function changesFrom(page: Page): string[] {
-  const changes: string[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "GET") return;
-    changes.push(`${request.method()} ${request.url().split("/api/v1")[1]}`);
-  });
-  return changes;
-}
+/** The roadmap page asks for the AI's text by itself once it is open. */
+const AI_TEXT = /\/path\/enrichment$/;
 
 test("two clicks at once ask about a goal once, and make one roadmap", async ({ page }) => {
   await signInAsNew(page);
   await page.goto("profile");
-  const changes = changesFrom(page);
+  const changes = changesFrom(page, AI_TEXT);
   await ownGoal(page).fill("Build a RAG chatbot for my team's docs");
 
   await clickTwice(page.getByRole("button", { name: "Find the skills for this role" }));
@@ -604,7 +607,7 @@ test("two clicks at once ask about a goal once, and make one roadmap", async ({ 
 test("two goal templates clicked at once ask about the first only", async ({ page }) => {
   await signInAsNew(page);
   await page.goto("profile");
-  const changes = changesFrom(page);
+  const changes = changesFrom(page, AI_TEXT);
 
   await clickTwice(
     page.getByRole("button", { name: "Python backend" }),
@@ -629,7 +632,7 @@ test("two clicks at once change the skills, the roadmap and the developer once",
   await makeRoadmap(page, "data-engineer");
   await makeRoadmap(page, "ai-engineer");
   await page.goto("profile");
-  const changes = changesFrom(page);
+  const changes = changesFrom(page, AI_TEXT);
 
   await clickTwice(page.getByRole("button", { name: "Save Rust" }));
   await expect(status(page, "Rust saved.")).toBeVisible();
@@ -659,7 +662,7 @@ test("after a failure the same button sends again", async ({ page }) => {
   await page.route("**/api/v1/roadmaps", (route) =>
     down && route.request().method() === "POST" ? route.abort() : route.continue(),
   );
-  const changes = changesFrom(page);
+  const changes = changesFrom(page, AI_TEXT);
 
   await clickTwice(build(page));
   await expect(page.getByRole("alert")).toContainText("Waystack does not answer.");

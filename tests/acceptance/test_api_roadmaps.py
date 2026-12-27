@@ -93,7 +93,12 @@ def test_a_roadmap_made_from_a_goal_template_becomes_the_active_one(
         "updated_at": None,
     }
     assert client.get("/api/v1/profile").json()["active_roadmap_id"] == roadmap["id"]
-    assert client.get(ROADMAPS).json() == [roadmap]
+    # The list plans the path of the active one; until then it had none.
+    (listed,) = client.get(ROADMAPS).json()
+    assert listed["progress"]["total"] == 7
+    assert listed["updated_at"] is not None
+    assert listed == client.get(url).json()
+    assert {**listed, "progress": roadmap["progress"], "updated_at": None} == roadmap
 
 
 def test_choosing_a_template_again_reopens_its_roadmap_with_its_own_answers(

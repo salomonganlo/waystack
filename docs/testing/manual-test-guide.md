@@ -25,6 +25,7 @@ How to read it:
 - [10. Product needs and "job or build?"](#10-product-needs-and-job-or-build)
 - [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
 - [12. From an assistant (MCP)](#12-from-an-assistant-mcp)
+- [13. The new website: gap, path and progress](#13-the-new-website-gap-path-and-progress)
 - [Issue → scenario table](#issue--scenario-table)
 
 ## Quick tour (3 minutes)
@@ -255,7 +256,7 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step (a later "Step N") lands on it and opens it; it stays open when the market or AI answer redraws the path, unless you fold it again. With JavaScript off it lands on the one-line summary, folded (#219).
 4. As Sam Newcomer (empty profile), expected: no "Skill map" link in the header; opening `/skill-map` says "Your map is empty for now. Add your skills to your skill profile to see where you stand."
 
-- **New website:** `/app/skill-map`, the same steps. By keyboard: Tab goes from link to link; Enter follows a "Step N" link, and Enter on "Rest of the graph" opens it. Until the roadmap page is in the new website (#300), a step link opens a page that leads to the current one. At 375 px the trees stand in one column.
+- **New website:** `/app/skill-map`, the same steps. By keyboard: Tab goes from link to link; Enter follows a "Step N" link, and Enter on "Rest of the graph" opens it. A step link opens that step on the roadmap page, with the focus on it. At 375 px the trees stand in one column.
 
 - [ ] 3.5 passes · checks #190, #219
 
@@ -589,6 +590,25 @@ If it does not connect, run the part after `--` by itself: it says what is wrong
 
 - [ ] 12 passes · checks #302 (the hosted server: `tests/acceptance/test_mcp_hosted.py`)
 
+## 13. The new website: gap, path and progress
+
+The roadmap page of the React website shows what the current page shows, so the scenarios of sections 2, 3, 4, 5 and 6 apply to it with the differences below. Build it once with `make website` (or use `make dev` and port 5173), choose the same demo developer at `/app/`, and open `/app/roadmaps/N` instead of `/roadmaps/N`. The market, the target companies and the product needs are not part of this section.
+
+Do each step twice: once with a wide window, and once at 375 px (devtools, device toolbar, width 375). Nothing may be wider than the screen; only the gap table scrolls sideways inside its card.
+
+**By keyboard alone:** Tab and Shift+Tab move, Enter opens a link, presses a button or sends a one-line field, Space or Enter opens and folds a step.
+
+1. **Gap (2.1 to 2.3).** Tab to "Exclude" in a gap row and press Enter. Expected: the skill moves to "Excluded by you", "What changed" shows under the "Add to gap" form, the header's deadline follows (with a runway set), and the next Tab goes on from "What changed". Undo it the same way. Add `Rust` with Enter in the field: it is emptied. "AI-assisted coding" has no button, and the line under the table says that it can't be excluded.
+2. **Path and versions (3.1 to 3.3).** Tab to a folded step, press Enter: it opens. The next step can be folded too. Open "Version history" and go through the versions with their links.
+3. **A link to a step (3.5).** Open `/app/roadmaps/N#step-5`. Expected: step 5 is open, in view and has the focus. Exclude an earlier skill: the same skill stays open under its new number. Fold it: it stays folded after the next change (#219).
+4. **Evidence typed while the path changes.** Type evidence in a folded step without sending it. In a second tab, complete the step before it, then come back. Expected: the path is the new one and your text is still there. Then exclude the skill you typed for: the text shows above the steps, and undoing the exclusion puts it back in its step. A header link, Back and "Switch developer" ask "Leave without saving?"; "Leave" drops the text.
+5. **AI off (0.4), 5.3 and 5.5.** Open a new roadmap. Expected: the notice at the top, the standard text, and "Retry AI". Submit evidence: the notice, "Not reviewed: AI unavailable" under the step, and an empty form. Tab to "Mark as done (self-reported)" and press Enter: the step folds as "Done · self-reported" and the next one opens.
+6. **[AI] Paid once (5.3).** Open a new roadmap in two tabs at once, with the Network tab open. Expected: both say "AI is writing your steps… you can keep working."; one `enrichment` request writes the text, and the other tab shows it a few seconds later by itself (there is no "Check again" here). Exclude a skill while the AI writes: the page never goes back to the older path.
+7. **A stale step (4.3).** As in 4.3, with two tabs, but do not go back to the window before you click (coming back reads the path again). Expected: the message shows at the step (above the steps when it left the path), and is still there after the AI's notice at the top.
+8. **Deadline (6, steps 3 to 11).** With a runway set, change the buffer with Enter in its field. Expected: the late steps, the badge at the top and the header follow together.
+
+- [ ] 13 passes · checks #300, #208, #219, #187
+
 ## Issue → scenario table
 
 Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has none assigned).
@@ -691,3 +711,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #299 | New website: skill profile, GitHub import, skill map, goals | 1.2, 1.3, 3.5, 11.4 (their "New website" lines) |
 | #302 | MCP server | 12 (the hosted one: `tests/acceptance/test_mcp_hosted.py`) |
 | #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |
+| #300 | New website: gap, path and progress | 13 |

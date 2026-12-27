@@ -485,7 +485,7 @@
           "Session"
         ],
         "summary": "Show Header",
-        "description": "The developer, their active roadmap and their deadline. Other changes can change it, so\nread it again after a write.",
+        "description": "The developer, their active roadmap and their deadline. Other changes can change it, so\nread it again after a write. Like reading the path, this first re-plans the active roadmap\nwhen the profile or the gap changed, so the two agree in whatever order they are read.",
         "operationId": "get_header",
         "responses": {
           "200": {
@@ -2415,7 +2415,7 @@
           "Skill profile"
         ],
         "summary": "Get Skill Map",
-        "description": "The skill graph by where the developer stands, against their skill profile and the\nactive roadmap as it was last planned.",
+        "description": "The skill graph by where the developer stands, against their skill profile and the\nactive roadmap's path. Like reading the header, this first re-plans that path when the\nprofile or the gap changed.",
         "operationId": "get_skill_map",
         "responses": {
           "200": {
@@ -2888,7 +2888,7 @@
           "Goals and roadmaps"
         ],
         "summary": "List Roadmaps",
-        "description": "The developer's roadmaps, the latest updated first.",
+        "description": "The developer's roadmaps, the latest updated first. Like reading the header, this first\nre-plans the active one when the profile or the gap changed; the others show as they were\nlast planned.",
         "operationId": "list_roadmaps",
         "responses": {
           "200": {
@@ -3821,6 +3821,103 @@
                       "type": "urn:waystack:problem:invalid-csrf-token",
                       "title": "Missing or invalid CSRF token",
                       "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/roadmaps/{roadmap_id}/deadline": {
+      "get": {
+        "tags": [
+          "Goals and roadmaps"
+        ],
+        "summary": "Get Deadline",
+        "description": "The learning deadline, and which steps end after it. The path is re-planned first when\nthe profile or the gap changed, so the step IDs are those of `GET .../path`.",
+        "operationId": "get_deadline",
+        "security": [
+          {
+            "session-cookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "roadmap_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Roadmap Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeadlineOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No developer is signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-signed-in": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-signed-in",
+                      "title": "No developer is signed in",
+                      "status": 401
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-request": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-request",
+                      "title": "The request is not valid",
+                      "status": 422
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-found": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-found",
+                      "title": "Not found",
+                      "status": 404
                     }
                   }
                 }
@@ -7438,6 +7535,80 @@
         "title": "DataExport",
         "description": "Everything Waystack holds of one developer."
       },
+      "DeadlineOut": {
+        "properties": {
+          "learning_deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learning Deadline",
+            "description": "The runway's end minus the buffer; without a runway, the target date."
+          },
+          "runway": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunwayOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None when none is set."
+          },
+          "buffer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BufferOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None without a runway: nothing to subtract from."
+          },
+          "learning_over": {
+            "type": "boolean",
+            "title": "Learning Over",
+            "description": "Only the buffer is left of the runway."
+          },
+          "late_step_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Late Step Ids",
+            "description": "The steps of the current path that end after the runway's learning deadline, in order."
+          },
+          "shortfall": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShortfallOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None when no step is late."
+          }
+        },
+        "type": "object",
+        "required": [
+          "learning_deadline",
+          "runway",
+          "buffer",
+          "learning_over",
+          "late_step_ids",
+          "shortfall"
+        ],
+        "title": "DeadlineOut",
+        "description": "A roadmap's learning deadline and how its current path stands against it."
+      },
       "Deletion": {
         "properties": {
           "confirmation": {
@@ -9355,6 +9526,11 @@
               }
             ],
             "description": "The target level asked for; none for an exclusion."
+          },
+          "capped": {
+            "type": "boolean",
+            "title": "Capped",
+            "description": "An addition of a mandatory skill above Beginner: it counts at Beginner."
           }
         },
         "type": "object",
@@ -9362,7 +9538,8 @@
           "id",
           "kind",
           "skill",
-          "level"
+          "level",
+          "capped"
         ],
         "title": "GapAdjustmentOut",
         "description": "The developer's own change to the gap."
@@ -9497,6 +9674,14 @@
             "type": "array",
             "title": "Adjustments",
             "description": "The developer's latest change to each skill."
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/TargetSkillOut"
+            },
+            "type": "array",
+            "title": "Targets",
+            "description": "What the goal itself asks for, whatever the developer knows or changed."
           }
         },
         "type": "object",
@@ -9504,7 +9689,8 @@
           "items",
           "covered",
           "excluded",
-          "adjustments"
+          "adjustments",
+          "targets"
         ],
         "title": "GapOut",
         "description": "What stands between the skill profile and the goal."
@@ -11710,6 +11896,34 @@
         ],
         "title": "SessionOut",
         "description": "What the website needs to know before it shows a page."
+      },
+      "ShortfallOut": {
+        "properties": {
+          "hours_per_week": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hours Per Week",
+            "description": "Enough hours; none when no number is."
+          },
+          "lower_level_fits": {
+            "type": "boolean",
+            "title": "Lower Level Fits",
+            "description": "One target level less on the late steps would do."
+          }
+        },
+        "type": "object",
+        "required": [
+          "hours_per_week",
+          "lower_level_fits"
+        ],
+        "title": "ShortfallOut",
+        "description": "What would make the path fit before its learning deadline."
       },
       "Signal": {
         "type": "string",

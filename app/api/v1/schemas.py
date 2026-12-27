@@ -6,6 +6,7 @@ from typing import Self, cast
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.gap import CustomSkillRef, SkillKey
+from app.domain.profile import Level
 from app.domain.progress import Progress
 from app.domain.safe_input import is_unicode
 
@@ -53,6 +54,13 @@ class SkillRef(BaseModel):
                 return cls(skill_id=None, custom_skill_id=custom_skill_id, label=label(skill))
             case skill_id:
                 return cls(skill_id=skill_id, custom_skill_id=None, label=label(skill))
+
+
+class TargetSkillOut(BaseModel):
+    """A skill a goal requires, and how well."""
+
+    skill: SkillRef
+    level: Level
 
 
 class ProgressOut(BaseModel):

@@ -1,6 +1,6 @@
 # The website
 
-React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile picker, the header, the skill profile with the GitHub import and the goals, and the skill map; its other pages lead to the HTMX pages, which stay the main ones until this website covers all five capabilities.
+React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile picker, the header, the skill profile with the GitHub import and the goals, the skill map and the roadmap (gap, path and progress); its other pages lead to the HTMX pages, which stay the main ones until this website covers all five capabilities.
 
 `make dev` starts it at <http://127.0.0.1:5173/app/> and reloads it as you edit. `make website` builds it into `dist/`. `make test-website` runs all its checks. You need Node 24.
 

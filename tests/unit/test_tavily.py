@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from typing import Any
 
 import pytest
@@ -74,6 +75,50 @@ def test_tavily_is_handed_the_real_key_not_its_mask(
     asyncio.run(call())
 
     assert keys_sent == ["test-key"]
+
+
+@pytest.mark.parametrize(
+    ("build", "argument", "route"),
+    [
+        (build_link_reader, "https://example.com/post", "/extract"),
+        (build_resource_search, "learn FastAPI", "/search"),
+        (build_market_search, PostSearch("Python backend", ("lever.co",)), "/search"),
+    ],
+    ids=["link-reader", "resource-search", "market-search"],
+)
+def test_another_address_is_called_as_given_and_never_gets_the_key(
+    build: Callable[[Settings, CallMeter], Callable[..., Awaitable[object]] | None],
+    argument: object,
+    route: str,
+) -> None:
+    """The browser tests give an address of this machine, so that nothing leaves it. As with
+    GitHub's token, only Tavily itself gets the key."""
+    called: list[str] = []
+    sent: list[bytes] = []
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request = await reader.readuntil(b"\r\n\r\n")
+        called.append(request.decode().split()[1])
+        sent.append(request)
+        writer.write(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    async def call() -> None:
+        async with await asyncio.start_server(answer, "127.0.0.1", 0) as server:
+            host, port = server.sockets[0].getsockname()
+            settings = isolated_settings(
+                tavily_api_key=SecretStr("test-key"), tavily_api_url=f"http://{host}:{port}/"
+            )
+            call_tavily = build(settings, LogMeter())
+            assert call_tavily is not None
+            with suppress(Exception):  # the market search raises, the tools answer the failure
+                await call_tavily(argument)
+
+    asyncio.run(call())
+
+    assert called == [route]  # the address ends with a slash, and the path has only one
+    assert b"test-key" not in sent[0]
 
 
 def test_a_market_search_sends_the_allowlist_the_month_and_the_published_date_filter(

@@ -244,6 +244,7 @@ ROUTES: dict[str, Public | OwnData] = {
     "POST /api/v1/roadmaps/free-text": OwnData(json={"goal": "Learn data work"}, asks=True),
     "POST /api/v1/roadmaps/{roadmap_id}/activation": OwnedId(project=True),
     "GET /api/v1/roadmaps/{roadmap_id}/buffer": OwnedId(),
+    "GET /api/v1/roadmaps/{roadmap_id}/deadline": OwnedId(),
     "PUT /api/v1/roadmaps/{roadmap_id}/buffer": OwnedId(json={"weeks": 3}),
     "PUT /api/v1/roadmaps/{roadmap_id}/target-domain": OwnedId(json={"target_domain": "Health"}),
     # JSON API: market demand and product needs

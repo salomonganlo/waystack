@@ -201,7 +201,9 @@ def test_progress_counts_up_to_roadmap_complete_with_no_next_step(client: TestCl
     assert "Roadmap complete" in client.get(roadmap).text
 
 
-def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) -> None:
+def test_a_page_view_racing_a_completion_does_not_undo_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     roadmap_url = open_python_backend(client)
     page = client.get(roadmap_url).text
     app = cast(FastAPI, client.app)
@@ -216,12 +218,13 @@ def test_a_page_view_racing_a_completion_does_not_undo_it(client: TestClient) ->
         gap = roadmaps.gap(roadmap)
         # The view re-plans version 1 (a change it saw: Docker left out) into version 2 …
         stale = replace(gap, items=gap.items[:-1], excluded=(DOCKER,))
+        monkeypatch.setattr(roadmaps, "gap", lambda _: stale)
 
         @event.listens_for(view, "before_flush", once=True)
         def complete_meanwhile(*_: object) -> None:  # … while Git is completed first
             complete(client, page, 1)
 
-        version = roadmaps.current_path(roadmap, stale)
+        version = roadmaps.current_path(roadmap)
 
         assert version.number == 2
         assert version.steps[0].status == "done_self_reported"

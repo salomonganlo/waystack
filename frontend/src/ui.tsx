@@ -26,7 +26,15 @@ export function Page({ title, children }: { title?: string; children: ReactNode 
   );
 }
 
-export function Card({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
+export function Card({
+  title,
+  id,
+  children,
+}: {
+  title: ReactNode;
+  id?: string;
+  children: ReactNode;
+}) {
   const heading = useId();
   return (
     <section

@@ -11,7 +11,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.auth.logto import ISSUER_PATH
-from app.config import AppMode, Settings
+from app.config import TAVILY_API, AppMode, Settings
 from app.domain.budget import DECIDED, Budget
 from app.llm.prices import model_price
 from app.website import ASSETS_PATH
@@ -192,6 +192,8 @@ def _hosted_problems(settings: Settings) -> list[str]:
     problems.extend(_sign_in_problems(settings))
     if settings.langsmith_tracing:
         problems.append("LANGSMITH_TRACING must be off: traces hold what developers type")
+    if settings.tavily_api_url != TAVILY_API:
+        problems.append(f"TAVILY_API_URL must be left empty, or {TAVILY_API}")
     problems.extend(_budget_problems(settings.budget))
     if unpriced := [c.name for c in settings.model_choices if model_price(c) is None]:
         problems.append(

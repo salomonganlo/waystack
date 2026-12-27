@@ -82,7 +82,8 @@ class SkillMapOut(BaseModel):
 @router.get("/skill-map", operation_id="get_skill_map")
 def get_skill_map(roadmaps: ApiRoadmaps) -> SkillMapOut:
     """The skill graph by where the developer stands, against their skill profile and the
-    active roadmap as it was last planned."""
+    active roadmap's path. Like reading the header, this first re-plans that path when the
+    profile or the gap changed."""
     active, found = current_skill_map(roadmaps)
     label = roadmaps.labeller(skill for skill, _ in found.custom)
     counts = found.counts
