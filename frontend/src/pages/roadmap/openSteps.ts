@@ -23,9 +23,10 @@ export function useOpenSteps(steps: StepOut[]): OpenSteps {
     if (location.hash === "" || followed.current === location) return;
     // After the page's own effects, which put the keyboard at the start of a new page.
     const frame = requestAnimationFrame(() => {
+      // Once, also without such a step: one that a later re-plan makes is not what was asked for.
+      followed.current = location;
       const target = document.getElementById(location.hash.slice(1));
       if (target === null) return;
-      followed.current = location;
       const step = steps.find(({ position }) => target.id === `step-${position}`);
       if (step) toggle(skillKey(step.skill), true);
       goTo(target);
