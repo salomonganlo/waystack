@@ -18,8 +18,10 @@ from typing import Self
 from uuid import uuid4
 
 import pytest
+from psycopg.errors import ObjectInUse
 from sqlalchemy import URL, Connection, Engine, NullPool, event, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlmodel import create_engine
 
 from app.db import THIS_MACHINE, not_plainly_local
@@ -112,8 +114,21 @@ class TestRun:
             self._drop(name)
 
     def _drop(self, name: str) -> None:
-        # Not WITH (FORCE): it fails when the server's own autovacuum is in the database, which a
-        # plain DROP waits out.
+        """Drop it with any open connection, also one that opens, or is slow to end, meanwhile."""
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            self._end_connections(name)
+            try:
+                # Not WITH (FORCE): it fails when the server's own autovacuum is in the database,
+                # which a plain DROP waits out. It waits 5 s for the others, then refuses.
+                self._lock.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
+                return
+            except OperationalError as error:
+                if attempt == attempts or not isinstance(error.orig, ObjectInUse):
+                    error.add_note(f"Connected to it: {self._connections(name)}")
+                    raise
+
+    def _end_connections(self, name: str) -> None:
         self._lock.execute(
             text(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
@@ -121,7 +136,16 @@ class TestRun:
             ),
             {"name": name},
         )
-        self._lock.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
+
+    def _connections(self, name: str) -> list[str]:
+        found = self._lock.execute(
+            text(
+                "SELECT concat_ws(', ', backend_type, usename, state, wait_event, left(query, 200))"
+                " FROM pg_stat_activity WHERE datname = :name"
+            ),
+            {"name": name},
+        )
+        return list(found.scalars())
 
 
 def as_text(url: URL) -> str:
