@@ -506,7 +506,14 @@ def test_a_call_that_begins_during_a_change_of_the_email_counts_for_the_right_on
         call(engine, ada, cost=2 * CENT)
 
     with (
-        first_writes_together(engine, leads=lambda: this_thread.changes is change_leads),
+        first_writes_together(
+            engine,
+            leads=lambda: this_thread.changes is change_leads,
+            # The change locks the account first, but a call only waits for the developer.
+            decides=lambda statement: (
+                "FROM developer" in statement or "INTO paid_call" in statement
+            ),
+        ),
         ThreadPoolExecutor(2) as threads,
     ):
         for request in [threads.submit(changing), threads.submit(calling)]:
