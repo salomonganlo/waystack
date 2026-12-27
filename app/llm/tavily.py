@@ -93,7 +93,12 @@ def build_link_reader(settings: Settings, meter: CallMeter) -> ReadLink | None:
     """A reader of one link through Tavily Extract; None when no Tavily key is set."""
     if (key := _plain_key(settings)) is None:
         return None
-    tool = TavilyExtract(tavily_api_key=key, extract_depth="basic", include_usage=True)
+    tool = TavilyExtract(
+        tavily_api_key=key,
+        api_base_url=settings.tavily_api_url,
+        extract_depth="basic",
+        include_usage=True,
+    )
 
     async def read_link(url: str) -> object:
         # The raw response, an `{"error": ...}` object, or a handled tool error as text:
@@ -117,6 +122,7 @@ def build_resource_search(settings: Settings, meter: CallMeter) -> SearchResourc
         return None
     tool = TavilySearch(
         tavily_api_key=key,
+        api_base_url=settings.tavily_api_url,
         max_results=SEARCH_RESULTS,
         topic="general",
         search_depth="basic",
@@ -149,7 +155,9 @@ def build_market_search(settings: Settings, meter: CallMeter) -> SearchPosts | N
     """
     if (key := _plain_key(settings)) is None:
         return None
-    wrapper = TavilySearchAPIWrapper.model_validate({"tavily_api_key": key})
+    wrapper = TavilySearchAPIWrapper.model_validate(
+        {"tavily_api_key": key, "api_base_url": settings.tavily_api_url}
+    )
 
     async def search(request: PostSearch) -> object:
         # The raw response; a failure raises, and `check_market` falls back.

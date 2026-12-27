@@ -178,6 +178,8 @@ class Settings(BaseSettings):
     # resources for new steps. Without a key, links are not read (the review uses the
     # evidence text alone) and steps keep their fallback doc links.
     tavily_api_key: SecretStr | None = None
+    # Where the calls go, with the key: the browser tests give an address of this machine.
+    tavily_api_url: str = "https://api.tavily.com"
     tavily_timeout_seconds: float = Field(default=5.0, gt=0)
     # Job posts below this Tavily relevance score are not market data (D30).
     market_min_score: float = Field(default=0.5, ge=0, le=1)

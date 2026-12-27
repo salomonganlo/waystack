@@ -64,6 +64,7 @@ def test_github_needs_no_token_and_an_optional_one_is_never_shown(
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
         "OLLAMA_BASE_URL",
+        "TAVILY_API_URL",
         "LANGSMITH_TRACING",
         "LANGSMITH_API_KEY",
         "LANGSMITH_PROJECT",

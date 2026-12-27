@@ -22,8 +22,10 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"], ...browser, viewport: { width: 375, height: 800 } },
     },
   ],
-  // The built website on the real app, with a new empty database. No AI, search or GitHub call
-  // can leave it, whatever keys the machine has.
+  // The built website on the real app, with a new empty database. No AI, search, GitHub or Sentry
+  // call leaves this machine, whatever keys it has: the AI is off, and the others go to a local port
+  // where nothing answers. Search needs a key too, or an env file's would be used: an empty
+  // setting counts as unset.
   webServer: {
     command: `rm -f waystack-e2e.db* && uv run fastapi run app/main.py --host 127.0.0.1 --port ${PORT}`,
     cwd: "..",
@@ -35,9 +37,11 @@ export default defineConfig({
       SESSION_SECRET: "test-key",
       SESSION_HTTPS_ONLY: "false",
       AI_OUTAGE: "true",
-      TAVILY_API_KEY: "off",
+      TAVILY_API_KEY: "test-key",
+      TAVILY_API_URL: "http://127.0.0.1:9",
       GITHUB_API_URL: "http://127.0.0.1:9",
       LANGSMITH_TRACING: "false",
+      SENTRY_DSN: "http://test-key@127.0.0.1:9/1",
     },
   },
 });
