@@ -276,13 +276,17 @@ def hosted_settings(database_url: str, **changes: Any) -> Settings:
 
 
 def hosted_app(
-    database_url: str, service: FakeSignInService, website_build: Path = WEBSITE_BUILD
+    database_url: str,
+    service: FakeSignInService,
+    website_build: Path = WEBSITE_BUILD,
+    **changes: Any,
 ) -> FastAPI:
-    """The hosted site on a test database, with `service` as its sign-in service."""
+    """The hosted site on a test database, with `service` as its sign-in service. `changes` are
+    settings other than the usual ones."""
     # A test database is SQLite, or public: hosted mode refuses both (tests/unit/test_hosting.py).
     with patch("app.main.check_startup"):
         app = create_app(
-            hosted_settings(database_url),
+            hosted_settings(database_url, **changes),
             sign_in_transport=httpx.MockTransport(service.answer_the_app),
             website_build=website_build,
         )

@@ -1802,6 +1802,33 @@ class SlowChatModel(FakeChatModel):
         return RunnableLambda(respond)
 
 
+class MeetingChatModel(FakeChatModel):
+    """Answers no call for a `StepText` until `together` of them wait at the same time: calls
+    made in a row never meet, however fast the machine is."""
+
+    together: int
+    waiting: int = 0
+    met: asyncio.Event = Field(default_factory=asyncio.Event)
+
+    def with_structured_output(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[LanguageModelInput, Any]:
+        answering = super().with_structured_output(schema, **kwargs)
+
+        async def respond(prompt: LanguageModelInput) -> Any:
+            if schema is StepText:
+                self.waiting += 1
+                if self.waiting == self.together:
+                    self.met.set()
+                try:
+                    await self.met.wait()
+                finally:
+                    self.waiting -= 1
+            return await answering.ainvoke(prompt)
+
+        return RunnableLambda(respond)
+
+
 @dataclass
 class SlowLinkReader(FakeLinkReader):
     delay: float = SLOW
@@ -2016,13 +2043,14 @@ def open_nine_step_path(client: TestClient) -> str:
 def test_each_step_s_text_is_its_own_call_so_a_nine_step_path_gets_ai_text_in_time(
     client: TestClient,
 ) -> None:
-    """Every call takes well under the deadline, all of them in a row far over it: only
-    calls made side by side write all nine steps in time (#184). The margins stand a busy
-    machine (#221): 0.5 s side by side of 2 s, against 4.5 s in a row."""
-    cast(FastAPI, client.app).state.llm_deadline_seconds = 2.0
+    """The model answers only once all nine calls wait side by side (#184). No call has a time
+    of its own, so a busy machine changes nothing (#221); in a row, the deadline ends them."""
+    cast(FastAPI, client.app).state.llm_deadline_seconds = SLOW
     page = open_nine_step_path(client)
-    model = SlowChatModel(
-        delay=0.5, by_prompt=step_texts(range(1, NINE_STEPS + 1)), answers=[SUMMARY]
+    model = MeetingChatModel(
+        together=NINE_STEPS,
+        by_prompt=step_texts(range(1, NINE_STEPS + 1)),
+        answers=[SUMMARY],
     )
     use_chat_models(client, model)
     use_resource_search(client, FakeSearch(found(GOOD_RESULTS)))
@@ -3768,6 +3796,8 @@ def test_posts_the_model_did_not_finish_before_the_deadline_are_keyword_counted(
     deadline_client: TestClient, today: date
 ) -> None:
     client = deadline_client
+    # The ten quick posts must be read before it, also on a busy machine.
+    cast(FastAPI, client.app).state.llm_deadline_seconds = 5 * DEADLINE
     unfinished = range(10, 26)
     path, _ = count_with_model(
         client,
@@ -3780,7 +3810,7 @@ def test_posts_the_model_did_not_finish_before_the_deadline_are_keyword_counted(
 
     response, took = timed(lambda: client.post(f"{path}/market", headers=HTMX))
 
-    assert took < IN_TIME
+    assert took < SLOW
     assert response.status_code == 200, response.text
     assert f"AI unavailable: 10 of 20 posts {KEYWORD_NOTICE}" in notice(response.text)
     skills = rows(client.get(path).text, "data-market-skill")

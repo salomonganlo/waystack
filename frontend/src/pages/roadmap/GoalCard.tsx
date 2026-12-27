@@ -1,8 +1,9 @@
-import { useId, useState } from "react";
 import { Link } from "react-router";
-import { useListGoalTemplates, useListKnownDomains, useSetTargetDomain } from "../../api/generated";
+import { useListGoalTemplates, useSetTargetDomain } from "../../api/generated";
 import type { RoadmapOut, TargetSkillOut } from "../../api/generated/model";
-import { Button, buttonClass, Form, TextField } from "../../ui";
+import { DomainField } from "../../DomainField";
+import { TypedForm } from "../../TypedForm";
+import { Button, buttonClass } from "../../ui";
 import { Tag } from "./parts";
 import { skillKey } from "./words";
 
@@ -81,40 +82,28 @@ function Targets({ roadmap, targets }: { roadmap: RoadmapOut; targets: TargetSki
 
 function TargetDomain({ roadmap }: { roadmap: RoadmapOut }) {
   const save = useSetTargetDomain();
-  const known = useListKnownDomains();
-  const knownList = useId();
-  // Null: as stored, which can be spelled another way than it was typed.
-  const [typed, setTyped] = useState<string | null>(null);
   return (
-    <Form
+    <TypedForm
+      showsStored
       onSubmit={({ target_domain = "" }) =>
-        save.mutate(
-          { roadmapId: roadmap.id, data: { target_domain: target_domain.trim() || null } },
-          { onSuccess: () => setTyped((now) => (now === target_domain ? null : now)) },
-        )
+        save.mutate({
+          roadmapId: roadmap.id,
+          data: { target_domain: target_domain.trim() || null },
+        })
       }
       error={save.error}
       busy={save.isPending}
       className="flex flex-wrap items-end gap-3"
     >
-      <TextField
+      <DomainField
         label="Target domain (optional; blank clears it)"
         name="target_domain"
-        list={knownList}
-        maxLength={40}
-        value={typed ?? roadmap.target_domain ?? ""}
-        onChange={({ target }) => setTyped(target.value)}
+        defaultValue={roadmap.target_domain ?? ""}
         placeholder="e.g. fintech"
-        autoComplete="off"
       />
-      <datalist id={knownList}>
-        {known.data?.map((domain) => (
-          <option key={domain} value={domain} />
-        ))}
-      </datalist>
       <Button type="submit" look="secondary">
         Save
       </Button>
-    </Form>
+    </TypedForm>
   );
 }

@@ -254,6 +254,9 @@ class MarketOut(BaseModel):
         description="No snapshot yet, or one for another target domain or without a target"
         " company added since."
     )
+    target_domain: str | None = Field(
+        description="The roadmap's target domain, which the next check searches for."
+    )
     minimum_posts: int = Field(description="Fewest posts for the market to order the path.")
     minimum_is_default: bool
     snapshot: MarketSnapshotOut | None
@@ -324,6 +327,7 @@ def _market_out(
     return MarketOut(
         search_on=panel.search_on,
         needs_refresh=panel.needs_refresh,
+        target_domain=roadmap.target_domain,
         minimum_posts=panel.minimum,
         minimum_is_default=panel.minimum_is_default,
         snapshot=MarketSnapshotOut.of(panel.view, label) if panel.view else None,

@@ -78,6 +78,7 @@ def test_a_role_roadmap_has_no_snapshot_before_the_first_check(client: TestClien
     assert market == {
         "search_on": True,
         "needs_refresh": True,
+        "target_domain": None,
         "minimum_posts": 20,
         "minimum_is_default": True,
         "snapshot": None,
@@ -370,10 +371,12 @@ def test_a_new_target_domain_asks_for_a_new_market_check(client: TestClient) -> 
 
     changed = client.put(f"{url}/target-domain", json={"target_domain": " FinTech "})
     refused = client.put(f"{url}/target-domain", json={"target_domain": "x" * 41})
-    stale = client.get(f"{url}/market").json()["needs_refresh"]
+    market = client.get(f"{url}/market").json()
+    stale = market["needs_refresh"]
     cleared = client.put(f"{url}/target-domain", json={"target_domain": None})
 
     assert changed.json()["target_domain"] == "fintech"
+    assert market["target_domain"] == "fintech"  # which domain needs the check, in one answer
     assert (refused.status_code, stale) == (422, True)
     assert cleared.json()["target_domain"] is None
 
