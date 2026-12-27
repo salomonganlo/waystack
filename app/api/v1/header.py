@@ -53,7 +53,9 @@ class HeaderOut(BaseModel):
 @router.get("/header", operation_id="get_header")
 def show_header(roadmaps: ApiRoadmaps, today: Today) -> HeaderOut:
     """The developer, their active roadmap and their deadline. Other changes can change it, so
-    read it again after a write."""
+    read it again after a write. Like reading the path, this first re-plans the active roadmap
+    when the profile or the gap changed, so the two agree in whatever order they are read."""
+    roadmaps.replan_active()
     header = build_header(roadmaps, today)
     return HeaderOut(
         display_name=header.developer.display_name,

@@ -20,7 +20,7 @@ from app.api.v1.problems import (
     invalid,
     problem_responses,
 )
-from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef
+from app.api.v1.schemas import ProgressOut, RequestModel, SkillRef, TargetSkillOut
 from app.domain.domains import MAX_DOMAIN_NAME
 from app.domain.follow_ups import (
     MAX_QUESTION_LENGTH,
@@ -32,7 +32,7 @@ from app.domain.gap import SkillKey
 from app.domain.goal_templates import GoalTemplate
 from app.domain.path import MAX_HOURS_PER_WEEK
 from app.domain.product_needs import PrioritySource, Purpose
-from app.domain.profile import GoalSource, GoalType, LearningFormat, Level
+from app.domain.profile import GoalSource, GoalType, LearningFormat
 from app.goals import (
     ANSWER_ERRORS,
     RoadmapAnswers,
@@ -48,13 +48,6 @@ from app.utc import UtcDatetime
 from app.web import GoalTemplates, Today
 
 router = APIRouter(tags=["Goals and roadmaps"])
-
-
-class TargetSkillOut(BaseModel):
-    """A skill a goal requires, and how well."""
-
-    skill: SkillRef
-    level: Level
 
 
 class GoalTemplateOut(BaseModel):

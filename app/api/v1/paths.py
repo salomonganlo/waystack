@@ -20,7 +20,7 @@ from app.api.v1.problems import (
     ProblemError,
     problem_responses,
 )
-from app.api.v1.schemas import ProgressOut, SkillRef
+from app.api.v1.schemas import ProgressOut, SkillRef, TargetSkillOut
 from app.domain.enrichment import EnrichmentState, TextSource
 from app.domain.gap import AdjustmentKind, GapItem, GapKind, SkillKey
 from app.domain.path import StepStatus
@@ -78,6 +78,9 @@ class GapAdjustmentOut(BaseModel):
     kind: AdjustmentKind
     skill: SkillRef
     level: Level | None = Field(description="The target level asked for; none for an exclusion.")
+    capped: bool = Field(
+        description="An addition of a mandatory skill above Beginner: it counts at Beginner."
+    )
 
     @classmethod
     def of(cls, row: AdjustmentRow, label: Label) -> Self:
@@ -88,6 +91,7 @@ class GapAdjustmentOut(BaseModel):
             kind=adjustment.kind,
             skill=SkillRef.of(adjustment.skill, label),
             level=adjustment.level,
+            capped=row.capped,
         )
 
 
@@ -99,6 +103,9 @@ class GapOut(BaseModel):
     excluded: list[SkillRef] = Field(description="Left out by the developer.")
     adjustments: list[GapAdjustmentOut] = Field(
         description="The developer's latest change to each skill."
+    )
+    targets: list[TargetSkillOut] = Field(
+        description="What the goal itself asks for, whatever the developer knows or changed."
     )
 
 
@@ -234,6 +241,7 @@ def gap_out(roadmaps: Roadmaps, roadmap: Roadmap) -> GapOut:
             *(item.skill for item in (*gap.items, *gap.covered)),
             *gap.excluded,
             *(adjustment.skill for adjustment in adjustments),
+            *(target.skill for target in roadmap.targets),
         ]
     )
     return GapOut(
@@ -242,6 +250,10 @@ def gap_out(roadmaps: Roadmaps, roadmap: Roadmap) -> GapOut:
         excluded=[SkillRef.of(skill, label) for skill in gap.excluded],
         adjustments=[
             GapAdjustmentOut.of(row, label) for row in adjustment_rows(adjustments, gap, label)
+        ],
+        targets=[
+            TargetSkillOut(skill=SkillRef.of(target.skill, label), level=target.level)
+            for target in roadmap.targets
         ],
     )
 
