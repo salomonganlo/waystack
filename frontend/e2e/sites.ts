@@ -3,16 +3,16 @@ import { expect, type Page } from "@playwright/test";
 // The sites of `tests/website_sites.py`, one server on this machine. Give one to `test.use()`.
 // `playwright.config.ts` leads the names to it.
 
-export const HOSTED = { baseURL: "https://waystack.example.com/app/", ignoreHTTPSErrors: true };
+export const HOSTED = { baseURL: "https://waystack.example.com/", ignoreHTTPSErrors: true };
 /** Its sign-in service does not answer. */
 export const HOSTED_WITHOUT_SERVICE = {
-  baseURL: "https://down.example.com/app/",
+  baseURL: "https://down.example.com/",
   ignoreHTTPSErrors: true,
 };
 /** Local mode with an invented job market and AI. */
-export const WITH_MARKET = { baseURL: "https://127.0.0.1:8012/app/", ignoreHTTPSErrors: true };
+export const WITH_MARKET = { baseURL: "https://127.0.0.1:8012/", ignoreHTTPSErrors: true };
 /** The same without a search key. */
-export const WITHOUT_SEARCH = { baseURL: "https://localhost:8012/app/", ignoreHTTPSErrors: true };
+export const WITHOUT_SEARCH = { baseURL: "https://localhost:8012/", ignoreHTTPSErrors: true };
 
 export interface Person {
   /** Who it is at the sign-in service: "broken-…" gets an error there, "stuck-…" can't be deleted. */

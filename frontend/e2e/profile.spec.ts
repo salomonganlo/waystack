@@ -400,7 +400,7 @@ test("the skill map shows where the developer stands, and leads to the steps by 
   const number = (await step.textContent())?.replace("Step ", "");
   await step.focus();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/app/roadmaps/${id}#step-${number}$`));
+  await expect(page).toHaveURL(new RegExp(`/roadmaps/${id}#step-${number}$`));
 });
 
 test("an empty skill map leads to the skill profile", async ({ page }) => {
@@ -411,7 +411,7 @@ test("an empty skill map leads to the skill profile", async ({ page }) => {
   await expectGoodPage(page);
   await page.getByRole("link", { name: "Add your skills" }).click();
 
-  await expect(page).toHaveURL(/\/app\/profile$/);
+  await expect(page).toHaveURL(/\/profile$/);
 });
 
 // --- Goals ----------------------------------------------------------------------------------
@@ -421,7 +421,7 @@ const ownGoal = (page: Page) => page.getByLabel("Or describe your own goal");
 const questions = (page: Page) =>
   page.getByRole("heading", { name: "A few questions about your goal" });
 const build = (page: Page) => page.getByRole("button", { name: "Build my roadmap" });
-const isOnRoadmap = (page: Page) => expect(page).toHaveURL(/\/app\/roadmaps\/\d+$/);
+const isOnRoadmap = (page: Page) => expect(page).toHaveURL(/\/roadmaps\/\d+$/);
 
 test("a goal template asks the fixed questions and makes the roadmap, by keyboard", async ({
   page,
@@ -573,7 +573,7 @@ test("the roadmaps are listed, switched, and a ready-made goal reopens its own",
   await expectGoodPage(page);
 
   await page.getByRole("button", { name: "Switch to this roadmap: Python backend" }).click();
-  await expect(page).toHaveURL(new RegExp(`/app/roadmaps/${python.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/roadmaps/${python.id}$`));
   await expect(page.getByRole("link", { name: "My roadmap · Python backend" })).toBeVisible();
 
   await page.goto("profile");
@@ -581,7 +581,7 @@ test("the roadmaps are listed, switched, and a ready-made goal reopens its own",
   await expect(page.getByText("A new goal gets its own roadmap")).toBeVisible();
   await expectGoodPage(page);
   await page.getByRole("button", { name: "Data engineer" }).click();
-  await expect(page).toHaveURL(new RegExp(`/app/roadmaps/${data.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/roadmaps/${data.id}$`));
 });
 
 // --- One request at a time ------------------------------------------------------------------
@@ -642,7 +642,7 @@ test("two clicks at once change the skills, the roadmap and the developer once",
     page.getByRole("button", { name: "Switch to this roadmap: Python backend" }),
     page.getByRole("button", { name: "Switch to this roadmap: Data engineer" }),
   );
-  await expect(page).toHaveURL(new RegExp(`/app/roadmaps/${id}$`));
+  await expect(page).toHaveURL(new RegExp(`/roadmaps/${id}$`));
   await clickTwice(page.getByRole("button", { name: "Switch developer" }));
   await expect(page.getByRole("heading", { name: "Choose your profile" })).toBeVisible();
 
@@ -704,12 +704,12 @@ test("a link and Back ask before a typed goal is lost", async ({ page }) => {
   await page.goBack();
   await expect(question(page)).toBeVisible();
   await stay(page).click();
-  await expect(page).toHaveURL(/\/app\/profile$/);
+  await expect(page).toHaveURL(/\/profile$/);
   await expect(ownGoal(page)).toHaveValue("Learn Rust");
 
   await page.goBack();
   await leave(page).click();
-  await expect(page).toHaveURL(/\/app\/skill-map$/);
+  await expect(page).toHaveURL(/\/skill-map$/);
   await expect(page.getByRole("heading", { name: "Skill map" })).toBeVisible();
   await expect(question(page)).toBeHidden();
   await expect(page.getByRole("main")).toBeFocused();
@@ -775,7 +775,7 @@ test("leaving without typing never asks", async ({ page }) => {
 
   await page.getByRole("link", { name: "Your account" }).click();
 
-  await expect(page).toHaveURL(/\/app\/account$/);
+  await expect(page).toHaveURL(/\/account$/);
   await expect(question(page)).toBeHidden();
 });
 

@@ -7,7 +7,7 @@
 - `OwnData(...)`: it takes no ID of a developer's thing, and acts on the signed-in developer.
 - `OwnedId(...)`: it takes such an ID, in its path, its query or its body.
 
-The last two take what a *valid* request sends (`form=`, `json=` or `query=`): a refused one
+The last two take what a *valid* request sends (`json=` or `query=`): a refused one
 would hide a missing ownership check. If the route changes something both developers have, send
 values that would change the first one's too. Also say:
 
@@ -18,8 +18,8 @@ values that would change the first one's too. Also say:
 - an ID in the path: it is known by its name (`PATH_IDS`). Give a new name, or one used for two
   tables, with `ids={"row_id": Table}`;
 - `asks=True`: a valid request asks the AI or a search;
-- `sessions=True`: it is about web sessions, so it is not found in local mode, and its page may
-  lead to the sign-in service;
+- `sessions=True`: it is about web sessions, so it is not found in local mode, and it may lead
+  to the sign-in service;
 - `project=True`: send it about the roadmap ordered by product needs.
 
 Every test below runs over the table, in local mode (developers of the profile picker) and on
@@ -62,6 +62,7 @@ from app.models import (
     TargetCompany,
 )
 from app.web import get_github_client, get_link_reader, get_now, get_today
+from app.website import PAGES
 from tests.conftest import (
     FAKE_SESSION_KEY,
     TODAY,
@@ -104,7 +105,6 @@ class Public:
 class OwnData:
     """A route that acts on the signed-in developer, with a valid request for it."""
 
-    form: Mapping[str, Any] | None = None
     json: Mapping[str, Any] | None = None
     query: Mapping[str, Any] | None = None
     project: bool = False
@@ -131,13 +131,12 @@ PATH_IDS: dict[str, type[SQLModel]] = {
 KNOWN_IDS = PATH_IDS | {"custom_skill_id": CustomSkill}  # also by their names in JSON
 SHARED_IDS = {"skill_id", "template_id"}  # of the skill graph and the goal templates
 
-GOAL = {"goal_text": "Become a data engineer"}
 RATING = {"level": "Beginner", "years": 1}
 EVIDENCE = {"text": "I built the checkpoint and tested that every part of it works."}
 CHOSEN = [{"skill_id": PYTHON, "replace": True, **RATING}, {"name": "Zig", **RATING}]
-DETECTED = {"key": "custom:Zig", "level": "Beginner", "years": "1", "selected": "custom:Zig"}
 PICKER = "the profile picker: one person's own computer, where nobody has an account"
 SIGN_IN = "signing in and out: it tells who someone is before there is a developer"
+WEBSITE = "the website's own file: the same for everyone, and it holds nobody's data"
 DOCS = "the API's documentation: it holds no developer's data"
 
 ROUTES: dict[str, Public | OwnData] = {
@@ -146,63 +145,14 @@ ROUTES: dict[str, Public | OwnData] = {
     "GET /docs": Public(DOCS, AppMode.LOCAL),
     "GET /docs/oauth2-redirect": Public(DOCS, AppMode.LOCAL),
     "GET /redoc": Public(DOCS, AppMode.LOCAL),
-    "MOUNT /static": Public("stylesheets and scripts, the same for everyone"),
-    # Pages: the picker, and signing in to the hosted site
-    "GET /": Public("the picker in local mode; hosted, a page that names nobody"),
-    "POST /developers": Public(PICKER, AppMode.LOCAL),
-    "POST /developers/switch": Public(PICKER, AppMode.LOCAL),
-    "POST /developers/{developer_id}/select": Public(PICKER, AppMode.LOCAL),
+    # The website, whose pages get everything from the JSON API
+    **{f"GET {address}": Public(WEBSITE) for address in (*PAGES, "/app", "/app/{path:path}")},
+    # Outside the JSON API: the browser itself opens these
     "GET /auth/login": Public(SIGN_IN, AppMode.HOSTED),
     "GET /auth/callback": Public(SIGN_IN, AppMode.HOSTED),
     "POST /auth/logout": Public(SIGN_IN, AppMode.HOSTED),
-    # Pages: the skill profile
-    "GET /profile": OwnData(),
-    "GET /profile/skill-options": OwnData(query={"q": "a"}),
-    "POST /profile/preferred-model": OwnData(form={"preferred_model": MODELS[0].name}),
-    "POST /profile/runway": OwnData(form={"duration": "6 months"}),
-    "POST /profile/runway/confirm": OwnData(),
-    "POST /profile/runway/clear": OwnData(),
-    "POST /profile/skills": OwnData(form={"skill_id": PYTHON, **RATING}),
-    "POST /profile/custom-skills": OwnData(form={"name": "Zig", **RATING}),
-    "PUT /profile/skills/{row_id}": OwnedId(form=RATING, ids={"row_id": ProfileSkill}),
-    "DELETE /profile/skills/{row_id}": OwnedId(ids={"row_id": ProfileSkill}),
-    "POST /profile/domains": OwnData(form={"domain": "Health", "years": "2"}),
-    "POST /profile/domains/{row_id}": OwnedId(
-        form={"years": "9"}, ids={"row_id": DomainExperience}
-    ),
-    "POST /profile/domains/{row_id}/delete": OwnedId(ids={"row_id": DomainExperience}),
-    "POST /profile/github-import": OwnData(form={"username": "octocat"}),
-    "POST /profile/github-import/confirm-selected": OwnData(form=DETECTED),
-    "GET /skill-map": OwnData(),
-    # Pages: Your account
-    "GET /account": OwnData(),
     "POST /account/sign-out-everywhere": OwnData(sessions=True),
     "GET /account/export": OwnData(),
-    "POST /account/deletion": OwnData(form={"confirmation": "delete everything"}),
-    # Pages: goals and roadmaps
-    "GET /roadmaps/new": OwnData(),
-    "POST /roadmaps": OwnData(form={"template_id": "data-engineer"}),
-    "POST /roadmaps/questions": OwnData(form=GOAL, asks=True),
-    "POST /roadmaps/free-text": OwnData(form=GOAL, asks=True),
-    "GET /roadmaps/{roadmap_id}": OwnedId(),
-    "POST /roadmaps/{roadmap_id}/activation": OwnedId(project=True),
-    "POST /roadmaps/{roadmap_id}/buffer": OwnedId(form={"buffer_weeks": "3"}),
-    "POST /roadmaps/{roadmap_id}/runway/confirm": OwnedId(),
-    "POST /roadmaps/{roadmap_id}/market-minimum": OwnedId(form={"minimum": "11"}),
-    "POST /roadmaps/{roadmap_id}/target-domain": OwnedId(form={"domain": "Health"}),
-    "POST /roadmaps/{roadmap_id}/market": OwnedId(asks=True),
-    "POST /roadmaps/{roadmap_id}/product-needs": OwnedId(project=True, asks=True),
-    "POST /roadmaps/{roadmap_id}/description": OwnedId(form={"description": "Pay"}, project=True),
-    "POST /roadmaps/{roadmap_id}/target-companies": OwnedId(form={"name": "Acme"}),
-    "POST /roadmaps/{roadmap_id}/target-companies/{company_id}/delete": OwnedId(),
-    # Pages: the gap, the path and progress
-    "POST /roadmaps/{roadmap_id}/exclusions": OwnedId(form={"custom_skill_id": CustomSkill}),
-    "POST /roadmaps/{roadmap_id}/additions": OwnedId(form={"name": "Zig", "level": "Expert"}),
-    "POST /roadmaps/{roadmap_id}/adjustments/{adjustment_id}/delete": OwnedId(),
-    "GET /roadmaps/{roadmap_id}/versions/{number}": OwnedId(),
-    "POST /roadmaps/{roadmap_id}/versions/{number}/enrichment": OwnedId(asks=True),
-    "POST /roadmaps/{roadmap_id}/steps/{step_id}/completion": OwnedId(),
-    "POST /roadmaps/{roadmap_id}/steps/{step_id}/evidence": OwnedId(form=EVIDENCE, asks=True),
     # JSON API: the skill profile
     "GET /api/v1/session": Public("it names only the developer of the caller's own session"),
     "PUT /api/v1/session/developer": Public(PICKER, AppMode.LOCAL),
@@ -318,7 +268,7 @@ def ids_taken(route: str) -> dict[str, type[SQLModel]]:
     how = cast(OwnData, ROUTES[route])
     named = path_tables(route)
     return {name: named[name] for name in path_parameters(route)} | dict(
-        tables_in([how.query, how.form, how.json])
+        tables_in([how.query, how.json])
     )
 
 
@@ -477,7 +427,6 @@ def send(
     return client.request(
         method,
         path.format(**ids),
-        data=filled(how.form, ids, blank=blank),
         json=filled(how.json, ids, blank=blank),
         params=filled(how.query, ids, blank=blank),
         **options,
@@ -491,11 +440,11 @@ def everything_in(response: httpx2.Response) -> str:
 
 
 LINKS = [
-    (re.compile(re.sub(r"{(\w+)}", r"(?P<\1>\\d+)", route.split(" ")[1])), ids_taken(route))
-    for route in TAKES_AN_ID
-    if path_parameters(route)
+    re.compile(re.sub(r"{(\w+)}", r"(?P<\1>\\d+)", address))
+    for address in (*PAGES, *(route.split(" ")[1] for route in TAKES_AN_ID))
+    if "{" in address
 ]
-"""The address of each thing a developer owns, with the table of each ID in it."""
+"""The address of each thing a developer owns, in the website and in the API."""
 JSON_THINGS: dict[str, type[SQLModel]] = {
     "roadmaps": Roadmap,
     "active_roadmap": Roadmap,
@@ -536,8 +485,8 @@ def ids_shown(answer: httpx2.Response) -> set[tuple[type[SQLModel], int]]:
     """The IDs of owned things the answer links to or, in JSON, names."""
     text = everything_in(answer)
     shown = {
-        (tables[name], int(shown_id))
-        for link, tables in LINKS
+        (PATH_IDS[name], int(shown_id))
+        for link in LINKS
         for match in link.finditer(text)
         for name, shown_id in match.groupdict().items()
     }
@@ -610,15 +559,14 @@ def field_names(schema: Any, components: Mapping[str, Any], seen: frozenset[str]
 
 def id_fields(route: str) -> dict[str, str]:
     """The IDs the served route takes outside its path, apart from the shared ones: where each
-    goes (`query`, `form` or `json`), by its name."""
+    goes (`query` or `json`), by its name."""
     method, path = route.split(" ")
     document = local_app().openapi()
     operation = document["paths"].get(path, {}).get(method.lower(), {})
     components = document["components"]["schemas"]
     found = {p["name"]: "query" for p in operation.get("parameters", []) if p["in"] == "query"}
-    for content_type, body in operation.get("requestBody", {}).get("content", {}).items():
-        where = "json" if "json" in content_type else "form"
-        found |= dict.fromkeys(field_names(body["schema"], components, frozenset()), where)
+    for body in operation.get("requestBody", {}).get("content", {}).values():
+        found |= dict.fromkeys(field_names(body["schema"], components, frozenset()), "json")
     return {
         name: where
         for name, where in found.items()
@@ -636,7 +584,7 @@ def suggested_line(route: str) -> str:
 
     sent = [
         f"{where}={written(name for name, at in id_fields(route).items() if at == where)}"
-        for where in ("query", "form", "json")
+        for where in ("query", "json")
         if where in id_fields(route).values()
     ]
     new = [name for name in path_parameters(route) if name not in PATH_IDS]
@@ -698,14 +646,12 @@ def test_both_developers_have_rows_in_every_table(world: World) -> None:
 # --- One developer never reaches another's data ----------------------------------------------
 
 UNKNOWN_ID = 999_999
-HTMX = {"HX-Request": "true"}
 
 
 @pytest.mark.parametrize("route", TAKES_AN_ID)
 def test_anothers_id_answers_as_an_id_that_does_not_exist(world: World, route: str) -> None:
     """Each ID of the first developer, mixed with the second's own and with the first one's
-    others; then the last of each from HTMX, and with nothing else valid: whose it is, is
-    checked first."""
+    others; then the last of each with nothing else valid: whose it is, is checked first."""
     taken = ids_taken(route)
     own = usable_ids(world.second, route)
     theirs = {
@@ -719,7 +665,6 @@ def test_anothers_id_answers_as_an_id_that_does_not_exist(world: World, route: s
     variants: list[tuple[dict[str, list[int]], dict[str, Any]]] = [
         (theirs, {}),
         (latest, {"blank": True}),
-        *([] if API_PREFIX in route else [(latest, {"headers": HTMX})]),
     ]
     for tried, options in variants:
         unknown_answers: dict[tuple[str, ...], httpx2.Response] = {}
@@ -759,32 +704,29 @@ def test_a_valid_request_neither_shows_nor_changes_anothers_data(world: World, r
     """The second developer's own requests succeed; the first one's data reaches neither the
     answer nor what the AI and the searches are asked."""
     second, how = world.second, cast(OwnData, ROUTES[route])
-    for headers in [{}] if API_PREFIX in route else [{}, HTMX]:
-        world.put_back()
-        asked = Outside.naming(second.marker, second.custom_skill)
-        asked.answer(second.client)
+    asked = Outside.naming(second.marker, second.custom_skill)
+    asked.answer(second.client)
 
-        answer = send(
-            second.client,
-            route,
-            usable_ids(second, route),
-            headers=headers,
-            follow_redirects=not how.sessions,  # the sign-in service is another site
-        )
+    answer = send(
+        second.client,
+        route,
+        usable_ids(second, route),
+        follow_redirects=not how.sessions,  # the sign-in service is another site
+    )
 
-        if how.sessions and world.mode is AppMode.LOCAL:
-            assert answer.status_code == 404
-        else:
-            assert answer.status_code < 400, f"not a valid request: {answer.text}"
-        assert bool(asked.was_sent()) == how.asks, (
-            f"{route}: asks=True is for a route whose valid request asks the AI or a search,"
-            " and this one must really ask"
-        )
-        assert_first_unseen(world, answer, asked.was_sent())
-        assert_first_untouched(world)
-        charged = _paid_since(world)
-        assert charged <= {second.id}, "a paid call of theirs is charged to someone else, or nobody"
-        assert bool(charged) == bool(asked.model.received)
+    if how.sessions and world.mode is AppMode.LOCAL:
+        assert answer.status_code == 404
+    else:
+        assert answer.status_code < 400, f"not a valid request: {answer.text}"
+    assert bool(asked.was_sent()) == how.asks, (
+        f"{route}: asks=True is for a route whose valid request asks the AI or a search,"
+        " and this one must really ask"
+    )
+    assert_first_unseen(world, answer, asked.was_sent())
+    assert_first_untouched(world)
+    charged = _paid_since(world)
+    assert charged <= {second.id}, "a paid call of theirs is charged to someone else, or nobody"
+    assert bool(charged) == bool(asked.model.received)
 
 
 def _paid_since(world: World) -> set[int | None]:
@@ -818,11 +760,11 @@ def test_the_two_developers_differ_where_one_could_be_written_over_the_other(wor
     assert max(first.ids(PathVersion)) > max(second.ids(PathVersion)) + 1, "a re-plan adds one"
 
 
-@pytest.mark.parametrize("page", ["/profile", "/roadmaps/{}", "/api/v1/roadmaps/{}/path"])
+@pytest.mark.parametrize("page", ["/profile", "/roadmaps/{}/path"])
 def test_each_developer_does_see_their_own_texts(world: World, page: str) -> None:
     """The marker and the spelling the tests above look for are really shown."""
     for developer in (world.first, world.second):
-        shown = developer.client.get(page.format(developer.role_roadmap)).text
+        shown = developer.client.get(API_PREFIX + page.format(developer.role_roadmap)).text
         assert developer.marker in shown
         assert developer.spelling in shown
 
@@ -954,26 +896,18 @@ def test_a_developer_deleted_while_the_ai_answers_leaves_nothing(world: World, r
     ("route", "body"),
     [
         # The second developer types the name in their own spelling
-        ("POST /profile/custom-skills", {"name": "adaonly lang", **RATING}),
         ("POST /api/v1/profile/custom-skills", {"name": "adaonly lang", **RATING}),
-        (
-            "POST /profile/github-import/confirm-selected",
-            DETECTED | {"key": "custom:adaonly lang", "selected": "custom:adaonly lang"},
-        ),
         (
             "POST /api/v1/profile/github-import/confirmations",
             {"skills": [{"name": "adaonly lang", **RATING}]},
         ),
-        ("POST /roadmaps/{roadmap_id}/additions", {"name": "adaonly lang", "level": "Expert"}),
         (
             "POST /api/v1/roadmaps/{roadmap_id}/gap/additions",
             {"name": "adaonly lang", "level": "Expert"},
         ),
         # The AI or a job post names it
-        ("POST /roadmaps/free-text", GOAL),
-        ("POST /roadmaps/{roadmap_id}/market", None),
+        ("POST /api/v1/roadmaps/free-text", {"goal": "Learn data work"}),
         ("POST /api/v1/roadmaps/{roadmap_id}/market", None),
-        ("POST /roadmaps/{roadmap_id}/product-needs", None),
         ("POST /api/v1/roadmaps/{roadmap_id}/product-needs", None),
     ],
 )
@@ -982,8 +916,7 @@ def test_a_custom_skill_never_shows_anothers_spelling(
 ) -> None:
     second = world.second
     Outside.naming(second.marker, "adaonly lang").answer(second.client)
-    valid = cast(OwnData, ROUTES[route])
-    how = replace(valid, json=body) if valid.json else replace(valid, form=body)
+    how = replace(cast(OwnData, ROUTES[route]), json=body)
 
     answer = send(second.client, route, usable_ids(second, route), how)
 

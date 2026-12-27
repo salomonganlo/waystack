@@ -1,5 +1,4 @@
-/** The parts every page is made of. They look as the HTMX pages' (`app/templates/_ui.html`), which
- * hold the same class lists until this website replaces them. */
+/** The parts every page is made of. */
 
 import type { UseQueryResult } from "@tanstack/react-query";
 import {

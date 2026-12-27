@@ -116,8 +116,7 @@ function Deletion({ account, signsIn }: { account: AccountOut; signsIn: boolean 
     mutation: {
       onSuccess: ({ sign_in_account }) => {
         saved();
-        const page = deletedPage(sign_in_account).slice(1);
-        window.location.replace(`${import.meta.env.BASE_URL}${page}`);
+        window.location.replace(deletedPage(sign_in_account));
         // Under way until the browser has left, or `App` would open the start page instead.
         return new Promise(() => {});
       },

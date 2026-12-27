@@ -56,13 +56,13 @@ class UnsafeConfiguration(Exception):
 class NeverStoredMiddleware:
     """On the hosted site, tell browsers and proxies to keep no page or API answer: after a
     sign-out, the Back button must not show the developer's pages again. Plain ASGI; the
-    stylesheets and scripts under /static, and the website's own, may be kept."""
+    website's stylesheets and scripts may be kept."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"].startswith(("/static/", f"{ASSETS_PATH}/")):
+        if scope["type"] != "http" or scope["path"].startswith(f"{ASSETS_PATH}/"):
             await self.app(scope, receive, send)
             return
 
@@ -76,13 +76,12 @@ class NeverStoredMiddleware:
 
 def security_headers(sign_in_address: str, public_url: str) -> dict[str, str]:
     """What tells browsers to load nothing but the site's own files and to show the site inside
-    no other. The pages have no inline script or `<style>`, only the bars' `style="width: …"`.
+    no other: it has no inline script or style.
     Signing out posts a form that is redirected to the sign-in service and back, and Chrome
     holds redirects to `form-action` too."""
     parts = urlsplit(sign_in_address)
     policy = (
         "default-src 'self'",
-        "style-src-attr 'unsafe-inline'",
         "img-src 'self' data:",
         "object-src 'none'",
         "base-uri 'none'",

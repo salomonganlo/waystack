@@ -1,4 +1,4 @@
-"""The "Your account" page and its JSON API (#262): download everything, delete it for good.
+"""What "Your account" does, over the JSON API (#262): download everything, delete it for good.
 The hosted site's sign-in service is invented (`tests/hosted.py`)."""
 
 import asyncio
@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from sqlalchemy.exc import IntegrityError
@@ -81,8 +82,14 @@ def later(client: CsrfTestClient, wait: timedelta) -> None:
     app_of(client).dependency_overrides[get_now] = lambda: datetime.now(UTC) + wait
 
 
+def problem_of(answer: httpx2.Response) -> str:
+    """The name of the website's page about a sign-in or sign-out that did not work."""
+    assert answer.status_code == 303
+    return answer.headers["Location"].removeprefix("/sign-in-problem/")
+
+
 def assert_signed_out(client: CsrfTestClient) -> None:
-    assert client.get("/account", follow_redirects=False).headers["Location"] == "/"
+    assert client.get("/account/export", follow_redirects=False).headers["Location"] == "/"
     for path in ("/api/v1/profile", f"{API}/export"):
         assert client.get(path).status_code == 401
 
@@ -157,16 +164,10 @@ def test_a_local_profile_has_no_sign_in_to_show(local: CsrfTestClient) -> None:
 # --- Download --------------------------------------------------------------------------------
 
 
-def test_the_header_leads_to_the_page_and_the_page_to_the_file(
+def test_the_file_and_the_api_hold_the_same_data(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
     sign_in(site, service)
-
-    assert 'href="/account"' in site.get("/profile").text
-    page = site.get("/account")
-    assert page.headers["Cache-Control"] == "no-store"
-    assert "ada@example.com" in page.text
-    assert page.text.index('href="/account/export"') < page.text.index('id="delete"')
 
     file = site.get("/account/export")
     assert file.headers["Content-Type"] == "application/json"
@@ -200,7 +201,7 @@ def test_the_file_holds_no_session_value_or_hash(
 
 def test_a_download_changes_nothing(local: CsrfTestClient) -> None:
     create_developer(local)
-    local.post("/roadmaps", data={"template_id": "python-backend"})
+    local.post("/api/v1/roadmaps", json={"template_id": "python-backend"}).raise_for_status()
     before = stored_rows(app_of(local).state.engine)
 
     local.get("/account/export")
@@ -218,27 +219,16 @@ def test_an_account_is_deleted_here_and_at_the_sign_in_service(
     sign_in(phone, service)
     sign_in(site, service, prove=True)
 
-    gone = site.post("/account/deletion", data=CONFIRMED)
+    gone = site.post(f"{API}/deletion", json=CONFIRMED)
 
-    assert gone.status_code == 200
-    assert "so is your account at the sign-in service" in gone.text
+    assert (gone.status_code, gone.json()) == (200, {"sign_in_account": "deleted"})
     assert service.users == set()
     assert rows(site, Developer) == rows(site, Account) == rows(site, WebSession) == []
     assert_signed_out(site)
     assert_signed_out(phone)
 
     sign_in(site, service, {**ADA, "sub": "ada-again"})  # a new sign-up with the same email
-    assert site.get("/profile").status_code == 200
-
-
-def test_the_api_deletes_too(site: CsrfTestClient, service: FakeSignInService) -> None:
-    sign_in(site, service, prove=True)
-
-    gone = site.post(f"{API}/deletion", json=CONFIRMED)
-
-    assert (gone.status_code, gone.json()) == (200, {"sign_in_account": "deleted"})
-    assert service.users == set()
-    assert_signed_out(site)
+    assert site.get("/api/v1/profile").status_code == 200
 
 
 @pytest.mark.parametrize("typed", ["", "delete", "yes"])
@@ -247,23 +237,19 @@ def test_nothing_is_deleted_without_the_typed_words(
 ) -> None:
     sign_in(site, service, prove=True)
 
-    page = site.post("/account/deletion", data={"confirmation": typed})
     answer = site.post(f"{API}/deletion", json={"confirmation": typed})
 
-    assert (page.status_code, answer.status_code) == (422, 422)
-    assert "Nothing was deleted" in page.text
+    assert answer.status_code == 422
+    assert answer.json()["errors"][0]["location"] == "body.confirmation"
     assert rows(site, Account)
-    assert site.post("/account/deletion", data={"confirmation": " Delete  EVERYTHING "}).is_success
+    typed_otherwise = {"confirmation": " Delete  EVERYTHING "}
+    assert site.post(f"{API}/deletion", json=typed_otherwise).is_success
 
 
 def test_a_deletion_needs_a_new_proof_of_who_it_is(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
     sign_in(site, service)
-    page = site.get("/account").text
-    assert 'action="/account/deletion"' not in page
-    assert 'href="/auth/login?prove=1"' in page
-    assert site.post("/account/deletion", data=CONFIRMED).status_code == 403
     refused = site.post(f"{API}/deletion", json=CONFIRMED)
     assert refused.status_code == 403
     assert refused.json()["type"].endswith("recent-sign-in-needed")
@@ -272,10 +258,9 @@ def test_a_deletion_needs_a_new_proof_of_who_it_is(
     assert (asked["prompt"], "max_age" in asked) == ("login", True)
     back = sign_in(site, service, prove=True)
     assert back.headers["Location"] == "/account#delete"
-    assert 'action="/account/deletion"' in site.get("/account").text
 
     later(site, timedelta(minutes=11))
-    assert site.post("/account/deletion", data=CONFIRMED).status_code == 403
+    assert site.post(f"{API}/deletion", json=CONFIRMED).status_code == 403
     assert rows(site, Account)
 
 
@@ -286,11 +271,11 @@ def test_a_service_that_did_not_ask_again_proves_nothing(
     sign_in(site, service)
     service.asked_again = False
 
-    assert sign_in(site, service, prove=True).status_code == 400
+    assert problem_of(sign_in(site, service, prove=True)) == "expired"
     long_ago = {**ADA, "auth_time": int(datetime.now(UTC).timestamp()) - 3600}
-    assert sign_in(site, service, long_ago, prove=True).status_code == 400
+    assert problem_of(sign_in(site, service, long_ago, prove=True)) == "expired"
 
-    assert site.post("/account/deletion", data=CONFIRMED).status_code == 403
+    assert site.post(f"{API}/deletion", json=CONFIRMED).status_code == 403
 
 
 def test_while_the_service_is_down_the_person_is_told_and_refused(
@@ -299,16 +284,14 @@ def test_while_the_service_is_down_the_person_is_told_and_refused(
     sign_in(site, service, prove=True)
     service.api_status = 500
 
-    gone = site.post("/account/deletion", data=CONFIRMED)
+    gone = site.post(f"{API}/deletion", json=CONFIRMED)
 
-    assert "still being removed" in gone.text
+    assert gone.json() == {"sign_in_account": "being deleted"}
     assert rows(site, Developer) == []
     (record,) = rows(site, AccountDeletion)
     assert (record.attempts, record.last_error) == (1, "SignInServiceUnavailable")
 
-    refused = sign_in(site, service)
-    assert refused.status_code == 403
-    assert "This account was deleted" in refused.text
+    assert problem_of(sign_in(site, service)) == "account-deleted"
     assert rows(site, Developer) == []
     assert_signed_out(site)
 
@@ -319,17 +302,6 @@ def test_while_the_service_is_down_the_person_is_told_and_refused(
     assert service.users == set()
 
 
-def test_the_api_says_that_the_removal_goes_on(
-    site: CsrfTestClient, service: FakeSignInService
-) -> None:
-    sign_in(site, service, prove=True)
-    service.api_status = 503
-
-    gone = site.post(f"{API}/deletion", json=CONFIRMED)
-
-    assert gone.json() == {"sign_in_account": "being deleted"}
-
-
 def test_the_data_is_gone_before_the_service_is_asked(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
@@ -337,7 +309,7 @@ def test_the_data_is_gone_before_the_service_is_asked(
     left: list[int] = []
     service.while_deleting = lambda: left.append(len(rows(site, Developer)))
 
-    site.post("/account/deletion", data=CONFIRMED)
+    site.post(f"{API}/deletion", json=CONFIRMED)
 
     assert left == [0]
 
@@ -345,57 +317,28 @@ def test_the_data_is_gone_before_the_service_is_asked(
 def test_other_sites_cannot_delete(site: CsrfTestClient, service: FakeSignInService) -> None:
     sign_in(site, service, prove=True)
 
-    for path, body in (
-        ("/account/deletion", {"data": CONFIRMED}),
-        (f"{API}/deletion", {"json": CONFIRMED}),
-    ):
-        options: dict[str, Any] = body
-        refused = site.post(path, headers={HEADER_NAME: "wrong"}, **options)
-        assert refused.status_code == 403
-        token = {"Authorization": "Bearer test"}
-        assert not site.post(path, headers=token, follow_redirects=False, **options).is_success
+    for headers, status in (({HEADER_NAME: "wrong"}, 403), ({"Authorization": "Bearer test"}, 401)):
+        refused = site.post(f"{API}/deletion", headers=headers, json=CONFIRMED)
+        assert refused.status_code == status
     assert rows(site, Account)
 
 
-def test_the_page_says_before_the_deletion_what_is_kept(
-    site: CsrfTestClient, service: FakeSignInService
-) -> None:
-    app_of(site).dependency_overrides[get_now] = lambda: datetime(2030, 1, 31, 23, tzinfo=UTC)
-    sign_in(site, service)
-
-    page = site.get("/account").text
-
-    for outside in ("AI providers", "Tavily", "outside our server"):
-        assert outside in page
-    assert "up to ten weeks, backups included" in page
-    kept = page.index("coded fingerprint of each email address you used it with")
-    assert "until the end of January 2030 (UTC)" in page[kept:]
-    assert "backups can hold it for up to 30 days more" in page[kept:]
-    assert "anonymous" not in page
-    assert kept < page.index("Sign in again to delete")
-
-
-@pytest.mark.parametrize("path", ["/account/deletion", f"{API}/deletion"])
 def test_an_unusable_token_is_tried_again_and_no_server_error(
-    site: CsrfTestClient, service: FakeSignInService, path: str
+    site: CsrfTestClient, service: FakeSignInService
 ) -> None:
     sign_in(site, service, prove=True)
     service.token_body = '{"access_token": "t\u00f6ken"}'.encode()
 
-    body: dict[str, Any] = {"json" if path.startswith("/api") else "data": CONFIRMED}
-    gone = site.post(path, **body)
+    gone = site.post(f"{API}/deletion", json=CONFIRMED)
 
-    assert gone.status_code == 200
-    assert "being removed" in gone.text or "being deleted" in gone.text
+    assert (gone.status_code, gone.json()) == (200, {"sign_in_account": "being deleted"})
     assert rows(site, Developer) == []
     assert len(rows(site, AccountDeletion)) == 1
 
 
-@pytest.mark.parametrize("path", ["/account/deletion", f"{API}/deletion"])
 def test_an_unexpected_error_at_the_service_is_no_server_error(
     site: CsrfTestClient,
     service: FakeSignInService,
-    path: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The data is gone already: whatever happens next, they are told so."""
@@ -406,11 +349,9 @@ def test_an_unexpected_error_at_the_service_is_no_server_error(
 
     service.while_deleting = break_down
 
-    body: dict[str, Any] = {"json" if path.startswith("/api") else "data": CONFIRMED}
-    gone = site.post(path, **body)
+    gone = site.post(f"{API}/deletion", json=CONFIRMED)
 
-    assert gone.status_code == 200
-    assert "being removed" in gone.text or "being deleted" in gone.text
+    assert (gone.status_code, gone.json()) == (200, {"sign_in_account": "being deleted"})
     assert rows(site, Developer) == []
     assert len(rows(site, AccountDeletion)) == 1
     assert "RuntimeError" in caplog.text
@@ -461,18 +402,13 @@ def test_a_refused_email_still_opens_the_download_and_the_deletion_only(
     sign_in(site, service)
     sign_in(site, service, now, prove=True)
 
-    assert site.get("/").url.path == "/account"
-    assert site.get("/profile").url.path == "/account"  # not signed out by a wrong turn
+    assert site.get("/api/v1/session").json()["opens"] == "account"
     for path in ("/api/v1/profile", "/api/v1/profile/ai-allowance"):
         assert site.get(path).status_code == 401
-    page = site.get("/account").text
-    assert "only this page opens" in page
-    assert 'action="/auth/logout"' in page
-    assert 'href="/profile"' not in page
     assert site.get("/account/export").json()["account"]["email"] == "ada@example.com"
     assert site.get(f"{API}/export").status_code == 200
 
-    assert site.post("/account/deletion", data=CONFIRMED).status_code == 200
+    assert site.post(f"{API}/deletion", json=CONFIRMED).status_code == 200
     assert rows(site, Developer) == []
 
 
@@ -480,7 +416,7 @@ def test_a_new_person_with_a_refused_email_gets_no_account(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
     for claims in (TEMPORARY, UNVERIFIED):
-        assert sign_in(site, service, claims).status_code == 403
+        assert problem_of(sign_in(site, service, claims)).endswith("-email")
     assert rows(site, Developer) == []
 
 
@@ -491,7 +427,7 @@ def test_an_accepted_email_opens_everything_again(
     sign_in(site, service, TEMPORARY)
     sign_in(site, service)
 
-    assert site.get("/profile").url.path == "/profile"
+    assert site.get("/api/v1/session").json()["opens"] == "everything"
 
 
 # --- Stopping the app ------------------------------------------------------------------------
@@ -542,27 +478,21 @@ def test_the_app_stops_with_both_background_tasks_at_work(
 
 def test_a_local_profile_is_deleted_after_the_typed_words(local: CsrfTestClient) -> None:
     create_developer(local)
-    page = local.get("/account").text
-    assert "Delete this profile" in page
-    assert "sign-in service" not in page
-    assert "fingerprint" not in page
-    assert local.post("/account/deletion", data={"confirmation": "no"}).status_code == 422
+    refused = local.post(f"{API}/deletion", json={"confirmation": "no"})
+    assert refused.status_code == 422
+    assert rows(local, Developer)
 
-    gone = local.post("/account/deletion", data=CONFIRMED)
+    gone = local.post(f"{API}/deletion", json=CONFIRMED)
 
-    assert "Your data is deleted" in gone.text
+    assert gone.json() == {"sign_in_account": "none"}
     assert rows(local, Developer) == rows(local, AccountDeletion) == []
-    assert local.get("/profile", follow_redirects=False).headers["Location"] == "/"
-
-    create_developer(local)
-    assert local.post(f"{API}/deletion", json=CONFIRMED).json() == {"sign_in_account": "none"}
-    assert rows(local, Developer) == []
+    assert local.get("/api/v1/session").json()["opens"] == "nothing"
 
 
 # --- Sign out everywhere (#306) --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("way", ["page", "api"])
+@pytest.mark.parametrize("way", ["form", "api"])
 def test_signing_out_everywhere_ends_every_session_of_theirs_and_no_one_elses(
     site: CsrfTestClient, service: FakeSignInService, way: str
 ) -> None:
@@ -570,9 +500,8 @@ def test_signing_out_everywhere_ends_every_session_of_theirs_and_no_one_elses(
     sign_in(phone, service)
     sign_in(bo, service, BO)
     sign_in(site, service)
-    assert 'action="/account/sign-out-everywhere"' in site.get("/account").text
 
-    if way == "page":
+    if way == "form":
         left = site.post("/account/sign-out-everywhere", follow_redirects=False)
         assert left.status_code == 303
         address = left.headers["Location"]
@@ -585,26 +514,26 @@ def test_signing_out_everywhere_ends_every_session_of_theirs_and_no_one_elses(
     assert query_of(address)["post_logout_redirect_uri"] == f"{service.site}/"
     assert_signed_out(site)
     assert_signed_out(phone)
-    assert bo.get("/profile", follow_redirects=False).status_code == 200
+    assert bo.get("/api/v1/profile").status_code == 200
     assert len(rows(site, WebSession)) == 1
     assert len(rows(site, Account)) == 2  # nothing else is gone
 
     sign_in(phone, service)
-    assert phone.get("/profile", follow_redirects=False).status_code == 200
+    assert phone.get("/api/v1/profile").status_code == 200
 
 
 def test_signing_out_everywhere_works_while_the_service_is_down(
     site: CsrfTestClient, service: FakeSignInService
 ) -> None:
     phone = another_browser(site)
-    for way in ("page", "api"):
+    for way in ("form", "api"):
         service.up = True
         sign_in(phone, service)
         sign_in(site, service)
         service.up, service.now = False, service.now + 3600
-        if way == "page":
-            page = site.post("/account/sign-out-everywhere")
-            assert "You are signed out of Waystack" in page.text
+        if way == "form":
+            left = site.post("/account/sign-out-everywhere", follow_redirects=False)
+            assert problem_of(left) == "still-signed-in-there"
         else:
             assert site.delete(f"{API}/sessions").json() == {"sign_out_address": None}
         assert_signed_out(site)
@@ -630,17 +559,20 @@ def test_other_sites_cannot_sign_anyone_out(
     sign_in(site, service)
 
     for method, path in (("POST", "/account/sign-out-everywhere"), ("DELETE", f"{API}/sessions")):
-        assert site.request(method, path, headers={HEADER_NAME: "wrong"}).status_code == 403
+        forged = {HEADER_NAME: "wrong"}
+        answer = site.request(method, path, headers=forged, follow_redirects=False)
+        if method == "POST":
+            assert problem_of(answer) == "sign-out-everywhere-refused"
+        else:
+            assert answer.status_code == 403
         bearer = {"Authorization": "Bearer test"}
-        answer = site.request(method, path, headers=bearer, follow_redirects=False)
-        assert not answer.is_success
+        site.request(method, path, headers=bearer, follow_redirects=False)
     assert len(rows(site, WebSession)) == 1
 
 
 def test_nobody_signs_out_everywhere_in_local_mode(local: CsrfTestClient) -> None:
     create_developer(local)
 
-    assert "Sign out everywhere" not in local.get("/account").text
     assert local.post("/account/sign-out-everywhere").status_code == 404
     refused = local.delete(f"{API}/sessions")
     assert refused.status_code == 404

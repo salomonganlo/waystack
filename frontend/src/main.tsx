@@ -7,7 +7,7 @@ import { queryClient } from "./api/queryClient";
 import { routes } from "./routes";
 import "./styles.css";
 
-const router = createBrowserRouter(routes, { basename: import.meta.env.BASE_URL });
+const router = createBrowserRouter(routes);
 
 const element = document.getElementById("root");
 if (element === null) throw new Error("index.html has no #root");

@@ -34,7 +34,7 @@ export default defineConfig({
   workers: 4,
   reporter: "list",
   use: {
-    baseURL: `http://127.0.0.1:${PORT}/app/`,
+    baseURL: `http://127.0.0.1:${PORT}/`,
     trace: "retain-on-failure",
     launchOptions: { args: [`--host-resolver-rules=${SITES}`] },
   },
@@ -51,7 +51,7 @@ export default defineConfig({
     {
       command: `rm -f waystack-e2e.db* && uv run fastapi run app/main.py --host 127.0.0.1 --port ${PORT}`,
       cwd: "..",
-      url: `http://127.0.0.1:${PORT}/app/`,
+      url: `http://127.0.0.1:${PORT}/`,
       reuseExistingServer: false,
       env: SERVER_ENV,
     },
@@ -60,7 +60,7 @@ export default defineConfig({
     {
       command: "uv run python -m tests.website_sites",
       cwd: "..",
-      url: "https://127.0.0.1:8012/app/",
+      url: "https://127.0.0.1:8012/",
       ignoreHTTPSErrors: true,
       reuseExistingServer: false,
       env: SERVER_ENV,

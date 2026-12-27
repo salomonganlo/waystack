@@ -7,7 +7,8 @@ import { NotFound } from "./pages/NotFound";
 import { profileRoutes } from "./pages/profile/routes";
 import { roadmapRoutes } from "./pages/roadmap/routes";
 
-/** Every page, at its address after /app. Each area lists its own in its folder. */
+/** Every page, at its address. Each area lists its own in its folder, and `app/website.py` lists
+ * them all: FastAPI answers 404 at any other. */
 export const routes: RouteObject[] = [
   {
     element: <App />,

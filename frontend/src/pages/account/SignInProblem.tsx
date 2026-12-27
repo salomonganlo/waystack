@@ -19,7 +19,7 @@ const SIGN_OUT_REFUSED = {
   text: "The page you came from was out of date, for example because you signed in or out in another tab since. So nothing was changed: please try again here.",
 };
 
-/** What happened and what to do, by the names and in the words of `app/api/accounts.py`. */
+/** What happened and what to do, by the names of `Problem` in `app/api/accounts.py`. */
 const PROBLEMS: Readonly<Record<string, Problem>> = {
   expired: {
     title: "This sign-in is no longer valid",

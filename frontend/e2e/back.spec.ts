@@ -36,7 +36,7 @@ test("Back after switching shows the new developer's page, not the one left behi
   // To the page that Maya left: the picker keeps no place of its own in the history.
   await page.evaluate(() => history.back());
 
-  await expect(page).toHaveURL(/\/app\/account$/);
+  await expect(page).toHaveURL(/\/account$/);
   await expect(page.getByRole("link", { name: "Your account: Leo Example" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Your account" })).toBeVisible();
   await expect(page.getByText("Maya Example")).toBeHidden();
@@ -49,8 +49,8 @@ test("Back never shows the former developer, not even until the page is loaded a
   await watchRestoredPages(page);
   await signInAsNew(page, "Maya Example");
   await page.goto("profile");
-  await page.goto("/profile"); // the current pages, outside /app
-  await expect(page.locator("[data-developer-name]")).toHaveText("Maya Example");
+  await expect(page.getByRole("link", { name: "Your account: Maya Example" })).toBeVisible();
+  await page.goto("/openapi.json"); // an address outside the website
   await signInAsNew(page, "Leo Example"); // the switch, without a page of its own
 
   await page.evaluate(() => history.back());
