@@ -6,7 +6,7 @@ import sys
 import time
 
 import pytest
-from sqlalchemy import URL, NullPool, create_engine, text
+from sqlalchemy import URL, Connection, Engine, NullPool, create_engine, event, text
 
 from app.config import PROJECT_ROOT
 from tests.databases import SERVER, TestRun, needs_postgres, postgres_test_server
@@ -131,3 +131,25 @@ def test_a_database_is_dropped_while_a_test_left_a_connection_open() -> None:
             left_open = create_engine(url).connect()
         assert url.database not in databases(SERVER)
     left_open.invalidate()
+
+
+@needs_postgres
+def test_a_database_is_dropped_though_a_connection_opens_just_before() -> None:
+    """The server waits 5 s for it to go, then refuses the DROP."""
+    assert SERVER is not None
+    opened: list[Connection] = []
+
+    def connect_first(_connection: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith("DROP DATABASE") and str(url.database) in statement and not opened:
+            opened.append(create_engine(url).connect())
+
+    with TestRun.on(SERVER) as run:
+        event.listen(Engine, "before_cursor_execute", connect_first)
+        try:
+            with run.database() as url:
+                pass
+        finally:
+            event.remove(Engine, "before_cursor_execute", connect_first)
+        assert opened
+        assert url.database not in databases(SERVER)
+    opened[0].invalidate()

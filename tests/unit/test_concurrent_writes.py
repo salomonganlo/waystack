@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, date, datetime
 from functools import partial
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,12 +14,12 @@ from sqlalchemy import Engine, delete, event, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlmodel import Session, col, create_engine, select
 
-from app.agent.evidence_review import EvidenceReview
+from app.agent.evidence_review import Checkpoint, EvidenceReview
 from app.agent.graph import GoalPlan
 from app.agent.market import MarketBrief
 from app.config import PROJECT_ROOT
 from app.db import connect_args, migrate_to_head
-from app.domain.evidence import Review, Verdict
+from app.domain.evidence import Evidence, Review, Verdict
 from app.domain.gap import CustomSkillRef, GapAdjustment
 from app.domain.goal_interpretation import GoalTarget
 from app.domain.goal_templates import load_goal_templates
@@ -28,7 +29,7 @@ from app.domain.profile import GoalType, Level
 from app.domain.replan import ChangeReason
 from app.domain.skill_graph import SkillGraph, load_skill_graph
 from app.domain.target_companies import MAX_TARGET_COMPANIES, TOO_MANY_COMPANIES, NamedCompany
-from app.evidence import PendingReview, start_review, store_review
+from app.evidence import PendingReview, store_review
 from app.github_import import Confirmation, Outcome, ProfileChanged, confirm_skills
 from app.goals import (
     FreeTextGoal,
@@ -648,15 +649,18 @@ def test_two_imports_at_once_in_opposite_orders_do_not_wait_for_each_other(
 def test_a_step_reviewed_done_twice_at_once_is_completed_once_and_keeps_both_attempts(
     engine: Engine, graph: SkillGraph, roadmap_id: int
 ) -> None:
-    submitted = {"text": "I committed, branched and merged a small project."}
+    """One review at a time is claimed, so the second one runs only once the first one's claim is
+    over: both then store what was paid for."""
+    evidence = Evidence(text="I committed, branched and merged a small project.")
     done = AIResult(EvidenceReview(Review(Verdict.DONE), link_read=None))
 
     def submit(roadmaps: Roadmaps) -> Refusal | None:
         roadmap = roadmaps.session.get_one(Roadmap, roadmap_id)
         version = roadmaps.version(roadmap, 1)
         assert version is not None
-        pending = start_review(roadmaps, roadmap, version.steps[0], submitted)
-        assert isinstance(pending, PendingReview)
+        step = version.steps[0]
+        checkpoint = Checkpoint("Git", step.checkpoint, step.target_level)
+        pending = PendingReview(roadmap, step, Claimed(evidence, uuid4()), checkpoint)
         return store_review(roadmaps, pending, done)
 
     assert sorted(at_once(engine, graph, submit, submit), key=str) == [None, Refusal.ALREADY_DONE]

@@ -354,7 +354,9 @@ The live check asked for in PR #161 (#159).
 6. **[Tavily]** Add a public link that cannot be read. Expected: "Your link could not be read; the review used your text only."
 7. Text under 20 characters. Expected: "Write 20 to 10,000 characters about your checkpoint." (or the browser's minimum-length message).
 
-- [ ] 5.4 passes · checks #13, #137, #146, #159, D6, D32
+8. **Paid once.** Open the roadmap in two tabs and write evidence for the same step in both. Submit in the first tab and, while "AI is reviewing your evidence…" shows there, in the second one. Expected in the second tab: "Another review of this roadmap's evidence is still running, so this evidence was not sent to the AI. Try again in a minute.", with everything you typed still in the form.
+
+- [ ] 5.4 passes · checks #13, #137, #146, #159, #314, D6, D32, D70
 
 ### 5.5 Evidence review with the AI off
 
@@ -754,5 +756,6 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #302 | MCP server | 12 (the hosted one: `tests/acceptance/test_mcp_hosted.py`) |
 | #301 | New website: account, sign-in, settings, market | 1.4, 14 (automated: `frontend/e2e/`) |
 | #304 | The website at `/`, the old pages removed | 0.1, 11.1, 11.2, 11.4 |
+| #314 | One evidence review at a time | 5.4 |
 | #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |
 | #300 | New website: gap, path and progress | 13 |

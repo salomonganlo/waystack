@@ -314,6 +314,7 @@ sequenceDiagram
     Dev->>B: later, on a step: evidence text and an optional public link
     B->>R: POST /roadmaps/{id}/steps/{step_id}/evidence
     R->>D: can_complete(step), else 409 before any AI call
+    R->>DB: claim the roadmap's review, or 409 while another one runs (D70)
     R->>A: review_evidence (node read_link then node review)
     opt a public link was given
         A->>T: Extract the page

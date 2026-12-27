@@ -331,7 +331,8 @@ def test_a_payload_as_evidence_text_is_stored_as_plain_text(
     with Session(engine_of(client)) as session:
         stored = session.exec(sql_select(EvidenceSubmission)).all()
     assert [row.text for row in stored] == [text]
-    assert_intact(before, snapshot(client), evidence_submission=1)
+    # The claim of the review that ran is the one other new row (#314).
+    assert_intact(before, snapshot(client), evidence_submission=1, running_check=1)
 
 
 @pytest.mark.parametrize("payload", PAYLOADS)

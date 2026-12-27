@@ -884,13 +884,16 @@ class EvidenceSubmission(SQLModel, table=True):
 
 
 class CheckKind(StrEnum):
+    """Stored by member name: on Postgres, one longer than `PRODUCT_NEEDS` needs a migration."""
+
     MARKET = "market"
     PRODUCT_NEEDS = "product needs"
+    REVIEW = "evidence review"
 
 
 class RunningCheck(SQLModel, table=True):
-    """The last market check or product needs ranking of a roadmap: who makes it, so that two
-    requests never pay for the same one at once (`app.running_checks`)."""
+    """The last market check, product needs ranking or evidence review of a roadmap: who makes
+    it, so that two requests never pay for the same one at once (`app.running_checks`)."""
 
     __tablename__ = "running_check"  # pyright: ignore[reportAssignmentType]
 
