@@ -107,7 +107,7 @@ test("nothing of one developer shows after switching to another (#207)", async (
   await page.goto("");
   await signedInAs(page, "Maya Example");
   // Empty, but there: a screen reader only says what appears in a region that it knows.
-  await expect(page.getByRole("status").filter({ hasText: /^$/ })).toHaveCount(1);
+  await expect(page.locator("main > div[role=status]")).toHaveText("");
   // A notice for Maya, and an answer for them that comes only once Leo is there.
   await page.route("**/api/v1/session/developer", (route) => route.fulfill({ status: 500 }), {
     times: 1,
@@ -166,8 +166,10 @@ test("an old CSRF token is refused, and trying again works", async ({ page }) =>
 
   await page.getByLabel("Display name").fill("Maya Example");
   await page.getByLabel("Email").fill(newEmail());
+  const newToken = page.waitForResponse("**/api/v1/session");
   await page.getByRole("button", { name: "Create profile" }).click();
   await expect(page.getByRole("alert")).toHaveText("This page was out of date. Please try again.");
+  await (await newToken).finished();
 
   await page.getByRole("button", { name: "Create profile" }).click();
   await signedInAs(page, "Maya Example");

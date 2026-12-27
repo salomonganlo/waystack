@@ -29,5 +29,6 @@ Packages are installed with `npm ci --ignore-scripts`: use `npm install --ignore
 - **Write with `<Form>` and `<TextField name="…">`**: the name is the API's field name, so a refused field is marked by itself. What was typed stays.
 - **A form with answers worth keeping calls `const saved = useUnsaved(isTyped)`**, and `saved()` once they are stored, before it goes to another page. Don't use the router's `useBlocker` yourself: it allows one at a time.
 - **Nothing inline, nothing from elsewhere:** no inline script, no address of a third party. The hosted site's content policy refuses them.
+- **Two quick clicks send one request:** `Button` and `Form` see to it (`src/oneRequest.tsx`), as `isPending` is only known after a render. Put `<OneRequest>` around buttons of which only one may send at a time.
 - **Links:** `<Link to="/profile">` inside the website; a plain `<a href>` for FastAPI's own addresses, such as `/auth/login`.
 - **Every browser test runs twice**, wide and 375 px. Call `expectGoodPage(page)` in each state worth it: axe finds no mistake, and nothing is wider than the screen. The tests share one database, so make a new developer with `signInAsNew(page)`. AI, search and GitHub calls always fail there; answer them with `page.route()` to test a success.

@@ -489,6 +489,112 @@ test("the roadmaps are listed, switched, and a ready-made goal reopens its own",
   await expect(page).toHaveURL(new RegExp(`/app/roadmaps/${data.id}$`));
 });
 
+// --- One request at a time ------------------------------------------------------------------
+
+/** Two clicks with nothing between them, not even a render: `second` may be another button. */
+async function clickTwice(first: Locator, second = first): Promise<void> {
+  const other = await second.elementHandle();
+  await first.evaluate((button: HTMLElement, other) => {
+    button.click();
+    (other as HTMLElement).click();
+  }, other);
+}
+
+/** The changes that the page asks the API for from now on, such as "POST /roadmaps". */
+function changesFrom(page: Page): string[] {
+  const changes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "GET") return;
+    changes.push(`${request.method()} ${request.url().split("/api/v1")[1]}`);
+  });
+  return changes;
+}
+
+test("two clicks at once ask about a goal once, and make one roadmap", async ({ page }) => {
+  await signInAsNew(page);
+  await page.goto("profile");
+  const changes = changesFrom(page);
+  await ownGoal(page).fill("Build a RAG chatbot for my team's docs");
+
+  await clickTwice(page.getByRole("button", { name: "Find the skills for this role" }));
+  await expect(questions(page)).toBeVisible();
+  await clickTwice(build(page));
+  await isOnRoadmap(page);
+
+  expect(changes).toEqual(["POST /goal-questions", "POST /roadmaps/free-text"]);
+  expect(await send(page, "GET", "/roadmaps")).toHaveLength(1);
+});
+
+test("two goal templates clicked at once ask about the first only", async ({ page }) => {
+  await signInAsNew(page);
+  await page.goto("profile");
+  const changes = changesFrom(page);
+
+  await clickTwice(
+    page.getByRole("button", { name: "Python backend" }),
+    page.getByRole("button", { name: "Data engineer" }),
+  );
+  await expect(questions(page)).toBeVisible();
+
+  await expect(page.getByRole("main")).toContainText("Python backend");
+  expect(changes).toEqual(["POST /goal-questions"]);
+});
+
+test("two clicks at once change the skills, the roadmap and the developer once", async ({
+  page,
+}) => {
+  await signInAsNew(page);
+  const { id: skill } = await send<{ id: number }>(page, "POST", "/profile/custom-skills", {
+    name: "Rust",
+    level: "Beginner",
+    years: 1,
+  });
+  const { id } = await makeRoadmap(page, "python-backend");
+  await makeRoadmap(page, "data-engineer");
+  await makeRoadmap(page, "ai-engineer");
+  await page.goto("profile");
+  const changes = changesFrom(page);
+
+  await clickTwice(page.getByRole("button", { name: "Save Rust" }));
+  await expect(status(page, "Rust saved.")).toBeVisible();
+  await clickTwice(page.getByRole("button", { name: "Remove Rust" }));
+  await expect(status(page, "Rust removed.")).toBeVisible();
+  await clickTwice(
+    page.getByRole("button", { name: "Switch to this roadmap: Python backend" }),
+    page.getByRole("button", { name: "Switch to this roadmap: Data engineer" }),
+  );
+  await expect(page).toHaveURL(new RegExp(`/app/roadmaps/${id}$`));
+  await clickTwice(page.getByRole("button", { name: "Switch developer" }));
+  await expect(page.getByRole("heading", { name: "Choose your profile" })).toBeVisible();
+
+  expect(changes).toEqual([
+    `PUT /profile/skills/${skill}`,
+    `DELETE /profile/skills/${skill}`,
+    `POST /roadmaps/${id}/activation`,
+    "DELETE /session/developer",
+  ]);
+});
+
+test("after a failure the same button sends again", async ({ page }) => {
+  await signInAsNew(page);
+  await page.goto("profile");
+  await page.getByRole("button", { name: "Python backend" }).click();
+  let down = true;
+  await page.route("**/api/v1/roadmaps", (route) =>
+    down && route.request().method() === "POST" ? route.abort() : route.continue(),
+  );
+  const changes = changesFrom(page);
+
+  await clickTwice(build(page));
+  await expect(page.getByRole("alert")).toContainText("Waystack does not answer.");
+  expect(changes).toEqual(["POST /roadmaps"]);
+  down = false;
+  await clickTwice(build(page));
+
+  await isOnRoadmap(page);
+  expect(changes).toEqual(["POST /roadmaps", "POST /roadmaps"]);
+});
+
 // --- Unsaved answers ------------------------------------------------------------------------
 
 const question = (page: Page) => page.getByRole("dialog", { name: "Leave without saving?" });
