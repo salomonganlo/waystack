@@ -1,0 +1,214 @@
+"""The assistants a developer connected on the hosted site (#303, ADR 0007): who may still call.
+
+    allowed = admit(session, caller, now=now)  # each call; it also notes the use
+    connected_assistants(session, developer_id)
+    removed = remove_assistant(session, developer_id, assistant_id, now=now)  # None: not theirs
+
+Waystack decides alone: a removed assistant is refused although its token is valid, whether or not
+the sign-in service has heard of it.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from itertools import groupby
+from typing import cast
+
+import httpx
+from sqlalchemy import and_, update
+from sqlmodel import Session, col, select
+
+from app.db import insert_into
+from app.models import Account, AssistantApproval, Developer
+
+TOUCH_EVERY = timedelta(hours=1)
+"""How far `last_used_at` may be behind, so that few calls write."""
+
+
+@dataclass(frozen=True, slots=True)
+class Caller:
+    """What a verified access token says of who calls."""
+
+    issuer: str
+    subject: str = field(repr=False)
+    client_id: str
+    grant_id: str = field(repr=False)
+    issued_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectedAssistant:
+    """One assistant, however often the developer connected it."""
+
+    id: int  # of its oldest approval
+    client_id: str
+    first_used_at: datetime
+    last_used_at: datetime
+
+    @property
+    def name(self) -> str:
+        return assistant_name(self.client_id)
+
+
+@dataclass(frozen=True, slots=True)
+class Removal:
+    """The access that the developer has just ended."""
+
+    client_id: str
+    ended: bool  # False when it had ended before
+    at: datetime
+
+
+def assistant_name(client_id: str) -> str:
+    """The site an assistant belongs to. The sign-in service has read the assistant's description
+    there, so no other assistant can take the name, unlike one it gives itself."""
+    try:
+        address = httpx.URL(client_id)
+    except httpx.InvalidURL:
+        return client_id
+    # As the network spells it, so that look-alike letters show.
+    return address.raw_host.decode("ascii") or client_id
+
+
+def admit(session: Session, caller: Caller, *, now: datetime) -> bool:
+    """Whether the developer has not removed this assistant, or has let it in again since. Someone
+    without an account that an assistant can use is let through: the tool says what to do."""
+    found = session.exec(
+        select(Account.developer_id, Account.email_refusal, AssistantApproval)
+        .outerjoin(
+            AssistantApproval,
+            and_(
+                col(AssistantApproval.developer_id) == col(Account.developer_id),
+                col(AssistantApproval.grant_id) == caller.grant_id,
+            ),
+        )
+        .where(Account.issuer == caller.issuer, Account.subject == caller.subject)
+    ).first()
+    if found is None:
+        return True
+    developer_id, email_refusal, joined = found
+    approval = cast(AssistantApproval | None, joined)  # an outer join
+    if approval is None:
+        return email_refusal is not None or _first_use(session, developer_id, caller, now)
+    if approval.removed_at is not None:
+        return False
+    if approval.last_used_at <= now - TOUCH_EVERY:
+        session.exec(
+            update(AssistantApproval)
+            .where(
+                col(AssistantApproval.id) == approval.id,
+                # Another call may have been quicker.
+                col(AssistantApproval.last_used_at) <= now - TOUCH_EVERY,
+            )
+            .values(last_used_at=now)
+        )
+        session.commit()
+    return True
+
+
+def _first_use(session: Session, developer_id: int, caller: Caller, now: datetime) -> bool:
+    """Note an approval that is new here. A token made before the assistant was removed belongs to
+    an approval from before too: it is noted as removed, so that its later tokens are refused."""
+    if not _lock(session, developer_id):
+        return True  # deleted meanwhile
+    of_client = (
+        col(AssistantApproval.developer_id) == developer_id,
+        col(AssistantApproval.client_id) == caller.client_id,
+    )
+    removed_at = session.exec(
+        select(AssistantApproval.removed_at)
+        .where(*of_client, col(AssistantApproval.removed_at) >= caller.issued_at)
+        .order_by(col(AssistantApproval.removed_at).desc())
+    ).first()
+    session.exec(
+        insert_into(session, AssistantApproval)
+        .values(
+            developer_id=developer_id,
+            client_id=caller.client_id,
+            grant_id=caller.grant_id,
+            first_used_at=now,
+            last_used_at=now,
+            removed_at=removed_at,
+        )
+        .on_conflict_do_nothing(index_elements=["developer_id", "grant_id"])
+    )
+    session.commit()
+    # Read again: another first call may have been quicker, and a removal right after it.
+    stored = session.exec(
+        select(AssistantApproval.id).where(
+            AssistantApproval.developer_id == developer_id,
+            AssistantApproval.grant_id == caller.grant_id,
+            col(AssistantApproval.removed_at).is_(None),
+        )
+    ).first()
+    return stored is not None
+
+
+def connected_assistants(session: Session, developer_id: int) -> list[ConnectedAssistant]:
+    """The developer's assistants that still have access, the last used one first."""
+    approvals = session.exec(
+        select(AssistantApproval)
+        .where(
+            AssistantApproval.developer_id == developer_id,
+            col(AssistantApproval.removed_at).is_(None),
+        )
+        .order_by(col(AssistantApproval.client_id), col(AssistantApproval.id))
+    )
+    by_client = groupby(approvals, key=lambda approval: approval.client_id)
+    assistants = [_together(client_id, rows) for client_id, rows in by_client]
+    return sorted(assistants, key=lambda assistant: assistant.last_used_at, reverse=True)
+
+
+def _together(client_id: str, approvals: Iterable[AssistantApproval]) -> ConnectedAssistant:
+    rows = list(approvals)
+    assert rows[0].id is not None  # a stored approval
+    return ConnectedAssistant(
+        id=rows[0].id,
+        client_id=client_id,
+        first_used_at=min(row.first_used_at for row in rows),
+        last_used_at=max(row.last_used_at for row in rows),
+    )
+
+
+def remove_assistant(
+    session: Session, developer_id: int, assistant_id: int, *, now: datetime
+) -> Removal | None:
+    """End all access of the assistant that has this ID, from its next call on; None when the
+    developer has no such assistant. An ID whose access has ended already ends nothing more: the
+    developer may have connected the assistant again since."""
+    if not _lock(session, developer_id):
+        return None
+    approval = session.exec(
+        select(AssistantApproval).where(
+            AssistantApproval.id == assistant_id, AssistantApproval.developer_id == developer_id
+        )
+    ).first()
+    if approval is None:
+        return None
+    removal = Removal(approval.client_id, ended=approval.removed_at is None, at=now)
+    if removal.ended:
+        session.exec(
+            update(AssistantApproval)
+            .where(
+                col(AssistantApproval.developer_id) == developer_id,
+                col(AssistantApproval.client_id) == removal.client_id,
+                col(AssistantApproval.removed_at).is_(None),
+            )
+            .values(removed_at=now)
+        )
+    session.commit()
+    return removal
+
+
+def _lock(session: Session, developer_id: int) -> bool:
+    """Make first calls and removals of one developer wait for each other, until the transaction
+    ends; False when they are deleted. An UPDATE that changes nothing: on SQLite it locks out
+    every other writer, where a SELECT would lock nothing."""
+    session.rollback()  # what was read may have changed since
+    locked = session.exec(
+        update(Developer)
+        .where(col(Developer.id) == developer_id)
+        .values(display_name=Developer.display_name)
+        .execution_options(synchronize_session=False)
+    )
+    return locked.rowcount == 1

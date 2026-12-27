@@ -7,6 +7,7 @@ so that a text of one that reaches the other cannot be missed. Both also have th
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Self, cast
 
 import httpx2
@@ -24,6 +25,7 @@ from app.domain.path import StepStatus
 from app.domain.product_needs import ProductNeedsAnswer
 from app.domain.profile import Level
 from app.models import (
+    AssistantApproval,
     CustomSkill,
     Developer,
     DomainExperience,
@@ -147,6 +149,11 @@ class SignedIn:
     project_roadmap: int  # from a free-text goal, ordered by product needs
 
     @property
+    def assistant(self) -> dict[str, str]:
+        """What the tokens of the assistant they connected say of it."""
+        return _assistant(self.marker)
+
+    @property
     def custom_skill(self) -> str:
         return _custom_skill(self.marker)
 
@@ -174,6 +181,9 @@ class SignedIn:
                 DomainExperience.developer_id == self.id
             ),
             CustomSkill: select(CustomSkill.id).where(CustomSkill.developer_id == self.id),
+            AssistantApproval: select(AssistantApproval.id).where(
+                AssistantApproval.developer_id == self.id
+            ),
         }
         with Session(engine_of(self.client)) as session:
             return sorted({found for found in session.exec(queries[table]) if found is not None})
@@ -212,6 +222,13 @@ def _custom_skill(marker: str) -> str:
     return f"{marker} Lang"
 
 
+def _assistant(marker: str) -> dict[str, str]:
+    return {
+        "client_id": f"https://assistant.example.com/{marker}.json",
+        "waystack_grant": f"{marker} grant",
+    }
+
+
 def engine_of(client: CsrfTestClient) -> Engine:
     return cast(FastAPI, client.app).state.engine
 
@@ -243,8 +260,9 @@ def sign_up(
     answers: Answers,
     service: FakeSignInService | None = None,
 ) -> SignedIn:
-    """Make a developer with data in every table, all of it through the app: in the profile
-    picker, or by signing in to the hosted site through `service`. The latest path
+    """Make a developer with data in every table, through the app: in the profile
+    picker, or by signing in to the hosted site through `service`. Only their connected assistant
+    is written directly: it calls the MCP process, and local mode has none. The latest path
     version of their role roadmap has a step the AI has not written yet; their project
     roadmap, whose goal holds the marker, is the active one."""
     skill = _custom_skill(marker)
@@ -319,6 +337,18 @@ def sign_up(
     for level in list(Level)[: answers.path_changes]:
         post(f"{page}/additions", name="Java", level=level.value)
     post(f"/roadmaps/{project}/activation")
+    with Session(engine_of(client)) as session:
+        now, says = datetime.now(UTC), developer.assistant
+        session.add(
+            AssistantApproval(
+                developer_id=developer_id,
+                client_id=says["client_id"],
+                grant_id=says["waystack_grant"],
+                first_used_at=now,
+                last_used_at=now,
+            )
+        )
+        session.commit()
     return developer
 
 

@@ -7035,6 +7035,204 @@
           }
         ]
       }
+    },
+    "/api/v1/account/assistants": {
+      "get": {
+        "tags": [
+          "Your account"
+        ],
+        "summary": "List Assistants",
+        "description": "The assistants that can use the developer's data, the last used one first. One is listed\nfrom its first call on; in local mode there are none, as nobody signs in.",
+        "operationId": "list_assistants",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AssistantOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Assistants"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No developer is signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-signed-in": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-signed-in",
+                      "title": "No developer is signed in",
+                      "status": 401
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-request": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-request",
+                      "title": "The request is not valid",
+                      "status": 422
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session-cookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/account/assistants/{assistant_id}": {
+      "delete": {
+        "tags": [
+          "Your account"
+        ],
+        "summary": "Remove Assistant",
+        "description": "Remove the assistant's access: it is refused on its next call. It can only come back when\nthe developer connects it again. Removing it twice is fine.",
+        "operationId": "remove_assistant",
+        "security": [
+          {
+            "session-cookie": [],
+            "csrf-token": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assistant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Assistant Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No developer is signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-signed-in": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-signed-in",
+                      "title": "No developer is signed in",
+                      "status": 401
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-request": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-request",
+                      "title": "The request is not valid",
+                      "status": 422
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body could not be read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "unreadable-body": {
+                    "value": {
+                      "type": "urn:waystack:problem:unreadable-body",
+                      "title": "The request body could not be read",
+                      "status": 400
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing or invalid CSRF token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-csrf-token": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-csrf-token",
+                      "title": "Missing or invalid CSRF token",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-found": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-found",
+                      "title": "Not found",
+                      "status": 404
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7123,6 +7321,45 @@
         ],
         "title": "AppMode",
         "description": "`local`: one person's clone, with the profile picker. `hosted`: the public site."
+      },
+      "AssistantOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The site it belongs to, such as `assistant.example.com`."
+          },
+          "client_id": {
+            "type": "string",
+            "title": "Client Id",
+            "description": "Its full ID at the sign-in service, usually an address. It tells apart two assistants of one site."
+          },
+          "first_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Used At"
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Used At",
+            "description": "At most an hour behind."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "client_id",
+          "first_used_at",
+          "last_used_at"
+        ],
+        "title": "AssistantOut",
+        "description": "An assistant that can use the developer's data."
       },
       "Buffer": {
         "properties": {
@@ -7485,6 +7722,13 @@
             ],
             "description": "None in local mode."
           },
+          "connected_assistants": {
+            "items": {
+              "$ref": "#/components/schemas/ExportedAssistant"
+            },
+            "type": "array",
+            "title": "Connected Assistants"
+          },
           "custom_skills": {
             "items": {
               "$ref": "#/components/schemas/ExportedSkill"
@@ -7526,6 +7770,7 @@
           "exported_at",
           "developer",
           "account",
+          "connected_assistants",
           "custom_skills",
           "skill_profile",
           "domain_experience",
@@ -8083,6 +8328,56 @@
           "created_at"
         ],
         "title": "ExportedAdjustment"
+      },
+      "ExportedAssistant": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "grant_id": {
+            "type": "string",
+            "title": "Grant Id",
+            "description": "The approval's ID at the sign-in service."
+          },
+          "first_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "First Used At"
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Used At"
+          },
+          "removed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Removed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "client_id",
+          "grant_id",
+          "first_used_at",
+          "last_used_at",
+          "removed_at"
+        ],
+        "title": "ExportedAssistant",
+        "description": "One time you let an assistant use your data. A removed one stays listed: Waystack keeps it\nto go on refusing the assistant."
       },
       "ExportedChange": {
         "properties": {

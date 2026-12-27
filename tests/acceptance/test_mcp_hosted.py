@@ -80,8 +80,11 @@ class World(NamedTuple):
     before: Rows
 
     def token(self, who: SignedIn | str, **claims: Any) -> str:
-        subject = who if isinstance(who, str) else who.marker
-        return sign(self.service.signing_key, **{"aud": MCP_URL, "sub": subject, **claims})
+        if isinstance(who, str):
+            says = {"sub": who, "client_id": "https://assistant.example.com", "waystack_grant": "1"}
+        else:
+            says = {"sub": who.marker, **who.assistant}
+        return sign(self.service.signing_key, **{"aud": MCP_URL, **says, **claims})
 
     def post(
         self, token: str | None, tool: str = "list_roadmaps", **arguments: Any

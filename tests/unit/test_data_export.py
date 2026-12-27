@@ -18,6 +18,7 @@ from app.models import Developer, ProfileSkill
 EXPORTED = {
     "developer",
     "account",
+    "assistant_approval",
     "web_session",  # when, never the hash
     "custom_skills",
     "profileskill",

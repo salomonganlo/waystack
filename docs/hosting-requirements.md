@@ -108,13 +108,27 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] No users created by hand in the console: Logto calls any main email verified, a typed one included.
 - [ ] An **API resource** whose identifier is exactly `MCP_PUBLIC_URL`, with the permissions
       `waystack:read` and `waystack:write`, for the assistants people connect.
+- [ ] **Custom token claims** for user access tokens (ADR 0007), exactly this script. Without it, Waystack
+      refuses every assistant and logs an `ERROR` of `app.mcp.hosted`:
+
+      ```js
+      const getCustomJwtClaims = async ({ token }) => ({ waystack_grant: token.grantId });
+      ```
+
+- [ ] Assistants connect as "dynamic apps", by the address of their description. No assistant is registered
+      by hand: it could not be connected again after its access was removed, until Logto ended its grant.
+- [ ] Tried with a real Logto and an invented account (#257, #305): an access token holds `client_id` and
+      `waystack_grant`; both stay the same after a refresh; connecting the same assistant again in the
+      same browser gives another `waystack_grant`; after "Remove access" the grant is gone in Logto too,
+      and the assistant asks to be connected again, which works.
 - [ ] A second application, of type **Machine-to-machine**, with which Waystack deletes the Logto user of
       someone who deletes their account. Its ID and secret in `LOGTO_MANAGEMENT_APP_ID` and
       `LOGTO_MANAGEMENT_APP_SECRET`. Its role has the fewest permissions the pinned version accepts:
-      - `delete:users` of the Logto Management API and nothing else, on a version that takes it;
+      - `delete:users`, and `read:users` and `update:users` to end the grants of a removed assistant,
+        of the Logto Management API and nothing else, on a version that takes them;
       - on **1.47.0**, `all` of that API: this version refuses any other token. The secret can then change
         everything in Logto, so it is guarded like the database password, and the role is reduced to
-        `delete:users` after the upgrade. Waystack asks for both and gets what the role has.
+        those three after the upgrade. Waystack asks for `all` too and gets what the role has.
 - [ ] Tried with a real Logto and an invented account: "Sign in again to delete" asks for the password
       again although the browser is signed in, for social sign-in too, and the deletion removes the user.
       If Logto does not ask or does not say when (`auth_time`), Waystack refuses and nobody can delete.
@@ -189,6 +203,8 @@ victim's address on their own GitHub profile could be linked to the victim's Log
       session, which lasts up to 30 days. "Sign out everywhere" on "Your account" is for the user
       themselves; for anyone else, their `web_session` rows are deleted by hand:
       `DELETE FROM web_session WHERE developer_id = (SELECT developer_id FROM account WHERE subject = '<Logto user ID>')`.
+- [x] Developers can list the assistants they connected and remove one, through the API; it is refused on its
+      next call, whether or not Logto answers (ADR 0007). The page for it comes with the new "Your account".
 - [x] A custom skill is visible only to the developer who added it (#260).
 - [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.
 - [ ] A restore from backup applies again any deletions made since that backup (next section).

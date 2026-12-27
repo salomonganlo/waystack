@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, FastAPI
 
 from app.api.v1 import (
     activation,
+    assistants,
     enrichment,
     evidence,
     free_text_goals,
@@ -61,11 +62,12 @@ def install_api(app: FastAPI, *, picker: bool) -> None:
     router.include_router(activation.router)
     app.include_router(router)
     # Its own dependency: it lets in people who may open nothing else (#262).
-    app.include_router(
-        your_account.router,
-        prefix=API_PREFIX,
-        dependencies=[Depends(api_account_holder)],
-        responses=problem_responses(NOT_SIGNED_IN, INVALID_REQUEST),
-    )
+    for account_routes in (your_account.router, assistants.router):
+        app.include_router(
+            account_routes,
+            prefix=API_PREFIX,
+            dependencies=[Depends(api_account_holder)],
+            responses=problem_responses(NOT_SIGNED_IN, INVALID_REQUEST),
+        )
     install_problems(app)
     document_api(app)

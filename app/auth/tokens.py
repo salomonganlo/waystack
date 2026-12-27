@@ -17,6 +17,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from hmac import compare_digest
 from ipaddress import ip_address
 from typing import Any
@@ -31,6 +32,11 @@ logger = logging.getLogger(__name__)
 ALGORITHMS = frozenset({"ES256", "ES384", "ES512", "RS256", "PS256"})
 CLOCK_SKEW_SECONDS = 5
 MAX_TOKEN_LENGTH = 16_384  # in characters
+GRANT_CLAIM = "waystack_grant"
+"""Which approval of a client a token comes from, the same after each refresh. OAuth has no claim
+for it: a script in Logto adds it (docs/hosting-requirements.md, ADR 0007)."""
+MAX_CLIENT_ID = 2048  # an address, for a client that nobody registered; Logto's own limit
+MAX_GRANT_ID = 255
 
 MAX_AGE_SECONDS = 5 * 60
 MIN_INTERVAL_SECONDS = 10
@@ -61,10 +67,14 @@ class MissingScope(TokenError):
 
 @dataclass(frozen=True, slots=True)
 class AccessToken:
-    """What a verified token says; `subject` is the person's ID at the issuer."""
+    """What a verified token says; `subject` is the person's ID at the issuer. The client and the
+    grant are None when it does not name them."""
 
     subject: str = field(repr=False)  # identifies a person: keep it out of logs
     scopes: frozenset[str]
+    issued_at: datetime
+    client_id: str | None = None  # the application that the person let in
+    grant_id: str | None = field(default=None, repr=False)  # of that one time they let it in
 
     def require(self, *scopes: str) -> None:
         """Raise `MissingScope` unless the token has all of `scopes` (name at least one)."""
@@ -351,7 +361,21 @@ class TokenVerifier:
             self._keys, token, audience=self._audience, types=frozenset({"at+jwt"})
         )
         scope = claims.get("scope")
+        try:
+            issued_at = datetime.fromtimestamp(claims["iat"], UTC)
+        except (ValueError, OverflowError, OSError):
+            raise InvalidToken("Token of an impossible time") from None
         return AccessToken(
             subject=claims["sub"],
             scopes=frozenset(scope.split()) if isinstance(scope, str) else frozenset(),
+            issued_at=issued_at,
+            client_id=_id_in(claims, "client_id", MAX_CLIENT_ID),
+            grant_id=_id_in(claims, GRANT_CLAIM, MAX_GRANT_ID),
         )
+
+
+def _id_in(claims: dict[str, Any], name: str, longest: int) -> str | None:
+    """The ID in this claim, if it is one that can be stored and shown."""
+    value = claims.get(name)
+    usable = isinstance(value, str) and 0 < len(value) <= longest and value.isprintable()
+    return value if usable else None

@@ -51,6 +51,7 @@ from app.domain.github_import import Repo
 from app.domain.profile import Level
 from app.main import create_app
 from app.models import (
+    AssistantApproval,
     CustomSkill,
     DomainExperience,
     EvidenceSubmission,
@@ -127,6 +128,7 @@ PATH_IDS: dict[str, type[SQLModel]] = {
     "company_id": TargetCompany,
     "profile_skill_id": ProfileSkill,
     "domain_id": DomainExperience,
+    "assistant_id": AssistantApproval,
 }
 KNOWN_IDS = PATH_IDS | {"custom_skill_id": CustomSkill}  # also by their names in JSON
 SHARED_IDS = {"skill_id", "template_id"}  # of the skill graph and the goal templates
@@ -233,6 +235,8 @@ ROUTES: dict[str, Public | OwnData] = {
     # JSON API: Your account
     "DELETE /api/v1/account/sessions": OwnData(sessions=True),
     "GET /api/v1/account/export": OwnData(),
+    "GET /api/v1/account/assistants": OwnData(),
+    "DELETE /api/v1/account/assistants/{assistant_id}": OwnedId(),
     "POST /api/v1/account/deletion": OwnData(json={"confirmation": "delete everything"}),
     # JSON API: goals and roadmaps
     "GET /api/v1/goal-templates": OwnData(),
@@ -506,6 +510,7 @@ JSON_THINGS: dict[str, type[SQLModel]] = {
     "skills": ProfileSkill,
     "profile_skill": ProfileSkill,
     "domains": DomainExperience,
+    "assistants": AssistantApproval,
 }
 """What the JSON API has the `id` of: the table, by the field that holds the thing or the list
 of them. For a whole answer, that is the last word of its address."""
