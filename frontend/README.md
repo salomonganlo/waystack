@@ -16,6 +16,7 @@ React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile p
 | Signing in and out | `src/signIn.tsx`: FastAPI's own addresses, asked to come back to this website |
 | Dates and durations as text | `src/dates.ts` |
 | Where the keyboard goes when a row or a button disappears | `src/focus.ts` |
+| An expected "there is none" that stays quiet while it is read again | `useNothingHere()` in `src/nothingHere.ts` |
 | Market demand and product needs, the profile's settings | `<Market roadmap={…} />` in `src/pages/roadmap/`, `<ProfileSettings />` in `src/pages/profile/`; no page shows them yet |
 | Unit tests: logic without a page | `src/**/*.test.ts` |
 | Browser tests | `e2e/<area>.spec.ts`, with `e2e/helpers.ts` |

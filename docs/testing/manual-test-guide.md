@@ -606,6 +606,8 @@ The hosted site runs on your own machine here; no account and no real address is
 9. The same as `stuck-1`, `stuck@example.com`. Expected: "Your sign-in account is still being removed". Sign in as `stuck-1` again: "This account was deleted".
 10. `https://down.example.com/app/`, "Sign in". Expected: "Signing in does not work right now". Open `/app/sign-in-problem/temporary-email` there and choose "Sign out and use another account". Expected: "You are signed out of Waystack", which says that the sign-in service may still know you.
 
+11. Sign in, open "Your account" in two tabs, turn the network off for the first in devtools ("Offline"), and sign in again in the second (`/auth/login?website=1`). Turn the network on in the first and at once choose "Sign out". Expected: if the page was still out of date, "You were not signed out", and "Sign out" there works; never a page of raw JSON.
+
 - [ ] 13.2 passes · checks #301, D69
 
 ### 13.3 Settings
