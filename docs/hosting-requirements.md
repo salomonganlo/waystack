@@ -46,6 +46,15 @@ Logto, Postgres and the MCP server have not been measured.
 - [ ] Separate addresses for the website, the MCP server, and sign-in. The website reaches the JSON API at
       `/api` on its own address (ADR 0006).
 - [ ] Valid certificates that renew automatically; HTTP redirects to HTTPS.
+- [ ] The app sends the browser security headers itself (`app/hosting.py`), in hosted mode only: a
+      Content-Security-Policy that loads the site's own files only and lets no other site frame it, HSTS for
+      two years, and the usual others. The proxy passes them on and adds none of its own: a second
+      Content-Security-Policy applies on top of the first. Once a browser has seen the site, it refuses
+      plain HTTP for this name for two years. The proxy's own error pages do not have the headers.
+- [ ] Signing out works in Chrome and in Firefox with the real Logto: the policy's `form-action` allows the
+      origin of `OIDC_ISSUER` only, and Chrome also applies it to where a form is redirected.
+- [ ] Each developer can import from GitHub 5 times an hour (`GITHUB_IMPORTS_PER_HOUR`). `GITHUB_TOKEN` is
+      set: without it GitHub allows the whole server 60 requests an hour, less than one import can take.
 - [ ] Secure cookies on, and a fixed session secret. Hosted mode refuses to start without
       `SESSION_HTTPS_ONLY=true` and a `SESSION_SECRET` of at least 32 characters.
 - [ ] The operator knows what changing `SESSION_SECRET` does: everyone is signed out, and people who deleted
@@ -166,7 +175,8 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 - [ ] The AI providers and Tavily keep what they were sent (goals, evidence, descriptions, search terms) by
       their own rules, outside a deletion. "Your account" says so; the privacy notice links those rules.
 - [ ] The operator knows that disabling or deleting a user **in Logto** does not end their Waystack
-      session, which lasts up to 30 days. Their `web_session` rows are deleted by hand:
+      session, which lasts up to 30 days. "Sign out everywhere" on "Your account" is for the user
+      themselves; for anyone else, their `web_session` rows are deleted by hand:
       `DELETE FROM web_session WHERE developer_id = (SELECT developer_id FROM account WHERE subject = '<Logto user ID>')`.
 - [x] A custom skill is visible only to the developer who added it (#260).
 - [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.

@@ -490,3 +490,92 @@ def test_a_local_profile_is_deleted_after_the_typed_words(local: CsrfTestClient)
     create_developer(local)
     assert local.post(f"{API}/deletion", json=CONFIRMED).json() == {"sign_in_account": "none"}
     assert rows(local, Developer) == []
+
+
+# --- Sign out everywhere (#306) --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("way", ["page", "api"])
+def test_signing_out_everywhere_ends_every_session_of_theirs_and_no_one_elses(
+    site: CsrfTestClient, service: FakeSignInService, way: str
+) -> None:
+    phone, bo = another_browser(site), another_browser(site)
+    sign_in(phone, service)
+    sign_in(bo, service, BO)
+    sign_in(site, service)
+    assert 'action="/account/sign-out-everywhere"' in site.get("/account").text
+
+    if way == "page":
+        left = site.post("/account/sign-out-everywhere", follow_redirects=False)
+        assert left.status_code == 303
+        address = left.headers["Location"]
+    else:
+        left = site.delete(f"{API}/sessions")
+        assert left.status_code == 200
+        address = left.json()["sign_out_address"]
+
+    assert address.startswith(f"{service.issuer}/session/end?")
+    assert query_of(address)["post_logout_redirect_uri"] == f"{service.site}/"
+    assert_signed_out(site)
+    assert_signed_out(phone)
+    assert bo.get("/profile", follow_redirects=False).status_code == 200
+    assert len(rows(site, WebSession)) == 1
+    assert len(rows(site, Account)) == 2  # nothing else is gone
+
+    sign_in(phone, service)
+    assert phone.get("/profile", follow_redirects=False).status_code == 200
+
+
+def test_signing_out_everywhere_works_while_the_service_is_down(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    phone = another_browser(site)
+    for way in ("page", "api"):
+        service.up = True
+        sign_in(phone, service)
+        sign_in(site, service)
+        service.up, service.now = False, service.now + 3600
+        if way == "page":
+            page = site.post("/account/sign-out-everywhere")
+            assert "You are signed out of Waystack" in page.text
+        else:
+            assert site.delete(f"{API}/sessions").json() == {"sign_out_address": None}
+        assert_signed_out(site)
+        assert_signed_out(phone)
+        service.now += 3600  # past the pause after a failed download
+
+
+def test_a_session_that_only_opens_this_page_can_sign_out_everywhere(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    phone = another_browser(site)
+    sign_in(phone, service)
+    sign_in(site, service, TEMPORARY)
+
+    site.post("/account/sign-out-everywhere", follow_redirects=False)
+
+    assert rows(site, WebSession) == []
+
+
+def test_other_sites_cannot_sign_anyone_out(
+    site: CsrfTestClient, service: FakeSignInService
+) -> None:
+    sign_in(site, service)
+
+    for method, path in (("POST", "/account/sign-out-everywhere"), ("DELETE", f"{API}/sessions")):
+        assert site.request(method, path, headers={HEADER_NAME: "wrong"}).status_code == 403
+        bearer = {"Authorization": "Bearer test"}
+        answer = site.request(method, path, headers=bearer, follow_redirects=False)
+        assert not answer.is_success
+    assert len(rows(site, WebSession)) == 1
+
+
+def test_nobody_signs_out_everywhere_in_local_mode(local: CsrfTestClient) -> None:
+    create_developer(local)
+
+    assert "Sign out everywhere" not in local.get("/account").text
+    assert local.post("/account/sign-out-everywhere").status_code == 404
+    refused = local.delete(f"{API}/sessions")
+    assert refused.status_code == 404
+    assert refused.json()["type"] == "urn:waystack:problem:not-found"
+    assert local.get("/api/v1/profile").status_code == 200

@@ -46,11 +46,12 @@ jobs:
       - name: Pyright
         run: uv run pyright
 
-      # All tests, slow ones included; `network` tests skip themselves (tests/conftest.py).
+      # All tests, slow ones included, in 4 processes like `make test-postgres`: one process
+      # reached the job's time limit. `network` tests skip themselves (tests/conftest.py).
       # The wall-clock deadline tests (test_cap_agent.py) need no CI bound: a request must be
       # back within IN_TIME = 10 s, against deadlines of 1-3 s and slow fakes that take 30 s.
       - name: Tests
-        run: uv run pytest
+        run: uv run pytest -n 4
 
       # Sample payloads with fake values through each Claude Code guard hook (#254).
       - name: Guard hooks self-test

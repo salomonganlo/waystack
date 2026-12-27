@@ -21,6 +21,8 @@ frontend/playwright-report/
 *.db-*
 *.sqlite
 *.sqlite3
+# saved deletion records (scripts/deletion_records.py)
+deletions-*.jsonl
 # claude code: local only
 .claude/settings.local.json
 .claude/tmp/

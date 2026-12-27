@@ -6,8 +6,8 @@ import asyncio
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import cast
 
@@ -57,6 +57,8 @@ from tests.conftest import (
     use_resource_search,
 )
 
+PATIENCE = 120.0  # seconds: only a test that hangs ever waits for so long
+
 
 def asks_by_itself(markup: str) -> bool:
     return any(ENRICHMENT_URL.search(tag) for tag in opening_tags(markup, 'hx-trigger="load"'))
@@ -65,6 +67,61 @@ def asks_by_itself(markup: str) -> bool:
 @pytest.fixture(autouse=True)
 def check_again_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.api.enrichment.CHECK_AGAIN_SECONDS", 0.01, raising=False)
+
+
+class Waiting:
+    """The requests seen to have found that they may not write the text yet: they wait for an
+    earlier version's, or were refused the claim. Each is known by its own `Roadmaps`."""
+
+    def __init__(self) -> None:
+        self._seen: list[Roadmaps] = []
+        self._changed = threading.Condition()
+
+    def note(self, roadmaps: Roadmaps) -> None:
+        with self._changed:
+            if not any(roadmaps is seen for seen in self._seen):
+                self._seen.append(roadmaps)
+            self._changed.notify_all()
+
+    def for_one_more(self, ask: Callable[[], Future[httpx2.Response]]) -> Future[httpx2.Response]:
+        """`ask`, then block until that request waits, or has its answer: from then on it has
+        had its chance to pay again, if nothing stops it."""
+        with self._changed:
+            before = len(self._seen)
+            asked = ask()
+            asked.add_done_callback(self._answered)
+            assert self._changed.wait_for(
+                lambda: asked.done() or len(self._seen) > before, timeout=PATIENCE
+            )
+        return asked
+
+    def _answered(self, _: Future[httpx2.Response]) -> None:
+        with self._changed:
+            self._changed.notify_all()
+
+
+@pytest.fixture
+def waiting(monkeypatch: pytest.MonkeyPatch) -> Waiting:
+    waiting = Waiting()
+    claim, waits = Roadmaps.claim_enrichment, Roadmaps.waits_for_earlier_version
+
+    def noted_claim(
+        roadmaps: Roadmaps, version: PathVersion, *, counted: bool = True
+    ) -> int | None:
+        attempt = claim(roadmaps, version, counted=counted)
+        if attempt is None:
+            waiting.note(roadmaps)
+        return attempt
+
+    def noted_wait(roadmaps: Roadmaps, version: PathVersion) -> bool:
+        waits_for_it = waits(roadmaps, version)
+        if waits_for_it:
+            waiting.note(roadmaps)
+        return waits_for_it
+
+    monkeypatch.setattr(Roadmaps, "claim_enrichment", noted_claim)
+    monkeypatch.setattr(Roadmaps, "waits_for_earlier_version", noted_wait)
+    return waiting
 
 
 @dataclass
@@ -90,6 +147,7 @@ class Visit:
     pool: ThreadPoolExecutor
     model: FakeChatModel
     search: SearchWhile
+    waiting: Waiting
     asked: list[Future[httpx2.Response]] = field(default_factory=list[Future[httpx2.Response]])
 
     def while_writing(self, do: Callable[[], object]) -> None:
@@ -108,12 +166,13 @@ class Visit:
 
     def ask_as_the_page_does(self, markup: str) -> None:
         if asks_by_itself(markup):
-            self.asked.append(self.pool.submit(enrich, self.client, markup))
-            wait(self.asked[-1:], timeout=0.2)  # time to pay again, if nothing stops it
+            self.asked.append(
+                self.waiting.for_one_more(lambda: self.pool.submit(enrich, self.client, markup))
+            )
 
     def answers(self) -> list[str]:
         """The answers to the text requests a re-plan made."""
-        return [asked.result(timeout=10).text for asked in self.asked]
+        return [asked.result(timeout=PATIENCE).text for asked in self.asked]
 
     def paid(self) -> tuple[int, int, int]:
         """The calls made: step texts, resource searches, summaries."""
@@ -130,8 +189,13 @@ def pool() -> Iterator[ThreadPoolExecutor]:
         yield pool
 
 
-def visiting(client: TestClient, pool: ThreadPoolExecutor, roadmap: str) -> Visit:
+def visiting(client: TestClient, pool: ThreadPoolExecutor, waiting: Waiting, roadmap: str) -> Visit:
     search_posts(client)
+    # What happens "while the AI writes" happens inside a search, so no time limit of the app
+    # may end that search on a slow machine.
+    state = cast(FastAPI, client.app).state
+    state.tavily_timeout_seconds = state.llm_deadline_seconds = PATIENCE
+    state.limits = replace(state.limits, enrichment_lease=timedelta(seconds=2 * PATIENCE))
     model = FakeChatModel(
         answers=[
             ChangeSummary(summary="Demand moved your steps."),
@@ -142,17 +206,17 @@ def visiting(client: TestClient, pool: ThreadPoolExecutor, roadmap: str) -> Visi
     search = SearchWhile(lambda: None)
     use_chat_models(client, model)
     use_resource_search(client, search)  # pyright: ignore[reportArgumentType]
-    return Visit(client, roadmap, pool, model, search)
+    return Visit(client, roadmap, pool, model, search, waiting)
 
 
 @pytest.fixture
-def role(client: TestClient, pool: ThreadPoolExecutor) -> Visit:
-    return visiting(client, pool, open_python_backend(client))
+def role(client: TestClient, pool: ThreadPoolExecutor, waiting: Waiting) -> Visit:
+    return visiting(client, pool, waiting, open_python_backend(client))
 
 
 @pytest.fixture
-def project(client: TestClient, pool: ThreadPoolExecutor) -> Visit:
-    return visiting(client, pool, open_clinic_project(client))
+def project(client: TestClient, pool: ThreadPoolExecutor, waiting: Waiting) -> Visit:
+    return visiting(client, pool, waiting, open_clinic_project(client))
 
 
 def assert_all_written(markup: str, version: str) -> None:
@@ -330,7 +394,7 @@ def test_a_version_whose_earlier_request_died_offers_to_check_again_and_starts_a
     assert role.paid() == (0, 0, 0)
 
     set_attempts(role.client, 0, claimed_for=timedelta(seconds=-1))
-    role.client.app.state.llm_deadline_seconds = 30  # type: ignore[attr-defined]
+    role.client.app.state.llm_deadline_seconds = PATIENCE  # type: ignore[attr-defined]
     assert_all_written(enrich(role.client, waited).text, "2")
 
 
@@ -348,7 +412,7 @@ def test_a_refusal_whose_reason_has_just_ended_is_no_failure(
         attempt = claim(roadmaps, version, counted=counted)
         if attempt is None:
             refused.set()
-            assert stored.wait(10)
+            assert stored.wait(PATIENCE)
         return attempt
 
     def claimed_since(roadmaps: Roadmaps, version: PathVersion) -> bool:
@@ -359,7 +423,7 @@ def test_a_refusal_whose_reason_has_just_ended_is_no_failure(
 
     def market_until_refused() -> None:
         role.post("market")
-        assert refused.wait(10)
+        assert refused.wait(PATIENCE)
 
     role.while_writing(market_until_refused)
     enrich(role.client, page)
@@ -435,10 +499,10 @@ def test_links_not_searched_without_a_key_are_searched_when_the_skill_comes_back
 
 
 def test_an_api_client_that_asks_for_both_at_once_is_told_to_wait_and_pays_once(
-    client: TestClient, pool: ThreadPoolExecutor
+    client: TestClient, pool: ThreadPoolExecutor, waiting: Waiting
 ) -> None:
     url = make_roadmap(client)
-    visit = visiting(client, pool, url)
+    visit = visiting(client, pool, waiting, url)
     seen: list[object] = []
 
     def check_the_market_and_ask_again() -> None:

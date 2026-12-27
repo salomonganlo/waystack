@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "_ui.html" as ui %}
-{# Download everything, or delete it for good (#262). Plain links and forms: no JavaScript. #}
+{# Sign out everywhere (#306), download everything, or delete it for good (#262). Plain links and forms: no JavaScript. #}
 {% block title %}Your account · Waystack{% endblock %}
 {% block content %}
 {% if email_refusal %}
@@ -28,6 +28,16 @@
   </form>
   {% endif %}
 </section>
+{% if account %}
+<section id="sessions" class="{{ ui.card }}">
+  <h2 class="{{ ui.heading }}">Sign out everywhere</h2>
+  <p class="mb-4 max-w-2xl text-sm text-slate-700">This ends Waystack in every browser where you are signed in, this one included. Use it when you lost a device or forgot to sign out somewhere. The sign-in service may still know you in another browser, which can then open Waystack again without a password.</p>
+  <form method="post" action="/account/sign-out-everywhere">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <button type="submit" class="{{ ui.button_secondary }}">Sign out everywhere</button>
+  </form>
+</section>
+{% endif %}
 <section id="download" class="{{ ui.card }}">
   <h2 class="{{ ui.heading }}">Download your data</h2>
   <p class="mb-4 max-w-2xl text-sm text-slate-700">One file with everything Waystack holds about you: your skill profile, goals, every version of your paths, your evidence with its reviews, and your AI use. It is a JSON file, which any text editor opens. It is made when you ask for it, and Waystack keeps no copy.</p>

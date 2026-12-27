@@ -2415,7 +2415,7 @@
           "Skill profile"
         ],
         "summary": "Detect Github Skills",
-        "description": "Detect skills in a user's public repositories, to confirm with\n`POST /api/v1/profile/github-import/confirmations`. When GitHub fails the answer is\nstill 200, with the cause in `failure`: skills can always be added by hand.",
+        "description": "Detect skills in a user's public repositories, to confirm with\n`POST /api/v1/profile/github-import/confirmations`. When GitHub fails the answer is\nstill 200, with the cause in `failure`: skills can always be added by hand. The hosted\nsite limits the imports of one developer in an hour; `Retry-After` then says how many\nseconds to wait.",
         "operationId": "detect_github_skills",
         "requestBody": {
           "content": {
@@ -2508,6 +2508,25 @@
                       "type": "urn:waystack:problem:invalid-csrf-token",
                       "title": "Missing or invalid CSRF token",
                       "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many GitHub imports in one hour",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "too-many-imports": {
+                    "value": {
+                      "type": "urn:waystack:problem:too-many-imports",
+                      "title": "Too many GitHub imports in one hour",
+                      "status": 429
                     }
                   }
                 }
@@ -6542,6 +6561,129 @@
         ]
       }
     },
+    "/api/v1/account/sessions": {
+      "delete": {
+        "tags": [
+          "Your account"
+        ],
+        "summary": "Sign Out Everywhere",
+        "description": "Sign the developer out in all their browsers. Not found in local mode, where nobody\nsigns in.",
+        "operationId": "sign_out_everywhere",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No developer is signed in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-signed-in": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-signed-in",
+                      "title": "No developer is signed in",
+                      "status": 401
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-request": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-request",
+                      "title": "The request is not valid",
+                      "status": 422
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body could not be read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "unreadable-body": {
+                    "value": {
+                      "type": "urn:waystack:problem:unreadable-body",
+                      "title": "The request body could not be read",
+                      "status": 400
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing or invalid CSRF token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "invalid-csrf-token": {
+                    "value": {
+                      "type": "urn:waystack:problem:invalid-csrf-token",
+                      "title": "Missing or invalid CSRF token",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "not-found": {
+                    "value": {
+                      "type": "urn:waystack:problem:not-found",
+                      "title": "Not found",
+                      "status": 404
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session-cookie": [],
+            "csrf-token": []
+          }
+        ]
+      }
+    },
     "/api/v1/account/deletion": {
       "post": {
         "tags": [
@@ -7563,6 +7705,23 @@
             "format": "date-time",
             "title": "Last Active At"
           },
+          "github_imports": {
+            "type": "integer",
+            "title": "Github Imports",
+            "description": "In the hour that began at `github_imports_since`."
+          },
+          "github_imports_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Imports Since"
+          },
           "sessions": {
             "items": {
               "$ref": "#/components/schemas/ExportedSession"
@@ -7580,6 +7739,8 @@
           "created_at",
           "last_sign_in_at",
           "last_active_at",
+          "github_imports",
+          "github_imports_since",
           "sessions"
         ],
         "title": "ExportedAccount",
@@ -11297,6 +11458,28 @@
           "topic"
         ],
         "title": "Signal"
+      },
+      "SignedOut": {
+        "properties": {
+          "sign_out_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sign Out Address",
+            "description": "Send the browser here to end its session at the sign-in service too, else it can sign in again without a password. None while that service does not answer."
+          }
+        },
+        "type": "object",
+        "required": [
+          "sign_out_address"
+        ],
+        "title": "SignedOut",
+        "description": "Every session of the developer has ended, the one of this request included."
       },
       "SkillDemandOut": {
         "properties": {

@@ -208,6 +208,21 @@ def test_the_token_comes_from_a_form_field_too(bare_client: CsrfTestClient) -> N
     assert response.status_code == 303
 
 
+def test_the_case_of_the_content_type_does_not_hide_the_form_field(
+    bare_client: CsrfTestClient,
+) -> None:
+    body = f"display_name=Kim&email=kim%40example.com&{FIELD_NAME}={session_token(bare_client)}"
+
+    created = bare_client.post(
+        "/developers",
+        content=body,
+        headers={"Content-Type": "Application/X-WWW-Form-Urlencoded"},
+        follow_redirects=False,
+    )
+
+    assert created.status_code == 303
+
+
 def test_a_multipart_form_field_works_and_a_file_upload_is_not_a_token(
     bare_client: CsrfTestClient,
 ) -> None:

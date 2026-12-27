@@ -57,6 +57,7 @@ def test_the_docker_context_leaves_out_secrets_and_local_state() -> None:
         f"!**/.env.{template}" for template in ("example", "sample", "template")
     }
     assert {"frontend/node_modules/", "frontend/dist/"} <= set(ignored)
+    assert "**/deletions-*.jsonl" in ignored
 
 
 def test_the_image_runs_as_a_non_root_user_with_no_node_and_no_env_file() -> None:

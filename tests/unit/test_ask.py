@@ -153,6 +153,14 @@ FAILURES = {
         True,
         "UnstorableAnswer",
     ),
+    "half a character": (
+        (FakeChatModel(answer=Greeting(text="hello \ud800")),),
+        False,
+        shout,
+        UNUSABLE_ANSWER,
+        True,
+        "UnstorableAnswer",
+    ),
     "no tool call": (
         (FakeChatModel(no_answer=True),),
         False,

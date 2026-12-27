@@ -1,4 +1,4 @@
-"""The "Your account" page (#262): download everything, or delete it for good.
+"""The "Your account" page (#262): sign out everywhere, download everything, or delete it for good.
 
 Someone whose email Waystack refuses today opens this page and no other. On the hosted site a
 deletion needs a new proof of who they are at the sign-in service, a few minutes old at most.
@@ -7,7 +7,7 @@ deletion needs a new proof of who they are at the sign-in service, a few minutes
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, Form, Request, status
+from fastapi import APIRouter, FastAPI, Form, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import HTMLResponse, Response
@@ -15,7 +15,9 @@ from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session
 
+from app import accounts
 from app.accounts import PROOF_LASTS
+from app.api.accounts import leave
 from app.api.v1.problems import NOT_SIGNED_IN, is_api, problem_answer
 from app.auth.sign_in import PROVE
 from app.data_export import export_data, export_filename
@@ -30,6 +32,7 @@ from app.web import (
     DbSession,
     EmailFingerprints,
     Graph,
+    SignInService,
     Today,
     signed_out,
     templates,
@@ -80,6 +83,18 @@ def show_account(
             **header,
         },
     )
+
+
+@router.post("/sign-out-everywhere")
+async def sign_out_everywhere(
+    request: Request, session: DbSession, holder: CurrentAccountHolder, service: SignInService
+) -> Response:
+    """End every session of the developer, in all their browsers, then the one that this
+    browser has at the sign-in service. In local mode nobody signs in: not found."""
+    if holder.signed_in is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Nobody signs in in local mode.")
+    await run_in_threadpool(accounts.sign_out_everywhere, session, holder.developer)
+    return await leave(request, service)
 
 
 @router.get("/export")

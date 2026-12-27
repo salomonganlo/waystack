@@ -274,7 +274,8 @@ def _dependency_clues(repo: Repo) -> Iterable[_NamedClue]:
     for path, content in repo.files.items():
         try:
             packages, table = _manifest_packages(path, content)
-        except (ValueError, AttributeError, TypeError):  # a malformed manifest says nothing
+        # A malformed manifest says nothing; nor does one nested deeper than Python reads.
+        except (ValueError, AttributeError, TypeError, RecursionError):
             continue
         for package in sorted(packages & table.keys()):
             yield _NamedClue(

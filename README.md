@@ -41,7 +41,7 @@ Built solo with Claude Code as the coding agent. The practice is written down an
 - **Recorded decisions.** Choices that are hard to reverse are [decision records](docs/adr/), with the options weighed and why. The other choices are in the [decision log](.worklog/README.md).
 - **CI with no secrets.** GitHub Actions runs every check on each pull request; the suite needs no key and no network ([D43](.worklog/README.md#d43-ci-github-actions-runs-every-check-on-pull-requests-and-pushes-with-no-secrets)).
 - **Hooks, not hopes.** Claude Code hooks and git hooks block secrets, rewrites of history, edits to the historical records, agent access to the developer's own database, merge markers and a second Alembic head ([D1](.worklog/README.md#d1-python-only-stack-and-rules-enforced-by-agent-hooks-rather-than-only-by-instructions), [D34](.worklog/README.md#d34-three-databases-the-settings-default-is-the-developers-waystack-devdb-agents-set-waystack-agentdb-enforced-by-a-hook)).
-- **Redacted session logs.** Every session is exported and redacted into [`agent-logs/`](agent-logs/) automatically, and a pre-commit scan rejects any leak ([D2](.worklog/README.md#d2-export-session-logs-automatically-redacted-inside-the-repo)).
+- **Redacted session logs.** The sessions of the first days are in [`agent-logs/`](agent-logs/), redacted; the export stopped after the hackathon ([D66](.worklog/README.md#d66-session-logs-are-no-longer-exported)). A pre-commit scan still rejects any leak.
 
 ## What
 
@@ -80,7 +80,7 @@ Built solo with Claude Code as the coding agent. The practice is written down an
 - **Market demand:** a role path ordered by job-post demand, with suggested skills outside your goal.
 - **Target companies:** up to five per roadmap, matched by name or by their job board address, with the skills their posts ask for.
 - **Product needs:** for a project goal, the path starts with what the first working version needs.
-- **Your data:** the "Your account" page downloads everything Waystack holds of you as one JSON file, or deletes it for good after a typed confirmation.
+- **Your data:** the "Your account" page downloads everything Waystack holds of you as one JSON file, or deletes it for good after a typed confirmation. On the hosted site it also signs you out in every browser.
 - **Small comforts:** a header deadline chip, gap forms that work without JavaScript, and a leave-page prompt when you have typed answers you have not sent.
 
 ### Coming next
@@ -210,5 +210,5 @@ uv run pytest tests/acceptance    # acceptance tests, one file per capability an
 - **Skill graph:** `skills.json` can change through a pull request, but an ID is never removed or given to another skill (`python3 scripts/check_skill_ids.py`).
 - **API description:** after a change to `app/api/v1/`, run `make openapi` and commit `frontend/openapi.json`; the website's client is generated from it.
 - **Node files** live in `frontend/` only (`python3 scripts/check_node_files.py`).
-- **Agent setup:** the Claude Code configuration lives in `CLAUDE.md`, `.claude/` (rules, hooks, skills, and the `spec-reviewer`, `python-idiom-reviewer` and `submission-auditor` subagents), `.githooks/` and `scripts/`; redacted session logs are in [`agent-logs/`](agent-logs/).
+- **Agent setup:** the Claude Code configuration lives in `CLAUDE.md`, `.claude/` (rules, hooks, skills, and the `spec-reviewer`, `python-idiom-reviewer` and `submission-auditor` subagents), `.githooks/` and `scripts/`; redacted logs of the first sessions are in [`agent-logs/`](agent-logs/).
 - **Further reading:** [decision records](docs/adr/), the [decision log](.worklog/README.md), [scenarios](docs/scenarios.md), [backlog](docs/backlog.md).

@@ -954,7 +954,7 @@ def test_the_postgres_variables_of_the_session_count() -> None:
         "docker compose --profile test down",
         "docker compose down --remove-orphans -t 5",
         "docker compose exec app ls /data",
-        "docker compose run --rm app python scripts/seed_demo.py --yes --configured-database",
+        "docker compose --profile test run --rm app-test python scripts/seed_demo.py --yes",
         "docker exec other-web-1 ls",
         "docker ps -a",
         "docker logs -f waystack-postgres-1",
@@ -1532,3 +1532,191 @@ def test_every_script_that_opens_the_database_is_guarded() -> None:
         name for name in opening if run_hook(f"uv run python scripts/{name}.py").returncode != 2
     }
     assert unguarded == READS_NAMES_ONLY.keys()
+
+
+# #255: the developer's Docker data and SQLite file.
+SEED_IN_DOCKER = "python scripts/seed_demo.py --yes --configured-database"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "make seed-docker",
+        "make -B seed-docker",
+        f"{AGENT} make seed-docker",
+        "bash -c 'make seed-docker'",
+        f"docker compose run --rm app {SEED_IN_DOCKER}",
+        f"docker-compose run app {SEED_IN_DOCKER}",
+        f"docker compose exec app {SEED_IN_DOCKER}",
+        f"docker compose exec -T app sh -c '{SEED_IN_DOCKER}'",
+        f"docker exec waystack-app-1 {SEED_IN_DOCKER}",
+        "docker compose run --rm app python -m scripts.seed_demo --yes",
+        f"docker compose run --unknown app {SEED_IN_DOCKER}",
+    ],
+)
+def test_resetting_the_developers_docker_data_is_blocked(command: str) -> None:
+    code, message = verdict(command)
+
+    assert code == 2
+    assert "seed-docker-test" in message
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "make seed-docker-test",
+        "make -n seed-docker",
+        f"docker compose --profile test run --rm app-test {SEED_IN_DOCKER}",
+        f"docker exec waystack-app-test-1 {SEED_IN_DOCKER}",
+        f"docker run --rm -v review:/data waystack-review {SEED_IN_DOCKER}",
+        "docker compose run --rm app python --version",
+        "git commit -m 'Block make seed-docker'",
+    ],
+)
+def test_the_docker_test_data_can_be_reset(command: str) -> None:
+    assert not blocked(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm waystack-dev.db",
+        "rm -f ./waystack-dev.db waystack-dev.db-wal",
+        "rm waystack-dev.db-wal",
+        "rm -f *.db",
+        "rm -f waystack*",
+        "rm *",
+        "rm waystack-{dev,agent}.db",
+        'rm "$ROOT/waystack-dev.db"',
+        "cd app && rm ../waystack-dev.db",
+        "cd $ROOT && rm *.db",
+        "sudo rm waystack-dev.db",
+        "ls waystack-dev.db && rm waystack-dev.db",
+        "bash -c 'rm waystack-dev.db'",
+        "ls *.db | xargs rm",
+        "echo waystack-dev.db | xargs rm -f",
+        "find . -name 'waystack-dev.db' -delete",
+        "find . -name '*.db' -delete",
+        "find . -name '*.db' -exec rm {} +",
+        "unlink waystack-dev.db",
+        "mv waystack-dev.db old.db",
+        "mv waystack-agent.db waystack-dev.db",
+        "cp waystack-agent.db waystack-dev.db",
+        "cp -t . /srv/backup/waystack-dev.db",
+        "cp /srv/backup/waystack-dev.db .",
+        "ln -s waystack-dev.db waystack-agent.db",
+        "touch waystack-dev.db",
+        "truncate -s 0 waystack-dev.db",
+        "gzip waystack-dev.db",
+        "dd if=x of=waystack-dev.db",
+        "echo x | tee waystack-dev.db",
+        "curl -o waystack-dev.db https://example.com/x",
+        "sed -i '' 's/a/b/' waystack-dev.db",
+        "> waystack-dev.db",
+        ": > waystack-dev.db",
+        "cat waystack-agent.db >waystack-dev.db",
+        "echo x >> ./waystack-dev.db",
+        "sqlite3 waystack-dev.db 'delete from developer'",
+        "sqlite3 waystack-dev.db \"UPDATE developer SET email = 'x'\"",
+        "sqlite3 waystack-dev.db 'select 1; drop table developer'",
+        "sqlite3 waystack-dev.db 'pragma user_version = 3'",
+        "sqlite3 waystack-dev.db '.restore x.db'",
+        "sqlite3 waystack-dev.db 'pragma user_version(3)'",
+        "sqlite3 waystack-dev.db 'PRAGMA main.journal_mode (delete)'",
+        'sqlite3 waystack-dev.db "$(cat changes.sql)"',
+        'sqlite3 waystack-dev.db "`cat changes.sql`"',
+        'sqlite3 waystack-dev.db "$SQL"',
+        "sqlite3 waystack-dev.db -cmd \"${SQL}\" 'select 1'",
+        'echo "$SQL" | sqlite3 waystack-dev.db',
+        "sqlite3 $OPTIONS waystack-dev.db 'delete from developer'",
+        "sqlite3 waystack-dev.db < changes.sql",
+        "sqlite3 waystack-dev.db <<'E'\ninsert into developer values (1);\nE",
+        "echo 'vacuum' | sqlite3 waystack-dev.db",
+        "cat changes.sql | sqlite3 waystack-dev.db",
+        "sqlite3 waystack-agent.db \"attach 'waystack-dev.db' as d; delete from d.developer\"",
+        "sqlite3 waystack-agent.db '.save waystack-dev.db'",
+        "python3 -c \"import os; os.remove('waystack-dev.db')\"",
+        "python3 <<'E'\nfrom pathlib import Path\np = Path('waystack-dev.db')\np.unlink()\nE",
+        "python3 -c \"import os; os.system('rm waystack-dev.db')\"",
+        "python3 -c \"import sqlite3; sqlite3.connect('waystack-dev.db').execute('drop table x')\"",
+        "python3 -c \"import subprocess as s; s.run(['sqlite3', 'waystack-dev.db', 'vacuum'])\"",
+        "some-tool waystack-dev.db",
+        "git clean -fdx",
+        "git clean -xfd",
+        "git clean -fX",
+        "git -C . clean -f -d -x",
+        "git clean -fdx -e waystack-dev.db",
+        "bash -c 'git clean -fdx'",
+        "git stash --all",
+        "git stash push -a -m x",
+    ],
+)
+def test_changing_the_developers_sqlite_file_is_blocked(command: str) -> None:
+    code, message = verdict(command)
+
+    assert code == 2
+    assert "guard_database" in message
+    assert len(message.strip().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -l waystack-dev.db",
+        "test -f waystack-dev.db && echo there",
+        "stat waystack-dev.db",
+        "shasum waystack-dev.db",
+        "du -h *.db",
+        "file waystack-dev.db > kind.txt",
+        "find . -name 'waystack-dev.db'",
+        "find . -name '*.db' -exec ls -l {} +",
+        "cp waystack-dev.db waystack-agent.db",
+        "cp waystack-dev.db /srv/backup/",
+        "sqlite3 waystack-dev.db 'select count(*) from developer'",
+        "sqlite3 waystack-dev.db \"select updated_at from x where y = 'delete'\"",
+        "sqlite3 waystack-dev.db .schema",
+        "sqlite3 waystack-dev.db 'pragma table_info(developer)'",
+        "sqlite3 waystack-dev.db 'pragma main.index_list(developer); pragma user_version'",
+        "sqlite3 waystack-dev.db \"select json_extract(data, '$.skills') from x\"",
+        'sqlite3 -readonly waystack-dev.db "$SQL"',
+        "sqlite3 -readonly waystack-dev.db < queries.sql",
+        "sqlite3 'file:waystack-dev.db?mode=ro' 'select 1'",
+        "sqlite3 waystack-dev.db 'select 1' | grep -v delete",
+        "sqlite3 waystack-dev.db <<'E'\nselect 1;\nE",
+        "python3 -c \"import sqlite3; sqlite3.connect('waystack-dev.db').execute('select 1')\"",
+        "python3 <<'E'\nt = open('README.md').read()\n"
+        "open('README.md', 'w').write(t + 'waystack-dev.db is yours')\nE",
+        "python3 <<'E'\np = 'tests/conftest.py'\ns = open(p).read()\n"
+        "s = s.replace('NAME = 1', 'NAME = \"waystack-dev.db\"')\nopen(p, 'w').write(s)\nE",
+        # An agent's own databases, and other files.
+        "rm -f /srv/scratch/waystack.db",
+        "rm -f waystack-agent.db waystack-agent-255.db",
+        "rm waystack-agent*.db",
+        "mv waystack-agent.db waystack-agent-old.db",
+        "sqlite3 waystack-agent.db 'delete from developer'",
+        "sqlite3 waystack-agent.db '.restore waystack-dev.db'",
+        "echo x > waystack-agent.db",
+        "rm -rf /srv/scratch/*.db",
+        "rm -rf dist/*",
+        "find /srv/scratch -name '*.db' -delete",
+        "find . -name '*.pyc' -delete",
+        "git clean -fd",
+        "git clean -ndx",
+        "git clean -fd -e x",
+        "git stash push -u -m x",
+        "git commit -m 'Never rm waystack-dev.db or git clean -fdx'",
+        "cat > notes.md <<'E'\nrm waystack-dev.db\nE",
+        "grep -rn 'rm waystack-dev.db' docs",
+        "uv run pytest -k waystack-dev.db",
+    ],
+)
+def test_reading_that_file_and_changing_others_passes(command: str) -> None:
+    code, message = verdict(command)
+
+    assert code == 0, message
+
+
+def test_a_glob_outside_a_checkout_cannot_hold_the_developers_file(tmp_path: Path) -> None:
+    assert verdict("rm -f *.db", tmp_path)[0] == 0
+    assert verdict("rm waystack-dev.db", tmp_path)[0] == 2
+    assert verdict(f"cd {PROJECT_ROOT} && rm -f *.db", tmp_path)[0] == 2

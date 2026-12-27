@@ -81,6 +81,8 @@ class ExportedAccount(BaseModel):
     created_at: UtcDatetime
     last_sign_in_at: UtcDatetime
     last_active_at: UtcDatetime
+    github_imports: int = Field(description="In the hour that began at `github_imports_since`.")
+    github_imports_since: UtcDatetime | None
     sessions: list[ExportedSession]
 
 
