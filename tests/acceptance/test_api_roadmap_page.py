@@ -2,8 +2,10 @@
 
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 
+from tests.acceptance.test_ai_call_limits import working
 from tests.acceptance.test_api_roadmaps import PYTHON_BACKEND, ROADMAPS, make_roadmap, problem_type
 from tests.acceptance.test_cap_gap import DOCKER, GIT
 from tests.acceptance.test_cap_profile import create_developer
@@ -132,3 +134,22 @@ def test_the_header_plans_a_path_that_was_never_read(client: TestClient, today: 
     client.post(ROADMAPS, json={**PYTHON_BACKEND, "hours_per_week": 1})
 
     assert client.get("/api/v1/header").json()["deadline"]["on_track"] is False
+
+
+@pytest.mark.parametrize("read", ["path", "deadline", "gap"])
+def test_reading_the_page_plans_the_first_path_and_asks_no_ai(
+    client: TestClient, read: str
+) -> None:
+    url = make_roadmap(client)
+    model, search = working(client)
+    assert client.get(ROADMAPS).json()[0]["progress"]["total"] == 0
+
+    # In whatever order the page's reads arrive.
+    for part in [read, "path", "gap", "deadline"]:
+        assert client.get(f"{url}/{part}").status_code == 200
+
+    steps = client.get(f"{url}/path").json()["steps"]
+    assert steps
+    assert client.get(ROADMAPS).json()[0]["progress"]["total"] == len(steps)
+    assert f"#step-{len(steps)}" in client.get("/skill-map").text
+    assert (model.received, search.queries) == ([], [])

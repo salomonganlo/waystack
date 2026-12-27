@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import type { PathOut } from "../src/api/generated/model";
+import type { PathOut, RoadmapOut } from "../src/api/generated/model";
 import { expectGoodPage, send, signInAsNew } from "./helpers";
 
 const [GIT, SQL, PYTHON] = [233, 92, 75];
@@ -96,6 +96,27 @@ test("a roadmap shows its gap, its path and what comes next, also with the AI of
   await expect(aiOff(page)).toBeVisible();
   await expect(retryAi(page)).toBeVisible();
   await expectGoodPage(page);
+});
+
+test("opening a new roadmap plans its first path, and the list, the header and the skill map follow", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  await send(page, "PUT", "/profile/runway", { duration: "18 weeks" });
+  const listed = async () => {
+    const roadmaps = await send<RoadmapOut[]>(page, "GET", "/roadmaps");
+    return roadmaps.map(({ progress }) => progress.total);
+  };
+  expect(await listed()).toEqual([0]);
+
+  await page.goto(`roadmaps/${id}`);
+
+  await expect(steps(page).getByRole("heading")).toHaveCount(7);
+  await expect(page.getByRole("banner")).toContainText("behind");
+  expect(await listed()).toEqual([7]);
+  // The skill map of the current pages, until the website has its own.
+  await page.goto("/skill-map");
+  await expect(page.getByRole("link", { name: "Step 7", exact: true })).toBeVisible();
 });
 
 test("a goal in the developer's own words shows the skills it was matched to", async ({ page }) => {
