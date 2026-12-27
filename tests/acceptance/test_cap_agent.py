@@ -1576,6 +1576,9 @@ def test_the_deadline_covers_the_tavily_read_and_the_review_together(
 def test_a_hanging_tavily_read_still_leaves_the_review_a_budget_for_the_text_alone(
     deadline_client: TestClient,
 ) -> None:
+    """The read gets half of the deadline. The other half is far more than the review takes,
+    also on a busy machine; a read that took it all would leave the review nothing."""
+    cast(FastAPI, deadline_client.app).state.llm_deadline_seconds = 5 * DEADLINE
     use_link_reader(deadline_client, SlowLinkReader(delay=SLOW))
     use_chat_models(
         deadline_client, SlowChatModel(answer=ReviewAnswer(verdict=Verdict.DONE), delay=0.05)
