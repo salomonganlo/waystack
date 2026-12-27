@@ -218,7 +218,6 @@ ROUTES: dict[str, Public | OwnData] = {
     "DELETE /api/v1/profile/skills/{profile_skill_id}": OwnedId(),
     "POST /api/v1/profile/github-import": OwnData(json={"username": "octocat"}),
     "POST /api/v1/profile/github-import/confirmations": OwnData(json={"skills": CHOSEN}),
-    "GET /api/v1/profile/domain-choices": OwnData(),
     "GET /api/v1/profile/domains": OwnData(),
     "POST /api/v1/profile/domains": OwnData(json={"domain": "Health", "years": 2}),
     "PUT /api/v1/profile/domains/{domain_id}": OwnedId(json={"years": 9}),
