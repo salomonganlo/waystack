@@ -86,16 +86,20 @@ def test_tavily_is_handed_the_real_key_not_its_mask(
     ],
     ids=["link-reader", "resource-search", "market-search"],
 )
-def test_tavily_is_called_at_the_configured_address(
+def test_another_address_is_called_as_given_and_never_gets_the_key(
     build: Callable[[Settings, CallMeter], Callable[..., Awaitable[object]] | None],
     argument: object,
     route: str,
 ) -> None:
-    """The browser tests give an address of this machine, so that nothing leaves it."""
+    """The browser tests give an address of this machine, so that nothing leaves it. As with
+    GitHub's token, only Tavily itself gets the key."""
     called: list[str] = []
+    sent: list[bytes] = []
 
     async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        called.append((await reader.readline()).decode().split()[1])
+        request = await reader.readuntil(b"\r\n\r\n")
+        called.append(request.decode().split()[1])
+        sent.append(request)
         writer.write(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         await writer.drain()
         writer.close()
@@ -104,7 +108,7 @@ def test_tavily_is_called_at_the_configured_address(
         async with await asyncio.start_server(answer, "127.0.0.1", 0) as server:
             host, port = server.sockets[0].getsockname()
             settings = isolated_settings(
-                tavily_api_key=SecretStr("test-key"), tavily_api_url=f"http://{host}:{port}"
+                tavily_api_key=SecretStr("test-key"), tavily_api_url=f"http://{host}:{port}/"
             )
             call_tavily = build(settings, LogMeter())
             assert call_tavily is not None
@@ -113,7 +117,8 @@ def test_tavily_is_called_at_the_configured_address(
 
     asyncio.run(call())
 
-    assert called == [route]
+    assert called == [route]  # the address ends with a slash, and the path has only one
+    assert b"test-key" not in sent[0]
 
 
 def test_a_market_search_sends_the_allowlist_the_month_and_the_published_date_filter(

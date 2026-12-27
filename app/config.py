@@ -6,7 +6,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.domain.budget import DECIDED, Budget
@@ -18,6 +26,7 @@ from app.domain.limits import (
 from app.llm.deadline import DEFAULT_DEADLINE_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+TAVILY_API = "https://api.tavily.com"
 
 
 class AppMode(StrEnum):
@@ -178,8 +187,9 @@ class Settings(BaseSettings):
     # resources for new steps. Without a key, links are not read (the review uses the
     # evidence text alone) and steps keep their fallback doc links.
     tavily_api_key: SecretStr | None = None
-    # Where the calls go, with the key: the browser tests give an address of this machine.
-    tavily_api_url: str = "https://api.tavily.com"
+    # Where the calls go. Only Tavily itself gets the key: the browser tests give an address of
+    # this machine.
+    tavily_api_url: Annotated[str, AfterValidator(lambda url: url.rstrip("/"))] = TAVILY_API
     tavily_timeout_seconds: float = Field(default=5.0, gt=0)
     # Job posts below this Tavily relevance score are not market data (D30).
     market_min_score: float = Field(default=0.5, ge=0, le=1)

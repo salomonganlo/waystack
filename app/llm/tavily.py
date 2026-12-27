@@ -16,7 +16,7 @@ from typing import cast
 from langchain_tavily import TavilyExtract, TavilySearch
 from langchain_tavily._utilities import TavilySearchAPIWrapper
 
-from app.config import Settings
+from app.config import TAVILY_API, Settings
 from app.domain.market import PostSearch
 from app.llm.paid_calls import (
     CallMeter,
@@ -29,13 +29,18 @@ from app.llm.prices import EXTRACT_CREDITS, FREE, SEARCH_CREDITS, credits_cost
 
 
 def _plain_key(settings: Settings) -> str | None:
-    """The Tavily key as plain text; None when no key is set.
+    """The Tavily key as plain text; None when no key is set. Any other address than Tavily's
+    own gets a stand-in, as the client sends some key with each call.
 
     langchain-tavily turns whatever key it is given into a string before wrapping it in
     its own `SecretStr`, so a `SecretStr` from us would reach Tavily as "**********" and
     every call would be refused (#181).
     """
-    return None if settings.tavily_api_key is None else settings.tavily_api_key.get_secret_value()
+    if settings.tavily_api_key is None:
+        return None
+    if settings.tavily_api_url != TAVILY_API:
+        return "not-the-key"
+    return settings.tavily_api_key.get_secret_value()
 
 
 async def _paid(
