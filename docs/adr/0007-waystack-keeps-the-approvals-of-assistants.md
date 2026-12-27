@@ -14,7 +14,7 @@ A removed assistant must be refused on its next call (#303), but Logto cannot ta
 - Without the script, no assistant can connect.
 - After a removal, an approval that Waystack has not seen counts as new only if its first call brings a first token, made since. A refreshed one could come from before the removal, so it is refused for good. The cost: a new approval whose very first call already has a refreshed token must be given once more.
 - An approval given just before the removal, whose first token is made just after it, still counts as new.
-- The website also asks Logto, once, to end the grants. Nothing depends on the answer.
+- The website also asks Logto, once, to end the grants. Only the case just above depends on the answer.
 - An application registered by hand in Logto can get its old grant again, and then stays refused. So assistants connect by the address of their description only.
 - The name shown is the site of that address, not what the assistant calls itself.
 - Ended approvals stay until the account is deleted.

@@ -119,8 +119,9 @@ Logto, Postgres and the MCP server have not been measured.
       ```
 
 - [ ] An alert on `ERROR` log lines of `app.mcp.hosted`: this script is missing or not whole. The MCP process
-      says so at the first call it concerns, once per start, so one assistant is connected right after each
-      release and each change in Logto.
+      says so at the first call it concerns, and only once until it stops. So after each release and each
+      change in Logto: restart the MCP process, connect one assistant, and look at the log then and again
+      after the assistant's first refresh (about an hour later).
 - [ ] The clocks of Waystack's and Logto's servers are synchronised (NTP). Waystack compares when Logto made a
       token with when the assistant was removed. With Logto's clock ahead, a token made just before the
       removal can pass for a later one, and every new token is refused from 5 seconds on; with it behind,
@@ -231,6 +232,9 @@ victim's address on their own GitHub profile could be linked to the victim's Log
 
 - [ ] Nightly encrypted backups of both databases, stored with a different company in the EU and deleted
       within 30 days. The key is kept elsewhere.
+- [ ] Each night Logto's database is backed up first, then Waystack's. The other way round, an assistant first
+      connected between the two and removed later would come back after a restore: Logto still has its
+      grant, and Waystack has no row for it to end.
 - [ ] Logto's configuration and signing keys are included.
 - [ ] Targets: lose at most 24 hours of data, and be back within 4 hours *(estimate)*.
 - [ ] A full restore onto a clean machine done once before launch, then every three months.
