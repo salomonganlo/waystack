@@ -52,6 +52,7 @@ def test_the_docker_context_leaves_out_secrets_and_local_state() -> None:
     ignored = (ROOT / ".dockerignore").read_text().splitlines()
 
     assert {".env", ".venv/", "agent-logs/", "trials/", "*.db"} <= set(ignored)
+    assert "**/deletions-*.jsonl" in ignored
 
 
 def test_the_image_runs_as_a_non_root_user_with_no_node_and_no_env_file() -> None:

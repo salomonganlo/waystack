@@ -33,8 +33,24 @@ SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "google-key": re.compile(r"AIza[0-9A-Za-z_\-]{35}"),
     "langsmith-key": re.compile(r"lsv2_(?:pt|sk)_[A-Za-z0-9_]{20,}"),
     "github-token": re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),
+    "github-fine-grained-token": re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
+    "google-oauth-secret": re.compile(r"GOCSPX-[A-Za-z0-9_\-]{20,}"),
+    "tavily-key": re.compile(r"tvly-[A-Za-z0-9_\-]{20,}"),
     "aws-access-key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "private-key": re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
+    # A quoted value after a secret's name and `:` or `=`: `"client_secret": "…"`, also with the
+    # quotes escaped, and `NAME_KEY='…'`. In lower case only some keys are secrets: `sort_key` and
+    # `cache-key` are not. In upper case every `_KEY` is, but for a database's or a cache's. The value needs a digit or both cases, as a random one has:
+    # `your-client-secret-here` passes. `keep` stays when the redactor replaces the value.
+    "quoted-secret": re.compile(
+        r"(?P<keep>(?:[Ss]ecret|SECRET|[Tt]oken|TOKEN|[Pp]assword|PASSWORD|API-?KEY"
+        r"|(?<!PRIMARY)(?<!FOREIGN)(?<!SORT)(?<!PARTITION)(?<!CACHE)[_-]KEY"
+        r"|(?:[Aa]pi|API|[Ss]ecret|[Pp]rivate|[Aa]ccess|[Ss]igning|[Cc]lient|[Ee]ncryption|[Aa]uth)"
+        r"[_-]?[Kk]ey)"
+        r"\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`])"
+        r"(?:(?=[^\s\"'`\\]*[0-9])|(?=[^\s\"'`\\]*[a-z])(?=[^\s\"'`\\]*[A-Z]))"
+        r"[A-Za-z0-9_\-+/=]{16}[^\s\"'`\\]*"
+    ),
     "assigned-secret": re.compile(
         r"(?i)\b[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[ \t]*=[ \t]*['\"]?[A-Za-z0-9_\-]{16,}"
     ),
@@ -67,6 +83,35 @@ LOCAL_HOST_RE = re.compile(
 # A noreply author email holds the GitHub account ID and login: `<id>+<login>@…`.
 NOREPLY_EMAIL_RE = re.compile(
     r"(\d+)\+([A-Za-z0-9._-]+)@users\.noreply\.github\.com", re.IGNORECASE
+)
+
+# An account or organization ID next to its label: `"accountUuid": "…"`, `organization_id=…`,
+# `"account": {"uuid": "…"}`, `"organizations": ["…"]` or `/organizations/<uuid>`. Any number of backslashes may stand
+# before a quote, as a log holds JSON inside JSON; the runs have a limit, so that a long one
+# after a label takes no quadratic time. The value is a UUID, with or without dashes, or its
+# first 8 characters or more. Eight digits alone count only as a quoted `uuid`: as an `id` they
+# are more likely another number. `keep` is what the redactor leaves in place, so that the JSON
+# around the ID stays valid.
+_LABEL_END = r"[\\\"'`* \t]{0,80}[:=][\\\"'`* \t]{0,80}"
+# From `account` to a field of its object, past other fields and escaped line breaks.
+_INTO_OBJECT = r"s?[\\\"'` \t]{0,80}[:=][\\n\[ \t]{0,80}\{[^{}\n]{0,200}?(?<![\w-])"
+ACCOUNT_ID_RE = re.compile(
+    r"(?P<keep>(?:[Aa]ccount|ACCOUNT|[Oo]rgani[sz]ation|ORGANI[SZ]ATION|(?<![A-Za-z])(?:[Oo]rg|ORG))"
+    rf"(?:(?:[ _-]?|{_INTO_OBJECT})(?:(?P<uuid>[Uu]uid|UUID)|[Ii]d|ID){_LABEL_END}"
+    r"|s[\\/]{1,40}(?=[0-9A-Fa-f]{8}-)"
+    # `"organizations": ["…", "…"]`, also past the ones already redacted.
+    r"|(?:[ _-]?(?:[Uu]uid|UUID|[Ii]d|ID))?s[\\\"'` \t]{0,80}[:=][\\n \t]{0,80}"
+    r"\[(?:<id>|[\\n\"'`, \t]){0,200}(?=[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-)))"
+    r"(?:(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-)[0-9A-Fa-f]{8}[0-9A-Fa-f-]{0,28}"
+    r"|(?(uuid)(?<=[\"'`])[0-9]{8}|(?!)))(?![0-9A-Za-z-])"
+)
+# Claude Code names the folder of synced skills `<account>_<organization>`. A pair of UUIDs
+# is that name on its own (`ls`), or in the encoded name of a project folder.
+_UUID = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+SYNCED_FOLDER_RE = re.compile(
+    rf"{_UUID}[_-]{_UUID}|(?P<keep>synced[\\/]+)"
+    # A part of one; eight digits need more behind them, as a date does not have.
+    r"(?=[0-9]{0,7}[A-Fa-f]|[0-9]{8}-[0-9A-Fa-f]{4})[0-9A-Fa-f]{8}(?![0-9A-Za-z])[0-9A-Fa-f_-]*"
 )
 PERSONAL = "personal identifier (home path, username or name)"
 
@@ -223,6 +268,38 @@ def _near_assigned_secret(text: str) -> Iterator[int]:
             yield m.start()
 
 
+SECRET_WORDS = ("ecret", "ECRET", "oken", "OKEN", "assword", "ASSWORD", "key", "Key", "KEY")
+QUOTED_VALUE_RE = re.compile(
+    rf"(?:{'|'.join(SECRET_WORDS)})\\*[\"'`]?[ \t]*[:=][ \t]*\\*[\"'`][A-Za-z0-9_\-+/=]{{16}}"
+)
+
+
+def _near_quoted_secret(text: str) -> Iterator[int]:
+    """Ends of a secret's name (or of another name) with a long quoted value behind them."""
+    for at in _offsets(text, *SECRET_WORDS):
+        if QUOTED_VALUE_RE.match(text, at):
+            yield at
+
+
+ACCOUNT_WORDS = ("ccount", "CCOUNT", "rgani", "RGANI", "org", "Org", "ORG")
+
+
+def _near_account_id(text: str) -> Iterator[int]:
+    """Labels with an ID behind them. A word is found from its first or its second letter."""
+    for at in _offsets(text, *ACCOUNT_WORDS):
+        if ACCOUNT_ID_RE.match(text, at) or (at and ACCOUNT_ID_RE.match(text, at - 1)):
+            yield at
+
+
+UUID_PAIR_RE = re.compile(r"-[0-9A-Fa-f]{12}[_-][0-9A-Fa-f]{8}-")
+
+
+def _near_synced_folder(text: str) -> Iterator[int]:
+    yield from _offsets(text, "synced/", "synced\\")
+    for m in UUID_PAIR_RE.finditer(text):
+        yield m.start()
+
+
 EMAIL_DOMAIN_RE = re.compile(r"@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 EMAIL_LOCAL_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-"
@@ -325,23 +402,44 @@ class _Check(NamedTuple):
         return self.pattern.sub(replacement, text)
 
 
+SECRETS_NEAR = {"assigned-secret": _near_assigned_secret, "quoted-secret": _near_quoted_secret}
 SECRET_CHECKS = {
-    name: _Check(
-        f"secret ({name})", pat, _near_assigned_secret if name == "assigned-secret" else None
-    )
+    name: _Check(f"secret ({name})", pat, SECRETS_NEAR.get(name))
     for name, pat in SECRET_PATTERNS.items()
 }
 EMAIL_CHECK = _Check("email address", EMAIL_RE, _near_email)
 NOREPLY_CHECK = _Check("GitHub account ID", NOREPLY_ID_RE, _near("@users.noreply.github.com"))
+ACCOUNT_CHECK = _Check("account or organization ID", ACCOUNT_ID_RE, _near_account_id)
+SYNCED_CHECK = _Check(
+    "synced skills folder (account IDs)", SYNCED_FOLDER_RE, _near_synced_folder
+)
 TMP_CHECK = _Check("machine temp path", TMP_PATH_RE, _near("/tmp/", "/var/folders/"))
 HOME_CHECK = _Check("home path", HOME_PATH_RE, _near("/Users", "/home"))
 HOST_CHECK = _Check("machine hostname", LOCAL_HOST_RE, _near(".local"))
 
 
+def _secret_replacement(name: str) -> str:
+    keep = r"\g<keep>" if "keep" in SECRET_PATTERNS[name].groupindex else ""
+    return f"{keep}<secret:{name}>"
+
+
+def redact_labelled(text: str) -> str:
+    """Replace the values that only their label gives away, and nothing else. In a line of
+    JSON the label can be a key and the value a string of its own, so the redactor runs this
+    on the whole line too; what it leaves stays valid JSON."""
+    text = SECRET_CHECKS["quoted-secret"].sub(_secret_replacement("quoted-secret"), text)
+    # An object with both a `uuid` and an `id` gives them up one at a time.
+    while (redacted := ACCOUNT_CHECK.sub(r"\g<keep><id>", text)) != text:
+        text = redacted
+    return text
+
+
 def redact_text(text: str) -> str:
     """Replace secrets, emails, temp and home paths, hostnames and personal tokens."""
     for name, check in SECRET_CHECKS.items():
-        text = check.sub(f"<secret:{name}>", text)
+        text = check.sub(_secret_replacement(name), text)
+    text = redact_labelled(text)
+    text = SYNCED_CHECK.sub(r"\g<keep><id>", text)
     text = NOREPLY_CHECK.sub("<id>", text)
     text = EMAIL_CHECK.sub("<email>", text)
     text = TMP_CHECK.sub("<tmp>", text)
@@ -373,7 +471,7 @@ def scan(text: str, *, personal: bool = True) -> list[Finding]:
             if (at := check.first(text)) is not None:
                 found[check.kind] = at
 
-    run([*SECRET_CHECKS.values(), EMAIL_CHECK, NOREPLY_CHECK])
+    run([*SECRET_CHECKS.values(), EMAIL_CHECK, NOREPLY_CHECK, ACCOUNT_CHECK, SYNCED_CHECK])
     for at, token in _personal_hits(text):
         found.setdefault(token.label, at)
     if personal:

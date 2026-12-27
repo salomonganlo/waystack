@@ -16,12 +16,13 @@ from fastapi.responses import RedirectResponse, Response
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain import gap
 from app.domain.profile import Level
+from app.domain.safe_input import whole_number
 from app.gap_changes import exclude_from_gap, find_adjustment, skill_named
 from app.htmx import is_htmx
 from app.models import Roadmap
 from app.roadmaps import Roadmaps
 from app.skill_profile import ProfileError
-from app.web import CurrentRoadmaps, RowId, Today
+from app.web import MAX_ROW_ID, CurrentRoadmaps, RowId, Today
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}")
 
@@ -36,16 +37,12 @@ def _target_level(raw: str) -> Level:
 
 
 def _posted_skill(skill_id: str, custom_skill_id: str) -> gap.SkillKey | None:
-    """The posted graph skill id or custom skill id; None when neither is an ASCII number."""
-    if _is_id(skill_id):
-        return int(skill_id)
-    if _is_id(custom_skill_id):
-        return gap.CustomSkillRef(int(custom_skill_id))
+    """The posted graph skill id or custom skill id; None when neither can be one."""
+    if (graph_id := whole_number(skill_id, most=MAX_ROW_ID)) is not None:
+        return graph_id
+    if (custom_id := whole_number(custom_skill_id, most=MAX_ROW_ID)) is not None:
+        return gap.CustomSkillRef(custom_id)
     return None
-
-
-def _is_id(raw: str) -> bool:
-    return raw.isascii() and raw.isdecimal()
 
 
 @dataclass(frozen=True, slots=True)

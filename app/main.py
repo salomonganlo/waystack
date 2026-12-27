@@ -47,8 +47,16 @@ from app.db import create_db_engine, earlier_file_notice
 from app.domain.goal_templates import load_goal_templates
 from app.domain.skill_graph import load_skill_graph
 from app.error_reporting import init_error_reporting
+from app.form_text import verify_form_text
 from app.github import PublicGitHubClient
-from app.hosting import NeverStoredMiddleware, UnsafeConfiguration, check_startup, served_hosts
+from app.hosting import (
+    NeverStoredMiddleware,
+    SecurityHeadersMiddleware,
+    UnsafeConfiguration,
+    check_startup,
+    security_headers,
+    served_hosts,
+)
 from app.kept_usage import Fingerprints
 from app.ledger import Ledger, LedgerMeter
 from app.llm.factory import build_chat_models
@@ -162,6 +170,9 @@ def create_app(
                 ),
             ):
                 app.state.github_client = _github_client(settings, http)
+                app.state.github_imports_per_hour = (
+                    settings.github_imports_per_hour if hosted else None
+                )
                 app.state.sign_in = sign_in
                 app.state.sign_in_removals = removals
                 yield
@@ -172,7 +183,7 @@ def create_app(
     app = FastAPI(
         title="Waystack",
         lifespan=lifespan,
-        dependencies=[Depends(verify_csrf)],
+        dependencies=[Depends(verify_form_text), Depends(verify_csrf)],
         # Without a schema there is no /docs or /redoc either: they are not public.
         openapi_url=None if hosted else "/openapi.json",
     )
@@ -192,10 +203,17 @@ def create_app(
     )
     if hosted:
         app.add_middleware(NeverStoredMiddleware)
-    # Added last, so it runs first: a request under another name reaches nothing else.
+    # Added after the others, so it runs before them: a request under another name reaches
+    # nothing else.
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=served_hosts(settings), www_redirect=False
     )
+    if hosted:
+        assert settings.oidc_issuer and settings.public_url  # `check_startup`
+        app.add_middleware(
+            SecurityHeadersMiddleware,
+            headers=security_headers(settings.oidc_issuer, settings.public_url),
+        )
     app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
     app.include_router(accounts.router if hosted else developers.router)
     # Says itself who may open it: more than the other pages do (#262).

@@ -42,6 +42,7 @@ from app.domain.runway import (
 )
 from app.domain.skill_graph import SkillGraph
 from app.domain.target_companies import company_key, shared_domain
+from app.llm.failures import joined_reasons
 from app.models import (
     Developer,
     EvidenceSubmission,
@@ -545,10 +546,10 @@ def ai_notice(
     goal_fell_back = goal.goal_source is GoalSource.FALLBACK
     goal_reason = goal.ai_unavailable_reason if goal_fell_back else None
     version_reason = version.ai_unavailable_reason if version else None
-    reasons = dict.fromkeys(reason for reason in (goal_reason, version_reason) if reason)
+    reasons = joined_reasons(goal_reason, version_reason)
     if not (goal_fell_back or reasons or stays):
         return None
-    return Notice("; ".join(reasons) or None, stays)
+    return Notice(reasons, stays)
 
 
 def roadmap_page_context(

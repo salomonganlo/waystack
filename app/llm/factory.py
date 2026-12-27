@@ -33,6 +33,7 @@ from openai import LengthFinishReasonError
 from pydantic import BaseModel, SecretStr
 
 from app.config import LLMProvider, ModelChoice, Settings
+from app.domain.safe_input import is_storable
 from app.llm.deadline import within_deadline
 from app.llm.failures import (
     AIFailure,
@@ -327,21 +328,21 @@ def _answered[S: BaseModel](answer: S | None) -> S:
     database could not store its text."""
     if answer is None:
         raise NoStructuredAnswer("the model gave no structured answer")
-    if _has_nul(answer.model_dump()):
-        raise UnstorableAnswer("the answer has a NUL character")
+    if not _is_storable(answer.model_dump()):
+        raise UnstorableAnswer("the answer has a character that is not text")
     return answer
 
 
-def _has_nul(value: object) -> bool:
+def _is_storable(value: object) -> bool:
     match value:
         case str():
-            return "\x00" in value
+            return is_storable(value)
         case dict():
-            return any(map(_has_nul, cast(dict[str, object], value).values()))
+            return all(map(_is_storable, cast(dict[str, object], value).values()))
         case list() | tuple() | set() | frozenset():
-            return any(map(_has_nul, cast(Iterable[object], value)))
+            return all(map(_is_storable, cast(Iterable[object], value)))
         case _:
-            return False
+            return True
 
 
 def build_chat_models(

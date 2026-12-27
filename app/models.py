@@ -129,6 +129,9 @@ class Account(SQLModel, table=True):
     created_at: datetime
     last_sign_in_at: datetime
     last_active_at: datetime  # at most a day behind, assistants included
+    # GitHub imports in the hour that began at `github_imports_since` (`app/github_import.py`).
+    github_imports: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    github_imports_since: datetime | None = None
     # As of the last sign-in; assistants get nothing while it is set. A browser has its session's.
     email_refusal: EmailRefusal | None = Field(default=None, sa_type=stored_as_text(EmailRefusal))
 

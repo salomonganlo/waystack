@@ -160,14 +160,15 @@ def _with_companies(
     result: AIResult[MarketCheck], companies: tuple[CompanyPosts, ...]
 ) -> AIResult[MarketCheck | None]:
     """The counted check with the target companies' posts; a company whose search failed
-    adds "target company search unavailable" to the notice, with why the app refused it."""
+    adds "target company search unavailable" to the notice, with why the app refused it,
+    unless the counting was refused for the same reason."""
     check = replace(result.value, companies=companies)
     if not any(group.failed for group in companies):
         return replace(result, value=check)
-    reasons = [result.failure.reason] if result.failure else []
-    refusals = [group.refusal for group in companies if group.refusal]
+    counting = result.reason or ""
+    refusals = [r for group in companies if (r := group.refusal) and r not in counting]
     failed = _with_refusal(COMPANY_SEARCH_UNAVAILABLE, refusals)
-    failure = AIFailure("; ".join([*reasons, failed]), final=False)
+    failure = AIFailure("; ".join(filter(None, [counting, failed])), final=False)
     return replace(result, value=check, failure=failure)
 
 

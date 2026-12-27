@@ -1,7 +1,7 @@
 """keep whether the email of an account is refused
 
 Revision ID: 5f60d411b5e2
-Revises: 65ba80f083b4
+Revises: 69885bd3cc3a
 Create Date: 2026-12-26 02:31:48.729794
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "5f60d411b5e2"
-down_revision: str | Sequence[str] | None = "65ba80f083b4"
+down_revision: str | Sequence[str] | None = "69885bd3cc3a"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

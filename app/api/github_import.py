@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from app.api.profile import render_profile, render_skill_list
 from app.domain.github_import import is_github_username
 from app.domain.profile import Level
+from app.domain.safe_input import whole_number
 from app.domain.skill_graph import SkillGraph
 from app.github_import import (
     INVALID_USERNAME,
@@ -24,6 +25,7 @@ from app.github_import import (
     DetectedRow,
     ImportScan,
     Outcome,
+    TooManyImports,
     confirm_skills,
     detected_rows,
     scan_github,
@@ -40,11 +42,13 @@ from app.skill_profile import (
     profile_rows,
 )
 from app.web import (
+    MAX_ROW_ID,
     ConfiguredModels,
     CurrentRoadmaps,
+    CurrentTime,
     GitHub,
+    ImportsPerHour,
     Today,
-    release_connection,
     templates,
 )
 
@@ -89,6 +93,8 @@ async def import_from_github(
     request: Request,
     roadmaps: CurrentRoadmaps,
     github: GitHub,
+    per_hour: ImportsPerHour,
+    now: CurrentTime,
     username: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     username = username.strip()
@@ -96,8 +102,12 @@ async def import_from_github(
         return _render_detected(
             request, error=INVALID_USERNAME, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
         )
-    await run_in_threadpool(release_connection, roadmaps.session)  # read by the dependencies
-    scan = await scan_github(github, username)
+    try:
+        scan = await scan_github(roadmaps, github, username, per_hour=per_hour, now=now)
+    except TooManyImports as exc:
+        return _render_detected(
+            request, error=str(exc), status_code=status.HTTP_429_TOO_MANY_REQUESTS
+        )
     if scan.notice and not scan.repos:
         return _render_detected(request, error=scan.notice)  # 200: manual entry goes on
     return await run_in_threadpool(_render_scan, request, roadmaps, scan)
@@ -122,8 +132,9 @@ def _checked(
         name = checked_custom_name(graph, value)
         return Confirmation(rating, custom_name=name, add=add, replace=replace)
     except ProfileError as exc:
-        if kind == "id" and value.isdecimal() and int(value) in graph:
-            label = graph[int(value)].name
+        skill_id = whole_number(value, most=MAX_ROW_ID) if kind == "id" else None
+        if skill_id is not None and skill_id in graph:
+            label = graph[skill_id].name
         else:
             label = value or "A skill"
         raise ProfileError(f"{label}: {exc}") from exc

@@ -2,13 +2,17 @@
 """PreToolUse guard on Bash: git history stays as it is.
 
 Blocked, on every branch and whether or not the commits are pushed: `rebase`, `commit --amend`,
-`commit --fixup`/`--squash`, `reset --hard`, `filter-branch`, `filter-repo`, `replace`,
+`commit --fixup`/`--squash`, `commit --no-verify`, `reset --hard`, `filter-branch`, `filter-repo`, `replace`,
 `pull --rebase`, `merge --squash`, rebase settings, force and mirror pushes, pushes that delete
-a branch or a tag, and squash or rebase merges on GitHub.
+a branch or a tag or skip the pre-push hook, another `core.hooksPath` than `.githooks`, and on
+GitHub: squash and rebase merges, merges and closed pull requests that delete the branch, the
+setting that deletes merged branches, `gh release delete --cleanup-tag`, `gh repo delete`, and the `gh api` calls
+that do the same (REST, or a GraphQL query on the command line).
 
 Only real command words count (see `_shell.py`): commit messages, quoted text and heredoc bodies
 are data. A command the parser cannot follow (`python -c`, `find -exec`) is searched as text.
-Out of scope: git aliases already in the config, and script files.
+Out of scope: git aliases already in the config, script files, and a `gh api` body read from a
+file (`--input body.json`) or an endpoint in a variable.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from _shell import (
     heredoc_body,
     nested_script,
     positional,
+    printed,
     restore,
     segments,
     standard_input,
@@ -42,14 +47,40 @@ DATA_COMMANDS = {
     "sed", "jq", "ls", "diff", "wc", "sort",
 }  # fmt: skip
 GIT_OPTION = r"(?:\s+-(?:[Cc]\s+)?\S+)*"
+GH_OPTION = r"(?:\s+-(?:R\s+|-repo\s+)?\S+)*"
 REWRITE_TEXT = re.compile(
     rf"\bgit{GIT_OPTION}\s+(?:rebase|filter-branch|filter-repo)\b"
-    rf"|\bgit{GIT_OPTION}\s+commit\b[^;&|\n]*\s--amend\b"
+    rf"|\bgit{GIT_OPTION}\s+commit\b[^;&|\n]*\s--(?:amend|no-veri\w*)\b"
     rf"|\bgit{GIT_OPTION}\s+reset\b[^;&|\n]*\s--hard\b"
-    rf"|\bgit{GIT_OPTION}\s+push\b[^;&|\n]*(?:--force|--mirror|--delete|\s-[fd]\b|\s\+\S)"
-    r"|\bgh\s+pr\s+merge\b[^;&|\n]*\s--(?:squash|rebase)\b"
+    rf"|\bgit{GIT_OPTION}\s+push\b[^;&|\n]*(?:--force|--mirror|--delete|--no-veri|\s-[fd]\b|\s\+\S)"
+    rf"|\bgh{GH_OPTION}\s+pr{GH_OPTION}\s+merge\b[^;&|\n]*"
+    r"\s(?:--(?:squash|rebase|delete-branch)|-[A-Za-z]*[srd])\b"
+    rf"|\bgh{GH_OPTION}\s+pr{GH_OPTION}\s+close\b[^;&|\n]*\s(?:--delete-branch|-[A-Za-z]*d)\b"
+    rf"|\bgit{GIT_OPTION}\s+config\b[^;&|\n]*(?:unset\b[^;&|\n]*\b(?i:core\.hookspath)"
+    r"|\b(?i:core\.hookspath)\s+(?!\.githooks\b)[^\s'\";&|)])"
+    rf"|\bgh{GH_OPTION}\s+repo{GH_OPTION}\s+delete\b"
+    r"|\bgh\s+release\b[^;&|\n]*\s--cleanup-tag\b"
+    r"|\bgh\s+api\b(?=[^;&|\n]*\bDELETE\b)[^;&|\n]*/git/refs\b"
+    r"|\bgh\s+api\b[^;&|\n]*\bmerge_method=(?:squash|rebase)\b"
 )
 GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+GH_API_VALUE_OPTIONS = {
+    "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "-q", "--jq",
+    "-t", "--template", "-p", "--preview", "--cache", "--hostname", "--input", "-R", "--repo",
+}  # fmt: skip
+GH_API_FIELD = re.compile(r"(?:-[A-Za-z]*[fF]=?|--(?:raw-)?field=)?(\w+)=(.*)", re.DOTALL)
+GH_API_METHOD = re.compile(r"(?i)(?:-[a-z]*X=?|--method=)([a-z]+)")
+# In the body or the address of a merge request, and in a GraphQL query.
+SQUASH_BODY = re.compile(r"""["']merge_method["']\s*:\s*["'](?:squash|rebase)["']""")
+SQUASH_QUERY = re.compile(r"[?&]merge_method=(?:squash|rebase)\b")
+GRAPHQL_REWRITE = re.compile(r"\b(?:deleteRef|mergeMethod\s*:\s*(?:SQUASH|REBASE))\b")
+WHOLE_REPOSITORY = re.compile(r"(?:https?://[^/]+)?/?repos/[^/]+/[^/]+/?")
+HOOKS_PATH = "core.hookspath"
+COMMIT_VALUE_OPTIONS = {
+    "--message", "--file", "--reuse-message", "--reedit-message", "--template", "--author",
+    "--date", "--trailer", "--cleanup", "--pathspec-from-file",
+}  # fmt: skip
+FALSE = {"0", "f", "F", "false", "FALSE", "False"}  # as gh reads a flag's value
 PUSH_VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 
 
@@ -98,8 +129,48 @@ def check_push(args: list[str]) -> None:
             block("a force, mirror or prune push can remove published commits")
         if long_option(arg, "--delete", 4) or short_flag(arg, "d"):
             block("the push would delete a branch or a tag")
+        if long_option(arg, "--no-verify", 8):
+            block("the push would skip the pre-push checks")
     if any(len(ref) > 1 and ref[0] == ":" for ref in positional(args, PUSH_VALUE_OPTIONS)):
         block("the push would delete a branch or a tag")
+
+
+def skips_hooks(args: list[str]) -> bool:
+    """Whether `git commit` gets `--no-verify` or `-n`, alone or bundled (`-anm x`)."""
+    value = False
+    for arg in args:
+        if value:
+            value = False
+        elif arg == "--":
+            return False
+        elif long_option(arg, "--no-verify", 8):
+            return True
+        elif arg in COMMIT_VALUE_OPTIONS:
+            value = True
+        elif re.match(r"-[A-Za-z]", arg):
+            flags = re.split(r"[mFCctuS]", arg[1:], maxsplit=1)  # the rest is a value
+            if "n" in flags[0]:
+                return True
+            value = flags[1:] == [""] and arg[-1] not in "uS"  # those two only take a glued one
+    return False
+
+
+def check_hooks_path(args: list[str]) -> None:
+    """Check the arguments of a `git config` that names core.hooksPath: only reading it, and the
+    documented setup, leave the checks on."""
+    words = [arg.lower() for arg in args]
+    if any(long_option(arg, "--remove-section", 5) for arg in args) or "remove-section" in words:
+        if "core" in words:
+            block("it would remove the setting that runs the git hooks")
+    if HOOKS_PATH not in words:
+        return
+    at = words.index(HOOKS_PATH)
+    if any(word.startswith("--uns") for word in words) or "unset" in words[:at]:
+        block("it would turn the git hooks off")
+    if "get" in words[:at] or any(word.startswith("--get") for word in words):
+        return
+    if any(value != ".githooks" for value in positional(args[at + 1 :], set())):
+        block("the git hooks live in .githooks")
 
 
 def check_git(args: list[str]) -> None:
@@ -112,6 +183,8 @@ def check_git(args: list[str]) -> None:
         long_option(arg, name, 4) for arg in rest for name in ("--amend", "--fixup", "--squash")
     ):
         block("amending or fixup commits rewrite history")
+    if sub == "commit" and skips_hooks(rest):
+        block("the commit would skip the pre-commit checks")
     if sub == "pull" and any(
         arg == "-r"
         or (long_option(arg, "--rebase", 4) and arg.partition("=")[2] not in {"false", "no"})
@@ -122,6 +195,17 @@ def check_git(args: list[str]) -> None:
         block("`git reset --hard` can drop commits and uncommitted work")
     if sub == "merge" and any(long_option(arg, "--squash", 4) for arg in rest):
         block("squash merges lose the commit trail")
+    if any(name == "--config-env" and value.lower().startswith(HOOKS_PATH) for name, value in options):
+        block("the command would skip the git hooks")
+    if any(
+        name == "-c"
+        and value.lower().startswith(HOOKS_PATH)
+        and value.partition("=")[2] != ".githooks"
+        for name, value in options
+    ):
+        block("the command would skip the git hooks")
+    if sub == "config":
+        check_hooks_path(rest)
     if sub == "push":
         check_push(rest)
     if sub == "config" and any(re.search(r"(?i)rebase|autosquash", arg) for arg in rest):
@@ -132,16 +216,63 @@ def check_git(args: list[str]) -> None:
         block(f"`git {sub}` runs a history-rewriting command")
 
 
-def check_gh(args: list[str]) -> None:
+def check_gh(args: list[str], body: str) -> None:
+    """Check a gh command; `body` is what it can read on its standard input."""
     words = positional(args, {"-R", "--repo"})
-    if words[:2] == ["pr", "merge"] and any(
-        long_option(arg, "--squash", 3)
-        or long_option(arg, "--rebase", 4)
-        or short_flag(arg, "s")
-        or short_flag(arg, "r")
+    flags = [arg.partition("=")[0] if arg.startswith("-") else arg for arg in args]
+    if words[:2] == ["pr", "merge"]:
+        if any(
+            long_option(arg, "--squash", 3)
+            or long_option(arg, "--rebase", 4)
+            or short_flag(arg, "s")
+            or short_flag(arg, "r")
+            for arg in flags
+        ):
+            block("squash or rebase merge on GitHub")
+        if any(long_option(arg, "--delete-branch", 4) or short_flag(arg, "d") for arg in flags):
+            block("the merge would delete the branch on GitHub")
+    if words[:2] == ["pr", "close"]:
+        if any(long_option(arg, "--delete-branch", 4) or short_flag(arg, "d") for arg in flags):
+            block("it would delete the branch on GitHub")
+    if words[:2] == ["repo", "edit"] and any(
+        arg.partition("=")[0] == "--delete-branch-on-merge" and arg.partition("=")[2] not in FALSE
         for arg in args
     ):
+        block("GitHub would delete each merged branch")
+    if words[:2] == ["release", "delete"] and "--cleanup-tag" in flags:
+        block("it would delete the release's tag")
+    if words[:2] == ["repo", "delete"]:
+        block("it would delete the repository")
+    if words[:1] == ["api"]:
+        check_gh_api(args, body)
+
+
+def check_gh_api(args: list[str], body: str) -> None:
+    fields = dict(match.groups() for match in map(GH_API_FIELD.fullmatch, args) if match)
+    # The address of the call, and the method after a bundle such as `-iX DELETE`.
+    words = positional(args, GH_API_VALUE_OPTIONS)[1:]
+    refs, method = any("/git/refs" in word for word in words), ""
+    for arg, after in zip(args, [*args[1:], ""]):
+        if arg == "--method" or re.fullmatch(r"-[A-Za-z]*X", arg):
+            method = after.upper()
+        elif match := GH_API_METHOD.fullmatch(arg):
+            method = match[1].upper()
+    if method == "DELETE" and refs:
+        block("it would delete a branch or a tag on GitHub")
+    if method == "DELETE" and any(map(WHOLE_REPOSITORY.fullmatch, words)):
+        block("it would delete the repository")
+    if refs and fields.get("force", "").lower() == "true":
+        block("it would force-push a branch or a tag on GitHub")
+    if fields.get("delete_branch_on_merge", "").lower() == "true":
+        block("GitHub would delete each merged branch")
+    if (
+        fields.get("merge_method", "").lower() in {"squash", "rebase"}
+        or any(map(SQUASH_QUERY.search, words))
+        or SQUASH_BODY.search(body)
+    ):
         block("squash or rebase merge on GitHub")
+    if "graphql" in words and GRAPHQL_REWRITE.search(f"{fields.get('query', '')} {body}"):
+        block("the query deletes a branch or a tag, or squashes or rebases a merge")
 
 
 def check(cmd: str) -> None:
@@ -170,7 +301,12 @@ def check(cmd: str) -> None:
             for index in PLACEHOLDER.findall(token):
                 check(inner[int(index)])
         toks = [restore(token, inner) for token in toks]
-        rest = unwrap(toks)[1]
+        prefix, rest = unwrap(toks)
+        if any(
+            name.startswith("GIT_CONFIG_") and HOOKS_PATH in value.lower()
+            for name, value in prefix.assigned.items()
+        ):
+            block("the variable would turn the git hooks off")
         piped, producer = (producer if PIPE.search(operator) else []), rest
         if not rest:
             continue
@@ -182,7 +318,7 @@ def check(cmd: str) -> None:
         elif head == "git":
             check_git(words[1:])
         elif head == "gh":
-            check_gh(words[1:])
+            check_gh(words[1:], standard_input(rest)[1] or printed(piped) or "")
         elif head not in DATA_COMMANDS | SHELLS:
             fed = [heredoc_body(tok) or tok for tok in rest]
             if REWRITE_TEXT.search(" ".join(fed)):

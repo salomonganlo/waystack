@@ -5,7 +5,7 @@ description: Full pre-submission audit against docs/CHALLENGE.md. Use when the u
 
 # Submission check
 
-1. Run `/export-logs`, then `python3 scripts/check_submission.py --final` and show the result.
+1. Run `python3 scripts/check_submission.py --final` and show the result.
 2. Run `/capability-check`.
 3. Spawn the `submission-auditor` subagent for an independent read of the repo against the rules.
 4. Check that recent decisions are recorded, in the worklog or in `docs/adr/`.
