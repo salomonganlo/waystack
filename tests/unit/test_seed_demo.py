@@ -171,6 +171,17 @@ def test_the_frontend_developer_has_a_fresh_ai_roadmap_and_an_older_react_one(
         assert len(excluded) == 1
         assert excluded[0].skill_id is not None
 
+        # Each change of the gap made its own version, so the history tells them apart.
+        react_versions = session.exec(
+            select(PathVersion).where(PathVersion.roadmap_id == react.id)
+        ).all()
+        docker = excluded[0].skill_id
+        with_docker = [any(s.skill_id == docker for s in v.steps) for v in react_versions]
+        with_rust = [any(s.custom_skill_id == rust.id for s in v.steps) for v in react_versions]
+        assert [v.number for v in react_versions] == [1, 2, 3, 4]
+        assert with_docker == [False, True, False, False]
+        assert with_rust == [False, False, False, True]
+
 
 def test_the_newcomer_has_no_skills_and_no_roadmap(engine: Engine) -> None:
     with Session(engine) as session:

@@ -130,8 +130,13 @@ def _choose_goal(client: TestClient, template_id: str, *, hours_per_week: int = 
     answers = {"hours_per_week": hours_per_week, "preferred_format": "hands-on"}
     chosen = client.post(f"{API_PREFIX}/roadmaps", json={"template_id": template_id} | answers)
     roadmap = f"{API_PREFIX}/roadmaps/{chosen.raise_for_status().json()['id']}"
-    client.get(f"{roadmap}/path").raise_for_status()
+    _plan(client, roadmap)
     return roadmap
+
+
+def _plan(client: TestClient, roadmap: str) -> None:
+    """Read the path, which makes a new version of it when something changed."""
+    client.get(f"{roadmap}/path").raise_for_status()
 
 
 def _python_developer(client: TestClient, engine: Engine, graph: SkillGraph) -> None:
@@ -191,10 +196,12 @@ def _frontend_developer(client: TestClient, graph: SkillGraph) -> None:
     # Docker joins the gap first: only a skill in the gap can be excluded.
     added = {"name": "Docker", "level": "Beginner"}
     client.post(f"{react}/gap/additions", json=added).raise_for_status()
+    _plan(client, react)
     client.post(f"{react}/gap/exclusions", json={"skill_id": docker.id}).raise_for_status()
+    _plan(client, react)
     added = {"name": "Rust", "level": "Beginner"}
     client.post(f"{react}/gap/additions", json=added).raise_for_status()
-    client.get(f"{react}/path").raise_for_status()  # re-planned after the adjustments
+    _plan(client, react)
     _choose_goal(client, "ai-engineer", hours_per_week=5)  # active; version 1 only
 
 
