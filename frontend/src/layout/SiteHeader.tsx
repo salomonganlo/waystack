@@ -4,6 +4,7 @@ import type { HeaderDeadline } from "../api/generated/model";
 import { useNotify } from "../notices";
 import { useSession } from "../session";
 import { Button, buttonClass } from "../ui";
+import { useLeaving } from "../unsaved";
 
 const ITEM =
   "whitespace-nowrap rounded px-1.5 py-1 font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-800";
@@ -87,11 +88,12 @@ function Deadline({ deadline, roadmapId }: { deadline: HeaderDeadline; roadmapId
 
 function SwitchDeveloper() {
   const notify = useNotify();
+  const leaving = useLeaving();
   const leave = useLeaveDeveloper({
     mutation: { onError: (error) => notify({ tone: "error", text: error.message }) },
   });
   return (
-    <Button look="small" busy={leave.isPending} onClick={() => leave.mutate()}>
+    <Button look="small" busy={leave.isPending} onClick={() => leaving(() => leave.mutate())}>
       Switch developer
     </Button>
   );

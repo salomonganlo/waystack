@@ -106,6 +106,10 @@ Each gives the same fallback with a different reason (from `app/llm/failures.py`
 - Use a current Chromium or Firefox with the devtools Network tab open: htmx answers show there.
 - For **[no JS]** scenarios, turn JavaScript off for `127.0.0.1` in the browser's site settings, and back on afterwards.
 
+### 0.7 The new website
+
+`make website` builds it, and the app serves it at `/app`; with `make dev` it is also at <http://127.0.0.1:5173/app/>. It knows the same developer as the current pages. Where a scenario has a "New website" line, do it there too: once with the keyboard alone (Tab, Shift+Tab, Enter, Space, the arrow keys), and once at 375 px wide (devtools, device toolbar). Expected at 375 px: nothing is wider than the screen.
+
 ## 1. Skill profile
 
 Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; decisions D3 + D13, D14, D18, D44.
@@ -135,6 +139,8 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 7. Try years `1.5` or `51`. Expected: the browser refuses the field (`step="1"`, `max="50"`); nothing is stored.
 8. Click "Remove" on a row; reload. Expected: it is gone.
 
+- **New website:** `/app/profile`, the same steps. By keyboard: Tab to "Search" and type; Tab to the list and choose with the arrow keys; Tab to "Years of experience" and press Enter to add. A line under the button says what is in your profile now. In a row, Tab to the level, the years, "Save" and "Remove"; "… saved." or "… removed." shows under the list. A refused skill (step 6) says why above its own form, not above the table. At 375 px a skill takes three lines in place of a table row.
+
 - [ ] 1.2 passes · checks #2, #18, #19 (a crafted id gives 422, not reproducible by hand), #56, D14
 
 ### 1.3 Import from GitHub **[GitHub]**
@@ -153,6 +159,8 @@ Capability 1. Issues #2, #3, #18, #19, #20, #21, #28, #47, #56, #72 (PR), #114; 
 - Failure variants (no AI involved): rate limit "GitHub is limiting requests from this server right now. Try again in a while, or add your skills by hand." (plus "This server has no GitHub token: setting GITHUB_TOKEN raises the hourly limit." when none is set); offline "GitHub could not be reached or gave an unexpected answer. You can still add your skills by hand."; GitHub 5xx "GitHub had an error on its side. Try again later, or add your skills by hand."; slow "GitHub took too long to answer. Try again, or add your skills by hand."
 - Hosted site only: a sixth import within an hour gives "You can import from GitHub 5 times an hour. Try again in N minutes, or add your skills by hand." above the list. Local mode has no limit.
 - Partial import: the list, under a notice with the real causes, e.g. "3 of 12 repositories could not be read, so some skills may be missing: GitHub is limiting requests from this server (2); GitHub took too long to answer (1)."
+
+- **New website:** `/app/profile`, the same steps. By keyboard: type the username and press Enter; Tab to a tick box and press Space; choose "Keep mine" or "Use suggested" with the arrow keys; Tab to "Add the N selected skills" and press Enter. The focus then goes to "N skills added to your profile.". The messages of steps 6 and 9 and of the failure variants show in the import part itself, each once.
 
 - [ ] 1.3 passes · checks #3, #28, #47, #72 (PR), #114, #189, #306, D3 + D13, D44
 
@@ -246,6 +254,8 @@ Capability 3. Issues #6, #8, #9, #35, #47, #190; decisions D5, D7.
 2. Expected: one card per tree of the skill graph with her skills: Python "Intermediate" (known), Git "Intermediate · done", SQL "Beginner → Intermediate" with a "Step 3" link; AI-assisted coding under "Outside the graph"; the trees with nothing known or needed folded under "Rest of the graph (N trees, nothing known or needed)".
 3. Click "Step 3". Expected: the roadmap scrolls to step 3 (SQL), her next step. A link to a folded step (a later "Step N") lands on it and opens it; it stays open when the market or AI answer redraws the path, unless you fold it again. With JavaScript off it lands on the one-line summary, folded (#219).
 4. As Sam Newcomer (empty profile), expected: no "Skill map" link in the header; opening `/skill-map` says "Your map is empty for now. Add your skills to your skill profile to see where you stand."
+
+- **New website:** `/app/skill-map`, the same steps. By keyboard: Tab goes from link to link; Enter follows a "Step N" link, and Enter on "Rest of the graph" opens it. Until the roadmap page is in the new website (#300), a step link opens a page that leads to the current one. At 375 px the trees stand in one column.
 
 - [ ] 3.5 passes · checks #190, #219
 
@@ -559,6 +569,8 @@ Issues #39, #65, #78, #79, #100, #107, #121, #135, #144, #153, #187; decisions D
 4. Open a page and click a header link without typing. Expected: no prompt.
 5. **[no JS]** Expected: no prompt and the forms work as before (the prompt is a small vendored script, progressive enhancement only).
 
+- **New website:** in `/app/profile`, with a goal typed or a question answered. A link, Back and "Switch developer" show the website's own "Leave without saving?": "Stay on this page" (or Esc) keeps what was typed. Closing the tab gets the browser's own question. After "Build my roadmap" nothing asks.
+
 - [ ] 11.4 passes · checks #187
 
 ## 12. From an assistant (MCP)
@@ -676,5 +688,6 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #225 | One-row site header: the active roadmap once | 1.1, 3.1, 3.4, 4.1, 4.4 |
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
 | #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |
+| #299 | New website: skill profile, GitHub import, skill map, goals | 1.2, 1.3, 3.5, 11.4 (their "New website" lines) |
 | #302 | MCP server | 12 (the hosted one: `tests/acceptance/test_mcp_hosted.py`) |
 | #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |

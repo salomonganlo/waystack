@@ -7,10 +7,12 @@ import {
   createContext,
   type InputHTMLAttributes,
   type ReactNode,
+  type SelectHTMLAttributes,
   useContext,
   useId,
 } from "react";
 import { ApiError } from "./api/client";
+import { OneRequest, useSend } from "./oneRequest";
 
 export const muted = "text-sm text-slate-500";
 
@@ -65,15 +67,19 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   busy?: boolean;
 }
 
-/** `aria-disabled` and not `disabled`, which would take the keyboard's focus away. */
+/** Two quick clicks send one request (`oneRequest.tsx`). `aria-disabled` and not `disabled`, which would take the keyboard's focus away. */
 export function Button({ look, busy, type = "button", onClick, className, ...rest }: ButtonProps) {
   const form = useContext(FormContext);
   const waits = busy ?? (type === "submit" && form.busy);
+  const send = useSend();
   return (
     <button
       type={type}
       aria-disabled={waits || undefined}
-      onClick={waits ? (event) => event.preventDefault() : onClick}
+      onClick={(event) => {
+        if (waits) event.preventDefault();
+        else if (onClick) send(() => onClick(event));
+      }}
       className={`${buttonClass(look)} ${className ?? ""}`}
       {...rest}
     />
@@ -102,7 +108,16 @@ interface FormProps {
 
 /** A form that sends one request: it shows why it was refused, marks the refused fields, and
  * sends nothing while a request is under way. */
-export function Form({ onSubmit, error, busy, className, children }: FormProps) {
+export function Form(props: FormProps) {
+  return (
+    <OneRequest>
+      <FormContent {...props} />
+    </OneRequest>
+  );
+}
+
+function FormContent({ onSubmit, error, busy, className, children }: FormProps) {
+  const send = useSend();
   const messageId = useId();
   const fields = error instanceof ApiError ? error.fields : {};
   return (
@@ -111,7 +126,8 @@ export function Form({ onSubmit, error, busy, className, children }: FormProps) 
         event.preventDefault();
         if (busy) return;
         const typed = [...new FormData(event.currentTarget)];
-        onSubmit(Object.fromEntries(typed.map(([name, value]) => [name, String(value)])));
+        const values = Object.fromEntries(typed.map(([name, value]) => [name, String(value)]));
+        send(() => onSubmit(values));
       }}
     >
       <ErrorMessage id={messageId} error={busy ? null : error} />
@@ -122,24 +138,54 @@ export function Form({ onSubmit, error, busy, className, children }: FormProps) 
   );
 }
 
+export const labelClass = "flex flex-col gap-1 text-sm font-medium text-slate-700";
+export const fieldClass =
+  "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500";
+
+/** What marks a field of a `Form` as refused, and names the reason. The fields below have it. */
+export function useRefusal(name: string) {
+  const { fields, messageId } = useContext(FormContext);
+  const refused = name in fields;
+  return {
+    "aria-invalid": refused || undefined,
+    "aria-describedby": refused ? messageId : undefined,
+  };
+}
+
 interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
   label: string;
   name: string;
 }
 
-export function TextField({ label, name, ...rest }: TextFieldProps) {
-  const { fields, messageId } = useContext(FormContext);
-  const refused = name in fields;
+export function TextField({ label, name, className, ...rest }: TextFieldProps) {
   return (
-    <label className="flex flex-col gap-1 text-sm font-medium text-slate-700">
+    <label className={labelClass}>
       {label}
       <input
         name={name}
-        aria-invalid={refused || undefined}
-        aria-describedby={refused ? messageId : undefined}
-        className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500"
+        {...useRefusal(name)}
+        className={`${fieldClass} ${className ?? ""}`}
         {...rest}
       />
+    </label>
+  );
+}
+
+interface SelectFieldProps extends SelectHTMLAttributes<HTMLSelectElement> {
+  label: string;
+  name: string;
+  options: readonly string[];
+}
+
+export function SelectField({ label, name, options, ...rest }: SelectFieldProps) {
+  return (
+    <label className={labelClass}>
+      {label}
+      <select name={name} {...useRefusal(name)} className={fieldClass} {...rest}>
+        {options.map((option) => (
+          <option key={option}>{option}</option>
+        ))}
+      </select>
     </label>
   );
 }
