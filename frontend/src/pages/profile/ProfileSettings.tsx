@@ -17,12 +17,14 @@ import type { DomainExperienceOut, PreferredModelOut, RunwayOut } from "../../ap
 import { DomainField } from "../../DomainField";
 import { shortDay } from "../../dates";
 import { useKeptFocus, useNamedInAddress } from "../../focus";
+import { useNothingHere } from "../../nothingHere";
 import { Button, ErrorMessage, Form, fieldClass, Loaded, muted, TextField } from "../../ui";
 import { AllowanceUse, allowanceSummary } from "../account/AllowanceUse";
 
 /** The settings of the skill profile: domains, runway, AI model and allowance. It needs nothing
- * from the page around it. `?open=runway`, `?open=model` and `?open=domains` in the address
- * unfold a card, as the header's deadline and the notice about another AI model ask. */
+ * from the page around it. `?open=` with a card's `name` unfolds it and `#` with its `id` scrolls
+ * to it: `?open=runway#runway` in the header, `?open=model#model-picker` in the notice about
+ * another AI model. */
 export function ProfileSettings() {
   return (
     <section aria-labelledby="settings-heading" className="space-y-4">
@@ -40,8 +42,8 @@ export function ProfileSettings() {
 interface SettingsCardProps {
   id: string;
   title: string;
-  /** The setting's value in one line. */
-  summary: string;
+  /** The setting's value in one line; undefined while it loads. */
+  summary: string | undefined;
   /** Its name after `?open=`. */
   name?: string;
   /** It asks for something: it unfolds by itself. */
@@ -51,7 +53,7 @@ interface SettingsCardProps {
 
 /** Folded until it is opened, and then it stays open: also when its value changes. */
 function SettingsCard({ id, title, summary, name, asks = false, children }: SettingsCardProps) {
-  const card = useNamedInAddress<HTMLDetailsElement>(id, unfold);
+  const card = useNamedInAddress<HTMLDetailsElement>(id, unfold, summary !== undefined);
   const [search] = useSearchParams();
   const open = asks || (name !== undefined && search.get("open") === name);
   useEffect(() => {
@@ -64,7 +66,7 @@ function SettingsCard({ id, title, summary, name, asks = false, children }: Sett
       className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
     >
       <summary className="cursor-pointer text-base font-semibold wrap-anywhere text-slate-900">
-        {title} · <span className="font-normal text-slate-600">{summary}</span>
+        {title} · <span className="font-normal text-slate-600">{summary ?? "…"}</span>
       </summary>
       <div className="mt-4 flex flex-col gap-3">{children}</div>
     </details>
@@ -100,7 +102,7 @@ function Domains() {
       id="domain-experience"
       name="domains"
       title="Domain experience"
-      summary={summary ? summary.join(", ") || "none yet" : "…"}
+      summary={summary && (summary.join(", ") || "none yet")}
     >
       <Loaded query={domains}>
         {(rows) => (
@@ -195,7 +197,7 @@ function Domain({ row, onRemoved }: { row: DomainExperienceOut; onRemoved: () =>
 
 function Runway() {
   const query = useGetRunway();
-  const none = query.error?.kind === "not-found";
+  const none = useNothingHere(query, "not-found");
   const runway = none ? undefined : query.data;
   const [part, keepFocus] = useKeptFocus<HTMLDivElement>();
   const [form, clearForm] = useClearedForm();
@@ -206,7 +208,7 @@ function Runway() {
       id="runway"
       name="runway"
       title="Runway"
-      summary={runway ? `ends ${shortDay(runway.end)}` : none ? "not set" : "…"}
+      summary={runway ? `ends ${shortDay(runway.end)}` : none ? "not set" : undefined}
       asks={runway?.stale || runway?.passed}
     >
       <p className={muted}>
@@ -310,10 +312,10 @@ function Model() {
   const save = (name = "") => choose.mutate({ data: { preferred_model: name || null } });
   return (
     <SettingsCard
-      id="preferred-model"
+      id="model-picker"
       name="model"
       title="Preferred model"
-      summary={model.data ? (preferred(model.data)?.label ?? DEFAULT_ORDER) : "…"}
+      summary={model.data && (preferred(model.data)?.label ?? DEFAULT_ORDER)}
     >
       <p className={muted}>The model that answers first; the others stay as fallbacks.</p>
       <Loaded query={model}>
@@ -330,7 +332,6 @@ function Model() {
               <label className="flex max-w-full flex-col gap-1 text-sm font-medium text-slate-700">
                 Model
                 <select
-                  id="model-picker"
                   name="preferred_model"
                   className={fieldClass}
                   value={choose.isPending ? chosen : stored}

@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { expectGoodPage, send, signInAsNew } from "./helpers";
+import { expectGoodPage, readAgain, recordText, send, signInAsNew } from "./helpers";
 import { HOSTED, letTimePass, newPerson, signIn, WITH_MARKET } from "./sites";
 
 // Until the profile page shows the settings: a page of the tests' own (`parts/main.tsx`).
@@ -127,13 +127,32 @@ test("the preferred model is chosen and kept", async ({ page }) => {
   await expect(model).toBeHidden(); // folded again
 });
 
-test("an address unfolds the card it names", async ({ page }) => {
-  await signInAsNew(page);
+for (const [title, address, content] of [
+  ["Runway", "?open=runway#runway", "Save runway"],
+  ["Preferred model", "?open=model#model-picker", "Save model"],
+] as const) {
+  test(`an address unfolds the card it names and scrolls to it: ${title}`, async ({ page }) => {
+    await signInAsNew(page);
+    await page.goto(SETTINGS);
+    await expect(firstLine(page, title)).not.toBeInViewport(); // far down the page
 
-  await page.goto(`${SETTINGS}?open=runway#runway`);
-  await expect(card(page, "Runway").getByText("No runway set.")).toBeInViewport();
-  await page.goto(`${SETTINGS}?open=model#model-picker`);
-  await expect(page.getByRole("combobox", { name: "Model" })).toBeInViewport();
+    await page.goto(`${SETTINGS}${address}`);
+
+    await expect(firstLine(page, title)).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: content })).toBeInViewport({ ratio: 1 });
+  });
+}
+
+test("no runway stays quiet while it is read again", async ({ page }) => {
+  await signInAsNew(page);
+  await page.goto(SETTINGS);
+  await firstLine(page, "Runway").click();
+  await expect(card(page, "Runway").getByText("No runway set.")).toBeVisible();
+  const changes = await recordText(page, "#runway");
+
+  await readAgain(page, "**/api/v1/profile/runway");
+
+  expect(await changes()).toEqual([]);
 });
 
 test("without an allowance there is no card for it", async ({ page }) => {

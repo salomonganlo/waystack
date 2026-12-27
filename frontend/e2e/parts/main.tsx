@@ -17,6 +17,10 @@ import "../../src/styles.css";
 function SettingsPage() {
   return (
     <Page title="Settings">
+      {/* The profile page has a lot above them. */}
+      <Card title="Above the settings">
+        <div style={{ height: "150vh" }} />
+      </Card>
       <ProfileSettings />
     </Page>
   );
