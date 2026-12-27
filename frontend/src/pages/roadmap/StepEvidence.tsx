@@ -1,13 +1,22 @@
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { type TextareaHTMLAttributes, useState } from "react";
 import { ApiError } from "../../api/client";
 import { useCompleteStep, useListEvidence, useSubmitEvidence } from "../../api/generated";
 import type { EvidenceOut, StepOut } from "../../api/generated/model";
 import { aiNotice, useNotify } from "../../notices";
-import { Button, ErrorMessage, Form, TextArea, TextField, Working } from "../../ui";
+import {
+  Button,
+  ErrorMessage,
+  Form,
+  fieldClass,
+  labelClass,
+  TextField,
+  useRefusal,
+  Working,
+} from "../../ui";
 import { Tag } from "./parts";
 import type { Expect } from "./whatChangedPlace";
-import { minute, skillKey } from "./words";
+import { minute } from "./words";
 
 /** What to say when the step on screen is not the one that Waystack has now. */
 const CHANGED: Record<string, string> = {
@@ -23,20 +32,12 @@ interface EvidenceFormProps {
   /** Its ID changes with the path version. This form stays, with what is typed in it. */
   step: StepOut;
   isNext: boolean;
-  onUnsaved: (skill: string, unsaved: boolean) => void;
   expect: Expect;
   onCompleted: () => void;
 }
 
 /** Prove a step's checkpoint to the AI, or mark the step done without it. */
-export function EvidenceForm({
-  roadmapId,
-  step,
-  isNext,
-  onUnsaved,
-  expect,
-  onCompleted,
-}: EvidenceFormProps) {
+export function EvidenceForm({ roadmapId, step, isNext, expect, onCompleted }: EvidenceFormProps) {
   const [typed, setTyped] = useState(EMPTY);
   const notify = useNotify();
   const queries = useQueryClient();
@@ -69,12 +70,7 @@ export function EvidenceForm({
   });
   const busy = submit.isPending || complete.isPending;
 
-  const skill = skillKey(step.skill);
-  const unsaved = !submit.isPending && Object.values(typed).some((text) => text.trim() !== "");
-  useEffect(() => {
-    onUnsaved(skill, unsaved);
-    return () => onUnsaved(skill, false);
-  }, [skill, unsaved, onUnsaved]);
+  // #299's guard goes here once it is merged: useUnsaved(!submit.isPending && something is typed).
 
   const field = (name: keyof typeof EMPTY) => ({
     name,
@@ -140,6 +136,20 @@ export function EvidenceForm({
         </div>
       </Form>
     </div>
+  );
+}
+
+interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+  label: string;
+  name: string;
+}
+
+function TextArea({ label, name, ...rest }: TextAreaProps) {
+  return (
+    <label className={labelClass}>
+      {label}
+      <textarea name={name} {...useRefusal(name)} className={fieldClass} {...rest} />
+    </label>
   );
 }
 

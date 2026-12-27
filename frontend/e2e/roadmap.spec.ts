@@ -4,6 +4,9 @@ import { expectGoodPage, send, signInAsNew } from "./helpers";
 
 const [GIT, SQL, PYTHON] = [233, 92, 75];
 
+// A page may read something again just as its test ends.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
+
 /** A Python backend roadmap of someone who knows Python and SQL, and some Git: seven steps, 140
  * hours of work at 10 a week. */
 async function newRoadmap(page: Page, answers: object = {}): Promise<number> {
@@ -121,6 +124,7 @@ test("the target domain is saved, and cleared by a blank one", async ({ page }) 
   await field.fill("FinTech");
   await field.press("Enter");
   await expect(field).toHaveValue("fintech"); // as Waystack stores it
+  await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
 
   await field.fill("");
   await field.press("Enter");
@@ -169,6 +173,7 @@ test("excluding, undoing and adding a skill brings the path and the header up to
   ).toBeVisible();
   await expectGoodPage(page);
 
+  await expect(page.getByRole("button", { name: "Undo Git" })).toBeEnabled();
   await page.getByRole("button", { name: "Undo Git" }).focus();
   await page.keyboard.press("Enter");
   await pathVersion(page, 3);
@@ -180,6 +185,7 @@ test("excluding, undoing and adding a skill brings the path and the header up to
   await expect(deadline).toHaveText(/ · on track$/);
   await page.getByLabel("Add a skill to the gap").fill("Rust");
   await page.getByLabel("Target level").selectOption("Intermediate");
+  await expect(page.getByRole("button", { name: "Add to gap" })).toBeEnabled();
   await page.getByLabel("Add a skill to the gap").press("Enter");
   await pathVersion(page, 5);
   await expect(deadline).toHaveText(/ · behind$/);
@@ -244,6 +250,13 @@ test("a link to a folded step opens it, and a re-plan leaves it open (#219)", as
   await expect(linked.getByRole("heading")).toContainText("4. ");
   await expect(evidence(page, "PostgreSQL")).toBeVisible();
   await expect(evidence(page, "Docker")).toBeHidden();
+
+  // Another step's link on the same page, where only the part after # changes.
+  await page.evaluate(() => {
+    window.location.hash = "#step-6";
+  });
+  await expect(evidence(page, "AI-assisted coding")).toBeVisible();
+  await expect(step(page, "AI-assisted coding").locator("summary")).toBeFocused();
 
   // Folded by hand, it stays folded.
   await linked.locator("summary").press("Enter");
@@ -375,6 +388,7 @@ test("when the AI review fails, the developer sees the notice and marks the step
 
   await page.keyboard.press("Tab");
   await expect(git.getByRole("button", { name: /^Mark as done/ })).toBeFocused();
+  await expect(git.getByRole("button", { name: /^Mark as done/ })).toBeEnabled();
   await page.keyboard.press("Enter");
 
   await expect(git).toContainText("Done · self-reported");
@@ -442,22 +456,6 @@ test("refused evidence says why and stays in the form", async ({ page }) => {
   );
   await expect(evidence(page, "1. Git")).toHaveAttribute("aria-invalid", "true");
   await expect(evidence(page, "1. Git")).toHaveValue(" ".repeat(30));
-});
-
-test("leaving with evidence that is not sent asks first (#187)", async ({ page }) => {
-  const id = await newRoadmap(page);
-  await page.goto(`roadmaps/${id}`);
-  await evidence(page, "1. Git").fill("I rebased a branch");
-  const profile = page.getByRole("link", { name: "Skill profile" });
-
-  page.once("dialog", (dialog) => dialog.dismiss());
-  await profile.click();
-  await expect(evidence(page, "1. Git")).toHaveValue("I rebased a branch");
-  await expect(page).toHaveURL(new RegExp(`/roadmaps/${id}$`));
-
-  page.once("dialog", (dialog) => dialog.accept());
-  await profile.click();
-  await expect(page).toHaveURL(/\/app\/profile$/);
 });
 
 test("the last step done completes the roadmap", async ({ page }) => {
@@ -588,6 +586,33 @@ test("a page waits while another request writes the text, and pays for nothing",
 
   await expect(step(page, "1. Git")).toContainText("AI objective 1");
   expect(ai.asked).toBe(0);
+});
+
+test("a page that was refused because another request writes asks again after that one", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  const ai = await fakeAi(page, id);
+  let refused = 0;
+  await page.route("**/path/enrichment", (route) => {
+    if (refused > 0) return route.fallback();
+    refused += 1;
+    ai.state = "running";
+    return route.fulfill({
+      status: 409,
+      contentType: "application/problem+json",
+      json: { type: "urn:waystack:problem:enrichment-running", title: "Running", status: 409 },
+    });
+  });
+  await page.goto(`roadmaps/${id}`);
+  await expect.poll(() => refused).toBe(1);
+  await expect(page.getByText("AI is writing your steps… you can keep working.")).toBeVisible();
+
+  ai.state = "open"; // that request ended without the text
+  ai.write();
+
+  await expect(step(page, "1. Git")).toContainText("AI objective 1");
+  expect(ai.asked).toBe(1);
 });
 
 test("a failed AI is asked again only by the button", async ({ page }) => {

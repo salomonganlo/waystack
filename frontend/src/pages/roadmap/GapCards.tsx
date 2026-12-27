@@ -212,11 +212,7 @@ function AddSkill({ changes }: { changes: GapChanges }) {
           placeholder="e.g. Next.js or Rust"
           autoComplete="off"
         />
-        <SelectField label="Target level" name="level" required>
-          {Object.values(Level).map((level) => (
-            <option key={level}>{level}</option>
-          ))}
-        </SelectField>
+        <SelectField label="Target level" name="level" options={Object.values(Level)} required />
         <Button type="submit">Add to gap</Button>
       </Form>
       <datalist id="gap-skill-names">

@@ -13,7 +13,6 @@ interface StepCardProps {
   isOpen: boolean;
   /** Undefined: back to how a step is by itself, only the next one open. */
   onToggle: (skill: string, open: boolean | undefined) => void;
-  onUnsaved: (skill: string, unsaved: boolean) => void;
   expect: Expect;
 }
 
@@ -27,7 +26,6 @@ export function StepCard({
   isLate,
   isOpen,
   onToggle,
-  onUnsaved,
   expect,
 }: StepCardProps) {
   const skill = skillKey(step.skill);
@@ -76,7 +74,6 @@ export function StepCard({
               roadmapId={roadmapId}
               step={step}
               isNext={isNext}
-              onUnsaved={onUnsaved}
               expect={expect}
               onCompleted={() => onToggle(skill, undefined)}
             />

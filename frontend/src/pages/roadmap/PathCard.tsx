@@ -14,7 +14,6 @@ interface PathCardProps {
   deadline: DeadlineOut;
   enrichment: Enrichment;
   openSteps: OpenSteps;
-  onUnsaved: (skill: string, unsaved: boolean) => void;
   expect: Expect;
 }
 
@@ -25,7 +24,6 @@ export function PathCard({
   deadline,
   enrichment,
   openSteps,
-  onUnsaved,
   expect,
 }: PathCardProps) {
   const { forecast, progress, steps } = path;
@@ -99,7 +97,6 @@ export function PathCard({
                   isLate={deadline.late_step_ids.includes(step.id)}
                   isOpen={openSteps.isOpen(skillKey(step.skill), isNext)}
                   onToggle={openSteps.toggle}
-                  onUnsaved={onUnsaved}
                   expect={expect}
                 />
               );

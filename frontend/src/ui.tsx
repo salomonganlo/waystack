@@ -8,7 +8,6 @@ import {
   type InputHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
-  type TextareaHTMLAttributes,
   useContext,
   useId,
 } from "react";
@@ -132,46 +131,35 @@ export function Form({ onSubmit, error, busy, className, children }: FormProps) 
   );
 }
 
+export const labelClass = "flex flex-col gap-1 text-sm font-medium text-slate-700";
+export const fieldClass =
+  "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500";
+
+/** What marks a field of a `Form` as refused, and names the reason. The fields below have it. */
+export function useRefusal(name: string) {
+  const { fields, messageId } = useContext(FormContext);
+  const refused = name in fields;
+  return {
+    "aria-invalid": refused || undefined,
+    "aria-describedby": refused ? messageId : undefined,
+  };
+}
+
 interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
   label: string;
   name: string;
 }
 
-const LABEL = "flex flex-col gap-1 text-sm font-medium text-slate-700";
-const FIELD =
-  "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500";
-
-/** What a field with this name shows after a refusal. */
-function useField(name: string) {
-  const { fields, messageId } = useContext(FormContext);
-  const refused = name in fields;
-  return {
-    name,
-    "aria-invalid": refused || undefined,
-    "aria-describedby": refused ? messageId : undefined,
-    className: FIELD,
-  };
-}
-
-export function TextField({ label, name, ...rest }: TextFieldProps) {
+export function TextField({ label, name, className, ...rest }: TextFieldProps) {
   return (
-    <label className={LABEL}>
+    <label className={labelClass}>
       {label}
-      <input {...useField(name)} {...rest} />
-    </label>
-  );
-}
-
-interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
-  label: string;
-  name: string;
-}
-
-export function TextArea({ label, name, ...rest }: TextAreaProps) {
-  return (
-    <label className={LABEL}>
-      {label}
-      <textarea {...useField(name)} {...rest} />
+      <input
+        name={name}
+        {...useRefusal(name)}
+        className={`${fieldClass} ${className ?? ""}`}
+        {...rest}
+      />
     </label>
   );
 }
@@ -179,15 +167,18 @@ export function TextArea({ label, name, ...rest }: TextAreaProps) {
 interface SelectFieldProps extends SelectHTMLAttributes<HTMLSelectElement> {
   label: string;
   name: string;
-  /** The `<option>`s. */
-  children: ReactNode;
+  options: readonly string[];
 }
 
-export function SelectField({ label, name, ...rest }: SelectFieldProps) {
+export function SelectField({ label, name, options, ...rest }: SelectFieldProps) {
   return (
-    <label className={LABEL}>
+    <label className={labelClass}>
       {label}
-      <select {...useField(name)} {...rest} />
+      <select name={name} {...useRefusal(name)} className={fieldClass} {...rest}>
+        {options.map((option) => (
+          <option key={option}>{option}</option>
+        ))}
+      </select>
     </label>
   );
 }
