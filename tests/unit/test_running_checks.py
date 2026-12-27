@@ -122,6 +122,14 @@ def test_another_roadmap_is_checked_at_once(engine: Engine) -> None:
     assert isinstance(claim(engine, roadmap_id=2), Claimed)
 
 
+def test_a_claim_leaves_nothing_open_that_could_still_fail(engine: Engine) -> None:
+    """So a route that only gives its connection back after the claim cannot lose the claim."""
+    with Session(engine) as session:
+        assert isinstance(claim_check(session, 1, MARKET, now(), LEASE), Claimed)
+
+        assert not session.in_transaction()
+
+
 def test_an_answer_counts_for_the_requests_that_came_before_it(engine: Engine) -> None:
     before = now()
     end(engine, claimed(engine), answered=True)

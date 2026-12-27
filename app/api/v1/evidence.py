@@ -35,7 +35,7 @@ from app.models import EvidenceSubmission, Roadmap
 from app.roadmaps import Refusal, Roadmaps
 from app.running_checks import Elsewhere, ending_if_it_breaks
 from app.utc import UtcDatetime
-from app.web import RowId, Today, release_connection
+from app.web import RowId, Today
 
 router = APIRouter(
     prefix="/roadmaps/{roadmap_id}/steps/{step_id}",
@@ -161,7 +161,6 @@ def _start(
         raise refused_step(pending, "Nothing was reviewed: read the path again.")
     if isinstance(pending, Elsewhere):
         raise ProblemError(REVIEW_RUNNING, RUNNING_WORDS)
-    release_connection(roadmaps.session)
     return pending
 
 

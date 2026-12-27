@@ -22,7 +22,7 @@ from app.domain.path import StepStatus
 from app.llm.failures import AIResult
 from app.models import EvidenceSubmission, Roadmap, Step
 from app.roadmaps import Refusal, Roadmaps
-from app.running_checks import Claimed, Elsewhere, claim_check, end_check
+from app.running_checks import Claimed, Elsewhere, claim_check, end_check, give_up
 
 REVIEW_RUNNING = (
     "Another review of this roadmap's evidence is still running, so this evidence was not sent to"
@@ -46,7 +46,8 @@ def start_review(
 ) -> PendingReview | Refusal | Elsewhere:
     """The submission to review, or why its step takes none: only a pending step of the
     latest version is reviewed, so no AI call is made for the others. `Elsewhere` while another
-    request reviews evidence for this roadmap. Evidence that breaks a rule raises pydantic's
+    request reviews evidence for this roadmap. A review to make leaves no transaction open, and
+    an error after its claim ends the claim. Evidence that breaks a rule raises pydantic's
     `ValidationError` (`EVIDENCE_ERRORS` words it)."""
     if refusal := roadmaps.can_complete(step):
         return refusal
@@ -62,10 +63,15 @@ def start_review(
     )
     if isinstance(claim, Elsewhere):
         return claim
-    # Again: the review before this one may have completed the step since the first look.
-    if refusal := roadmaps.can_complete(step):
-        _end_review(roadmaps, claim)
-        return refusal
+    try:
+        # Again: the review before this one may have completed the step since the first look.
+        if refusal := roadmaps.can_complete(step):
+            _end_review(roadmaps, claim)
+            return refusal
+        roadmaps.session.commit()  # no connection is held during the review (D15)
+    except BaseException:
+        give_up(roadmaps.session, claim.id)
+        raise
     return PendingReview(roadmap, step, claim, checkpoint)
 
 

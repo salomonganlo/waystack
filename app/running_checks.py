@@ -1,6 +1,6 @@
 """One market check, product needs ranking or evidence review of a roadmap at a time (#261, D58):
 a reload or a second tab during a check or a ranking waits for its result instead of paying for
-the same question again. A second review is refused (#314, D71): its evidence is another one.
+the same question again. A second review is refused (#314, D70): its evidence is another one.
 
 A request claims the check before its paid calls, as an enrichment claims its path version,
 and ends the claim once the answer is stored. A claim ends by itself after the lease: a
@@ -66,7 +66,8 @@ def claim_check[B: MarketBrief | NeedsBrief | Evidence](
     session: Session, roadmap_id: int, brief: B, since: datetime, lease: timedelta
 ) -> Claimed[B] | Elsewhere:
     """Claim the check for this request, which came in at `since`. One statement decides, so of
-    requests at the same time one gets it; a check of another question replaces the claim."""
+    requests at the same time one gets it; a check of another question replaces the claim. A
+    claim is returned with no transaction open."""
     kind, question = _question(brief)
     now, claim_id = datetime.now(UTC), uuid4()
     taken = {
@@ -136,11 +137,12 @@ async def ending_if_it_breaks(
     except BaseException:
         if isinstance(claimed, Claimed):
             with CancelScope(shield=True):
-                await run_in_threadpool(_give_up, session, claimed.id)
+                await run_in_threadpool(give_up, session, claimed.id)
         raise
 
 
-def _give_up(session: Session, claim_id: UUID) -> None:
+def give_up(session: Session, claim_id: UUID) -> None:
+    """End the claim of a check that an error stopped, unless it is answered."""
     try:
         session.rollback()
         _end(session, claim_id, claimed_until=datetime.now(UTC))
