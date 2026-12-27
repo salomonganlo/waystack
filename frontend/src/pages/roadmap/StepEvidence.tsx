@@ -1,5 +1,5 @@
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
-import { type TextareaHTMLAttributes, useState } from "react";
+import { type TextareaHTMLAttributes, useEffect, useRef } from "react";
 import { ApiError } from "../../api/client";
 import { useCompleteStep, useListEvidence, useSubmitEvidence } from "../../api/generated";
 import type { EvidenceOut, StepOut } from "../../api/generated/model";
@@ -15,6 +15,7 @@ import {
   Working,
 } from "../../ui";
 import { Tag } from "./parts";
+import { type Draft, NO_DRAFT, type SkillDraft, type StepWork } from "./stepWork";
 import type { Expect } from "./whatChangedPlace";
 import { minute } from "./words";
 
@@ -25,30 +26,37 @@ const CHANGED: Record<string, string> = {
     "That step is from an earlier version of your path, so it was not marked done. This is the current version.",
 };
 
-const EMPTY = { text: "", link: "", ai_use: "" };
-
 interface EvidenceFormProps {
   roadmapId: number;
-  /** Its ID changes with the path version. This form stays, with what is typed in it. */
+  /** Its ID changes with the path version. */
   step: StepOut;
+  work: StepWork;
   isNext: boolean;
   expect: Expect;
   onCompleted: () => void;
 }
 
 /** Prove a step's checkpoint to the AI, or mark the step done without it. */
-export function EvidenceForm({ roadmapId, step, isNext, expect, onCompleted }: EvidenceFormProps) {
-  const [typed, setTyped] = useState(EMPTY);
+export function EvidenceForm({
+  roadmapId,
+  step,
+  work,
+  isNext,
+  expect,
+  onCompleted,
+}: EvidenceFormProps) {
+  const { skill } = step;
+  const typed = work.draft(skill);
   const notify = useNotify();
   const queries = useQueryClient();
 
-  /** The step was done or replaced meanwhile: say so above the path as it is now, as the step on
-   * screen may be gone with its form. */
+  /** The step was done or replaced meanwhile: say so on the path as it is now. Not as a notice,
+   * whose place the AI's answer about the new version takes. */
   async function readAgain(error: Error) {
     expect(null);
     await queries.invalidateQueries();
     const text = error instanceof ApiError ? CHANGED[error.kind] : undefined;
-    if (text) notify({ tone: "error", text });
+    if (text) work.refuse({ skill, text });
   }
 
   const submit = useSubmitEvidence({
@@ -56,7 +64,7 @@ export function EvidenceForm({ roadmapId, step, isNext, expect, onCompleted }: E
       onError: readAgain,
       onSuccess: (review, sent) => {
         // The attempt is kept in the list below. What was typed since then is the next one.
-        setTyped((now) => (now === sent.data ? EMPTY : now));
+        work.type(skill, (now) => (now === sent.data ? NO_DRAFT : now));
         if (review.verdict !== "done") expect(null);
         const notice = aiNotice(review);
         if (notice === null) return;
@@ -66,17 +74,21 @@ export function EvidenceForm({ roadmapId, step, isNext, expect, onCompleted }: E
     },
   });
   const complete = useCompleteStep({
-    mutation: { onError: readAgain, onSuccess: onCompleted },
+    mutation: {
+      onError: readAgain,
+      onSuccess: () => {
+        work.type(skill, () => NO_DRAFT); // done without a review, by choice
+        onCompleted();
+      },
+    },
   });
   const busy = submit.isPending || complete.isPending;
 
-  // #299's guard goes here once it is merged: useUnsaved(!submit.isPending && something is typed).
-
-  const field = (name: keyof typeof EMPTY) => ({
+  const field = (name: keyof Draft) => ({
     name,
     value: typed[name],
     onChange: ({ target }: { target: { value: string } }) =>
-      setTyped((now) => ({ ...now, [name]: target.value })),
+      work.type(skill, (now) => ({ ...now, [name]: target.value })),
   });
   const error = submit.error ?? complete.error;
   const shownError = error instanceof ApiError && error.kind in CHANGED ? null : error;
@@ -86,6 +98,7 @@ export function EvidenceForm({ roadmapId, step, isNext, expect, onCompleted }: E
       <Form
         onSubmit={() => {
           complete.reset();
+          work.refuse(null);
           expect("step");
           submit.mutate({ roadmapId, stepId: step.id, data: typed });
         }}
@@ -125,6 +138,7 @@ export function EvidenceForm({ roadmapId, step, isNext, expect, onCompleted }: E
             busy={busy}
             onClick={() => {
               submit.reset();
+              work.refuse(null);
               expect("step");
               complete.mutate({ roadmapId, stepId: step.id });
             }}
@@ -150,6 +164,50 @@ function TextArea({ label, name, ...rest }: TextAreaProps) {
       {label}
       <textarea name={name} {...useRefusal(name)} className={fieldClass} {...rest} />
     </label>
+  );
+}
+
+/** Why a click on a step did nothing. When its button went with the step or its form, the keyboard
+ * goes on from here. */
+export function StepRefusal({ text }: { text: string }) {
+  const message = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (document.activeElement === document.body) message.current?.focus();
+  }, []);
+  return (
+    <p
+      ref={message}
+      role="alert"
+      tabIndex={-1}
+      className="my-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+    >
+      {text}
+    </p>
+  );
+}
+
+/** Evidence whose step left the path, or was done elsewhere, before it was sent. */
+export function UnsentEvidence({ skill, draft }: SkillDraft) {
+  return (
+    <section
+      aria-label={`Your unsent evidence for ${skill.label}`}
+      className="mb-4 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm wrap-anywhere text-amber-900"
+    >
+      <h3 className="font-semibold">Your unsent evidence for {skill.label}</h3>
+      <p className="mb-2">
+        No step of your path takes it now. It comes back with the step; copy it before you leave
+        this page.
+      </p>
+      {[draft.text, draft.link, draft.ai_use].map(
+        (text, index) =>
+          text.trim() && (
+            // biome-ignore lint/suspicious/noArrayIndexKey: always the same three
+            <p key={index} className="mt-1 whitespace-pre-wrap text-slate-700">
+              {text}
+            </p>
+          ),
+      )}
+    </section>
   );
 }
 

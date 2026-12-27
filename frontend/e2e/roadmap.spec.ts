@@ -67,6 +67,12 @@ async function holdFirst(page: Page, url: string) {
   return { taken: taken.given, release: released.give, answered: answered.given };
 }
 
+/** Until the page has drawn twice, so that what it does in its next frame is done. */
+const afterNextFrames = (page: Page) =>
+  page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+
 // --- What the page shows ------------------------------------------------------------------------
 
 test("a roadmap shows its gap, its path and what comes next, also with the AI off", async ({
@@ -146,6 +152,7 @@ test("the target domain is saved, and cleared by a blank one", async ({ page }) 
   await field.press("Enter");
   await expect(field).toHaveValue("fintech"); // as Waystack stores it
   await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(field).toBeFocused();
 
   await field.fill("");
   await field.press("Enter");
@@ -211,6 +218,7 @@ test("excluding, undoing and adding a skill brings the path and the header up to
   await pathVersion(page, 5);
   await expect(deadline).toHaveText(/ · behind$/);
   await expect(step(page, "Rust")).toHaveCount(1);
+  await expect(page.getByLabel("Add a skill to the gap")).toBeFocused();
   await expect(card(page, /^Gap/).getByRole("row", { name: /Rust/ })).toContainText("custom skill");
   await expect(page.getByLabel("Add a skill to the gap")).toHaveValue("");
 });
@@ -229,12 +237,17 @@ test("a mandatory skill can't be excluded, and the page says why", async ({ page
     "AI-assisted coding is always part of the path: it can't be excluded.",
   );
 
-  await page.getByLabel("Add a skill to the gap").fill("AI-assisted coding");
+  const name = page.getByLabel("Add a skill to the gap");
+  await name.fill("AI-assisted coding");
   await page.getByLabel("Target level").selectOption("Advanced");
-  await page.getByRole("button", { name: "Add to gap" }).click();
+  await name.press("Enter");
   await expect(card(page, /^Your adjustments/)).toContainText(
     "Added AI-assisted coding at Advanced (counts at Beginner)",
   );
+  // It makes no new version, and the keyboard stays where it was.
+  await expect(name).toHaveValue("");
+  await expect(name).toBeFocused();
+  await pathVersion(page, 1);
 });
 
 test("a refused addition says why and keeps what was typed", async ({ page }) => {
@@ -285,6 +298,26 @@ test("a link to a folded step opens it, and a re-plan leaves it open (#219)", as
   await page.getByRole("button", { name: "Undo Git" }).click();
   await pathVersion(page, 3);
   await expect(evidence(page, "PostgreSQL")).toBeHidden();
+});
+
+test("a link to a step that does not exist is forgotten, and takes the focus from nobody later", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}#step-8`);
+  await pathVersion(page, 1);
+  await evidence(page, "1. Git").pressSequentially("I rebased");
+
+  await send(page, "POST", `/roadmaps/${id}/gap/additions`, { name: "Rust", level: "Beginner" });
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await pathVersion(page, 2);
+  await expect(steps(page).getByRole("heading", { name: /^8\. / })).toBeVisible();
+  await afterNextFrames(page);
+
+  await expect(evidence(page, "1. Git")).toBeFocused();
+  await expect(
+    steps(page).getByRole("listitem").nth(7).getByLabel("Your evidence for the checkpoint"),
+  ).toBeHidden();
 });
 
 test("the header's deadline and the summary's links lead to their part of the page", async ({
@@ -360,7 +393,56 @@ test("an answer about an older path never replaces a newer one", async ({ page }
   await expect(step(page, "Git")).toHaveCount(0);
 });
 
-test("a step that another tab replaced is not marked done, and the page says so", async ({
+test("typed evidence comes back with its step", async ({ page }) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}`);
+  await evidence(page, "1. Git").fill("I rebased a branch and solved a conflict.");
+  await step(page, "1. Git").getByLabel("Public link").fill("https://example.com/my-branch");
+
+  await page.getByRole("button", { name: "Exclude Git" }).click();
+  await pathVersion(page, 2);
+  // Its step is gone, the text is not.
+  const unsent = page.getByRole("region", { name: "Your unsent evidence for Git" });
+  await expect(unsent).toContainText("I rebased a branch and solved a conflict.");
+  await expect(unsent).toContainText("https://example.com/my-branch");
+  await expectGoodPage(page);
+
+  await expect(page.getByRole("button", { name: "Undo Git" })).toBeEnabled();
+  await page.getByRole("button", { name: "Undo Git" }).click();
+  await pathVersion(page, 3);
+  await expect(evidence(page, "1. Git")).toHaveValue("I rebased a branch and solved a conflict.");
+  await expect(step(page, "1. Git").getByLabel("Public link")).toHaveValue(
+    "https://example.com/my-branch",
+  );
+  await expect(unsent).toHaveCount(0);
+
+  // Only this page has it: nothing in the browser's storage, and nothing after leaving.
+  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
+  await page.reload();
+  await expect(evidence(page, "1. Git")).toHaveValue("");
+});
+
+test("evidence refused because another tab dropped its step stays readable", async ({ page }) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}`);
+  await expect(retryAi(page)).toBeVisible();
+  await evidence(page, "1. Git").fill("I rebased a branch and solved a conflict.");
+  await send(page, "POST", `/roadmaps/${id}/gap/exclusions`, { skill_id: GIT });
+  await readPath(page, id);
+
+  await page.getByRole("button", { name: "Submit for review" }).click();
+
+  await pathVersion(page, 2);
+  await expect(page.getByRole("alert")).toContainText("That step is from an earlier version");
+  // The button is gone, so the keyboard goes on from the reason.
+  await expect(page.getByRole("alert")).toBeFocused();
+  await expect(page.getByRole("region", { name: "Your unsent evidence for Git" })).toContainText(
+    "I rebased a branch and solved a conflict.",
+  );
+  await expectGoodPage(page);
+});
+
+test("a step that another tab replaced is not marked done, and the page keeps saying so", async ({
   page,
 }) => {
   const id = await newRoadmap(page);
@@ -368,14 +450,28 @@ test("a step that another tab replaced is not marked done, and the page says so"
   await expect(retryAi(page)).toBeVisible();
   await send(page, "POST", `/roadmaps/${id}/gap/additions`, { name: "Rust", level: "Beginner" });
   await readPath(page, id);
+  const text = await holdFirst(page, "**/path/enrichment");
 
   await page.getByRole("button", { name: "Mark as done (self-reported)" }).click();
 
-  await expect(page.getByRole("status").filter({ hasText: "earlier version" })).toContainText(
+  const refusal = step(page, "1. Git").getByRole("alert");
+  await expect(refusal).toHaveText(
     "That step is from an earlier version of your path, so it was not marked done. This is the current version.",
   );
   await pathVersion(page, 2);
   await expect(card(page, /^Summary/)).toContainText("Progress 0 / 8");
+
+  // The AI's answer about the new version has its own notice, and takes nothing away.
+  await text.taken;
+  text.release();
+  await expect(retryAi(page)).toBeVisible();
+  await expect(aiOff(page)).toBeVisible();
+  await expect(refusal).toBeVisible();
+
+  // The next try starts afresh.
+  await page.getByRole("button", { name: "Mark as done (self-reported)" }).click();
+  await expect(card(page, /^Summary/)).toContainText("Progress 1 / 8");
+  await expect(refusal).toHaveCount(0);
 });
 
 // --- Progress -----------------------------------------------------------------------------------
@@ -515,13 +611,16 @@ test("the learning deadline marks the late steps, and a smaller buffer moves it"
   await expect(card(page, /^Summary/)).toContainText("Behind your learning deadline");
   await expectGoodPage(page);
 
-  await page.getByLabel("Job-search buffer (weeks)").fill("4");
-  await page.getByRole("button", { name: "Change it" }).click();
+  const buffer = page.getByLabel("Job-search buffer (weeks)");
+  await buffer.fill("4");
+  await buffer.press("Enter");
 
   await expect(card(page, /^Summary/)).toContainText("On track for your learning deadline");
   await expect(page.getByRole("link", { name: /^Learning deadline / })).toHaveText(/ · on track$/);
   await expect(path).not.toContainText("does not fit");
   await expect(path).not.toContainText("is our guess");
+  await expect(buffer).toHaveValue("4");
+  await expect(buffer).toBeFocused();
   await expect(steps(page)).not.toContainText("after the deadline");
 });
 

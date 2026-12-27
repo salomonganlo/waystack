@@ -5,6 +5,8 @@ import type { Enrichment } from "./enrichment";
 import type { OpenSteps } from "./openSteps";
 import { Aside, DeadlineStatus } from "./parts";
 import { StepCard } from "./StepCard";
+import { StepRefusal, UnsentEvidence } from "./StepEvidence";
+import type { Refusal, StepWork } from "./stepWork";
 import type { Expect } from "./whatChangedPlace";
 import { counted, day, skillKey } from "./words";
 
@@ -14,6 +16,7 @@ interface PathCardProps {
   deadline: DeadlineOut;
   enrichment: Enrichment;
   openSteps: OpenSteps;
+  work: StepWork;
   expect: Expect;
 }
 
@@ -24,10 +27,14 @@ export function PathCard({
   deadline,
   enrichment,
   openSteps,
+  work,
   expect,
 }: PathCardProps) {
   const { forecast, progress, steps } = path;
   const [firstLate] = deadline.late_step_ids;
+  const { refusal, unsent } = work;
+  const isHere = ({ skill }: Refusal) =>
+    steps.some((step) => skillKey(step.skill) === skillKey(skill));
   return (
     <Card
       id="path"
@@ -51,6 +58,10 @@ export function PathCard({
       </p>
       <DeadlineBox roadmapId={roadmap.id} deadline={deadline} />
       <AiText enrichment={enrichment} />
+      {refusal && !isHere(refusal) && <StepRefusal text={refusal.text} />}
+      {unsent.map((typed) => (
+        <UnsentEvidence key={skillKey(typed.skill)} {...typed} />
+      ))}
       {steps.length === 0 ? (
         <p className={muted}>No steps: your skill profile already covers this goal.</p>
       ) : (
@@ -93,6 +104,7 @@ export function PathCard({
                   key={skillKey(step.skill)}
                   roadmapId={roadmap.id}
                   step={step}
+                  work={work}
                   isNext={isNext}
                   isLate={deadline.late_step_ids.includes(step.id)}
                   isOpen={openSteps.isOpen(skillKey(step.skill), isNext)}

@@ -10,6 +10,7 @@ import { useGapChanges } from "./gapChanges";
 import { useOpenSteps } from "./openSteps";
 import { PathCard } from "./PathCard";
 import { SummaryCard } from "./SummaryCard";
+import { useStepWork } from "./stepWork";
 import { VersionHistory } from "./VersionHistory";
 import { WhatChanged } from "./WhatChanged";
 import { useWhatChanged } from "./whatChangedPlace";
@@ -65,6 +66,7 @@ interface RoadmapProps {
 function Roadmap({ roadmap, gap, path, deadline }: RoadmapProps) {
   const enrichment = useEnrichment(roadmap.id, path);
   const openSteps = useOpenSteps(path.steps);
+  const work = useStepWork(path.steps);
   const { underGap, place, expect } = useWhatChanged(path.version, gap);
   const changes = useGapChanges(roadmap.id, expect);
   const next = path.steps.find(({ id }) => id === path.next_step_id) ?? null;
@@ -82,6 +84,7 @@ function Roadmap({ roadmap, gap, path, deadline }: RoadmapProps) {
         deadline={deadline}
         enrichment={enrichment}
         openSteps={openSteps}
+        work={work}
         expect={expect}
       />
       {/* #301 puts Market.tsx here: the market demand of a role, or the product needs of a project,

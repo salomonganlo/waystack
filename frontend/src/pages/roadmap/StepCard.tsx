@@ -1,13 +1,15 @@
 import type { ReactNode } from "react";
 import type { StepOut } from "../../api/generated/model";
 import { StepStatusTag, Tag } from "./parts";
-import { Attempts, EvidenceForm } from "./StepEvidence";
+import { Attempts, EvidenceForm, StepRefusal } from "./StepEvidence";
+import type { StepWork } from "./stepWork";
 import type { Expect } from "./whatChangedPlace";
 import { counted, skillKey } from "./words";
 
 interface StepCardProps {
   roadmapId: number;
   step: StepOut;
+  work: StepWork;
   isNext: boolean;
   isLate: boolean;
   isOpen: boolean;
@@ -17,11 +19,12 @@ interface StepCardProps {
 }
 
 /** One step, folded to its summary line unless it is the next one. It is the same element in each
- * state and for each path version, so what is typed in it, and the keyboard's place, stay when a
- * re-plan makes it the next step or moves it. */
+ * state and for each path version, so the keyboard's place in it stays when a re-plan makes it the
+ * next step or moves it. */
 export function StepCard({
   roadmapId,
   step,
+  work,
   isNext,
   isLate,
   isOpen,
@@ -29,6 +32,7 @@ export function StepCard({
   expect,
 }: StepCardProps) {
   const skill = skillKey(step.skill);
+  const { refusal } = work;
   const look = isNext
     ? "border-indigo-300 bg-indigo-50 ring-2 ring-indigo-200"
     : step.status === "pending"
@@ -73,6 +77,7 @@ export function StepCard({
             <EvidenceForm
               roadmapId={roadmapId}
               step={step}
+              work={work}
               isNext={isNext}
               expect={expect}
               onCompleted={() => onToggle(skill, undefined)}
@@ -81,6 +86,7 @@ export function StepCard({
           {isOpen && <Attempts roadmapId={roadmapId} step={step} />}
         </div>
       </details>
+      {refusal && skillKey(refusal.skill) === skill && <StepRefusal text={refusal.text} />}
     </li>
   );
 }
