@@ -5,6 +5,7 @@ import type { AccountOut } from "../../api/generated/model";
 import { monthAndYear, shortDay } from "../../dates";
 import { useNamedInAddress } from "../../focus";
 import { PROVE_WHO_YOU_ARE, SignOutForm } from "../../signIn";
+import { useTypedText } from "../../TypedForm";
 import {
   Button,
   buttonClass,
@@ -110,9 +111,11 @@ function OnlyThisPage({ refusal }: { refusal: NonNullable<AccountOut["email_refu
 function Deletion({ account, signsIn }: { account: AccountOut; signsIn: boolean }) {
   const { display_name, usage_kept_until, deletion } = account;
   const queries = useQueryClient();
+  const { around, look, saved } = useTypedText();
   const remove = useDeleteAccount({
     mutation: {
       onSuccess: ({ sign_in_account }) => {
+        saved();
         const page = deletedPage(sign_in_account).slice(1);
         window.location.replace(`${import.meta.env.BASE_URL}${page}`);
         // Under way until the browser has left, or `App` would open the start page instead.
@@ -170,26 +173,28 @@ function Deletion({ account, signsIn }: { account: AccountOut; signsIn: boolean 
             </a>
           </>
         ) : (
-          <Form
-            onSubmit={({ confirmation = "" }) => remove.mutate({ data: { confirmation } })}
-            error={remove.error}
-            busy={remove.isPending}
-            className="flex flex-wrap items-end gap-3"
-          >
-            <TextField
-              label={`Type “${deletion.confirmation}” to confirm`}
-              name="confirmation"
-              required
-              maxLength={100}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-            />
-            <Button type="submit" look="danger">
-              {signsIn ? "Delete my account" : "Delete this profile"}
-            </Button>
-            {remove.isPending && <Working>Deleting…</Working>}
-          </Form>
+          <div ref={around} onInput={look}>
+            <Form
+              onSubmit={({ confirmation = "" }) => remove.mutate({ data: { confirmation } })}
+              error={remove.error}
+              busy={remove.isPending}
+              className="flex flex-wrap items-end gap-3"
+            >
+              <TextField
+                label={`Type “${deletion.confirmation}” to confirm`}
+                name="confirmation"
+                required
+                maxLength={100}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+              <Button type="submit" look="danger">
+                {signsIn ? "Delete my account" : "Delete this profile"}
+              </Button>
+              {remove.isPending && <Working>Deleting…</Working>}
+            </Form>
+          </div>
         )}
       </Card>
     </div>

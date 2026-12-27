@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { expectGoodPage, newEmail, signInAsNew } from "./helpers";
+import { changesFrom, clickTwice, expectGoodPage, newEmail, signInAsNew } from "./helpers";
 import { answerAsPerson, HOSTED, letTimePass, newPerson, signIn } from "./sites";
 
 const heading = (page: Page, name: string) => page.getByRole("heading", { name, exact: true });
@@ -92,6 +92,48 @@ test.describe("on the hosted site", () => {
       await expect(signInLink(other)).toBeVisible();
     });
   }
+
+  for (const button of ["Sign out", "Sign out everywhere"]) {
+    test(`two clicks at once on "${button}" sign out once`, async ({ page }) => {
+      await signIn(page, newPerson());
+      await page.getByRole("link", { name: "Your account: Ada Example" }).click();
+      const sent: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST") sent.push(new URL(request.url()).pathname);
+      });
+
+      await clickTwice(page.getByRole("button", { name: button, exact: true }));
+
+      await expect(signInLink(page)).toBeVisible();
+      await expect(page).toHaveURL(/\/app\/$/);
+      expect(sent).toHaveLength(1);
+    });
+  }
+
+  test("signing out asks before typed text is lost, and can be done after staying", async ({
+    page,
+  }) => {
+    await signIn(page, newPerson());
+    const domains = page.getByRole("group").filter({ hasText: "Domain experience ·" });
+    await domains.getByText("Domain experience ·").click();
+    await domains.getByLabel("Domain", { exact: true }).fill("healthtech");
+    const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+    const answers = ["dismiss", "accept"] as const;
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      const answer = answers[asked.length] ?? "accept";
+      asked.push(dialog.type());
+      return dialog[answer]();
+    });
+
+    await signOut.click();
+    await expect.poll(() => asked).toEqual(["beforeunload"]);
+    await expect(domains.getByLabel("Domain", { exact: true })).toHaveValue("healthtech");
+    await signOut.click();
+
+    await expect(signInLink(page)).toBeVisible();
+    expect(asked).toHaveLength(2);
+  });
 
   test("the download is a file with their data", async ({ page }) => {
     const person = newPerson();
@@ -263,6 +305,30 @@ test.describe("in local mode", () => {
     answer();
 
     await expect(heading(page, "Your data is deleted")).toBeVisible();
+  });
+
+  test("leaving with the words typed asks first; two clicks delete once and ask nothing", async ({
+    page,
+  }) => {
+    await signInAsNew(page);
+    await page.goto("account");
+    const words = page.getByLabel("to confirm");
+    await words.fill("delete everything");
+    await page.getByRole("link", { name: "Skill profile" }).click();
+    await expect(page.getByRole("dialog", { name: "Leave without saving?" })).toBeVisible();
+    await page.getByRole("button", { name: "Stay on this page" }).click();
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.type());
+      return dialog.accept();
+    });
+    const changes = changesFrom(page);
+
+    await clickTwice(page.getByRole("button", { name: "Delete this profile" }));
+
+    await expect(heading(page, "Your data is deleted")).toBeVisible();
+    expect(changes).toEqual(["POST /account/deletion"]);
+    expect(asked).toEqual([]);
   });
 
   test("the pages of a sign-in and of a deletion do not show to a developer", async ({ page }) => {
