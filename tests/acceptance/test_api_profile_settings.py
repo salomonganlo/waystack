@@ -19,10 +19,15 @@ from app.web import get_today
 from tests.acceptance.test_api_roadmaps import make_roadmap, problem_type
 from tests.acceptance.test_cap_gap import DOCKER, FASTAPI
 from tests.acceptance.test_cap_profile import (
+    CONFIRM,
     DEMO_REPOS,
+    IMPORT,
+    PROFILE,
     PYTHON,
     add_graph_skill,
+    choose_developer,
     create_developer,
+    profile_skills,
 )
 from tests.conftest import (
     FakeChatModel,
@@ -31,17 +36,7 @@ from tests.conftest import (
 )
 from tests.databases import write_at_once
 
-PROFILE = "/api/v1/profile"
-IMPORT = f"{PROFILE}/github-import"
-CONFIRM = f"{IMPORT}/confirmations"
 OPENAI = ModelChoice(provider="openai", model="gpt-x")
-
-
-def profile_skills(client: TestClient) -> dict[int | str, tuple[str, int, str]]:
-    return {
-        s["skill"]["skill_id"] or s["skill"]["label"]: (s["level"], s["years"], s["source"])
-        for s in client.get(PROFILE).json()["skills"]
-    }
 
 
 def refused_at(response: Any) -> list[str]:
@@ -56,7 +51,7 @@ def test_an_import_lists_the_detected_skills_beside_the_own_ratings_and_stores_n
     client: TestClient, fake_github: FakeGitHub
 ) -> None:
     create_developer(client)
-    add_graph_skill(client, PYTHON, "Expert", "9")
+    add_graph_skill(client, PYTHON, "Expert", 9)
     fake_github.repos = DEMO_REPOS
 
     found = client.post(IMPORT, json={"username": " dev-example "})
@@ -358,7 +353,7 @@ def test_settings_and_imports_are_each_developers_own(
     create_developer(client)
     use_chat_models(client, FakeChatModel(), choices=(OPENAI,))
     fake_github.repos = DEMO_REPOS
-    add_graph_skill(client, PYTHON, "Expert", "9")
+    add_graph_skill(client, PYTHON, "Expert", 9)
     domain = client.post(f"{PROFILE}/domains", json={"domain": "fintech", "years": 3})
     url = domain.headers["location"]
     client.put(f"{PROFILE}/runway", json={"duration": "10 weeks"})
@@ -379,7 +374,7 @@ def test_settings_and_imports_are_each_developers_own(
     )
     assert profile_skills(client) == {PYTHON: ("Beginner", 1, "github")}
 
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(f"{PROFILE}/domains").json() == [domain.json()]
     assert client.get(f"{PROFILE}/runway").json()["duration"] == "10 weeks"
     assert client.get(f"{PROFILE}/preferred-model").json()["preferred_model"] == "openai:gpt-x"

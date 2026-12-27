@@ -10,9 +10,9 @@ from tests.conftest import LOCAL_URL
 
 def session_cookie(settings: Settings) -> str:
     with TestClient(create_app(settings), base_url=LOCAL_URL) as client:
-        response = client.get("/")
+        response = client.get("/api/v1/session")
     cookie = response.headers.get("set-cookie", "")
-    assert cookie.startswith("session="), "the page sets no session cookie"
+    assert cookie.startswith("session="), "the answer sets no session cookie"
     return cookie.lower()
 
 

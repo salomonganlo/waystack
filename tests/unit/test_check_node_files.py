@@ -19,9 +19,8 @@ check = load_script("check_node_files")
         "pnpm-lock.yaml",
         "scripts/tool.ts",
         "app/view.tsx",
-        "app/templates/page.js",
-        "app/static/js/page.ts",
-        "app/static/js/lib/page.js",
+        "app/page.ts",
+        "app/static/js/page.js",
         "frontend-old/main.ts",
         "frontend/node_modules/x/index.js",
     ],
@@ -42,7 +41,7 @@ def test_a_node_file_elsewhere_is_refused(
 
 @pytest.mark.parametrize(
     "path",
-    ["frontend/package.json", "frontend/src/main.tsx", "app/static/js/page.js", "app/main.py"],
+    ["frontend/package.json", "frontend/src/main.tsx", "app/main.py"],
 )
 def test_the_frontend_and_the_page_scripts_are_allowed(path: str) -> None:
     assert not check.misplaced(path)

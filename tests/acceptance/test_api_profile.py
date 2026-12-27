@@ -10,7 +10,7 @@ from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.exc import IntegrityError
 
 from tests.acceptance.test_cap_gap import API, FASTAPI, GIT, PYTHON
-from tests.acceptance.test_cap_profile import add_graph_skill, create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 
 SKILLS = "/api/v1/profile/skills"
 CUSTOM_SKILLS = "/api/v1/profile/custom-skills"
@@ -47,7 +47,6 @@ def test_a_graph_skill_added_through_the_api_shows_there_and_on_the_page(
         "source": "manual",
     }
     assert client.get("/api/v1/profile").json()["skills"] == [skill]
-    assert f'data-skill-id="{FASTAPI}"' in client.get("/profile").text
 
 
 def test_adding_a_skill_again_updates_it_in_place(client: TestClient) -> None:
@@ -152,7 +151,7 @@ def test_another_developers_profile_skill_is_not_found_and_stays_as_it_is(
         assert response.status_code == 404
         assert response.json()["type"] == "urn:waystack:problem:not-found"
     assert client.get("/api/v1/profile").json()["skills"] == []
-    assert client.post("/developers/1/select").status_code == 200
+    assert choose_developer(client).status_code == 200
     assert client.get("/api/v1/profile").json() == mine
 
 
@@ -183,20 +182,6 @@ def test_rating_a_skill_that_another_request_removes_meanwhile_is_not_found(
     assert response.json()["type"] == "urn:waystack:problem:not-found"
 
 
-def test_the_page_answers_the_same_race_as_any_missing_skill(
-    client: TestClient, removed_meanwhile: None
-) -> None:
-    create_developer(client)
-    add_graph_skill(client, GIT, "Beginner", "1")
-    (skill,) = client.get("/api/v1/profile").json()["skills"]
-    form = {"level": "Expert", "years": "9"}
-
-    response = client.put(f"/profile/skills/{skill['id']}", data=form)
-
-    assert response.status_code == 404
-    assert response.json() == {"detail": "No such skill in your profile."}
-
-
 def test_adding_a_skill_again_while_another_request_removes_it_is_a_conflict(
     client: TestClient, removed_meanwhile: None
 ) -> None:
@@ -222,17 +207,10 @@ def test_the_skill_graph_is_searched_by_label(client: TestClient) -> None:
 
 def test_a_profile_change_through_the_api_re_plans_the_active_roadmap(client: TestClient) -> None:
     create_developer(client)
-    page = client.post("/roadmaps", data={"template_id": "python-backend"}).url.path
+    made = client.post("/api/v1/roadmaps", json={"template_id": "python-backend"})
+    roadmap = made.headers["location"]
+    client.get(f"{roadmap}/path")
 
     client.post(SKILLS, json={"skill_id": PYTHON, "level": "Expert", "years": 9})
 
-    assert client.get(f"{page}/versions/2").status_code == 200  # stored by the change
-
-
-def test_the_api_reads_skills_added_on_the_page(client: TestClient) -> None:
-    create_developer(client)
-    add_graph_skill(client, PYTHON, "Advanced", "4")
-
-    (skill,) = client.get("/api/v1/profile").json()["skills"]
-
-    assert (skill["skill"]["skill_id"], skill["level"], skill["years"]) == (PYTHON, "Advanced", 4)
+    assert client.get(f"{roadmap}/path/versions/2").status_code == 200  # stored by the change

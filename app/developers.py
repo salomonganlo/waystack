@@ -1,6 +1,6 @@
 """Choosing or creating a developer without an account: local mode only.
 
-What the profile picker and the JSON API share. A refused new developer raises `DeveloperRefused`
+A refused new developer raises `DeveloperRefused`
 with the field and the message to show.
 """
 

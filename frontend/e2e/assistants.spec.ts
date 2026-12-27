@@ -25,7 +25,7 @@ const result = (page: Page) => card(page).getByRole("status");
 
 async function openAccount(page: Page, person: Person): Promise<void> {
   await signIn(page, person);
-  await expect(page).toHaveURL(/\/app\/profile$/);
+  await expect(page).toHaveURL(/\.com\/profile$/);
   await page.getByRole("link", { name: "Your account: Ada Example" }).click();
 }
 
@@ -33,7 +33,7 @@ async function openAccount(page: Page, person: Person): Promise<void> {
 async function accountWith(page: Page, ...clients: string[]): Promise<Person> {
   const person = newPerson();
   await signIn(page, person); // the first sign-in makes the account
-  await expect(page).toHaveURL(/\/app\/profile$/);
+  await expect(page).toHaveURL(/\.com\/profile$/);
   for (const client of clients) await connectAssistant(page, person, client);
   await page.getByRole("link", { name: "Your account: Ada Example" }).click();
   await expect(card(page).getByRole("listitem")).toHaveCount(clients.length);
@@ -260,7 +260,7 @@ test.describe("on the hosted site", () => {
     const person = await accountWith(page, HELPER);
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await signIn(page, { ...person, unverified: true });
-    await expect(page).toHaveURL(/\/app\/account$/);
+    await expect(page).toHaveURL(/\.com\/account$/);
 
     await removeButton(page, "helper.example.com").click();
 

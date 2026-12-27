@@ -20,6 +20,10 @@ export function useTypedText() {
     () => setTyped(fields().some(({ value, defaultValue }) => value !== defaultValue)),
     [fields],
   );
+  // What is stored can become what is typed without this form: another button stored it.
+  useEffect(() => {
+    if (typed) look();
+  });
   const saved = useCallback(() => {
     setTyped(false);
     forget();

@@ -1,4 +1,4 @@
-"""What the "Your account" page and the JSON API share: deleting the person who asks (#262)."""
+"""Deleting the person who asks, here and at the sign-in service (#262)."""
 
 import logging
 from datetime import datetime

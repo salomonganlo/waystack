@@ -1,7 +1,7 @@
 """Import from GitHub: the skills a public username's repositories point at, and adding the
 ones the developer confirms.
 
-The application logic that the pages and the JSON API share. Nothing read from GitHub is
+The application logic, without HTTP. Nothing read from GitHub is
 stored: a confirmed skill comes back from the client like a manual entry.
 """
 
@@ -42,7 +42,7 @@ from app.skill_profile import (
 
 MAX_CONFIRMED_SKILLS = 200
 """The skills one confirmation may hold: room for the whole skill graph and as many custom
-skills. The page posts up to 4 fields for each, and a form may hold 1,000."""
+skills."""
 
 INVALID_USERNAME = (
     "Enter a valid GitHub username: up to 39 letters, digits or single hyphens,"
@@ -159,13 +159,11 @@ def detected_rows(roadmaps: Roadmaps, repos: Sequence[Repo]) -> list[DetectedRow
 @dataclass(frozen=True, slots=True)
 class Confirmation:
     """A detected skill, checked and ready to store: a graph skill's ID, or a custom skill's
-    checked name. `add` puts it in the profile when it is new there; `replace` gives it this
-    rating when it is there already."""
+    checked name. `replace` gives it this rating when it is in the profile already."""
 
     rating: SkillRating
     skill_id: int | None = None
     custom_name: str = ""
-    add: bool = True
     replace: bool = False
 
 
@@ -186,9 +184,8 @@ def confirm_skills(
 ) -> list[tuple[Outcome, int]]:
     """Store the confirmed skills in one transaction, then re-plan the active roadmap once,
     if anything changed: one path version. A skill already in the profile keeps its rating
-    unless `replace` asks otherwise, and always its source (#28). A new one that is not to be
-    added has no outcome. The outcomes come in the order given, each with the ID of its
-    profile row."""
+    unless `replace` asks otherwise, and always its source (#28). The outcomes come in the
+    order given, each with the ID of its profile row."""
     session = roadmaps.session
     outcomes: dict[int, tuple[Outcome, ProfileSkill]] = {}
     try:
@@ -201,7 +198,7 @@ def confirm_skills(
             elif owned is not None:
                 owned.sqlmodel_update(confirmed.rating.model_dump())
                 outcomes[index] = (Outcome.REPLACED, owned)
-            elif confirmed.add:
+            else:
                 added = _new_skill(session, roadmaps.graph, roadmaps.developer, confirmed)
                 session.add(added)  # the next look-up finds it: a skill listed twice is added once
                 outcomes[index] = (Outcome.ADDED, added)

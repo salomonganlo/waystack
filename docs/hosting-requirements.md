@@ -219,7 +219,7 @@ victim's address on their own GitHub profile could be linked to the victim's Log
       session, which lasts up to 30 days. "Sign out everywhere" on "Your account" is for the user
       themselves; for anyone else, their `web_session` rows are deleted by hand:
       `DELETE FROM web_session WHERE developer_id = (SELECT developer_id FROM account WHERE subject = '<Logto user ID>')`.
-- [x] Developers can list the assistants they connected and remove one, on the new website's "Your account" or through the API; it is refused on its next call,
+- [x] Developers can list the assistants they connected and remove one, on the website's "Your account" or through the API; it is refused on its next call,
       whether or not Logto answers (ADR 0007).
 - [x] A custom skill is visible only to the developer who added it (#260).
 - [ ] After 12 months without any use, through a connected assistant included, a warning email is sent; the account is deleted 30 days later.

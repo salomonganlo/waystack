@@ -1,6 +1,6 @@
 """The skill profile: a developer's graph skills and custom skills, each with level and years.
 
-The application logic that the pages and the JSON API share. A refused change raises
+The application logic, without HTTP. A refused change raises
 `ProfileError` with the message to show.
 """
 
@@ -15,11 +15,9 @@ from app.db import insert_into
 from app.domain.profile import (
     MAX_CUSTOM_NAME,
     MAX_YEARS,
-    YEARS_ERROR,
     Level,
     RatedSkill,
     SkillSource,
-    years_input,
 )
 from app.domain.skill_graph import SkillGraph, skill_name_key
 from app.models import CustomSkill, Developer, ProfileSkill
@@ -29,12 +27,6 @@ from app.roadmaps import Roadmaps
 class SkillRating(BaseModel):
     level: Level
     years: Annotated[int, Field(strict=True, ge=0, le=MAX_YEARS)]
-
-
-RATING_ERRORS = {
-    "level": "Choose a level: Beginner, Intermediate, Advanced or Expert.",
-    "years": YEARS_ERROR,
-}
 
 
 class ProfileError(Exception):
@@ -99,14 +91,6 @@ def rated_profile(roadmaps: Roadmaps) -> tuple[RatedSkill, ...]:
         RatedSkill(row.label, row.level, row.years)
         for row in profile_rows(roadmaps.session, roadmaps.graph, roadmaps.developer)
     )
-
-
-def parse_rating(level: str, years: str) -> SkillRating:
-    # A strict int refuses text, so only plain digits are converted (see `years_input`).
-    try:
-        return SkillRating.model_validate({"level": level, "years": years_input(years)})
-    except ValidationError as exc:
-        raise ProfileError(RATING_ERRORS[str(exc.errors()[0]["loc"][0])]) from exc
 
 
 # Pydantic int: refuses non-ASCII digits that int() would read (int("٣") == 3).

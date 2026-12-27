@@ -34,7 +34,7 @@ test.describe("on the hosted site", () => {
     await page.keyboard.press("Enter");
     await answerAsPerson(page, person);
 
-    await expect(page).toHaveURL(/\/app\/profile$/);
+    await expect(page).toHaveURL(/\/profile$/);
     await page.getByRole("link", { name: "Your account: Ada Example" }).focus();
     await page.keyboard.press("Enter");
     await expect(heading(page, "Your account")).toBeVisible();
@@ -47,7 +47,7 @@ test.describe("on the hosted site", () => {
     await page.getByRole("button", { name: "Sign out", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(signInLink(page)).toBeVisible();
-    await expect(page).toHaveURL(/\/app\/$/);
+    await expect(page).toHaveURL("/");
     expect(refused).toEqual([]);
   });
 
@@ -56,14 +56,14 @@ test.describe("on the hosted site", () => {
     const person = newPerson();
     const phone = await (await browser.newContext()).newPage();
     await signIn(phone, person);
-    await expect(phone).toHaveURL(/\/app\/profile$/);
+    await expect(phone).toHaveURL(/\/profile$/);
     await signIn(page, person);
     await page.getByRole("link", { name: "Your account: Ada Example" }).click();
 
     await page.getByRole("button", { name: "Sign out everywhere" }).click();
 
     await expect(signInLink(page)).toBeVisible();
-    await expect(page).toHaveURL(/\/app\/$/);
+    await expect(page).toHaveURL("/");
     await phone.goto("profile");
     await expect(signInLink(phone)).toBeVisible();
     expect(refused).toEqual([]);
@@ -81,9 +81,9 @@ test.describe("on the hosted site", () => {
       await expect(heading(page, "Sign out everywhere")).toBeVisible();
       await page.route("**/api/v1/session", (route) => route.abort()); // it does not notice
       const other = await context.newPage();
-      await other.goto("/auth/login?website=1");
+      await other.goto("/auth/login");
       await answerAsPerson(other, person);
-      await expect(other).toHaveURL(/\/app\/profile$/);
+      await expect(other).toHaveURL(/\/profile$/);
 
       await page.getByRole("button", { name: button, exact: true }).click();
       await page.unroute("**/api/v1/session");
@@ -112,7 +112,7 @@ test.describe("on the hosted site", () => {
       await clickTwice(page.getByRole("button", { name: button, exact: true }));
 
       await expect(signInLink(page)).toBeVisible();
-      await expect(page).toHaveURL(/\/app\/$/);
+      await expect(page).toHaveURL("/");
       expect(sent).toHaveLength(1);
     });
   }
@@ -146,6 +146,8 @@ test.describe("on the hosted site", () => {
     const person = newPerson();
     await signIn(page, person);
     await page.getByRole("link", { name: "Your account: Ada Example" }).click();
+    // Chrome now and then cancels a download that is asked for while the page still loads.
+    await expect(page.getByText("No assistant is connected.")).toBeVisible();
 
     const [file] = await Promise.all([
       page.waitForEvent("download"),
@@ -164,11 +166,19 @@ test.describe("on the hosted site", () => {
     await page.getByRole("link", { name: "Your account: Ada Example" }).click();
     await expect(page.getByText("You then have 10 minutes to delete it here.")).toBeVisible();
     await expect(deleteButton(page)).toBeHidden();
+    for (const kept of [
+      "at the AI providers, and search terms at Tavily",
+      "up to ten weeks, backups included, also in a copy outside our server",
+      "a coded fingerprint of each email address you used it with",
+    ]) {
+      await expect(page.getByText(kept)).toBeVisible();
+    }
+    await expect(page.getByText(/until the end of \w+ \d{4} \(UTC\); backups/)).toBeVisible();
 
     await signInAgain(page).click();
     await answerAsPerson(page, person);
 
-    await expect(page).toHaveURL(/\/app\/account#delete$/);
+    await expect(page).toHaveURL(/\/account#delete$/);
     await expect(heading(page, "Delete your account")).toBeInViewport();
     await page.getByLabel("to confirm").fill("yes");
     await deleteButton(page).click();
@@ -240,12 +250,12 @@ test.describe("on the hosted site", () => {
           ? { ...person, email: `${person.sub}@mailinator.com` }
           : { ...person, unverified: true };
       await signIn(page, person);
-      await expect(page).toHaveURL(/\/app\/profile$/);
+      await expect(page).toHaveURL(/\/profile$/);
       await page.getByRole("button", { name: "Sign out", exact: true }).click();
 
       await signIn(page, now);
 
-      await expect(page).toHaveURL(/\/app\/account$/);
+      await expect(page).toHaveURL(/\/account$/);
       await expect(page.getByText(reason)).toBeVisible();
       await expect(page.getByText(person.email)).toBeVisible();
       await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
@@ -254,7 +264,7 @@ test.describe("on the hosted site", () => {
       await expectGoodPage(page);
       for (const elsewhere of ["profile", "skill-map", "roadmaps/1", ""]) {
         await page.goto(elsewhere);
-        await expect(page).toHaveURL(/\/app\/account$/);
+        await expect(page).toHaveURL(/\/account$/);
       }
       await signInAgain(page).click(); // they can still delete it
       await answerAsPerson(page, now);
@@ -272,6 +282,8 @@ test.describe("in local mode", () => {
     await expect(page.getByText(email)).toBeVisible();
     await expect(heading(page, "Sign out everywhere")).toBeHidden();
     await expect(page.getByText("sign-in service")).toBeHidden();
+    await expect(page.getByText("fingerprint")).toBeHidden();
+    await expect(page.getByText("roadmaps, paths and evidence.")).toBeVisible();
     await expectGoodPage(page);
 
     await page.getByLabel("to confirm").fill("delete everything");

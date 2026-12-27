@@ -1,13 +1,11 @@
-"""The AI budget through the HTTP seam (ADR 0005, D58): every kind of paid call, on the pages
-and in the JSON API, is written down for the developer who asked, and one the budget refuses is
-not made: the standard result shows, with the reason. The app is wired as at startup; only the
-chat model's answers and Tavily's HTTP calls are fakes."""
+"""The AI budget through the HTTP seam (ADR 0005, D58): every kind of paid call is
+written down for the developer who asked, and one the budget refuses is not made: the standard
+result shows, with the reason. The app is wired as at startup; only the chat model's answers and
+Tavily's HTTP calls are fakes."""
 
 import asyncio
-import re
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
-from html import unescape
 from typing import Any, cast
 
 import pytest
@@ -33,20 +31,16 @@ from tests.acceptance.test_cap_agent import (
     ANTHROPIC,
     GOOD_RESULTS,
     INTERPRETATION,
-    NOTICE,
-    RETRY,
     STEPS,
-    ask_questions,
     enrich,
-    notice,
-    open_free_text_goal,
+    reason_of,
     step_key,
     step_texts,
 )
-from tests.acceptance.test_cap_gap import add_to_gap
-from tests.acceptance.test_cap_path import open_clinic_project, open_python_backend
-from tests.acceptance.test_cap_profile import HTMX, create_developer
-from tests.acceptance.test_cap_progress import EVIDENCE, submit_evidence
+from tests.acceptance.test_cap_gap import add_to_gap, check_market
+from tests.acceptance.test_cap_path import add_company, open_python_backend
+from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_progress import EVIDENCE
 from tests.conftest import (
     CsrfTestClient,
     FakeChatModel,
@@ -142,36 +136,6 @@ def start(
 # --- One request for every kind of paid call ---
 
 
-def page_questions(client: TestClient) -> str:
-    create_developer(client)
-    return ask_questions(client).text
-
-
-def page_goal(client: TestClient) -> str:
-    create_developer(client)
-    return open_free_text_goal(client)
-
-
-def page_market(client: TestClient) -> str:
-    return client.post(f"{open_python_backend(client)}/market", headers=HTMX).text
-
-
-def page_text(client: TestClient) -> str:
-    """The text of a path just re-planned, so with a summary of the change."""
-    path = open_python_backend(client)
-    add_to_gap(client, path, "Elixir")
-    return enrich(client, client.get(path).text).text
-
-
-def page_review(client: TestClient) -> str:
-    page = client.get(open_python_backend(client)).text
-    return submit_evidence(client, page, 1, link=LINK).text
-
-
-def page_needs(client: TestClient) -> str:
-    return client.post(f"{open_clinic_project(client)}/product-needs", headers=HTMX).text
-
-
 def api_questions(client: TestClient) -> dict[str, Any]:
     create_developer(client)
     return client.post(QUESTIONS_URL, json=CLINIC).json()
@@ -189,7 +153,7 @@ def api_market(client: TestClient) -> dict[str, Any]:
 def api_text(client: TestClient) -> dict[str, Any]:
     url = make_roadmap(client)
     client.get(f"{url}/path")  # plans version 1
-    add_to_gap(client, url.removeprefix("/api/v1"), "Elixir")
+    add_to_gap(client, url, "Elixir")
     return client.post(f"{url}/path/enrichment").json()
 
 
@@ -204,14 +168,6 @@ def api_needs(client: TestClient) -> dict[str, Any]:
     return client.post(f"{made.headers['location']}/product-needs").json()
 
 
-PAGES: dict[str, tuple[Callable[[TestClient], str], set[str]]] = {
-    "questions": (page_questions, {"ask_follow_ups"}),
-    "goal": (page_goal, {"interpret_goal"}),
-    "market": (page_market, {"search_posts", "market_post"}),
-    "text": (page_text, {"write_step_text", "find_resources", "summarize_changes"}),
-    "review": (page_review, {"read_link", "review"}),
-    "needs": (page_needs, {"interpret_goal", "rank_product_needs"}),
-}
 API: dict[str, tuple[Callable[[TestClient], dict[str, Any]], set[str]]] = {
     "questions": (api_questions, {"ask_follow_ups"}),
     "goal": (api_goal, {"interpret_goal"}),
@@ -222,7 +178,7 @@ API: dict[str, tuple[Callable[[TestClient], dict[str, Any]], set[str]]] = {
 }
 
 
-@pytest.mark.parametrize("ask", [*PAGES.values(), *API.values()])
+@pytest.mark.parametrize("ask", API.values(), ids=API)
 def test_every_paid_call_is_written_down_for_the_developer_who_asked(
     start: Start, ask: tuple[Callable[[TestClient], object], set[str]]
 ) -> None:
@@ -241,23 +197,8 @@ def test_every_paid_call_is_written_down_for_the_developer_who_asked(
     )
 
 
-@pytest.mark.parametrize("name", PAGES)
-def test_a_refused_call_shows_the_standard_result_and_the_reason_on_the_page(
-    start: Start, name: str
-) -> None:
-    app = start(ai_allowance_day_usd=NOTHING)
-
-    page = unescape(PAGES[name][0](app.client))
-
-    assert NOTICE in notice(page)
-    assert USED_UP in notice(page)
-    assert (app.calls_made, app.rows(LedgerEntry)) == (0, [])
-
-
 @pytest.mark.parametrize("name", API)
-def test_a_refused_call_gives_the_standard_result_and_the_reason_in_the_api(
-    start: Start, name: str
-) -> None:
+def test_a_refused_call_gives_the_standard_result_and_the_reason(start: Start, name: str) -> None:
     app = start(ai_allowance_day_usd=NOTHING)
 
     answer = API[name][0](app.client)
@@ -287,19 +228,13 @@ def test_without_a_budget_the_calls_are_only_written_down(start: Start) -> None:
 # --- Parts of an answer ---
 
 
-def reason(page: str) -> str:
-    found = re.search(r"Reason: (.*?)\.</span>", unescape(notice(page)))
-    assert found, "the notice gives no reason"
-    return found[1]
-
-
 def test_posts_the_budget_did_not_let_the_ai_read_are_counted_by_keyword_and_say_why(
     start: Start,
 ) -> None:
     app = start(ai_allowance_day_usd="0.0241")  # the three searches, and no post
-    page = page_market(app.client)
+    reason = reason_of(api_market(app.client))
 
-    assert "AI unavailable: counted by keyword match (your AI allowance for today" in reason(page)
+    assert "counted by keyword match (your AI allowance for today" in str(reason)
     assert len(app.sent) == 3
 
 
@@ -307,14 +242,14 @@ def test_a_target_company_the_budget_did_not_let_the_app_search_says_why(
     client: TestClient, today: object
 ) -> None:
     path = open_python_backend(client)
-    client.post(f"{path}/target-companies", data={"name": "CareLink"}, headers=HTMX)
+    add_company(client, path, "CareLink")
     refused = CallRefused("your AI allowance is used up")
     search = FakeMarketSearch(job_post_results(3, {}), errors_by_query={"CareLink": refused})
     use_market_search(client, search)
 
-    page = client.post(f"{path}/market", headers=HTMX).text
+    reason = reason_of(check_market(client, path))
 
-    assert "target company search unavailable (your AI allowance is used up)" in reason(page)
+    assert "target company search unavailable (your AI allowance is used up)" in str(reason)
 
 
 LINK_NOT_READ = "the review did not read your link: your AI allowance is used up"
@@ -331,17 +266,6 @@ def no_link_read(client: TestClient) -> TestClient:
 def test_a_link_the_budget_did_not_let_the_app_read_keeps_the_review_and_says_why(
     no_link_read: TestClient,
 ) -> None:
-    client = no_link_read
-
-    page = submit_evidence(client, client.get(open_python_backend(client)).text, 1, link=LINK).text
-
-    assert reason(page) == LINK_NOT_READ
-    assert "The AI review is incomplete." in notice(page)
-    assert "standard result" not in notice(page)  # the review is the AI's own
-    assert 'data-verdict="done"' in page
-
-
-def test_the_api_says_too_why_the_link_was_not_read(no_link_read: TestClient) -> None:
     answer = api_review(no_link_read)
 
     assert (answer["verdict"], answer["link_read"]) == ("done", False)
@@ -353,11 +277,10 @@ def test_the_api_says_too_why_the_link_was_not_read(no_link_read: TestClient) ->
 
 def test_an_attempt_the_budget_refused_is_not_one_of_the_five(start: Start) -> None:
     app = start(ai_allowance_day_usd=NOTHING)
-    page = app.client.get(open_python_backend(app.client)).text
+    path = open_python_backend(app.client)
 
     for _ in range(7):
-        page = enrich(app.client, page).text
-        assert RETRY in page
+        assert enrich(app.client, path)["enrichment"] == "open"  # may be asked for again
 
     [version] = app.rows(PathVersion)
     assert (version.enrichment_attempts, version.enrichment_claimed_until) == (0, None)
@@ -371,9 +294,9 @@ def test_a_reason_that_stopped_both_the_text_and_the_searches_is_said_once(
     use_chat_models(client, FakeChatModel(by_prompt=texts))
     use_resource_search(client, FakeSearch(error=refused))
 
-    page = enrich(client, client.get(open_python_backend(client)).text).text
+    answer = enrich(client, open_python_backend(client))
 
-    assert reason(page) == (
+    assert reason_of(answer) == (
         f"1 of {STEPS} steps kept their standard text (your AI allowance is used up)"
     )
 
@@ -381,9 +304,9 @@ def test_a_reason_that_stopped_both_the_text_and_the_searches_is_said_once(
 def test_an_attempt_that_paid_for_a_part_counts(start: Start) -> None:
     app = start(ai_allowance_day_usd="0.01")
 
-    page = page_text(app.client)
+    answer = api_text(app.client)
 
-    assert USED_UP in notice(page)
+    assert USED_UP in str(reason_of(answer))
     assert app.calls_made > 0
     assert [version.enrichment_attempts for version in app.rows(PathVersion)] == [0, 1]
 

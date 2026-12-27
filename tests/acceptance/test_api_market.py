@@ -33,7 +33,7 @@ from tests.acceptance.test_api_roadmaps import (
     skill_ids,
 )
 from tests.acceptance.test_cap_gap import DOCKER, FASTAPI, GIT, POSTGRESQL, REDIS
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 from tests.conftest import (
     FakeChatModel,
     FakeMarketSearch,
@@ -451,6 +451,23 @@ def test_a_failed_ranking_keeps_the_earlier_one_and_says_so(
     assert client.get(f"{url}/path").json() == path
 
 
+def test_needs_ranked_by_another_model_than_the_preferred_one_say_so(client: TestClient) -> None:
+    url = with_project(client)
+    use_chat_models(
+        client,
+        FakeChatModel(answer=ProductNeedsAnswer(needs=["FastAPI"])),
+        FakeChatModel(error=server_error()),
+        choices=(ANTHROPIC, OPENAI),
+    )
+    client.put("/api/v1/profile/preferred-model", json={"preferred_model": OPENAI.name})
+
+    needs = client.post(f"{url}/product-needs").json()
+
+    assert needs["ai_unavailable"] is None
+    assert needs["model_switch"]["first"]["name"] == OPENAI.name
+    assert needs["model_switch"]["answered_by"]["name"] == ANTHROPIC.name
+
+
 def test_a_new_project_description_asks_for_a_new_ranking(client: TestClient) -> None:
     url = with_project(client)
     model = FakeChatModel(answer=ProductNeedsAnswer(needs=["FastAPI"]))
@@ -519,7 +536,7 @@ def test_another_developers_roadmaps_are_not_found_and_stay_as_they_are(
 
     assert (search.searches, model.received) == ([], [])  # nothing was paid for
     assert [c["name"] for c in client.get(f"{own}/target-companies").json()] == ["Pulsewise"]
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(url).json() == role
     assert client.get(f"{url}/target-companies").json() == [company]
 

@@ -1,7 +1,7 @@
 """Accounts and web sessions of the hosted site (#260, ADR 0006): who a browser is signed in as.
 
     raw = sign_in(session, person, fingerprints, now=now)  # AccountRefused: none for them
-    developer = signed_in_developer(session, raw, now=now)  # None: not signed in
+    found = signed_in(session, raw, now=now)  # None: not signed in
     sign_out(session, raw)
     developer = connected_developer(session, issuer, subject, now=now)  # of an access token
     sign_out_everywhere(session, developer)
@@ -145,13 +145,6 @@ def sign_in(
     )
     session.commit()
     return raw
-
-
-def signed_in_developer(session: Session, raw: str, *, now: datetime) -> Developer | None:
-    """The developer whose session has this value, unless it has ended or only opens "Your
-    account"."""
-    found = signed_in(session, raw, now=now)
-    return found.developer if found and found.opens_everything else None
 
 
 def signed_in(session: Session, raw: str, *, now: datetime) -> SignedIn | None:

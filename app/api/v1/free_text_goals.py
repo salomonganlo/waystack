@@ -52,7 +52,7 @@ GOAL_DESCRIPTION = f"The goal in the developer's own words, in 1 to {MAX_GOAL_TE
 
 
 def _goal_text(goal: str, kind: GoalType) -> str:
-    """The goal with its whitespace collapsed; one that the pages refuse is refused."""
+    """The goal with its whitespace collapsed; an unusable one is refused."""
     text = " ".join(goal.split())
     if error := goal_error(text, kind):
         raise invalid("body.goal", error)

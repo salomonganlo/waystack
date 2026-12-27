@@ -20,6 +20,9 @@ from app.config import PROJECT_ROOT
 from app.db import insert_into
 from app.models import CustomSkill
 from app.web import MAX_ROW_ID, get_session
+from tests.acceptance.test_cap_gap import choose_template
+from tests.acceptance.test_cap_path import add_company
+from tests.acceptance.test_cap_profile import create_developer
 
 OFFLINE_URL = "postgresql+psycopg://offline.invalid/waystack_test"
 PARTIAL_INDEXES = {
@@ -89,8 +92,9 @@ def test_the_partial_indexes_of_the_models_stay_partial_on_postgres() -> None:
 
 
 def test_a_row_id_beyond_a_postgres_integer_is_refused_not_an_error(client: TestClient) -> None:
+    create_developer(client)
     assert MAX_ROW_ID == 2_147_483_647
-    assert client.post(f"/developers/{MAX_ROW_ID + 1}/select").status_code == 422
+    assert client.delete(f"/api/v1/profile/skills/{MAX_ROW_ID + 1}").status_code == 422
 
 
 def test_text_the_database_cannot_store_is_refused_without_showing_it(client: TestClient) -> None:
@@ -101,7 +105,7 @@ def test_text_the_database_cannot_store_is_refused_without_showing_it(client: Te
 
     cast(FastAPI, client.app).dependency_overrides[get_session] = refused
 
-    response = client.get("/", headers={"accept": "text/html"})
+    response = client.get("/account/export", headers={"accept": "text/html"})
 
     assert response.status_code == 422
     assert "private words" not in response.text
@@ -136,22 +140,22 @@ def first_lock_and_write(statements: list[str], write: str) -> tuple[int, int]:
 def test_a_write_that_first_reads_takes_the_row_lock_first(
     client: TestClient, sent: list[str]
 ) -> None:
-    client.post("/developers", data={"display_name": "Ada", "email": "ada@example.com"})
+    create_developer(client)
 
-    page = client.post("/roadmaps", data={"template_id": "python-backend"}).url.path
+    roadmap = choose_template(client)
     lock, write = first_lock_and_write(sent, "UPDATE roadmap SET is_active")
     assert lock < write
     assert "FROM developer" in sent[lock]
 
     sent.clear()
-    client.post(f"{page}/target-companies", data={"name": "CareLink"})
+    add_company(client, roadmap, "CareLink")
     lock, write = first_lock_and_write(sent, "INSERT INTO target_company")
     assert lock < write
     assert "FROM roadmap" in sent[lock]
     assert "ON CONFLICT (roadmap_id, name_key) DO NOTHING" in sent[write]
 
     sent.clear()
-    client.post(f"{page}/target-companies/1/delete")
+    client.delete(f"{roadmap}/target-companies/1")
     lock, write = first_lock_and_write(sent, "DELETE FROM target_company")
     assert lock < write
     assert "FROM roadmap" in sent[lock]

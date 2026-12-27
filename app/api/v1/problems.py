@@ -2,7 +2,7 @@
 
 A route raises `ProblemError` with a `ProblemKind`; the handlers installed here also turn
 refused input, values the database cannot store, unknown routes and unexpected failures into
-the same shape. The pages keep the framework's own error answers.
+the same shape. Other addresses keep the framework's own answers.
 """
 
 import logging
@@ -154,7 +154,7 @@ def invalid(location: str, message: str) -> ProblemError:
 
 
 def checked[T](location: str, check: Callable[[str], T], text: str) -> T:
-    """`check(text)`, by a rule the pages share; the message of its `ValueError` is the
+    """`check(text)`, by a rule of the application logic; the message of its `ValueError` is the
     problem of the field."""
     try:
         return check(text)

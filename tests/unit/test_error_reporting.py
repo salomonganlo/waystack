@@ -26,7 +26,7 @@ from app.error_reporting import (
 )
 from app.llm.factory import ChatModels
 from app.main import create_app
-from tests.acceptance.test_cap_agent import NOTICE, notice, open_free_text_goal
+from tests.acceptance.test_cap_agent import open_free_text_goal, reason_of
 from tests.acceptance.test_cap_profile import create_developer
 from tests.conftest import (
     CsrfTestClient,
@@ -108,10 +108,10 @@ def test_a_handled_ai_failure_sends_no_event(
     with CsrfTestClient(create_app(settings)) as client:
         use_chat_models(client, FakeChatModel(error=server_error()))
         create_developer(client)
-        page = open_free_text_goal(client)
+        goal = open_free_text_goal(client)
         sentry_sdk.flush()
 
-    assert NOTICE in notice(page)
+    assert reason_of(goal)
     assert sentry_transport.events == []
 
 

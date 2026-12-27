@@ -1,4 +1,5 @@
-"""The text of every posted form, checked once for all pages (#306).
+"""The text of every posted form, checked once for all routes (#306). The website posts two, which
+sign out; a form from anywhere else gets this far too.
 
 A multipart form names its own encoding, and some encodings can spell half of a surrogate pair,
 which is no character: no database stores it and no answer can hold it. The JSON API checks its

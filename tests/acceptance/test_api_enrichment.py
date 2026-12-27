@@ -38,7 +38,7 @@ from tests.acceptance.test_cap_agent import (
     timed,
 )
 from tests.acceptance.test_cap_agent import deadline_client as deadline_client
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 from tests.conftest import (
     FakeChatModel,
     auth_error,
@@ -218,7 +218,7 @@ def test_the_developers_preferred_model_is_asked_first(client: TestClient) -> No
         FakeChatModel(by_prompt=step_texts(range(1, STEPS + 1), tag=tag)) for tag in ("A", "B")
     )
     use_chat_models(client, first, preferred, choices=(ANTHROPIC, OPENAI))
-    client.post("/profile/preferred-model", data={"preferred_model": OPENAI.name})
+    client.put("/api/v1/profile/preferred-model", json={"preferred_model": OPENAI.name})
 
     enrich(client, url)
 
@@ -272,5 +272,5 @@ def test_another_developers_path_cannot_be_enriched(client: TestClient) -> None:
 
     assert (response.status_code, problem_type(response)) == (404, "not-found")
     assert (model.received, search.queries) == ([], [])
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(f"{url}/path").json() == path

@@ -19,7 +19,7 @@ from app.accounts import (
     connected_developer,
     sign_in,
     sign_out,
-    signed_in_developer,
+    signed_in,
 )
 from app.db import connect_args, migrate_to_head
 from app.domain import gap
@@ -53,8 +53,8 @@ def enter(engine: Engine, person: Person = ADA, now: datetime = NOW) -> str:
 
 def developer_id(engine: Engine, raw: str, now: datetime = NOW) -> int | None:
     with Session(engine) as session:
-        developer = signed_in_developer(session, raw, now=now)
-        return developer.id if developer else None
+        found = signed_in(session, raw, now=now)
+        return found.developer.id if found and found.opens_everything else None
 
 
 def rows[T](engine: Engine, table: type[T]) -> list[T]:

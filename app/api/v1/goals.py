@@ -94,7 +94,7 @@ class LearningAnswers(RequestModel):
     follow_ups: list[FollowUpIn] = Field(default_factory=list[FollowUpIn], max_length=MAX_QUESTIONS)
 
     def as_answers(self, today: date) -> RoadmapAnswers:
-        """The answers, by the rules the pages apply too."""
+        """The answers, by the rules of `app/goals.py`."""
         try:
             return RoadmapAnswers.model_validate(
                 self.model_dump(include=set(RoadmapAnswers.model_fields)), context={"today": today}
@@ -106,7 +106,7 @@ class LearningAnswers(RequestModel):
             raise ProblemError(INVALID_REQUEST, detail, errors=errors) from exc
 
     def as_follow_ups(self) -> tuple[FollowUpAnswer, ...]:
-        """The answered questions, tidied as the pages do."""
+        """The answered questions, tidied."""
         return answered(
             [given.question for given in self.follow_ups],
             [given.answer for given in self.follow_ups],

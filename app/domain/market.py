@@ -38,10 +38,6 @@ STALE_AFTER_DAYS = 30  # a snapshot this old is offered a refresh
 DEFAULT_MINIMUM_SAMPLE = 20
 MIN_MINIMUM_SAMPLE = 10
 MAX_MINIMUM_SAMPLE = 50
-MINIMUM_ERROR = (
-    f"The minimum must be a whole number of posts from {MIN_MINIMUM_SAMPLE}"
-    f" to {MAX_MINIMUM_SAMPLE}."
-)
 
 
 @dataclass(frozen=True, slots=True)

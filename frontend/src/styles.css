@@ -1,5 +1,5 @@
 @import "tailwindcss" source(none);
 
-/* The website's own files only, as the pages' stylesheet reads only the templates. */
+/* Where Tailwind looks for class names: the website's own files only. */
 @source "./**/*.tsx";
 @source "../index.html";

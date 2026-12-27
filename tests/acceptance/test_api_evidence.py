@@ -17,7 +17,7 @@ from tests.acceptance.test_api_roadmaps import (
 from tests.acceptance.test_cap_agent import ANTHROPIC, IN_TIME, OPENAI, SlowChatModel, timed
 from tests.acceptance.test_cap_agent import deadline_client as deadline_client
 from tests.acceptance.test_cap_gap import GIT
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 from tests.acceptance.test_cap_progress import EVIDENCE, HINT, ReviewWhileAnotherWriteLands
 from tests.conftest import (
     FakeChatModel,
@@ -291,6 +291,6 @@ def test_another_developers_evidence_is_not_found_and_not_added_to(client: TestC
     for response in refused:
         assert (response.status_code, problem_type(response)) == (404, "not-found")
     assert model.received == []
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(evidence).json() == kept
     assert client.get(f"{url}/path").json() == path

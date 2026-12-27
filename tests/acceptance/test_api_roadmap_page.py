@@ -1,6 +1,5 @@
 """JSON API: what the website's roadmap page shows beyond the gap and the path (#300)."""
 
-import re
 from collections.abc import Callable
 from datetime import date
 from typing import Any
@@ -175,12 +174,8 @@ def mapped(client: TestClient) -> int:
     [
         lambda client, url: listed(client)[url]["total"],
         lambda client, url: mapped(client),
-        lambda client, url: client.get("/skill-map").text.count("#step-"),
-        lambda client, url: int(
-            re.findall(r"0 / (\d+) steps done", client.get("/profile").text)[0]
-        ),
     ],
-    ids=["list", "skill map", "skill map page", "list on the page"],
+    ids=["list", "skill map"],
 )
 def test_the_list_and_the_skill_map_are_current_even_when_read_before_the_path(
     client: TestClient, change: str, steps_of: Callable[[TestClient, str], int]
@@ -222,17 +217,16 @@ def add_rust_after_the_next_gap(
 
 
 @pytest.mark.parametrize("planned", [True, False], ids=["planned", "never planned"])
-@pytest.mark.parametrize("read", ["/api/v1/header", "{api}/path", "{api}/deadline", "{page}"])
+@pytest.mark.parametrize("read", ["/api/v1/header", "{url}/path", "{url}/deadline"])
 def test_a_read_during_a_gap_change_never_undoes_it(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, read: str, planned: bool
 ) -> None:
     url = make_roadmap(client)
     if planned:
         client.get(f"{url}/path")
-    page = url.removeprefix("/api/v1")
     answers = add_rust_after_the_next_gap(client, url, monkeypatch)
 
-    assert client.get(read.format(api=url, page=page)).status_code == 200
+    assert client.get(read.format(url=url)).status_code == 200
 
     assert answers == [200, 200]
     path = client.get(f"{url}/path").json()

@@ -157,10 +157,13 @@ class Deletion(RequestModel):
     ]
 
 
+SignInAccountOutcome = Literal["none", "deleted", "being deleted"]
+
+
 class DeletionOut(BaseModel):
     """The developer's data is gone from Waystack."""
 
-    sign_in_account: Literal["none", "deleted", "being deleted"] = Field(
+    sign_in_account: SignInAccountOutcome = Field(
         description="The account at the sign-in service (`none` in local mode). While it is"
         " being deleted, Waystack tries again by itself and refuses to sign the person in."
     )

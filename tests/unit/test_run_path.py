@@ -10,7 +10,7 @@ from tests.makefile import make
 
 ROOT = Path(__file__).parents[2]
 TARGETS = [
-    "help", "dev", "run", "check-env", "seed", "test", "test-postgres", "lint", "css",
+    "help", "dev", "run", "check-env", "seed", "test", "test-postgres", "lint",
     "db", "db-down", "up", "down", "website", "openapi", "test-website",
     "seed-docker", "seed-docker-test",
 ]  # fmt: skip

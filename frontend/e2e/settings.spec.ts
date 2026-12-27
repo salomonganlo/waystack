@@ -279,6 +279,7 @@ test("the allowance says how much is used and when it starts again", async ({ pa
 
   await expect(page.getByText("Starts again on 1 January (UTC)")).toBeVisible();
   await expect(page.getByText("Starts again on 28 December (UTC)")).toBeVisible();
+  await expect(page.getByText("It belongs to your email address")).toBeHidden();
   await expectGoodPage(page);
 });
 

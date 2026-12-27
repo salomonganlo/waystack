@@ -1,14 +1,13 @@
 """Evidence is reviewed, and paid for, once (#314, D70): while a review of a roadmap's evidence
-runs, another request is refused before the AI is asked, and keeps what was typed. The pages and
-the JSON API behave the same."""
+runs, another request is refused before the AI is asked. That the website keeps what was typed is
+tested in `frontend/e2e/roadmap.spec.ts`."""
 
 import asyncio
 import threading
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from html import unescape
 from typing import Any, cast
 
 import httpx2
@@ -20,18 +19,15 @@ from sqlalchemy.exc import DBAPIError
 from sqlmodel import Session, select
 
 from app import evidence
-from app.api import evidence as page_routes
 from app.domain.evidence import ReviewAnswer, Verdict
-from app.domain.profile import Level, SkillSource
 from app.evidence import PendingReview, start_review
-from app.models import ProfileSkill, RunningCheck
 from app.models import Roadmap as StoredRoadmap
+from app.models import RunningCheck
 from app.roadmaps import Roadmaps
 from app.running_checks import Elsewhere
 from tests.acceptance.test_api_roadmaps import make_roadmap, problem_type
 from tests.acceptance.test_cap_progress import EVIDENCE, HINT, ReviewWhileAnotherWriteLands
-from tests.acceptance.test_changed_while_searching import API, HTMX, once
-from tests.acceptance.test_changed_while_searching import is_api as is_api
+from tests.acceptance.test_changed_while_searching import once
 from tests.conftest import FakeChatModel, server_error, use_chat_models
 from tests.unit.test_concurrent_writes import at_once
 
@@ -47,14 +43,13 @@ OTHER_EVIDENCE = {
 
 @dataclass(frozen=True, slots=True)
 class Roadmap:
-    """A roadmap, whose steps are used through the pages or the JSON API."""
+    """A roadmap, whose steps are used over the JSON API."""
 
     client: TestClient
-    url: str  # `/roadmaps/{id}`
-    is_api: bool
+    url: str  # `/api/v1/roadmaps/{id}`
 
     def path(self) -> dict[str, Any]:
-        return self.client.get(f"{API}{self.url}/path").json()
+        return self.client.get(f"{self.url}/path").json()
 
     def step(self, position: int = 1) -> dict[str, Any]:
         return self.path()["steps"][position - 1]
@@ -62,34 +57,26 @@ class Roadmap:
     def submit(
         self, step_id: int | None = None, sent: dict[str, str] | None = None
     ) -> httpx2.Response:
-        sent = sent or {"text": EVIDENCE}
         url = f"{self.url}/steps/{step_id or self.step()['id']}/evidence"
-        if self.is_api:
-            return self.client.post(f"{API}{url}", json=sent)
-        return self.client.post(url, data=sent, headers=HTMX)
+        return self.client.post(url, json=sent or {"text": EVIDENCE})
 
     def mark_done(self) -> httpx2.Response:
-        prefix = API if self.is_api else ""
-        url = f"{prefix}{self.url}/steps/{self.step()['id']}/completion"
-        return self.client.post(url, headers=HTMX)
+        return self.client.post(f"{self.url}/steps/{self.step()['id']}/completion")
 
     def verdicts(self) -> list[str | None]:
         """Of the attempts at the first step, the latest first."""
-        url = f"{API}{self.url}/steps/{self.step()['id']}/evidence"
+        url = f"{self.url}/steps/{self.step()['id']}/evidence"
         return [attempt["verdict"] for attempt in self.client.get(url).json()]
 
     def assert_refused_as_running(self, answer: httpx2.Response) -> None:
         assert answer.status_code == 409
-        if self.is_api:
-            assert problem_type(answer) == "review-running"
-            assert answer.json()["detail"] == evidence.REVIEW_RUNNING
-        else:
-            assert evidence.REVIEW_RUNNING in unescape(answer.text)
+        assert problem_type(answer) == "review-running"
+        assert answer.json()["detail"] == evidence.REVIEW_RUNNING
 
 
 @pytest.fixture
-def roadmap(client: TestClient, is_api: bool) -> Roadmap:
-    return Roadmap(client, make_roadmap(client).removeprefix(API), is_api)
+def roadmap(client: TestClient) -> Roadmap:
+    return Roadmap(client, make_roadmap(client))
 
 
 def reviewed_while(
@@ -124,103 +111,6 @@ def test_a_second_review_of_a_step_is_refused_while_the_first_runs_and_pays_noth
     assert roadmap.path()["version"] == 2
 
 
-@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "without JavaScript"])
-def test_the_page_gives_the_refused_evidence_back_in_its_form(
-    client: TestClient, headers: dict[str, str]
-) -> None:
-    roadmap = Roadmap(client, make_roadmap(client).removeprefix(API), is_api=False)
-    url = f"{roadmap.url}/steps/{roadmap.step()['id']}/evidence"
-    pages: list[str] = []
-    reviewed_while(
-        client,
-        lambda: pages.append(client.post(url, data=OTHER_EVIDENCE, headers=headers).text),
-        NOT_YET,
-    )
-
-    roadmap.submit()
-
-    (page,) = pages
-    form = page.partition('data-evidence-for="1"')[2].partition("</form>")[0]
-    assert evidence.REVIEW_RUNNING in unescape(form)
-    for typed in OTHER_EVIDENCE.values():
-        assert typed in unescape(form)
-
-
-@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "without JavaScript"])
-@pytest.mark.parametrize("position", [2, 1], ids=["another step", "the same step"])
-def test_a_refusal_shown_after_the_other_review_completed_its_step_keeps_the_evidence(
-    client: TestClient, headers: dict[str, str], position: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The first review ends as done after the second request was refused and before its page is
-    made, so every step of that page has a new ID, and the reviewed step has no form."""
-    roadmap = Roadmap(client, make_roadmap(client).removeprefix(API), is_api=False)
-    first, sent_for = roadmap.step(1)["id"], roadmap.step(position)["id"]
-    refused, completed = threading.Event(), threading.Event()
-    start = page_routes.start_review
-
-    def refused_until_the_first_ends(*args: Any) -> object:
-        started = start(*args)
-        if isinstance(started, Elsewhere):
-            refused.set()
-            assert completed.wait(PATIENCE)
-        return started
-
-    monkeypatch.setattr(page_routes, "start_review", refused_until_the_first_ends)
-    url = f"{roadmap.url}/steps/{sent_for}/evidence"
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        sent: list[Future[httpx2.Response]] = []
-
-        def send_the_second() -> None:
-            sent.append(pool.submit(client.post, url, data=OTHER_EVIDENCE, headers=headers))
-            assert refused.wait(PATIENCE)
-
-        reviewed_while(client, send_the_second)
-        assert roadmap.submit(first).status_code == 200
-        completed.set()
-        answer = sent[0].result(PATIENCE)
-
-    assert answer.status_code == 409
-    page = unescape(answer.text)
-    assert page.count(evidence.REVIEW_RUNNING) == 1
-    form = page.partition('data-evidence-for="2"')[2].partition("</form>")[0]
-    unsent = page.partition("data-unsent-evidence")[2].partition("</section>")[0]
-    shown, not_shown = (form, unsent) if position == 2 else (unsent, form)
-    for text_shown in (evidence.REVIEW_RUNNING, *OTHER_EVIDENCE.values()):
-        assert text_shown in shown
-        assert text_shown not in not_shown
-
-
-@pytest.mark.parametrize("headers", [HTMX, {}], ids=["htmx", "without JavaScript"])
-def test_invalid_evidence_sent_after_the_profile_changed_comes_back_with_its_error(
-    client: TestClient, headers: dict[str, str]
-) -> None:
-    """The change re-plans the path when the refusal is shown: the steps get new IDs."""
-    roadmap = Roadmap(client, make_roadmap(client).removeprefix(API), is_api=False)
-    steps = roadmap.path()["steps"]
-    with Session(cast(FastAPI, client.app).state.engine) as session:
-        known = ProfileSkill(
-            developer_id=session.get_one(StoredRoadmap, 1).developer_id,
-            skill_id=steps[3]["skill"]["skill_id"],
-            level=Level.EXPERT,
-            years=2,
-            source=SkillSource.MANUAL,
-        )
-        session.add(known)
-        session.commit()
-
-    answer = client.post(
-        f"{roadmap.url}/steps/{steps[1]['id']}/evidence",
-        data={**OTHER_EVIDENCE, "text": "Too short."},
-        headers=headers,
-    )
-
-    assert answer.status_code == 422
-    assert roadmap.step(2)["id"] != steps[1]["id"]
-    form = unescape(answer.text).partition('data-evidence-for="2"')[2].partition("</form>")[0]
-    for shown in ("Write 20 to 10,000 characters", "Too short.", OTHER_EVIDENCE["link"]):
-        assert shown in form
-
-
 def test_a_step_that_a_re_plan_gave_a_new_id_is_still_under_review(
     client: TestClient, roadmap: Roadmap
 ) -> None:
@@ -229,7 +119,7 @@ def test_a_step_that_a_re_plan_gave_a_new_id_is_still_under_review(
 
     def re_plan_and_submit() -> None:
         added = {"name": "Elixir", "level": "Beginner"}
-        assert client.post(f"{API}{roadmap.url}/gap/additions", json=added).status_code < 300
+        assert client.post(f"{roadmap.url}/gap/additions", json=added).status_code < 300
         assert roadmap.step()["id"] != before
         refused.append(roadmap.submit())
 
@@ -259,11 +149,9 @@ def test_another_step_of_the_roadmap_waits_for_its_turn(
 def test_a_review_of_another_roadmap_runs_at_the_same_time(
     client: TestClient, roadmap: Roadmap
 ) -> None:
-    other = make_roadmap(client, template_id="ai-engineer").removeprefix(API)
+    other = make_roadmap(client, template_id="ai-engineer")
     answers: list[httpx2.Response] = []
-    model = reviewed_while(
-        client, lambda: answers.append(Roadmap(client, other, roadmap.is_api).submit()), NOT_YET
-    )
+    model = reviewed_while(client, lambda: answers.append(Roadmap(client, other).submit()), NOT_YET)
 
     roadmap.submit()
 
@@ -304,7 +192,7 @@ def test_of_two_reviews_sent_at_the_same_moment_one_asks_the_ai(
 def test_of_two_claims_written_at_the_same_moment_one_is_given(client: TestClient) -> None:
     """The second one writes its claim while the transaction of the first one is open."""
     roadmap_id = int(make_roadmap(client).rsplit("/", 1)[1])
-    client.get(f"{API}/roadmaps/{roadmap_id}/path")  # planned
+    client.get(f"/api/v1/roadmaps/{roadmap_id}/path")  # planned
     app = cast(FastAPI, client.app)
 
     def start(roadmaps: Roadmaps) -> object:
@@ -474,5 +362,5 @@ def test_a_step_marked_done_during_its_review_stays_self_reported_and_keeps_the_
     assert roadmap.path()["version"] == 2
     assert roadmap.verdicts() == [answer and answer.verdict]
     assert reviewed.status_code == (409 if answer is DONE else 200)
-    if answer is DONE and roadmap.is_api:
+    if answer is DONE:
         assert problem_type(reviewed) == "step-already-done"

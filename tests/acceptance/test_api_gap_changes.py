@@ -15,7 +15,7 @@ from tests.acceptance.test_api_roadmaps import (
     skill_ids,
 )
 from tests.acceptance.test_cap_gap import DOCKER, GIT, PYTHON
-from tests.acceptance.test_cap_profile import create_developer
+from tests.acceptance.test_cap_profile import choose_developer, create_developer
 
 NEXT_JS = 113
 STEPS = 7  # of the Python backend path of `make_roadmap`
@@ -193,5 +193,5 @@ def test_another_developers_gap_cannot_be_changed(client: TestClient) -> None:
 
     for response in refused:
         assert (response.status_code, problem_type(response)) == (404, "not-found")
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(f"{url}/gap").json() == gap

@@ -109,7 +109,8 @@ def test_signing_up_again_after_a_deletion_gives_no_new_allowance(
         assert refusal(ask(ada)) is None
     ada.cookies.clear()
     ada = site.browser_of(dict(ADA), prove=True)
-    assert ada.post("/account/deletion", data={"confirmation": "delete everything"}).is_success
+    confirmed = {"confirmation": "delete everything"}
+    assert ada.post("/api/v1/account/deletion", json=confirmed).is_success
     with Session(site.engine) as session:
         (kept,) = set(session.exec(select(LedgerEntry.email_fingerprint)))
     assert kept

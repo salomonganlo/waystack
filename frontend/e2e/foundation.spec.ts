@@ -20,13 +20,13 @@ test("a developer creates a profile, switches and picks one, by keyboard alone",
   await page.keyboard.type(first);
   await page.keyboard.press("Enter");
   await signedInAs(page, "Maya Example");
-  await expect(page).toHaveURL(/\/app\/profile$/);
+  await expect(page).toHaveURL(/\/profile$/);
   await expectGoodPage(page);
 
   await switchDeveloper(page).focus();
   await page.keyboard.press("Enter");
   await expect(picker(page)).toBeVisible();
-  await expect(page).toHaveURL(/\/app\/$/);
+  await expect(page).toHaveURL("/");
 
   await page.getByLabel("Display name").fill("Leo Example");
   await page.getByLabel("Email").fill(second);
@@ -94,7 +94,7 @@ test("another roadmap is another page: nothing on screen is kept from the one be
   await page.getByLabel("Add a skill to the gap").fill("Typed for the first");
 
   await page.evaluate((id) => {
-    history.pushState(null, "", `/app/roadmaps/${id}`);
+    history.pushState(null, "", `/roadmaps/${id}`);
     window.dispatchEvent(new PopStateEvent("popstate"));
   }, second.id);
 
@@ -157,7 +157,7 @@ test("a switch in another tab opens this one again for the new developer", async
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange"))); // back to it
 
   await signedInAs(page, "Leo Example");
-  await expect(page).toHaveURL(/\/app\/profile$/);
+  await expect(page).toHaveURL(/\/profile$/);
 });
 
 test("an old CSRF token is refused, and trying again works", async ({ page }) => {
@@ -182,7 +182,7 @@ test("the header shows the active roadmap, the deadline and the skill map", asyn
   await page.goto("");
   await expect(
     page.getByRole("link", { name: /^Runway ends \d+ \w+ · \d+ weeks left$/ }),
-  ).toHaveAttribute("href", "/app/profile?open=runway#runway");
+  ).toHaveAttribute("href", "/profile?open=runway#runway");
   await expect(page.getByRole("link", { name: "Skill map" })).toBeHidden();
 
   await send(page, "POST", "/profile/custom-skills", { name: "Zig", level: "Beginner", years: 1 });
@@ -191,13 +191,13 @@ test("the header shows the active roadmap, the deadline and the skill map", asyn
   });
   await page.goto("");
 
-  await expect(page).toHaveURL(new RegExp(`/app/roadmaps/${id}$`)); // home is the active roadmap
+  await expect(page).toHaveURL(new RegExp(`/roadmaps/${id}$`)); // home is the active roadmap
   const roadmap = page.getByRole("link", { name: "My roadmap · Python backend" });
   await expect(roadmap).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("link", { name: "Skill map" })).toBeVisible();
   await expect(
     page.getByRole("link", { name: /^Learning deadline .* · (on track|behind)$/ }),
-  ).toHaveAttribute("href", `/app/roadmaps/${id}#learning-deadline`);
+  ).toHaveAttribute("href", `/roadmaps/${id}#learning-deadline`);
   await expectGoodPage(page);
 });
 
@@ -247,10 +247,7 @@ test("the hosted site asks a visitor to sign in", async ({ page }) => {
   await onTheHostedSite(page, "nothing");
   await page.goto("roadmaps/3");
 
-  await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute(
-    "href",
-    "/auth/login?website=1",
-  );
+  await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
   await expect(picker(page)).toBeHidden();
   await expectGoodPage(page);
 });
@@ -259,7 +256,7 @@ test("someone whose email is refused opens only their account page", async ({ pa
   await onTheHostedSite(page, "account");
   await page.goto("profile");
 
-  await expect(page).toHaveURL(/\/app\/account$/);
+  await expect(page).toHaveURL(/\/account$/);
   await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden();
 });
 
@@ -268,7 +265,7 @@ test("the website works under a strict content policy", async ({ page }) => {
   page.on("console", (message) => {
     if (message.text().includes("Content Security Policy")) refused.push(message.text());
   });
-  await page.route(/\/app\/$/, async (route) => {
+  await page.route(/\/$/, async (route) => {
     const response = await route.fetch();
     const headers = { ...response.headers(), "content-security-policy": "default-src 'self'" };
     await route.fulfill({ response, headers });
@@ -278,4 +275,40 @@ test("the website works under a strict content policy", async ({ page }) => {
   await expect(picker(page)).toBeVisible();
 
   expect(refused).toEqual([]);
+});
+
+test("an address opens its page, also when it is loaded again, with its place", async ({
+  page,
+}) => {
+  await signInAsNew(page, "Maya Example");
+
+  await page.goto("/profile?open=runway#runway");
+  await page.reload();
+
+  await expect(page.getByRole("button", { name: "Save runway" })).toBeInViewport();
+  await expect(page).toHaveURL("/profile?open=runway#runway");
+});
+
+test("an address from when the website was at /app opens the page, with its place", async ({
+  page,
+}) => {
+  await signInAsNew(page, "Maya Example");
+  const { id } = await send<{ id: number }>(page, "POST", "/roadmaps", {
+    template_id: "python-backend",
+  });
+
+  await page.goto(`/app/roadmaps/${id}#learning-deadline`);
+
+  await expect(page).toHaveURL(`/roadmaps/${id}#learning-deadline`);
+  await expect(page.getByRole("heading", { name: "Python backend" }).first()).toBeVisible();
+});
+
+test("an unknown address says so and leads on", async ({ page }) => {
+  await signInAsNew(page, "Maya Example");
+
+  const answer = await page.goto("/no/such/page");
+
+  expect(answer?.status()).toBe(404);
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  await expectGoodPage(page);
 });

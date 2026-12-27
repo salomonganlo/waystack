@@ -139,7 +139,7 @@ def test_the_app_starts_on_a_database_whose_upgrade_was_interrupted(
         migrate_to_head(create_engine(settings.database_url, poolclass=NullPool))
 
     with TestClient(create_app(settings), base_url="http://localhost") as client:
-        assert client.get("/").status_code == 200
+        assert client.get("/api/v1/developers").status_code == 200
 
 
 @pytest.mark.parametrize("start", [None, OLD])

@@ -52,10 +52,10 @@ A merge into `develop` makes every other open PR of the run **stale**. Before th
 
 ## Up to date with develop
 
-Parallel branches merge without a git conflict yet still collide: two migrations on the same parent, a stale generated stylesheet. On the feature branch:
+Parallel branches merge without a git conflict yet still collide: two migrations on the same parent, a stale generated API description. On the feature branch:
 
 1. `git fetch origin && git merge --no-commit --no-ff origin/develop` (a plain merge that stops before its commit, so the pre-commit guards run). Follow the Skill tool "merge-develop", even with no conflicts.
-2. `uv run python scripts/build_css.py`: the rebuilt `app/static/css/app.css` replaces both sides.
+2. `uv run python scripts/export_openapi.py`: the new `frontend/openapi.json` replaces both sides.
 3. If the branch adds a migration, set its `down_revision` to develop's head, so that `uv run alembic heads` lists exactly one head.
 4. `uv run pytest`, `uv run ruff check`, `uv run pyright` pass; commit through the Skill tool "commit".
 
@@ -108,7 +108,7 @@ A FAIL never reaches a PR.
 
 The tests use fakes, so a green suite can still ship a feature that fails in the browser (#181: every Tavily call sent the masked key). After the spec review passes and before you push, **you** check every acceptance criterion in the running app with Claude in Chrome. Call the Skill tool "anthropic-skills:chrome-browser" before the first browser step.
 
-1. Start the branch's app from the checkout it lives in (the main checkout or the implementer's worktree), in the background, on its own port and database. A worktree gets the env file from `.worktreeinclude` when Claude Code creates it; one made before that has none, so copy nothing by hand: run from the main checkout after `git switch --detach <branch head>`, and `git switch develop` when done. Always give `DATABASE_URL` inline: the copied env file may name the developer's database. Never use port 8000 or the developer's `waystack_dev` (the default) or `waystack-dev.db`:
+1. Start the branch's app from the checkout it lives in (the main checkout or the implementer's worktree), in the background, on its own port and database. A worktree gets the env file from `.worktreeinclude` when Claude Code creates it; one made before that has none, so copy nothing by hand: run from the main checkout after `git switch --detach <branch head>`, and `git switch develop` when done. Always give `DATABASE_URL` inline: the copied env file may name the developer's database. Never use port 8000 or the developer's `waystack_dev` (the default) or `waystack-dev.db`. Run `make website` in that checkout first: the app serves whatever build is there, and an older one silently shows the old website:
    `DATABASE_URL=sqlite:///<checkout>/waystack-agent.db uv run fastapi run app/main.py --host 127.0.0.1 --port 8002`
    The app reads the developer's keys from the env file by itself: never read, print or pass them. Seed only that database (`--configured-database`) if the check needs demo data.
 2. Open `http://127.0.0.1:8002` in a new tab of your own. Use `127.0.0.1`, not `localhost`, so the session cookie stays apart from the developer's app. For each acceptance criterion with an effect on screen, follow the matching scenario of `docs/testing/manual-test-guide.md` if there is one. Record **PASS** or **FAIL** with the evidence: the text seen, or the request and its status from `read_network_requests`.

@@ -11,38 +11,19 @@ from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.account_deletion import SignInRemovals
 from app.accounts import LONGEST_LIFETIME
-from app.api import (
-    accounts,
-    developers,
-    domains,
-    enrichment,
-    evidence,
-    follow_ups,
-    free_text_goals,
-    gap_adjustments,
-    github_import,
-    market,
-    product_needs,
-    profile,
-    progress,
-    roadmaps,
-    skill_map,
-    target_companies,
-    your_account,
-)
+from app.api import accounts, your_account
 from app.api.v1 import install_api
 from app.auth.logto import LogtoUsers
 from app.auth.sign_in import SignIn
 from app.auth.tokens import IssuerKeys
 from app.budget_warnings import WarningMeter
-from app.config import PROJECT_ROOT, AppMode, Settings
+from app.config import AppMode, Settings
 from app.csrf import verify_csrf
 from app.db import create_db_engine, earlier_file_notice
 from app.domain.goal_templates import load_goal_templates
@@ -64,8 +45,7 @@ from app.llm.factory import build_chat_models
 from app.llm.switches import SwitchScopeMiddleware
 from app.llm.tavily import build_link_reader, build_market_search, build_resource_search
 from app.logs import set_up_logs
-from app.web import require_developer
-from app.website import WEBSITE_BUILD, website
+from app.website import WEBSITE_BUILD, install_website
 
 logger = logging.getLogger(__name__)
 
@@ -217,30 +197,11 @@ def create_app(
             SecurityHeadersMiddleware,
             headers=security_headers(settings.oidc_issuer, settings.public_url),
         )
-    app.mount("/static", StaticFiles(directory=PROJECT_ROOT / "app" / "static"), name="static")
-    app.include_router(accounts.router if hosted else developers.router)
-    # Says itself who may open it: more than the other pages do (#262).
+    if hosted:
+        app.include_router(accounts.router)
     app.include_router(your_account.router)
-    for pages in (
-        profile,
-        domains,
-        github_import,
-        roadmaps,
-        free_text_goals,
-        follow_ups,
-        gap_adjustments,
-        progress,
-        evidence,
-        enrichment,
-        market,
-        product_needs,
-        target_companies,
-        skill_map,
-    ):
-        # Every other page needs a signed-in developer: no route can forget it.
-        app.include_router(pages.router, dependencies=[Depends(require_developer)])
     install_api(app, picker=not hosted)
-    app.include_router(website(website_build))
+    install_website(app, website_build)
     your_account.answer_deleted_developers(app)
     if hosted:
         accounts.answer_refused_sign_outs(app)

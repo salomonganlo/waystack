@@ -1,10 +1,9 @@
 """JSON API: the session, the profile picker and the website's header (#298)."""
 
 from datetime import date
-from typing import Any, cast
+from typing import Any
 
 import pytest
-from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.csrf import HEADER_NAME
@@ -46,14 +45,13 @@ def test_a_new_visitor_gets_a_session_that_opens_nothing_and_its_token(
     assert bare_client.get(SESSION).json()["csrf_token"] == session["csrf_token"]
 
 
-def test_the_website_and_the_pages_share_one_session(client: CsrfTestClient) -> None:
+def test_the_session_of_a_developer_opens_everything(client: TestClient) -> None:
     create_developer(client)
 
     session = client.get(SESSION).json()
 
     assert session["opens"] == "everything"
     assert session["developer"]["display_name"] == "Ada Example"
-    assert session["csrf_token"] == client.page_token()
 
 
 @pytest.mark.parametrize("method_path", [("GET", SESSION), ("GET", DEVELOPERS), ("DELETE", CHOSEN)])
@@ -157,24 +155,6 @@ def test_a_change_without_the_token_is_refused(
     assert len(bare_client.get(DEVELOPERS).json()) == 1
 
 
-def test_a_notice_kept_for_one_developer_never_reaches_the_next(client: CsrfTestClient) -> None:
-    """The pages keep a model switch notice in the session until the next page (#207)."""
-
-    def keep_a_notice(request: Request) -> None:
-        request.session["model_switch_flash"] = "Kept for Maya."
-
-    cast(FastAPI, client.app).add_api_route("/keep", keep_a_notice)
-    new_developer(client, MAYA)
-    client.get("/keep")
-    assert "Kept for Maya." in client.get("/profile").text  # and then it is gone
-
-    client.get("/keep")
-    client.delete(CHOSEN)
-    new_developer(client, LEO)
-
-    assert "Kept for Maya." not in client.get("/profile").text
-
-
 # --- The hosted site -------------------------------------------------------------------------
 
 
@@ -227,22 +207,30 @@ def test_the_header_of_a_new_developer_is_almost_empty(client: TestClient) -> No
     }
 
 
-def test_the_header_shows_what_the_pages_header_shows(client: TestClient, today: date) -> None:
+@pytest.mark.parametrize(("duration", "on_track"), [("12 months", True), ("10 weeks", False)])
+def test_the_header_names_the_active_roadmap_and_the_deadline_its_path_has(
+    client: TestClient, today: date, duration: str, on_track: bool
+) -> None:
     roadmap = open_python_backend(client)
-    client.put("/api/v1/profile/runway", json={"duration": "6 months"})
+    without_runway = client.get("/api/v1/header").json()
+    client.put("/api/v1/profile/runway", json={"duration": duration})
 
     header = client.get("/api/v1/header").json()
-    page = client.get("/profile").text
 
+    assert without_runway["deadline"] is None
     assert header["active_roadmap"] == {
         "id": int(roadmap.rpartition("/")[2]),
         "goal": "Python backend",
     }
     assert header["has_skills"]
-    deadline = header["deadline"]
-    assert f'data-date="{deadline["date"]}"' in page
-    assert f'data-weeks-left="{deadline["weeks_left"]}"' in page
-    assert f'data-on-track="{"yes" if deadline["on_track"] else "no"}"' in page
+    path = client.get(f"{roadmap}/path").json()
+    end = path["learning_deadline"]
+    assert header["deadline"] == {
+        "date": end,
+        "weeks_left": (date.fromisoformat(end) - today).days // 7,
+        "on_track": on_track,
+    }
+    assert path["forecast"]["on_track"] is on_track
 
 
 def test_without_a_roadmap_the_deadline_is_the_runways_end(client: TestClient, today: date) -> None:

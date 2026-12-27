@@ -1,4 +1,4 @@
-"""The JSON API, version 1: the core capabilities over the same logic as the pages."""
+"""The JSON API, version 1: all that the website shows and changes."""
 
 from fastapi import APIRouter, Depends, FastAPI
 

@@ -1,5 +1,5 @@
-"""The skill map of the signed-in developer: the application logic that the page and the JSON
-API share."""
+"""The skill map of the signed-in developer: the application logic, without
+HTTP."""
 
 from app.domain.skill_map import SkillMap, skill_map
 from app.models import Roadmap

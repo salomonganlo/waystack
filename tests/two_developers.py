@@ -269,75 +269,81 @@ def sign_up(
     skill = _custom_skill(marker)
     Outside.naming(marker, skill).answer(client)
 
-    def post(path: str, **form: str) -> httpx2.Response:
-        return _done(client.post(path, data=form))
+    def send(method: str, path: str, **body: object) -> httpx2.Response:
+        return _done(client.request(method, f"/api/v1{path}", json=body or None))
 
-    rating = {"level": answers.level.value, "years": str(answers.years)}
+    rating = {"level": answers.level.value, "years": answers.years}
+    beginner = {"level": "Beginner", "years": 1}
     name, email = f"{marker} Example", f"{marker}@example.com"
     if service is None:
-        post("/developers", display_name=name, email=email)
+        send("POST", "/developers", display_name=name, email=email)
     else:
         person = {"sub": marker, "name": name, "email": email, "email_verified": True}
         _done(sign_in(client, service, person, prove=True))  # else they could not delete it
     for known in (PYTHON, API, REST_API, SQL, POSTGRESQL):  # a short path makes fast tests
-        post("/profile/skills", skill_id=str(known), **rating)
+        send("POST", "/profile/skills", skill_id=known, **rating)
     for known in answers.known:
-        post("/profile/skills", skill_id=str(known), level="Beginner", years="1")
+        send("POST", "/profile/skills", skill_id=known, **beginner)
     for custom in (skill, answers.spelling):
-        post("/profile/custom-skills", name=custom, level="Beginner", years="1")
-    post("/profile/domains", domain=f"{marker} experience", years=str(answers.years))
-    for domain in answers.domains:
-        post("/profile/domains", domain=domain, years=str(answers.years))
-    post("/profile/runway", duration=answers.runway)
-    post("/profile/preferred-model", preferred_model=answers.model.name)
+        send("POST", "/profile/custom-skills", name=custom, **beginner)
+    for domain in (f"{marker} experience", *answers.domains):
+        send("POST", "/profile/domains", domain=domain, years=answers.years)
+    send("PUT", "/profile/runway", duration=answers.runway)
+    send("PUT", "/profile/preferred-model", preferred_model=answers.model.name)
+
+    def plan(roadmap: str) -> None:
+        """Store the path version of what the roadmap needs now."""
+        send("GET", f"{roadmap}/path")
+
+    def new_roadmap(path: str, **goal: object) -> str:
+        made = send("POST", path, **goal).json()
+        plan(f"/roadmaps/{made['id']}")
+        return f"/roadmaps/{made['id']}"
 
     for template in answers.templates:
-        post("/roadmaps", template_id=template, target_domain=f"{marker} domain")
-    project = _roadmap_id(
-        post(
-            "/roadmaps/free-text",
-            goal_text=f"{marker} project",
-            goal_type="project",
-            follow_up_question=f"{marker} question?",
-            follow_up_answer=f"{marker} answer",
-        )
+        new_roadmap("/roadmaps", template_id=template, target_domain=f"{marker} domain")
+    project = new_roadmap(
+        "/roadmaps/free-text",
+        goal=f"{marker} project",
+        goal_type="project",
+        follow_ups=[{"question": f"{marker} question?", "answer": f"{marker} answer"}],
     )
-    post(f"/roadmaps/{project}/description", description=f"{marker} description")
-    post(f"/roadmaps/{project}/product-needs")
+    send("PUT", f"{project}/product-needs/description", description=f"{marker} description")
+    send("POST", f"{project}/product-needs")
+    plan(project)
 
-    role = _roadmap_id(
-        post(
-            "/roadmaps",
-            template_id="python-backend",
-            target_domain=f"{marker} domain",
-            follow_up_question=f"{marker} role question?",
-            follow_up_answer=f"{marker} role answer",
-        )
+    page = new_roadmap(
+        "/roadmaps",
+        template_id="python-backend",
+        target_domain=f"{marker} domain",
+        follow_ups=[{"question": f"{marker} role question?", "answer": f"{marker} role answer"}],
     )
-    page = f"/roadmaps/{role}"
-    post(f"{page}/target-companies", name=f"{marker} Corp", board=f"{marker}board")
-    post(f"{page}/market")
+    send("POST", f"{page}/target-companies", name=f"{marker} Corp", board=f"{marker}board")
+    send("POST", f"{page}/market")
     for custom in (skill, answers.spelling):
-        post(f"{page}/additions", name=custom, level="Expert")
-    post(f"{page}/exclusions", skill_id=str(DOCKER))
+        send("POST", f"{page}/gap/additions", name=custom, level="Expert")
+    send("POST", f"{page}/gap/exclusions", skill_id=DOCKER)
+    plan(page)
     with Session(engine_of(client)) as session:
         developer_id = session.exec(
             select(Developer.id).where(Developer.display_name == f"{marker} Example")
         ).one()
     assert developer_id is not None
-    developer = SignedIn(marker, developer_id, client, answers.spelling, role, project)
+    role = _roadmap_id(page)
+    developer = SignedIn(marker, developer_id, client, answers.spelling, role, _roadmap_id(project))
 
     evidence = f"{marker} evidence: what I built, and how I tested that it works."
     link, ai_use = f"https://example.com/{marker}", f"{marker} used AI"
     first = f"{page}/steps/{developer.usable_id(Step, role)}"
-    post(f"{first}/evidence", text=evidence, link=link, ai_use=ai_use)
-    post(f"{first}/completion")
+    send("POST", f"{first}/evidence", text=evidence, link=link, ai_use=ai_use)
+    send("POST", f"{first}/completion")
     second = f"{page}/steps/{developer.usable_id(Step, role)}"
-    post(f"{second}/evidence", text=evidence)
-    post(f"{page}/versions/{developer.usable_id(PathVersion, role)}/enrichment")
+    send("POST", f"{second}/evidence", text=evidence)
+    send("POST", f"{page}/path/enrichment")
     for level in list(Level)[: answers.path_changes]:
-        post(f"{page}/additions", name="Java", level=level.value)
-    post(f"/roadmaps/{project}/activation")
+        send("POST", f"{page}/gap/additions", name="Java", level=level.value)
+        plan(page)
+    send("POST", f"{project}/activation")
     with Session(engine_of(client)) as session:
         now, says = datetime.now(UTC), developer.assistant
         session.add(
@@ -353,8 +359,8 @@ def sign_up(
     return developer
 
 
-def _roadmap_id(opened: httpx2.Response) -> int:
-    return int(opened.url.path.rsplit("/", 1)[1])
+def _roadmap_id(url: str) -> int:
+    return int(url.rsplit("/", 1)[1])
 
 
 # --- Their rows ------------------------------------------------------------------------------

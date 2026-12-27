@@ -1,4 +1,4 @@
-"""What the hosted site tells browsers to refuse (#306), and that the pages need none of it."""
+"""What the hosted site tells browsers to refuse (#306), and that the website needs none of it."""
 
 import re
 from collections.abc import Iterator
@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from tests.conftest import CsrfTestClient
 from tests.hosted import ISSUER, SITE, FakeSignInService, hosted_app, hosted_browser, sign_in
 
-APP = Path(__file__).parents[2] / "app"
-TEMPLATES = sorted((APP / "templates").rglob("*.html"))
+FRONTEND = Path(__file__).parents[2] / "frontend"
+BROWSER = {"Accept": "text/html"}
 
 
 @pytest.fixture
@@ -20,8 +20,11 @@ def service() -> FakeSignInService:
 
 
 @pytest.fixture
-def site(database_url: str, service: FakeSignInService) -> Iterator[CsrfTestClient]:
-    with hosted_browser(hosted_app(database_url, service)) as browser:
+def site(database_url: str, service: FakeSignInService, tmp_path: Path) -> Iterator[CsrfTestClient]:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "a.js").write_text("// script")
+    (tmp_path / "index.html").write_text("<!doctype html>")
+    with hosted_browser(hosted_app(database_url, service, tmp_path)) as browser:
         yield browser
 
 
@@ -39,12 +42,13 @@ def test_every_kind_of_answer_has_the_headers(
         site.get("/profile"),
         site.get("/api/v1/profile"),
         site.get("/api/v1/nothing"),
-        site.get("/static/css/app.css"),
-        site.post("/profile/runway", headers={"X-CSRF-Token": "wrong"}),
+        site.get("/assets/a.js"),
+        site.get("/no/such/page", headers=BROWSER),
+        site.put("/api/v1/profile/runway", headers={"X-CSRF-Token": "wrong"}),
         site.get("/", headers={"Host": "other.example.com"}),
     ]
 
-    assert [a.status_code for a in answers] == [200, 303, 200, 200, 404, 200, 403, 400]
+    assert [a.status_code for a in answers] == [200, 303, 200, 200, 404, 200, 404, 403, 400]
     for answer in answers:
         headers = answer.headers
         assert headers["X-Content-Type-Options"] == "nosniff"
@@ -56,11 +60,12 @@ def test_every_kind_of_answer_has_the_headers(
         assert len(headers.get_list("Content-Security-Policy")) == 1
 
 
-def test_the_policy_allows_the_sites_own_files_and_no_inline_script(site: CsrfTestClient) -> None:
+def test_the_policy_allows_the_sites_own_files_and_nothing_inline(site: CsrfTestClient) -> None:
     policy = policy_of(site.get("/").headers["Content-Security-Policy"])
 
     assert policy["default-src"] == {"'self'"}  # scripts, styles, fonts and requests
     assert not policy.keys() & {"script-src", "script-src-elem", "style-src", "connect-src"}
+    assert not policy.keys() & {"script-src-attr", "style-src-attr", "style-src-elem"}
     assert policy["frame-ancestors"] == policy["object-src"] == policy["base-uri"] == {"'none'"}
 
 
@@ -85,22 +90,11 @@ def test_local_mode_sends_none(client: TestClient) -> None:
     assert "Strict-Transport-Security" not in headers
 
 
-@pytest.mark.parametrize("template", TEMPLATES, ids=lambda path: path.name)
-def test_no_page_needs_what_the_policy_refuses(template: Path) -> None:
-    markup = re.sub(r"\{#.*?#\}", "", template.read_text(), flags=re.S)
+def test_the_websites_file_needs_nothing_that_the_policy_refuses() -> None:
+    """What React draws, the browser tests open under the hosted site's policy."""
+    markup = (FRONTEND / "index.html").read_text()
 
     for script in re.findall(r"<script\b[^>]*>", markup):
-        assert "src=\"{{ url_for('static'" in script
-    assert "<style" not in markup
-    assert not re.search(r"\s(on[a-z]+|hx-on[:\w-]*)=", markup)  # inline handlers
-    assert not re.search(r"javascript:|\bjs:", markup)
-    assert not re.search(r'hx-trigger="[^"]*\[', markup)  # an event filter is code
-    assert not re.search(r'<(img|iframe|object|embed|base)\b|(src|action)="http', markup)
-
-
-def test_htmx_injects_no_style_and_runs_no_text_as_code(client: TestClient) -> None:
-    page = client.get("/").text
-
-    assert '"includeIndicatorStyles": false' in page
-    assert '"allowEval": false' in page
-    assert ".htmx-indicator{opacity:0}" in client.get("/static/css/app.css").text
+        assert re.search(r'src="/[^/]', script)
+    assert not re.search(r"<style|\s(style|on[a-z]+)=|javascript:", markup)
+    assert not re.search(r'<(iframe|object|embed|base)\b|(src|href)="http', markup)

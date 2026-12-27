@@ -6,7 +6,6 @@ import { defineConfig } from "vitest/config";
 const APP = process.env.APP_URL ?? "http://127.0.0.1:8000";
 
 export default defineConfig({
-  base: "/app/",
   plugins: [react(), tailwindcss()],
   // No file inside another as a data: address: the hosted site's content policy refuses those.
   build: { assetsInlineLimit: 0 },
@@ -14,9 +13,13 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
-    // Everything outside /app is FastAPI's: the API, and the pages and sign-in the website links
-    // to. The browser sees one address, so the session cookie and the CSRF check work as usual.
-    proxy: { "^/(?!app(?:/|$))": APP },
+    // FastAPI's own addresses: the API and its description, signing in and out, the download, and
+    // `/app`, where the website was. The browser sees one address, so the session cookie and the
+    // CSRF check work as usual.
+    proxy: {
+      "^/(api|auth|app|docs|redoc|openapi\\.json|account/(export|sign-out-everywhere))(?=[/?]|$)":
+        APP,
+    },
   },
   test: { include: ["src/**/*.test.ts"] },
 });

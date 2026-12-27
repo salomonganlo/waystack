@@ -1,7 +1,7 @@
-"""The AI unavailable notice of the roadmap page: which of its three sources wins (D6).
+"""The AI unavailable notice of the roadmap page: how its two sources make one reason (D6).
 
-Sources: the goal's own fallback reason, the path version's enrichment reason, and the
-explicit reason of the request. Pure: no HTTP client, no database."""
+Sources: the goal's own fallback reason and the path version's enrichment reason. Pure: no HTTP
+client, no database."""
 
 import pytest
 
@@ -24,43 +24,31 @@ def version(reason: str | None = None) -> PathVersion:
     return PathVersion(roadmap_id=1, number=1, ai_unavailable_reason=reason)
 
 
-def test_the_request_reason_wins_over_goal_and_version() -> None:
-    notice = ai_notice(
-        goal(GoalSource.FALLBACK, "goal reason"), version("version reason"), "request reason"
-    )
-
-    assert notice == Notice("request reason")
-
-
 def test_a_goal_that_fell_back_shows_its_reason() -> None:
-    assert ai_notice(goal(GoalSource.FALLBACK, "goal reason"), None, None) == Notice("goal reason")
+    assert ai_notice(goal(GoalSource.FALLBACK, "goal reason"), version()) == Notice("goal reason")
 
 
 @pytest.mark.parametrize("source", [GoalSource.TEMPLATE, GoalSource.AI])
 def test_no_source_applies_no_notice(source: GoalSource) -> None:
-    assert ai_notice(goal(source, "ignored: the goal did not fall back"), None, None) is None
-    assert ai_notice(goal(source), version(), None) is None
+    assert ai_notice(goal(source, "ignored: the goal did not fall back"), version()) is None
+    assert ai_notice(goal(source), version()) is None
 
 
 @pytest.mark.parametrize("source", [GoalSource.TEMPLATE, GoalSource.AI])
 def test_a_version_reason_shows_when_the_goal_did_not_fall_back(source: GoalSource) -> None:
-    notice = ai_notice(goal(source, "ignored"), version("version reason"), None)
+    notice = ai_notice(goal(source, "ignored"), version("version reason"))
 
     assert notice == Notice("version reason")
 
 
-def test_a_version_is_ignored_when_not_given() -> None:
-    assert ai_notice(goal(), None, None) is None
-
-
 def test_goal_and_version_reasons_are_joined_goal_first() -> None:
-    notice = ai_notice(goal(GoalSource.FALLBACK, "goal reason"), version("version reason"), None)
+    notice = ai_notice(goal(GoalSource.FALLBACK, "goal reason"), version("version reason"))
 
     assert notice == Notice("goal reason; version reason")
 
 
 def test_the_same_reason_of_goal_and_version_shows_once() -> None:
-    notice = ai_notice(goal(GoalSource.FALLBACK, "same"), version("same"), None)
+    notice = ai_notice(goal(GoalSource.FALLBACK, "same"), version("same"))
 
     assert notice == Notice("same")
 
@@ -76,14 +64,8 @@ def test_the_same_reason_of_goal_and_version_shows_once() -> None:
 def test_a_goal_reason_the_version_reason_holds_shows_once(version_reason: str) -> None:
     fell_back = goal(GoalSource.FALLBACK, "AI switched off")
 
-    assert ai_notice(fell_back, version(version_reason), None) == Notice(version_reason)
+    assert ai_notice(fell_back, version(version_reason)) == Notice(version_reason)
 
 
 def test_a_goal_that_fell_back_without_reason_still_shows_a_notice() -> None:
-    assert ai_notice(goal(GoalSource.FALLBACK), version(), None) == Notice(None)
-
-
-def test_a_blank_request_reason_does_not_override() -> None:
-    notice = ai_notice(goal(GoalSource.FALLBACK, "goal reason"), None, "")
-
-    assert notice == Notice("goal reason")
+    assert ai_notice(goal(GoalSource.FALLBACK), version()) == Notice(None)

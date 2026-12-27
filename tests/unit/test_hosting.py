@@ -242,10 +242,10 @@ def test_hosted_mode_answers_only_to_the_configured_names(tmp_path: Path) -> Non
     client = CsrfTestClient(create_app(isolated_settings(**SAFE)))  # no lifespan: no database
 
     def status(host: str) -> int:
-        return client.get("/static/css/app.css", headers={"host": host}).status_code
+        return client.get("/no-such-file", headers={"host": host}).status_code
 
-    assert status("waystack.example.com") == 200
-    assert status("WWW.waystack.example.com:443") == 200
+    assert status("waystack.example.com") == 404  # let in: there is nothing at this address
+    assert status("WWW.waystack.example.com:443") == 404
     for other in ("localhost", "127.0.0.1:8000", "api.waystack.example.com", "example.com"):
         assert status(other) == 400
 

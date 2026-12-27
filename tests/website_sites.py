@@ -42,6 +42,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import ModelChoice
 from app.domain.enrichment import ChangeSummary, StepText
+from app.domain.evidence import ReviewAnswer, Verdict
 from app.domain.goal_interpretation import GoalInterpretation, SuggestedTarget
 from app.domain.product_needs import ProductNeedsAnswer
 from app.llm.factory import ChatModels
@@ -228,6 +229,7 @@ def invented_ai() -> ChatModels:
             ChangeSummary(summary="Your path has a new order."),
         ],
         by_prompt={
+            "You review a developer's evidence": ReviewAnswer(verdict=Verdict.DONE),
             "astronomer": GoalInterpretation(
                 targets=[SuggestedTarget(custom_skill="Telescopes", level="Beginner")]
             ),

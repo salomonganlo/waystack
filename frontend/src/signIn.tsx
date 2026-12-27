@@ -1,13 +1,13 @@
 /** Signing in and out on the hosted site. FastAPI does both, at its own addresses, because the
- * browser has to go to the sign-in service. `website=1` brings it back to this website. */
+ * browser has to go to the sign-in service. */
 
 import { type ReactNode, type SubmitEvent, useRef } from "react";
 import { useSession } from "./session";
 import { type ButtonLook, buttonClass } from "./ui";
 
-export const SIGN_IN = "/auth/login?website=1";
+export const SIGN_IN = "/auth/login";
 /** The same, but the service asks again who it is, and "Your account" opens then. */
-export const PROVE_WHO_YOU_ARE = `${SIGN_IN}&prove=1`;
+export const PROVE_WHO_YOU_ARE = `${SIGN_IN}?prove=1`;
 
 const ENDS = {
   /** The session of this browser; it works without one too. */
@@ -44,7 +44,7 @@ export function SignOutForm({ ends = "here", look = "secondary", children }: Sig
     window.addEventListener("pagehide", release, { once: true });
   };
   return (
-    <form method="post" action={`${ENDS[ends]}?website=1`} onSubmit={sendOnce}>
+    <form method="post" action={ENDS[ends]} onSubmit={sendOnce}>
       <input type="hidden" name="csrf_token" value={csrf_token} />
       <button type="submit" className={buttonClass(look)}>
         {children}

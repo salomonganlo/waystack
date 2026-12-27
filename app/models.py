@@ -624,11 +624,6 @@ class PathVersion(SQLModel, table=True):
             TextSource.PENDING in (s.text_source, s.resources_source) for s in self.steps
         ) or (bool(self.changes) and self.summary_source is TextSource.PENDING)
 
-    @property
-    def enrichment_tried(self) -> bool:
-        """An attempt was made: counted, or not (no key is set) but with its failure kept."""
-        return self.enrichment_attempts > 0 or self.ai_unavailable_reason is not None
-
     def enrichment_state(self, now: datetime, max_attempts: int) -> EnrichmentState:
         """Where the enrichment stands at `now`."""
         if not self.needs_enrichment:
@@ -781,10 +776,6 @@ class Step(SQLModel, table=True):
     @property
     def is_done(self) -> bool:
         return self.status is not StepStatus.PENDING
-
-    @property
-    def is_self_reported(self) -> bool:
-        return self.status is StepStatus.DONE_SELF_REPORTED
 
 
 class PathChange(SQLModel, table=True):

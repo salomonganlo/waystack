@@ -36,7 +36,7 @@ function SignedInAs({ session }: { session: SessionOut }) {
   // A deletion ends the session before it is answered, and then opens a page of its own.
   const deleting = useIsMutating({ mutationKey: getDeleteAccountMutationKey() }) > 0;
   useEffect(() => {
-    if (changed && !deleting) window.location.assign(import.meta.env.BASE_URL);
+    if (changed && !deleting) window.location.assign("/");
   }, [changed, deleting]);
   if (changed) {
     return (

@@ -32,28 +32,31 @@ export function useCheckNotice() {
   return { clicked, setClicked, onSuccess };
 }
 
-/** Checks by itself once for each `subject`: what the result is for. Null when there is nothing
- * to check. A check that failed is tried again only by a click, or for another subject. Whether
- * such a check is about to start. */
+/** Checks by itself when `subject`, the parts that the result is for, has one that the last such
+ * check had not: with a part less, there is nothing new to pay for. Null when there is nothing to
+ * check. A check that failed is tried again only by a click, or for a new part. Whether such a
+ * check is about to start. */
 export function useOwnCheck(
-  subject: string | null,
+  subject: string[] | null,
   roadmapId: number,
   mutate: Check["mutate"],
   started: () => void,
 ): boolean {
-  const [begun, setBegun] = useState<string | null>(null);
+  const [begun, setBegun] = useState<string[]>([]);
+  const isNew = subject?.some((part) => !begun.includes(part)) ?? false;
+  const parts = JSON.stringify(subject);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `started` only notes that it began
   useEffect(() => {
-    if (subject === null) return;
+    if (!isNew) return;
     // Not at once: React's development mode runs an effect twice, and this one is paid.
     const start = setTimeout(() => {
-      setBegun(subject);
+      setBegun(JSON.parse(parts));
       started();
       mutate({ roadmapId });
     });
     return () => clearTimeout(start);
-  }, [subject, roadmapId, mutate]);
-  return subject !== null && subject !== begun;
+  }, [isNew, parts, roadmapId, mutate]);
+  return isNew;
 }
 
 /** Told whether a check runs, is about to start, or is not known yet to be needed. */

@@ -20,7 +20,7 @@ from tests.acceptance.test_cap_gap import (
     SQL,
     TEMPLATE_IDS,
 )
-from tests.acceptance.test_cap_profile import add_graph_skill, create_developer
+from tests.acceptance.test_cap_profile import add_graph_skill, choose_developer, create_developer
 from tests.conftest import FakeChatModel, server_error, use_chat_models
 
 ROADMAPS = "/api/v1/roadmaps"
@@ -31,9 +31,9 @@ def make_roadmap(client: TestClient, **answers: object) -> str:
     """The URL of a Python backend roadmap of a developer who knows Python and SQL, and
     some Git: the profile of the pages' own path tests."""
     create_developer(client)
-    add_graph_skill(client, PYTHON, "Advanced", "4")
-    add_graph_skill(client, SQL, "Intermediate", "2")
-    add_graph_skill(client, GIT, "Beginner", "1")
+    add_graph_skill(client, PYTHON, "Advanced", 4)
+    add_graph_skill(client, SQL, "Intermediate", 2)
+    add_graph_skill(client, GIT, "Beginner", 1)
     response = client.post(ROADMAPS, json={**PYTHON_BACKEND, **answers})
     assert response.status_code == 201, response.text
     return response.headers["location"]
@@ -179,9 +179,8 @@ def test_the_gap_lists_missing_and_covered_skills_as_the_page_does(client: TestC
 
 def test_the_gap_shows_the_developers_own_adjustments(client: TestClient) -> None:
     url = make_roadmap(client)
-    page = url.removeprefix("/api/v1")
-    client.post(f"{page}/exclusions", data={"skill_id": str(DOCKER)})
-    client.post(f"{page}/additions", data={"name": "Rust", "level": "Intermediate"})
+    client.post(f"{url}/gap/exclusions", json={"skill_id": DOCKER})
+    client.post(f"{url}/gap/additions", json={"name": "Rust", "level": "Intermediate"})
 
     gap = client.get(f"{url}/gap").json()
 
@@ -322,7 +321,7 @@ def test_an_earlier_path_version_stays_readable(client: TestClient) -> None:
 def test_a_goal_the_ai_could_not_read_says_so_on_its_path(client: TestClient) -> None:
     create_developer(client)
     use_chat_models(client, FakeChatModel(error=server_error()))
-    client.post("/roadmaps/free-text", data={"goal_text": "Build a python api"})
+    client.post(f"{ROADMAPS}/free-text", json={"goal": "Build a python api"})
     (roadmap,) = client.get(ROADMAPS).json()
 
     path = client.get(f"{ROADMAPS}/{roadmap['id']}/path").json()
@@ -364,5 +363,5 @@ def test_another_developers_roadmap_is_not_found_and_stays_as_it_is(client: Test
     for response in refused:
         assert (response.status_code, problem_type(response)) == (404, "not-found")
     assert [f"{ROADMAPS}/{r['id']}" for r in client.get(ROADMAPS).json()] == [own]
-    client.post("/developers/1/select")
+    choose_developer(client)
     assert client.get(f"{url}/path").json() == path

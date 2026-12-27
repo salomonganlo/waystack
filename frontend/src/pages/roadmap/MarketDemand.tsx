@@ -51,8 +51,8 @@ export function MarketDemand({ roadmap, onChecking }: MarketDemandProps) {
 
 /** What a check is for: the target domain and the companies. All from the one answer that also says
  * whether a check is needed: the roadmap's own can come later, and would start a second one. */
-function subjectOf({ target_domain, target_companies }: MarketOut): string {
-  return JSON.stringify([target_domain, target_companies.map(({ id }) => id)]);
+function subjectOf({ target_domain, target_companies }: MarketOut): string[] {
+  return [`domain ${target_domain}`, ...target_companies.map(({ id }) => `company ${id}`)];
 }
 
 function Demand({ roadmap, market, onChecking }: MarketDemandProps & { market: MarketOut }) {
