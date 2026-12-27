@@ -8,6 +8,7 @@ import { Picker } from "./pages/Picker";
 import { Start } from "./pages/Start";
 import { SessionContext, sessionQuery } from "./session";
 import { Loaded, Working } from "./ui";
+import { UnsavedAnswers } from "./unsaved";
 
 /** Around every page: who is signed in decides what can be shown. */
 export function App() {
@@ -42,9 +43,11 @@ function SignedInAs({ session }: { session: SessionOut }) {
   }
   return (
     <SessionContext value={session}>
-      <Layout header={session.opens === "everything" && <SiteHeader />}>
-        <Opened session={session} />
-      </Layout>
+      <UnsavedAnswers>
+        <Layout header={session.opens === "everything" && <SiteHeader />}>
+          <Opened session={session} />
+        </Layout>
+      </UnsavedAnswers>
     </SessionContext>
   );
 }
