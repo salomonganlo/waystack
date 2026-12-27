@@ -6,8 +6,8 @@ Participants used throughout:
 
 | Name | What it is in the code |
 | --- | --- |
-| Browser (HTMX) | the Jinja2 page; HTMX posts forms and swaps the HTML answer in place. Every form also works as a plain post without JavaScript |
-| FastAPI route | a router in `app/api/` |
+| Browser (website) | the React website in `frontend/`. It asks the JSON API, and after each change it reads again all that is on screen |
+| FastAPI route | a router in `app/api/v1/`; every address below starts with `/api/v1` |
 | Roadmaps / domain | `app/roadmaps.py` (the one roadmap write interface) and the pure rules in `app/domain/` (gap, path, replan, runway, market) |
 | LangGraph agent | the graphs and calls in `app/agent/` (goal planner, follow-ups, path enrichment, evidence review, market reading, product needs) |
 | ChatModels (LLM) | `app/llm/factory.py`: `ChatModels.ask` tries the configured models in order under one deadline and never raises |
@@ -35,7 +35,7 @@ A profile should not start with a long questionnaire. Waystack reads a public Gi
 sequenceDiagram
     autonumber
     actor Dev as Developer
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant D as Roadmaps / domain
     participant G as GitHub API
@@ -49,15 +49,16 @@ sequenceDiagram
     R->>D: detect_skills(repos, skill graph)
     D-->>R: detected skills with clues, suggested level and years
     R->>DB: read the profile (to mark "already in profile")
-    R-->>B: detected skills list, new ones ticked, known ones with Keep mine or Use suggested
+    R-->>B: detected skills, which the page shows ticked if new, or with Keep mine and Use suggested
     Note over B,DB: nothing read from GitHub is stored yet
     Dev->>B: untick wrong rows, pick Keep mine or Use suggested, click Add
-    B->>R: POST /profile/github-import/confirm-selected
+    B->>R: POST /profile/github-import/confirmations
     R->>DB: insert ticked new skills (source github)
     R->>DB: update level and years of Use suggested rows (source unchanged)
     R->>D: replan_active() once for the whole click
     D->>DB: new path version if the gap changed
-    R-->>B: "N skills added", skill table swapped out of band
+    R-->>B: how many were added and updated
+    B->>R: GET everything on screen again (skills, header, roadmaps)
 ```
 
 ## 2. Goal to gap analysis
@@ -68,7 +69,7 @@ The gap is the heart of the product: the goal's target skills from the skill gra
 sequenceDiagram
     autonumber
     actor Dev as Developer
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant A as LangGraph agent
     participant L as ChatModels (LLM)
@@ -92,18 +93,19 @@ sequenceDiagram
     end
     R->>D: Roadmaps.activate(new roadmap with targets and answers)
     D->>DB: insert roadmap, the only active one
-    R-->>B: HX-Redirect to /roadmaps/{id} (303 without JS)
-    B->>R: GET /roadmaps/{id}
+    R-->>B: 201 with the roadmap, whose page opens
+    B->>R: GET /roadmaps/{id}, /gap, /path and /deadline
     R->>D: gap(roadmap): compute_gap(targets, profile, graph, adjustments)
     D-->>R: gap items (missing or level up), already covered, AI-assisted coding baseline
     R->>D: current_path(roadmap): plan_path(gap), stored as path version 1
     D->>DB: path version and steps
-    R-->>B: roadmap page: gap, path, next step
+    R-->>B: gap, path, next step
     Dev->>B: Exclude a gap row, add a skill, or Undo
-    B->>R: POST /roadmaps/{id}/exclusions, /additions or /adjustments/{aid}/delete
+    B->>R: POST /roadmaps/{id}/gap/exclusions or /gap/additions, or DELETE /gap/adjustments/{aid}
     R->>DB: store or delete the gap adjustment
-    R->>D: replan into a new path version with a diff
-    R-->>B: gap view partial (HTMX) or 303 to the roadmap page (no JS)
+    B->>R: GET the gap and the path again
+    R->>D: current_path(roadmap): replan into a new path version with a diff
+    R-->>B: the new gap, path and "What changed"
 ```
 
 ## 3. Learning path and runway check
@@ -114,27 +116,27 @@ A path is only useful if it fits the time the developer has. The order is determ
 sequenceDiagram
     autonumber
     actor Dev as Developer
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant D as Roadmaps / domain
     participant DB as SQLite
 
     Dev->>B: Settings, Runway, type "6 months", Save runway
-    B->>R: POST /profile/runway
+    B->>R: PUT /profile/runway
     R->>D: parse_runway(text, today)
     R->>DB: developer.runway_end and runway_set_on
-    R-->>B: "Your runway ends on ..." (or the error with the typed value kept)
+    R-->>B: the runway's end (or a 422, and the typed value stays in the field)
     Dev->>B: open the roadmap
-    B->>R: GET /roadmaps/{id}
+    B->>R: GET /roadmaps/{id}/path and /deadline
     R->>D: current_path(roadmap)
     D->>DB: read latest path version, steps, adjustments
     R->>D: learning_deadline(runway end minus buffer) and deadline_line(steps, hours per week)
     D-->>R: first late step, hours a week that would fit, or a lower level that would
     R->>D: runway_status(set_on, end, today)
     alt runway set more than 30 days ago, or already ended
-        R-->>B: page with "Is your runway still N months?" and a confirm button
+        R-->>B: the runway's age: "Is your runway still N months?" and a confirm button
         Dev->>B: click "Yes, N months from today"
-        B->>R: POST /roadmaps/{id}/runway/confirm
+        B->>R: POST /profile/runway/confirmation
         R->>DB: same duration, restarted from today
     else runway fresh
         R-->>B: path, deadline line, steps after it marked "after the deadline"
@@ -150,7 +152,7 @@ The progress check must say when a step is done, what comes next, and what happe
 sequenceDiagram
     autonumber
     actor Dev as Developer
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant D as Roadmaps / domain
     participant DB as SQLite
@@ -160,17 +162,17 @@ sequenceDiagram
     R->>D: Roadmaps.complete(step, done self-reported)
     alt step is from an older version, or already done
         D-->>R: Refusal
-        R-->>B: 409 with "That step is from an earlier version of your path..." and the current path
+        R-->>B: 409 with "That step is from an earlier version of your path..."; the page reads the current path
     else current step
         D->>DB: mark done inside the write (no race)
         D->>DB: raise the profile skill to the step's target level
         D->>D: replan: new gap, kept, added and dropped steps with reasons
         D->>DB: new path version and path_change rows
-        R-->>B: gap view: "Progress N / M", What changed, "Next step: ..."
+        R-->>B: the new path: "Progress N / M", What changed, "Next step: ..."
     end
     Note over Dev,DB: the path also changes when the goal, the profile or an adjustment changes
     Dev->>B: raise a skill on the profile
-    B->>R: PUT /profile/skills/{row_id}
+    B->>R: PUT /profile/skills/{id}
     R->>D: replan_active()
     D->>DB: new version, the skill dropped with "already at target level in your profile"
 ```
@@ -179,19 +181,19 @@ sequenceDiagram
 
 The page never waits for the AI. The plain path version is stored first, then the page asks for the AI part in its own request: step text written for this goal (one call per step, side by side), resources found by Tavily Search, and a summary of what changed (D6, D16, D17, D21).
 
-A re-plan can make a new version while the AI still writes the old one, as the job market check of a first visit does. The new version's request then waits for that, takes over what was written, and asks only for the rest (D57).
+A re-plan can make a new version while the AI still writes the old one, as the job market check of a first visit does. A second request is told that one is running (409): the page asks for the rest once that has ended, and what was written is taken over (D57).
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant A as LangGraph agent
     participant L as ChatModels (LLM)
     participant T as Tavily
     participant DB as SQLite
 
-    B->>R: POST /roadmaps/{id}/versions/{n}/enrichment (fired on load)
+    B->>R: POST /roadmaps/{id}/path/enrichment (by itself, after the market check)
     R->>DB: read the parts still to do, then release the connection
     R->>A: enrich_path(path, enricher)
     par write_step_text
@@ -206,7 +208,7 @@ sequenceDiagram
     end
     A-->>R: Enrichment (all parts answered)
     R->>DB: store text, resources, summary on the version
-    R-->>B: gap view with "Written by AI for you" steps and the AI summary
+    R-->>B: the path with "Written by AI for you" steps and the AI summary
     Note over L: the preferred model is tried first. If it fails and a backup answers, an info notice names the switch
 ```
 
@@ -217,7 +219,7 @@ The agent feature must keep working when the LLM fails. Every AI call goes throu
 ```mermaid
 sequenceDiagram
     autonumber
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant A as LangGraph agent
     participant L as ChatModels (LLM)
@@ -238,7 +240,7 @@ sequenceDiagram
     end
     A-->>R: standard result: template goal, fixed questions, template step text, no verdict
     R->>DB: store the standard result, the AI part stays to do
-    R-->>B: page or partial with the standard result
+    R-->>B: the standard result, with ai_unavailable and its reason
     Note over B: "AI is unavailable right now — showing a standard result. Reason: ..."
     opt path enrichment only
         B->>R: Retry AI (no automatic retry, so a failure never loops;<br/>none after MAX_ENRICHMENT_ATTEMPTS)
@@ -253,7 +255,7 @@ A path ordered by what employers ask for today is worth more than one ordered by
 sequenceDiagram
     autonumber
     actor Dev as Developer
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant A as LangGraph agent
     participant T as Tavily
@@ -265,7 +267,7 @@ sequenceDiagram
     B->>R: POST /roadmaps/{id}/target-companies
     R->>D: add_target_company (5-company limit checked inside the insert)
     D->>DB: target_company row, or "Up to 5 target companies per roadmap."
-    R-->>B: market panel asks for a new snapshot
+    R-->>B: the company: the page asks for a new snapshot
     B->>R: POST /roadmaps/{id}/market
     R->>D: market_brief(roadmap) then release the connection
     R->>A: check_market(brief)
@@ -284,7 +286,7 @@ sequenceDiagram
     A-->>R: MarketCheck (counts, company posts, failures)
     R->>D: store_market: snapshot upsert, re-plan if the demand order changes
     D->>DB: market_snapshot, new path version with a market reason
-    R-->>B: market panel and step list swapped out of band
+    R-->>B: the market; the page reads the path and the header again
 ```
 
 ## 8. Follow-up questions and evidence review
@@ -295,7 +297,7 @@ The AI asks a few questions about the goal before the roadmap is made, and later
 sequenceDiagram
     autonumber
     actor Dev as Developer
-    participant B as Browser (HTMX)
+    participant B as Browser (website)
     participant R as FastAPI route
     participant A as LangGraph agent
     participant L as ChatModels (LLM)
@@ -304,11 +306,11 @@ sequenceDiagram
     participant DB as SQLite
 
     Dev->>B: choose a goal
-    B->>R: POST /roadmaps/questions
+    B->>R: POST /goal-questions
     R->>A: ask_follow_ups(goal, kind, profile)
     A->>L: up to 3 questions not already asked by the fixed ones
     L-->>A: questions (or failure: fixed questions only, with the notice)
-    R-->>B: "A few questions about your goal" (leave-page prompt once typed in)
+    R-->>B: "A few questions about your goal" (leaving asks first, once something is typed)
     Dev->>B: later, on a step: evidence text and an optional public link
     B->>R: POST /roadmaps/{id}/steps/{step_id}/evidence
     R->>D: can_complete(step), else 409 before any AI call
