@@ -171,6 +171,8 @@ def test_without_a_build_the_app_starts_and_says_how_to_make_one(
             assert missing.status_code == 503
             assert missing.headers["Content-Type"].startswith("text/plain")
             assert "Run `make website`" in missing.text
+        for headers in ({}, BROWSER):
+            assert client.get(f"/{SCRIPT}", headers=headers).status_code == 404
         assert client.get("/api/v1/session").status_code == 200
         (build / "assets").mkdir(parents=True)
         (build / "index.html").write_text(PAGE)

@@ -69,8 +69,13 @@ def install_website(app: FastAPI, build: Path) -> None:
         router.add_api_route(address, open_page, methods=["GET", "HEAD"])
     router.add_api_route(FORMER_PATH, open_former_address, methods=["GET", "HEAD"])
     router.add_api_route(FORMER_PATH + "/{path:path}", open_former_address, methods=["GET", "HEAD"])
+
+    def built() -> None:
+        if not (build / "assets").is_dir():  # else serving from it is a server error
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+
     # A missing file is a 404, never the website in its place.
-    assets = APIRouter(dependencies=[Depends(_keep)])
+    assets = APIRouter(dependencies=[Depends(built), Depends(_keep)])
     assets.frontend(ASSETS_PATH, directory=build / "assets", fallback=None, check_dir=False)
     router.include_router(assets)
     app.include_router(router)
