@@ -8,7 +8,7 @@ React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile p
 
 | What | Where |
 | --- | --- |
-| A page | `src/pages/<area>/`, and its address in that folder's `routes.tsx`. Replace the `StillInOldPages` element there. |
+| A page | `src/pages/<area>/`, and its address in that folder's `routes.tsx`. |
 | Reading and changing data | the generated hooks: `import { useGetProfile } from "../../api/generated"`. After a change to `app/api/v1/`, run `make openapi` and commit `openapi.json`. The generated files are not committed. |
 | Who is signed in, local or hosted | `useSession()` |
 | Cards, buttons, forms, loading and errors | `src/ui.tsx`. They look as `app/templates/_ui.html`. |
@@ -17,6 +17,7 @@ React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile p
 | Dates and durations as text | `src/dates.ts` |
 | Where the keyboard goes when a row or a button disappears | `src/focus.ts` |
 | An expected "there is none" that stays quiet while it is read again | `useNothingHere()` in `src/nothingHere.ts` |
+| A field for a domain, with its suggestions | `src/DomainField.tsx` |
 | Asking before unsaved answers are lost | `useUnsaved(…)` in the form, `useLeaving()` for what leaves without a link, in `src/unsaved.tsx` |
 | Unit tests: logic without a page | `src/**/*.test.ts` |
 | Browser tests | `e2e/<area>.spec.ts`, with `e2e/helpers.ts` |
@@ -31,7 +32,8 @@ Packages are installed with `npm ci --ignore-scripts`: use `npm install --ignore
 - **Another address is another page:** `App` starts a page afresh when the path changes, also from one roadmap to the next, so nothing typed, shown or answered late for the first reaches the second. A change after `?` or `#` keeps the page. To keep something between addresses, put it in the address or in Waystack.
 - **Read with `<Loaded query={…}>`**, which shows loading and failure; say yourself what an empty list means. Call the hook on its own line first.
 - **Write with `<Form>` and `<TextField name="…">`**: the name is the API's field name, so a refused field is marked by itself. What was typed stays.
-- **A form with answers worth keeping calls `const saved = useUnsaved(isTyped)`**, and `saved()` once they are stored, before it goes to another page. Don't use the router's `useBlocker` yourself: it allows one at a time.
+- **A form with typed text is a `<TypedForm>`** (`src/TypedForm.tsx`): it asks before the text is lost, and begins again once it is saved. When a component keeps the text itself, it calls `const saved = useUnsaved(isTyped)`, and `saved()` once they are stored, before it goes to another page. Don't use the router's `useBlocker` yourself: it allows one at a time.
+- **The AI writes the steps after the checks** (`src/pages/roadmap/enrichment.ts`): a change to a roadmap or a check of its market can make a new path version, and a text written before it would be paid for twice. So a hook that changes a roadmap keeps `roadmapId` among its variables, as the generated ones do.
 - **Nothing inline, nothing from elsewhere:** no inline script, no address of a third party. The hosted site's content policy refuses them.
 - **Two quick clicks send one request:** `Button` and `Form` see to it (`src/oneRequest.tsx`), as `isPending` is only known after a render. Put `<OneRequest>` around buttons of which only one may send at a time.
 - **Links:** `<Link to="/profile">` inside the website; a plain `<a href>` for FastAPI's own addresses, such as `/auth/login`.

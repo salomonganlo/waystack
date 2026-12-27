@@ -593,7 +593,7 @@ If it does not connect, run the part after `--` by itself: it says what is wrong
 
 ## 13. The new website: gap, path and progress
 
-The roadmap page of the React website shows what the current page shows, so the scenarios of sections 2, 3, 4, 5 and 6 apply to it with the differences below. Build it once with `make website` (or use `make dev` and port 5173), choose the same demo developer at `/app/`, and open `/app/roadmaps/N` instead of `/roadmaps/N`. The market, the target companies and the product needs are not part of this section.
+The roadmap page of the React website shows what the current page shows, so the scenarios of sections 2, 3, 4, 5 and 6 apply to it with the differences below. Build it once with `make website` (or use `make dev` and port 5173), choose the same demo developer at `/app/`, and open `/app/roadmaps/N` instead of `/roadmaps/N`. The market, the target companies and the product needs are in 14.4.
 
 Do each step twice: once with a wide window, and once at 375 px (devtools, device toolbar, width 375). Nothing may be wider than the screen; only the gap table scrolls sideways inside its card.
 
@@ -627,7 +627,7 @@ Issue #301; decision D69. The new website is not the main one yet. Do each scena
 
 The hosted site runs on your own machine here; no account and no real address is needed.
 
-1. In a terminal: `npm --prefix frontend run build && npm --prefix frontend run build:parts`, then `uv run python -m tests.website_sites`. It is silent, and stops with Ctrl+C.
+1. In a terminal: `npm --prefix frontend run build`, then `uv run python -m tests.website_sites`. It is silent, and stops with Ctrl+C.
 2. Start a separate Chrome that finds the invented names there and accepts their certificate. On a Mac: `open -na "Google Chrome" --args --user-data-dir="$(mktemp -d)" --ignore-certificate-errors --host-resolver-rules="MAP *.example.com:443 127.0.0.1:8012"`. Open `https://waystack.example.com/app/`.
 3. "Sign in", then on the invented service: person `ada`, email `ada@example.com`, "Continue". Expected: the skill profile, with "Ada Example" in the header. "Sign out" leads back to the start page of `/app`.
 4. "Sign in", then "Cancel". Expected: "You are not signed in", with "Sign in again".
@@ -643,25 +643,27 @@ The hosted site runs on your own machine here; no account and no real address is
 
 ### 14.3 Settings
 
-No page of the new website shows them yet: with the server of 14.2 running, open `https://127.0.0.1:8012/app/`, make a profile, then open `/app/parts/settings`.
+With the server of 14.2 running, open `https://127.0.0.1:8012/app/` and make a profile. The settings are at the end of the skill profile.
 
 1. Do 6 (steps 1, 2 and 7) and 7 (steps 1 to 3) here. Expected: the same texts, and the header's runway follows at once.
 2. "Preferred model": choose "OpenAI · gpt-y". Expected: the folded card says so, also after a reload.
 3. There is no "AI allowance" card in local mode. On the hosted site of 14.2 the allowance is on "Your account", with two bars and their dates.
 
+4. Under "Domain experience", type `healthtech` and don't save. Choose "Your account" in the header. Expected: "Leave without saving?"; after "Stay on this page" the text is still there.
+
 - [ ] 14.3 passes · checks #301
 
 ### 14.4 Market demand, target companies and product needs
 
-No page of the new website shows them yet. On the same site, build a roadmap from "Python backend" on the HTMX pages (`https://127.0.0.1:8012/`), then open `/app/parts/market/1` (with your roadmap's number).
+On the same site (`https://127.0.0.1:8012/app/`), set the runway to `50 weeks` and build a roadmap from "Python backend". "Market" in the summary leads to the section.
 
-1. The first time, "Checking the job market…" shows, then the numbers. Expected: the path above starts with Docker, and the header's deadline follows it (#208), with no reload.
+1. The first time, "Checking the job market…" shows, then the numbers. Expected: the path above starts with Docker, and the header's deadline follows it (#208), with no reload. In devtools (Network) one request to `path/enrichment` goes out, after the one to `market`.
 2. Set "Minimum posts" to `40`. Expected: "Your path keeps the template's priority.", and the path starts with Git again.
-3. "Add to gap at Beginner" at Redis. Expected: Redis joins the path.
+3. "Add to gap at Beginner" at Redis. Expected: Redis joins the path, and the header and the summary both say "behind".
 4. Add the company `CareLink`. Expected: "2 current posts". Add `Nocturne`. Expected: the AI notice, and "could not search its hiring pages" in its row only.
 5. A project goal, "A booking app with a FastAPI backend". Expected: "Product needs" in place of the market, and a path that starts with Docker.
-6. Without a search key: the same role on `https://localhost:8012/`. Expected: the quiet line "Job market search is off: set TAVILY_API_KEY to turn it on.", no AI notice, and nothing to retry.
-7. A role in your own words, "Become an astronomer", on `https://127.0.0.1:8012/`. Expected: no market section at all.
+6. Without a search key: the same role on `https://localhost:8012/app/`. Expected: the quiet line "Job market search is off: set TAVILY_API_KEY to turn it on.", no AI notice, and nothing to retry.
+7. A role in your own words, "Become an astronomer", on `https://127.0.0.1:8012/app/`. Expected: no market section at all, and no "Market" in the summary.
 
 - [ ] 14.4 passes · checks #208, #301
 
