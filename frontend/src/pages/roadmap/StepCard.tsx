@@ -4,17 +4,19 @@ import { StepStatusTag, Tag } from "./parts";
 import { Attempts, EvidenceForm, StepRefusal } from "./StepEvidence";
 import type { StepWork } from "./stepWork";
 import type { Expect } from "./whatChangedPlace";
-import { counted, skillKey } from "./words";
+import { counted } from "./words";
 
 interface StepCardProps {
   roadmapId: number;
   step: StepOut;
+  /** What the page knows it by, in each path version. */
+  stepKey: string;
   work: StepWork;
   isNext: boolean;
   isLate: boolean;
   isOpen: boolean;
   /** Undefined: back to how a step is by itself, only the next one open. */
-  onToggle: (skill: string, open: boolean | undefined) => void;
+  onToggle: (stepKey: string, open: boolean | undefined) => void;
   expect: Expect;
 }
 
@@ -24,6 +26,7 @@ interface StepCardProps {
 export function StepCard({
   roadmapId,
   step,
+  stepKey,
   work,
   isNext,
   isLate,
@@ -31,7 +34,6 @@ export function StepCard({
   onToggle,
   expect,
 }: StepCardProps) {
-  const skill = skillKey(step.skill);
   const { refusal } = work;
   const look = isNext
     ? "border-indigo-300 bg-indigo-50 ring-2 ring-indigo-200"
@@ -47,7 +49,7 @@ export function StepCard({
         open={isOpen}
         onToggle={({ currentTarget }) => {
           // It also comes after a change of `open` itself: only the developer's own click counts.
-          if (currentTarget.open !== isOpen) onToggle(skill, currentTarget.open);
+          if (currentTarget.open !== isOpen) onToggle(stepKey, currentTarget.open);
         }}
         className="group"
       >
@@ -77,16 +79,17 @@ export function StepCard({
             <EvidenceForm
               roadmapId={roadmapId}
               step={step}
+              stepKey={stepKey}
               work={work}
               isNext={isNext}
               expect={expect}
-              onCompleted={() => onToggle(skill, undefined)}
+              onCompleted={() => onToggle(stepKey, undefined)}
             />
           )}
           {isOpen && <Attempts roadmapId={roadmapId} step={step} />}
         </div>
       </details>
-      {refusal && skillKey(refusal.skill) === skill && <StepRefusal text={refusal.text} />}
+      {refusal?.step === stepKey && <StepRefusal text={refusal.text} />}
     </li>
   );
 }

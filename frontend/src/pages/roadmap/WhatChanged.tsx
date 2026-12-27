@@ -2,7 +2,7 @@ import type { Ref } from "react";
 import type { ChangeOut, PathVersionOut, StepOut } from "../../api/generated/model";
 import { Card } from "../../ui";
 import { Aside } from "./parts";
-import { skillKey } from "./words";
+import { stepKey } from "./words";
 
 const KINDS: Record<ChangeOut["kind"], string> = {
   kept: "bg-slate-100 text-slate-700",
@@ -43,23 +43,23 @@ export function WhatChanged({ path, next, ref }: WhatChangedProps) {
           </p>
         )}
         <ul className="divide-y divide-slate-100 text-sm">
-          {path.changes.map(({ skill, kind, target_level, reason }) => (
+          {path.changes.map((change) => (
             <li
-              key={`${kind} ${skillKey(skill)}`}
+              key={stepKey(path.changes, change)}
               className="flex flex-wrap items-baseline gap-2 py-1.5"
             >
-              <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${KINDS[kind]}`}>
-                {kind}
+              <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ${KINDS[change.kind]}`}>
+                {change.kind}
               </span>
               <span
                 className={`min-w-0 font-medium wrap-anywhere text-slate-900 ${
-                  kind === "dropped" ? "line-through decoration-slate-400" : ""
+                  change.kind === "dropped" ? "line-through decoration-slate-400" : ""
                 }`}
               >
-                {skill.label}
+                {change.skill.label}
               </span>
               <span className="text-slate-500">
-                · {target_level} · {reason}
+                · {change.target_level} · {change.reason}
               </span>
             </li>
           ))}

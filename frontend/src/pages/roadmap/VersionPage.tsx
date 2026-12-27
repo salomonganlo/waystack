@@ -6,7 +6,7 @@ import { NotFound } from "../NotFound";
 import { GoalHeading } from "./GoalCard";
 import { StepStatusTag, Tag } from "./parts";
 import { WhatChanged } from "./WhatChanged";
-import { minute, skillKey } from "./words";
+import { minute, stepKey } from "./words";
 
 const LINK = "font-medium text-indigo-700 hover:text-indigo-900";
 
@@ -82,7 +82,7 @@ function Version({ roadmap, version, latest = version.version }: VersionProps) {
           <ol className="divide-y divide-slate-100 text-sm">
             {version.steps.map((step) => (
               <li
-                key={skillKey(step.skill)}
+                key={stepKey(version.steps, step)}
                 className="flex flex-wrap items-baseline justify-between gap-2 py-2"
               >
                 <span className="min-w-0 font-medium wrap-anywhere text-slate-900">

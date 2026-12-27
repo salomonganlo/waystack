@@ -283,6 +283,132 @@ test("a refused addition says why and keeps what was typed", async ({ page }) =>
   await expectGoodPage(page);
 });
 
+// --- A skill with several steps -------------------------------------------------------------------
+
+/** The page has the steps that Waystack has, no more and in the same order. */
+async function expectStepsOfApi(page: Page, id: number) {
+  const { steps: stored, version } = await readPath(page, id);
+  await pathVersion(page, version);
+  await expect(steps(page).getByRole("heading")).toContainText(
+    stored.map(({ position, skill }) => `${position}. ${skill.label} `),
+  );
+  await expect(steps(page).getByRole("heading")).toHaveCount(stored.length);
+}
+
+async function addToGap(page: Page, name: string, level: string) {
+  await page.getByLabel("Add a skill to the gap").fill(name);
+  await page.getByLabel("Target level").selectOption(level);
+  await page.getByRole("button", { name: "Add to gap" }).click();
+  await expect(page.getByLabel("Add a skill to the gap")).toHaveValue("");
+}
+
+const undo = async (page: Page, name: string) => {
+  await expect(page.getByRole("button", { name: `Undo ${name}` })).toBeEnabled();
+  await page.getByRole("button", { name: `Undo ${name}` }).click();
+};
+
+test("a skill that is done and added again at a higher level leaves the page with both its steps", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}`);
+  await page.getByRole("button", { name: "Mark as done (self-reported)" }).click();
+  await pathVersion(page, 2);
+  await addToGap(page, "Git", "Expert");
+  await pathVersion(page, 3);
+  await expectStepsOfApi(page, id);
+  await expect(step(page, "Git")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Exclude Git" }).click();
+
+  await pathVersion(page, 4);
+  await expect(step(page, "Git")).toHaveCount(0);
+  await expectStepsOfApi(page, id);
+  // Both are in the list of changes, there and on the version's own page.
+  const dropped = page.getByRole("listitem").filter({ hasText: /dropped\s*Git/ });
+  await expect(dropped).toHaveCount(2);
+  await page.goto(`roadmaps/${id}/versions/3`);
+  await expect(
+    card(page, /^Steps/)
+      .getByRole("listitem")
+      .filter({ hasText: "Git" }),
+  ).toHaveCount(2);
+  await page.getByRole("link", { name: "Version 4 →" }).click();
+  await expect(dropped).toHaveCount(2);
+  await expect(
+    card(page, /^Steps/)
+      .getByRole("listitem")
+      .filter({ hasText: "Git" }),
+  ).toHaveCount(0);
+});
+
+test("the two steps of a skill are opened, folded and refused each on its own", async ({
+  page,
+}) => {
+  const id = await newRoadmap(page);
+  await page.goto(`roadmaps/${id}`);
+  for (const next of ["2. API", "3. "]) {
+    await page.getByRole("button", { name: "Mark as done (self-reported)" }).click();
+    await expect(step(page, next)).toContainText("Next step");
+    await expect(retryAi(page)).toBeVisible();
+  }
+  await addToGap(page, "Git", "Expert");
+  await pathVersion(page, 4);
+  const [done, toDo] = [step(page, "Git").first(), step(page, "Git").last()];
+  await expect(done).toContainText("Done · self-reported");
+  await expect(toDo).toContainText("Next step");
+  const isOpen = async (card: typeof done, open: boolean) =>
+    expect(card.getByText("Learning objective:")).toBeVisible({ visible: open });
+
+  // The skill map leads to the one to do, and opens only that.
+  await page.getByRole("link", { name: "Skill map" }).click();
+  const { steps: stored } = await readPath(page, id);
+  const pending = stored.findLast(({ skill }) => skill.skill_id === GIT);
+  await page
+    .getByRole("link", { name: `Step ${pending?.position}`, exact: true })
+    .first()
+    .click();
+  await isOpen(toDo, true);
+  await expect(toDo.locator("summary")).toBeFocused();
+  await isOpen(done, false);
+
+  await done.locator("summary").press("Enter");
+  await isOpen(done, true);
+  await toDo.locator("summary").press("Enter");
+  await isOpen(toDo, false);
+  await isOpen(done, true);
+
+  // A re-plan leaves both as they were, and adds no card.
+  await addToGap(page, "Rust", "Beginner");
+  await pathVersion(page, 5);
+  await expectStepsOfApi(page, id);
+  await isOpen(toDo, false);
+  await isOpen(done, true);
+  await undo(page, "Rust");
+  await pathVersion(page, 6);
+  await expectStepsOfApi(page, id);
+  await expect(step(page, "Git")).toHaveCount(2);
+  await isOpen(toDo, false);
+  await isOpen(done, true);
+
+  // A refusal is about the step that was clicked.
+  await toDo.locator("summary").press("Enter");
+  await expect(retryAi(page)).toBeVisible();
+  await send(page, "POST", `/roadmaps/${id}/gap/additions`, { name: "Zig", level: "Beginner" });
+  await readPath(page, id);
+  await toDo.getByRole("button", { name: "Mark as done (self-reported)" }).click();
+  await expect(toDo.getByRole("alert")).toContainText("from an earlier version");
+  await expect(done.getByRole("alert")).toHaveCount(0);
+  await expect(steps(page).getByRole("alert")).toHaveCount(1);
+
+  // Done as well, it folds by itself and the other one stays open.
+  await toDo.getByRole("button", { name: "Mark as done (self-reported)" }).click();
+  await expect(step(page, "Git").filter({ hasText: "Done · self-reported" })).toHaveCount(2);
+  await expectStepsOfApi(page, id);
+  await isOpen(step(page, "Git").first(), true);
+  await isOpen(step(page, "Git").last(), false);
+});
+
 // --- Links to a step ----------------------------------------------------------------------------
 
 test("a link to a folded step opens it, and a re-plan leaves it open (#219)", async ({ page }) => {

@@ -6,9 +6,9 @@ import type { OpenSteps } from "./openSteps";
 import { Aside, DeadlineStatus } from "./parts";
 import { StepCard } from "./StepCard";
 import { StepRefusal, UnsentEvidence } from "./StepEvidence";
-import type { Refusal, StepWork } from "./stepWork";
+import type { StepWork } from "./stepWork";
 import type { Expect } from "./whatChangedPlace";
-import { counted, day, skillKey } from "./words";
+import { counted, day, skillKey, stepKey } from "./words";
 
 interface PathCardProps {
   roadmap: RoadmapOut;
@@ -33,8 +33,7 @@ export function PathCard({
   const { forecast, progress, steps } = path;
   const [firstLate] = deadline.late_step_ids;
   const { refusal, unsent } = work;
-  const isHere = ({ skill }: Refusal) =>
-    steps.some((step) => skillKey(step.skill) === skillKey(skill));
+  const refusedIsHere = steps.some((step) => stepKey(steps, step) === refusal?.step);
   return (
     <Card
       id="path"
@@ -58,7 +57,7 @@ export function PathCard({
       </p>
       <DeadlineBox roadmapId={roadmap.id} deadline={deadline} />
       <AiText enrichment={enrichment} />
-      {refusal && !isHere(refusal) && <StepRefusal text={refusal.text} />}
+      {refusal && !refusedIsHere && <StepRefusal text={refusal.text} />}
       {unsent.map((typed) => (
         <UnsentEvidence key={skillKey(typed.skill)} {...typed} />
       ))}
@@ -99,15 +98,17 @@ export function PathCard({
           <ol aria-label="Steps" className="space-y-4">
             {steps.flatMap((step) => {
               const isNext = step.id === path.next_step_id;
+              const key = stepKey(steps, step);
               const card = (
                 <StepCard
-                  key={skillKey(step.skill)}
+                  key={key}
+                  stepKey={key}
                   roadmapId={roadmap.id}
                   step={step}
                   work={work}
                   isNext={isNext}
                   isLate={deadline.late_step_ids.includes(step.id)}
-                  isOpen={openSteps.isOpen(skillKey(step.skill), isNext)}
+                  isOpen={openSteps.isOpen(key, isNext)}
                   onToggle={openSteps.toggle}
                   expect={expect}
                 />

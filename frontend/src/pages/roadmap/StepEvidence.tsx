@@ -30,6 +30,7 @@ interface EvidenceFormProps {
   roadmapId: number;
   /** Its ID changes with the path version. */
   step: StepOut;
+  stepKey: string;
   work: StepWork;
   isNext: boolean;
   expect: Expect;
@@ -40,6 +41,7 @@ interface EvidenceFormProps {
 export function EvidenceForm({
   roadmapId,
   step,
+  stepKey,
   work,
   isNext,
   expect,
@@ -56,7 +58,7 @@ export function EvidenceForm({
     expect(null);
     await queries.invalidateQueries();
     const text = error instanceof ApiError ? CHANGED[error.kind] : undefined;
-    if (text) work.refuse({ skill, text });
+    if (text) work.refuse({ step: stepKey, text });
   }
 
   const submit = useSubmitEvidence({
