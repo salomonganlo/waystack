@@ -285,7 +285,7 @@ test("an address opens its page, also when it is loaded again, with its place", 
   await page.goto("/profile?open=runway#runway");
   await page.reload();
 
-  await expect(page.getByRole("heading", { name: "Runway" })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Save runway" })).toBeInViewport();
   await expect(page).toHaveURL("/profile?open=runway#runway");
 });
 

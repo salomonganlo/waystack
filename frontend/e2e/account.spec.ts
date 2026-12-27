@@ -164,6 +164,14 @@ test.describe("on the hosted site", () => {
     await page.getByRole("link", { name: "Your account: Ada Example" }).click();
     await expect(page.getByText("You then have 10 minutes to delete it here.")).toBeVisible();
     await expect(deleteButton(page)).toBeHidden();
+    for (const kept of [
+      "at the AI providers, and search terms at Tavily",
+      "up to ten weeks, backups included, also in a copy outside our server",
+      "a coded fingerprint of each email address you used it with",
+    ]) {
+      await expect(page.getByText(kept)).toBeVisible();
+    }
+    await expect(page.getByText(/until the end of \w+ \d{4} \(UTC\); backups/)).toBeVisible();
 
     await signInAgain(page).click();
     await answerAsPerson(page, person);
