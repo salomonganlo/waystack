@@ -122,6 +122,10 @@ export function Form({ onSubmit, error, busy, className, children }: FormProps) 
   );
 }
 
+/** An input's or a select's look. */
+export const fieldClass =
+  "rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500";
+
 interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
   label: string;
   name: string;
@@ -137,7 +141,7 @@ export function TextField({ label, name, ...rest }: TextFieldProps) {
         name={name}
         aria-invalid={refused || undefined}
         aria-describedby={refused ? messageId : undefined}
-        className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none aria-invalid:border-red-500"
+        className={fieldClass}
         {...rest}
       />
     </label>

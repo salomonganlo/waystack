@@ -1,3 +1,4 @@
+import { SIGN_IN } from "../signIn";
 import { buttonClass, muted, Page } from "../ui";
 
 /** The hosted site's page for someone who is not signed in. */
@@ -14,7 +15,7 @@ export function Start() {
           date as you learn.
         </p>
         <p>
-          <a href="/auth/login" className={`inline-block ${buttonClass()}`}>
+          <a href={SIGN_IN} className={`inline-block ${buttonClass()}`}>
             Sign in
           </a>
         </p>

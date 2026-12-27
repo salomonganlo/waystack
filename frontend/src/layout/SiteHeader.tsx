@@ -3,7 +3,8 @@ import { useGetHeader, useLeaveDeveloper } from "../api/generated";
 import type { HeaderDeadline } from "../api/generated/model";
 import { useNotify } from "../notices";
 import { useSession } from "../session";
-import { Button, buttonClass } from "../ui";
+import { SignOutForm } from "../signIn";
+import { Button } from "../ui";
 
 const ITEM =
   "whitespace-nowrap rounded px-1.5 py-1 font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 aria-[current=page]:bg-indigo-50 aria-[current=page]:text-indigo-800";
@@ -51,7 +52,7 @@ export function SiteHeader() {
         >
           {name}
         </NavLink>
-        {mode === "hosted" ? <SignOut /> : <SwitchDeveloper />}
+        {mode === "hosted" ? <SignOutForm look="small">Sign out</SignOutForm> : <SwitchDeveloper />}
       </div>
     </nav>
   );
@@ -94,18 +95,5 @@ function SwitchDeveloper() {
     <Button look="small" busy={leave.isPending} onClick={() => leave.mutate()}>
       Switch developer
     </Button>
-  );
-}
-
-/** A plain form: signing out goes on to the sign-in service, so the browser has to go there. */
-function SignOut() {
-  const { csrf_token } = useSession();
-  return (
-    <form method="post" action="/auth/logout">
-      <input type="hidden" name="csrf_token" value={csrf_token} />
-      <button type="submit" className={buttonClass("small")}>
-        Sign out
-      </button>
-    </form>
   );
 }
