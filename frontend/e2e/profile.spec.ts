@@ -775,3 +775,47 @@ test("leaving without typing never asks", async ({ page }) => {
   await expect(page).toHaveURL(/\/app\/account$/);
   await expect(question(page)).toBeHidden();
 });
+
+test("a save that failed still asks before the answers are lost", async ({ page }) => {
+  await typeAGoal(page);
+  await page.getByRole("button", { name: "Find the skills for this role" }).click();
+  await page.route("**/api/v1/roadmaps/free-text", (route) => route.abort());
+  await build(page).click();
+  await expect(page.getByRole("alert")).toContainText("Waystack does not answer.");
+
+  await page.getByRole("link", { name: "Your account" }).click();
+  await expect(question(page)).toBeVisible();
+  await stay(page).click();
+
+  await expect(questions(page)).toBeVisible();
+});
+
+for (const way of ["link", "button"] as const) {
+  const [role, name] =
+    way === "link"
+      ? (["link", "Your account"] as const)
+      : (["button", "Switch developer"] as const);
+
+  test(`the question goes away when the answers are saved meanwhile: ${name}`, async ({ page }) => {
+    await typeAGoal(page);
+    await page.getByRole("button", { name: "Python backend" }).click();
+    await page.getByLabel("Hours per week").fill("4");
+    let save = () => {};
+    const maySave = new Promise<void>((resolve) => {
+      save = resolve;
+    });
+    await page.route("**/api/v1/roadmaps", async (route) => {
+      if (route.request().method() === "POST") await maySave;
+      await route.continue();
+    });
+    await build(page).click();
+    await page.getByRole(role, { name }).click();
+    await expect(question(page)).toBeVisible();
+
+    save();
+
+    await isOnRoadmap(page);
+    await expect(question(page)).toBeHidden();
+    await expect(page.getByRole("main")).toBeFocused();
+  });
+}

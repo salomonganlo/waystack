@@ -6,6 +6,7 @@
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -15,11 +16,11 @@ import {
 } from "react";
 import { useBlocker } from "react-router";
 import { Button } from "./ui";
+import { type UnsavedForms, unsavedForms } from "./unsavedForms";
 
 interface Unsaved {
-  /** The forms with unsaved answers. Changed in place: a form that is saved may be left at once,
-   * before anything renders again. */
-  forms: Set<string>;
+  /** Changed in place: a form that is saved may be left at once, before anything renders again. */
+  forms: UnsavedForms;
   leaving: (leave: () => void) => void;
 }
 
@@ -44,11 +45,11 @@ export function useUnsaved(unsaved: boolean): () => void {
     forms.add(form);
     window.addEventListener("beforeunload", ask);
     return () => {
-      forms.delete(form);
+      forms.forget(form);
       window.removeEventListener("beforeunload", ask);
     };
   }, [unsaved, forms, form]);
-  return useCallback(() => void forms.delete(form), [forms, form]);
+  return useCallback(() => void forms.forget(form), [forms, form]);
 }
 
 /** `leaving(leave)` runs `leave` at once, or after asking when there are unsaved answers. For what
@@ -58,24 +59,33 @@ export function useLeaving(): Unsaved["leaving"] {
 }
 
 export function UnsavedAnswers({ children }: { children: ReactNode }) {
-  const [forms] = useState(() => new Set<string>());
+  const dialog = useRef<HTMLDialogElement>(null);
   const [waiting, setWaiting] = useState<{ leave: () => void } | null>(null);
+  const latestStay = useRef<() => void>(undefined);
+  const [context] = useState<Unsaved>(() => {
+    const forms = unsavedForms(() => {
+      // Saved, or left, while the question was open: there is nothing to ask about any more.
+      dialog.current?.close();
+      latestStay.current?.();
+    });
+    const leaving = (leave: () => void) => (forms.isAny() ? setWaiting({ leave }) : leave());
+    return { forms, leaving };
+  });
   // A change after ? or # keeps the page, and what was typed.
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      forms.size > 0 && currentLocation.pathname !== nextLocation.pathname,
+      context.forms.isAny() && currentLocation.pathname !== nextLocation.pathname,
   );
-  const leaving = useCallback(
-    (leave: () => void) => (forms.size > 0 ? setWaiting({ leave }) : leave()),
-    [forms],
-  );
-  const [context] = useState({ forms, leaving });
 
   const stay = () => {
     setWaiting(null);
     blocker.reset?.();
   };
+  useEffect(() => {
+    latestStay.current = stay;
+  });
   const leave = () => {
+    dialog.current?.close(); // now: later it would take the focus from the next page
     setWaiting(null);
     if (waiting) waiting.leave();
     else blocker.proceed?.();
@@ -84,6 +94,7 @@ export function UnsavedAnswers({ children }: { children: ReactNode }) {
     <UnsavedContext value={context}>
       {children}
       <Question
+        ref={dialog}
         asking={waiting !== null || blocker.state === "blocked"}
         onStay={stay}
         onLeave={leave}
@@ -93,22 +104,22 @@ export function UnsavedAnswers({ children }: { children: ReactNode }) {
 }
 
 interface QuestionProps {
+  ref: RefObject<HTMLDialogElement | null>;
   asking: boolean;
   onStay: () => void;
   onLeave: () => void;
 }
 
 /** Always there, as closing a dialog gives the focus back to where it was. */
-function Question({ asking, onStay, onLeave }: QuestionProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
+function Question({ ref, asking, onStay, onLeave }: QuestionProps) {
   const heading = useId();
   useEffect(() => {
-    if (asking) dialog.current?.showModal();
-    else dialog.current?.close();
-  }, [asking]);
+    if (asking) ref.current?.showModal();
+    else ref.current?.close();
+  }, [asking, ref]);
   return (
     <dialog
-      ref={dialog}
+      ref={ref}
       aria-labelledby={heading}
       onCancel={(event) => {
         event.preventDefault();
@@ -122,13 +133,7 @@ function Question({ asking, onStay, onLeave }: QuestionProps) {
       <p className="mb-4 text-sm text-slate-700">Your answers on this page will be lost.</p>
       <div className="flex flex-wrap gap-3">
         <Button onClick={onStay}>Stay on this page</Button>
-        <Button
-          look="danger"
-          onClick={() => {
-            dialog.current?.close(); // now: later it would take the focus from the next page
-            onLeave();
-          }}
-        >
+        <Button look="danger" onClick={onLeave}>
           Leave
         </Button>
       </div>
