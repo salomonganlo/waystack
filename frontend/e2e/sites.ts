@@ -45,3 +45,25 @@ export async function signIn(page: Page, person: Person): Promise<void> {
 export async function letTimePass(page: Page, time: string): Promise<void> {
   await page.context().setExtraHTTPHeaders({ "X-Test-Later": time });
 }
+
+/** The invented assistant's page, in a tab of its own: `person` connects it, or it calls again.
+ * `client` is its ID, which names it. */
+export async function assistantCalls(
+  page: Page,
+  person: Person,
+  client: string,
+  action: "connect" | "use" = "use",
+): Promise<"answered" | "refused"> {
+  const tab = await page.context().newPage();
+  const asked = new URLSearchParams({ sub: person.sub, client, do: action });
+  await tab.goto(`https://auth.example.com/assistant?${asked}`);
+  const said = await tab.getByRole("status").textContent();
+  await tab.close();
+  if (said === "Waystack answered.") return "answered";
+  expect(said).toBe("Waystack refused it: 401.");
+  return "refused";
+}
+
+export async function connectAssistant(page: Page, person: Person, client: string): Promise<void> {
+  expect(await assistantCalls(page, person, client, "connect")).toBe("answered");
+}

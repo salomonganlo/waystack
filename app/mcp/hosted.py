@@ -3,12 +3,14 @@
     uvicorn --factory app.mcp.hosted:serve --host 0.0.0.0 --port 8000
 
 A request goes through, in this order: its host name (400), its token (401, or 503 while the
-signing keys are unknown), its permissions (403), its origin (403), then the tool, which looks up
-the account of the token. Nothing is kept between requests, so any number of processes can run.
+signing keys are unknown), whether the developer removed the assistant (401), its permissions
+(403), its origin (403), then the tool, which looks up the account of the token. Nothing is kept
+between requests, so any number of processes can run.
 The website's process migrates the database.
 """
 
 import json
+import logging
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -26,14 +28,17 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import RequestBodyLimitMiddleware, TransportSecuritySettings
 from pydantic import AnyHttpUrl
+from sqlalchemy import Engine
 from sqlmodel import Session
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.accounts import connected_developer
+from app.assistants import Caller, admit
 from app.auth.tokens import (
     MIN_INTERVAL_SECONDS,
     InvalidToken,
@@ -56,14 +61,32 @@ NO_ACCOUNT = (
     "This sign-in has no Waystack account that an assistant can use. Sign in on the Waystack"
     " website, which opens one or says what is wrong, then ask again."
 )
+NO_GRANT = (
+    "A valid access token does not say which approval it comes from, so it was refused: every"
+    " assistant is, until Logto's custom token claims are set up (docs/hosting-requirements.md)."
+)
+NO_GRANT_TYPE = (
+    "A valid access token does not say whether it was refreshed, so an assistant whose access was"
+    " removed cannot be connected again: Logto's custom token claims need the whole script of"
+    " docs/hosting-requirements.md."
+)
+ODD_CLIENT = "A valid access token was refused: its client_id is missing, too long or odd."
+
+logger = logging.getLogger(__name__)
 
 
 class AssistantTokens:
-    """The SDK's token verifier, over the app's own (`app/auth/tokens.py`)."""
+    """The SDK's token verifier, over the app's own (`app/auth/tokens.py`), which also refuses the
+    assistants that the developer removed (`app/assistants.py`)."""
 
-    def __init__(self, verifier: TokenVerifier, resource: str) -> None:
+    def __init__(
+        self, verifier: TokenVerifier, resource: str, *, issuer: str, engine: Engine
+    ) -> None:
         self._verifier = verifier
         self._resource = resource
+        self._issuer = issuer
+        self._engine = engine
+        self._said = set[str]()
 
     async def verify_token(self, token: str) -> AccessToken | None:
         """What the token says, or None (401). `SigningKeysUnavailable` goes on to
@@ -72,6 +95,25 @@ class AssistantTokens:
             verified = await self._verifier.verify(token)
         except InvalidToken:
             return None
+        if verified.grant_id is None:
+            self._say_once(logging.ERROR, NO_GRANT)
+            return None
+        if verified.client_id is None:
+            self._say_once(logging.WARNING, ODD_CLIENT)
+            return None
+        if verified.is_first is None:
+            self._say_once(logging.ERROR, NO_GRANT_TYPE)
+        caller = Caller(
+            issuer=self._issuer,
+            subject=verified.subject,
+            client_id=verified.client_id,
+            grant_id=verified.grant_id,
+            issued_at=verified.issued_at,
+            is_first=verified.is_first is True,
+        )
+        # A 401, unlike a tool's error, has the assistant ask the person to connect it again.
+        if not await run_in_threadpool(self._admits, caller):
+            return None
         return AccessToken(
             token="",  # nothing needs it any more, and it must not end up in a log
             client_id="",
@@ -79,6 +121,16 @@ class AssistantTokens:
             resource=self._resource,  # the verifier takes no other audience
             subject=verified.subject,
         )
+
+    def _say_once(self, level: int, message: str) -> None:
+        """Every call would repeat it: the first one of this process is enough."""
+        if message not in self._said:
+            self._said.add(message)
+            logger.log(level, message)
+
+    def _admits(self, caller: Caller) -> bool:
+        with Session(self._engine) as session:
+            return admit(session, caller, now=datetime.now(UTC))
 
 
 class KeysUnavailableMiddleware:
@@ -182,7 +234,9 @@ def create_hosted_app(
         load_skill_graph(settings.skill_graph_path),
         settings.limits,
         find_developer,
-        token_verifier=AssistantTokens(TokenVerifier(keys, audience=resource), resource),
+        token_verifier=AssistantTokens(
+            TokenVerifier(keys, audience=resource), resource, issuer=issuer, engine=engine
+        ),
         auth=AuthSettings(
             issuer_url=AnyHttpUrl(issuer),
             resource_server_url=resource_url,

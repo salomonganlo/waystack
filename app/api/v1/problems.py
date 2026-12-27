@@ -58,6 +58,9 @@ INVALID_REQUEST = ProblemKind(
 RECENT_SIGN_IN_NEEDED = ProblemKind(
     "recent-sign-in-needed", HTTPStatus.FORBIDDEN, "You have to sign in again first"
 )
+ASSISTANT_CONNECTED_AGAIN = ProblemKind(
+    "assistant-connected-again", HTTPStatus.CONFLICT, "The assistant was connected again meanwhile"
+)
 WRITE_PROBLEMS = (UNREADABLE_BODY, INVALID_CSRF_TOKEN)
 """What every write can answer, before its route runs."""
 

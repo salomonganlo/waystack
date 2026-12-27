@@ -33,6 +33,7 @@ from app.kept_usage import Fingerprints, forget_ended_months, release
 from app.models import (
     Account,
     AccountDeletion,
+    AssistantApproval,
     CustomSkill,
     Developer,
     DomainExperience,
@@ -81,7 +82,7 @@ _OF_ROADMAP = (
     EvidenceSubmission,
     RunningCheck,
 )
-_OF_DEVELOPER = (DomainExperience, CustomSkill, WebSession, Account)
+_OF_DEVELOPER = (DomainExperience, CustomSkill, WebSession, AssistantApproval, Account)
 _NAME_A_SKILL = (ProfileSkill, RoadmapTarget, GapAdjustment, EvidenceSubmission, Step, PathChange)
 
 
@@ -277,6 +278,14 @@ class SignInRemovals:
             return await run_in_threadpool(self._failed, issuer, subject, attempts, error)
         await run_in_threadpool(self._done, issuer, subject)
         return True
+
+    async def end_grants(
+        self, issuer: str, subject: str, client_id: str, *, until: datetime
+    ) -> None:
+        """End what the person allowed this client there up to `until`, or `RemovalFailed`. Unlike
+        a deletion it is not tried again. Someone of another issuer is never asked about."""
+        if issuer == self._users.issuer:
+            await self._users.end_grants(subject, client_id, until=until)
 
     async def run(self) -> None:
         """Do whatever is due, for as long as the app runs, whatever goes wrong once."""

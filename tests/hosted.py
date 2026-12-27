@@ -78,6 +78,10 @@ class FakeSignInService:
     requests: list[str] = field(default_factory=list[str])
     asked_again: bool = True  # someone sent to prove who they are has to do so
     users: set[str] = field(default_factory=set[str])  # who can be deleted there
+    # Whom they let in there: the client and the time (`iat`) of each grant, by its ID.
+    assistant_grants: dict[str, dict[str, tuple[str, int]]] = field(
+        default_factory=dict[str, dict[str, tuple[str, int]]]
+    )
     api_status: int | None = None  # what the Management API answers instead
     api_body: bytes = b""
     while_deleting: Callable[[], object] = lambda: None
@@ -157,7 +161,7 @@ class FakeSignInService:
             return _json({"error": "invalid_client"}, 401)
         if for_app:
             assert form["resource"] == "https://default.logto.app/api"
-            assert "delete:users" in form["scope"].split()
+            assert {"delete:users", "update:users"} & set(form["scope"].split())
             return _json(
                 {
                     "access_token": API_TOKEN,
@@ -186,16 +190,36 @@ class FakeSignInService:
         )
 
     def _management_api(self, request: httpx.Request) -> httpx.Response:
-        """`DELETE /api/users/{id}` as Logto 1.47.0 answers it."""
+        """`DELETE /api/users/{id}`, and that person's grants, as Logto 1.47.0 answers them."""
         assert request.headers["authorization"] == f"Bearer {API_TOKEN}"
         self.while_deleting()
         if self.api_status is not None:
             return httpx.Response(self.api_status, stream=_Body(self.api_body))
-        subject = request.url.path.removeprefix("/api/users/")
+        subject, _, of_grants = request.url.path.removeprefix("/api/users/").partition("/grants")
+        if request.url.path.endswith("/grants") or of_grants:
+            return self._grants(request.method, subject, of_grants.removeprefix("/"))
         assert request.method == "DELETE"
         if subject not in self.users:
             return _json({"code": "entity.not_found", "message": "Not found"}, 404)
         self.users.remove(subject)
+        return httpx.Response(204, stream=_Body(b""))
+
+    def _grants(self, method: str, subject: str, grant_id: str) -> httpx.Response:
+        grants = self.assistant_grants.get(subject, {})
+        if method == "GET":
+            listed = [
+                {
+                    "id": known,
+                    "payload": {"kind": "Grant", "clientId": client, "iat": at, "exp": at + 9999},
+                    "expiresAt": (at + 9999) * 1000,
+                    "application": {"id": client, "name": "An assistant"},
+                }
+                for known, (client, at) in grants.items()
+            ]
+            return _json({"grants": listed})
+        assert method == "DELETE"
+        if grants.pop(grant_id, None) is None:
+            return _json({"code": "oidc.invalid_grant", "message": "Not found"}, 404)
         return httpx.Response(204, stream=_Body(b""))
 
     def sign(self, grant: Grant) -> str:

@@ -280,6 +280,8 @@ test.describe("in local mode", () => {
     await expect(page.getByText(email)).toBeVisible();
     await expect(heading(page, "Sign out everywhere")).toBeHidden();
     await expect(page.getByText("sign-in service")).toBeHidden();
+    await expect(page.getByText("fingerprint")).toBeHidden();
+    await expect(page.getByText("roadmaps, paths and evidence.")).toBeVisible();
     await expectGoodPage(page);
 
     await page.getByLabel("to confirm").fill("delete everything");
