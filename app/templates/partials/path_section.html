@@ -55,6 +55,16 @@
     {{ ui.busy("AI is writing your steps… you can keep working.") }}</p>
   {% endif %}
   {% endif %}
+  {% if unsent_evidence %}
+  {# Above the steps, as the website shows it: no form is left to give it back in. #}
+  <section data-unsent-evidence aria-label="Your unsent evidence" class="mb-4">
+    <div class="{{ ui.error }}" role="alert">{% for message in unsent_evidence.errors %}<p>{{ message }}</p>{% endfor %}</div>
+    <div class="mt-2 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+      <p class="mb-2">No step of your path takes this evidence now. Copy it before you leave this page.</p>
+      {% for typed in (unsent_evidence.text, unsent_evidence.link, unsent_evidence.ai_use) if typed.strip() %}<p class="mt-1 whitespace-pre-wrap text-slate-700">{{ typed }}</p>{% endfor %}
+    </div>
+  </section>
+  {% endif %}
   {% if step_rows %}
   <div data-progress data-done="{{ progress.done }}" data-total="{{ progress.total }}" class="mb-6">
     <div class="mb-1 flex items-baseline justify-between text-sm text-slate-700">

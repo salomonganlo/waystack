@@ -79,9 +79,10 @@ class StepRow:
 
 @dataclass(frozen=True, slots=True)
 class EvidenceFeedback:
-    """What the evidence form of one step shows after a refused submission."""
+    """What the evidence form of a skill's step to do shows after a refused submission. By skill:
+    a re-plan, which showing the refusal can make, gives every step a new ID."""
 
-    step_id: int
+    skill: SkillKey
     text: str = ""
     link: str = ""
     ai_use: str = ""
@@ -674,6 +675,12 @@ def roadmap_page_context(
         "refused_suggestion": refused_suggestion if refused_suggestion in offered else None,
         "header_oob": not page,
         "feedback": feedback,
+        # Refused evidence whose step was done or left the path meanwhile has no form.
+        "unsent_evidence": feedback
+        if feedback
+        and feedback.errors
+        and not any(step.skill == feedback.skill and not step.is_done for step in steps)
+        else None,
         "ai_unavailable": notice is not None,
         "ai_unavailable_reason": notice.reason if notice else None,
         "ai_review_incomplete": review_incomplete,
