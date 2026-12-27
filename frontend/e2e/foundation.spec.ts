@@ -213,11 +213,14 @@ test("a page that is not here yet leads to the current one, for the same develop
   page,
 }) => {
   await signInAsNew(page, "Maya Example");
-  await page.goto("profile");
+  const { id } = await send<{ id: number }>(page, "POST", "/roadmaps", {
+    template_id: "python-backend",
+  });
+  await page.goto(`roadmaps/${id}`);
 
   await page.getByRole("link", { name: "Open it in the current pages" }).click();
 
-  await expect(page).toHaveURL(/:\d+\/profile$/);
+  await expect(page).toHaveURL(new RegExp(`:\\d+/roadmaps/${id}$`));
   await expect(page.locator("[data-developer-name]")).toHaveText("Maya Example");
 });
 
@@ -256,7 +259,10 @@ test("the hosted site asks a visitor to sign in", async ({ page }) => {
   await onTheHostedSite(page, "nothing");
   await page.goto("roadmaps/3");
 
-  await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth/login");
+  await expect(page.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+    "href",
+    "/auth/login?website=1",
+  );
   await expect(picker(page)).toBeHidden();
   await expectGoodPage(page);
 });
