@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { ApiError } from "../../api/client";
 import {
   getListAssistantsQueryKey,
@@ -7,6 +7,7 @@ import {
   useRemoveAssistant,
 } from "../../api/generated";
 import type { AssistantOut } from "../../api/generated/model";
+import { onceAnswered } from "../../api/queryClient";
 import { dayOf } from "../../dates";
 import { useKeptFocus } from "../../focus";
 import { OneRequest } from "../../oneRequest";
@@ -20,34 +21,47 @@ export function Assistants() {
   const [list, keepFocus] = useKeptFocus<HTMLDivElement>();
   // Here and not in its row, which goes with the assistant, also when it was connected again.
   const [chosen, setChosen] = useState<AssistantOut>();
+  // Their access never comes back under the same ID, whatever an older list says.
+  const [removed, setRemoved] = useState<readonly number[]>([]);
   const remove = useRemoveAssistant({
     mutation: {
-      onError: async (error) => {
+      onError: (error) => {
+        keepFocus();
         if (error.status === 0) return; // no answer: reading again would get none either
-        await queries.invalidateQueries({ queryKey: getListAssistantsQueryKey() });
+        return queries.invalidateQueries({ queryKey: getListAssistantsQueryKey() });
       },
     },
   });
-  const isGone =
-    assistants.data !== undefined && !assistants.data.some(({ id }) => id === chosen?.id);
-  // Once its row is no longer drawn: the answer can come a moment earlier.
-  useEffect(() => {
-    if (chosen && isGone) keepFocus();
-  }, [chosen, isGone, keepFocus]);
-  const isBack = assistants.data?.some(({ client_id }) => client_id === chosen?.client_id);
+  const removeAccess = (assistant: AssistantOut) => {
+    const { id } = assistant;
+    setChosen(assistant);
+    onceAnswered(
+      () => remove.mutate({ assistantId: id }),
+      () => {
+        setRemoved((before) => [...before, id]);
+        keepFocus();
+      },
+    );
+  };
+  const rows = assistants.data?.filter(({ id }) => !removed.includes(id)) ?? [];
+  const isRemoved = chosen !== undefined && removed.includes(chosen.id);
+  const hasAccess = rows.some(({ client_id }) => client_id === chosen?.client_id);
+  // An error is about the row it was sent for, except that another one took its place.
+  const isAbout = isConnectedAgain(remove.error)
+    ? hasAccess
+    : rows.some(({ id }) => id === chosen?.id);
   return (
     <Card title="Connected assistants" id="assistants">
-      <ErrorMessage error={remove.isPending ? null : inWords(remove.error, chosen)} />
+      <ErrorMessage error={remove.isPending || !isAbout ? null : inWords(remove.error, chosen)} />
       {/* Always there, so that a screen reader says what appears in it. */}
       <p role="status" className="mb-4 text-sm wrap-anywhere text-slate-700 empty:sr-only">
-        {chosen && remove.isPending && `Removing the access of ${chosen.name}…`}
-        {chosen &&
-          remove.isSuccess &&
-          !isBack &&
+        {remove.isPending && !isRemoved && `Removing the access of ${chosen?.name}…`}
+        {isRemoved &&
+          !hasAccess &&
           `The access of ${chosen.name} was removed: it is refused from its next call on.`}
       </p>
       <Loaded query={assistants}>
-        {(rows) => (
+        {() => (
           <div ref={list} tabIndex={-1} className="focus:outline-none">
             {rows.length === 0 ? (
               <p className={muted}>
@@ -68,10 +82,7 @@ export function Assistants() {
                         key={assistant.id}
                         assistant={assistant}
                         busy={remove.isPending}
-                        onRemove={() => {
-                          setChosen(assistant);
-                          remove.mutate({ assistantId: assistant.id });
-                        }}
+                        onRemove={() => removeAccess(assistant)}
                       />
                     ))}
                   </ul>
@@ -85,8 +96,11 @@ export function Assistants() {
   );
 }
 
+const isConnectedAgain = (error: Error | null) =>
+  error instanceof ApiError && error.kind === "assistant-connected-again";
+
 function inWords(error: Error | null, chosen?: AssistantOut): Error | null {
-  if (!(error instanceof ApiError) || error.kind !== "assistant-connected-again") return error;
+  if (!isConnectedAgain(error)) return error;
   return new Error(
     `${chosen?.name} was connected again since this page was read, so it still has access. ` +
       "To end that too, remove it again.",

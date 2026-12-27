@@ -3,7 +3,9 @@ import {
   changesFrom,
   clickTwice,
   expectGoodPage,
+  readAgain,
   recordText,
+  refuseReads,
   send,
   signal,
   signInAsNew,
@@ -196,6 +198,61 @@ test.describe("on the hosted site", () => {
     expect(await assistantCalls(page, person, HELPER)).toBe("answered");
   });
 
+  test("a removal shows although the list can't be read again", async ({ page }) => {
+    const person = await accountWith(page, OTHER, HELPER);
+    const allowReads = await refuseReads(page, LIST);
+    await removeButton(page, "helper.example.com").focus();
+    await page.keyboard.press("Enter");
+
+    await expect(result(page)).toContainText("The access of helper.example.com was removed");
+    await expect(row(page, "helper.example.com")).toHaveCount(0);
+    await expect(card(page).getByRole("alert")).toHaveCount(0);
+    await expect(card(page).getByRole("list").locator("..")).toBeFocused();
+    await removeButton(page, "other.example.org").click(); // and the one before stays away
+    await expect(card(page).getByText("No assistant is connected.")).toBeVisible();
+
+    await allowReads();
+    await connectAssistant(page, person, OTHER);
+    await readAgain(page, LIST);
+    await expect(row(page, "other.example.org")).toBeVisible();
+    await expect(result(page)).toBeEmpty(); // it has access again
+  });
+
+  test("a removal whose answer is lost says so only while the row is there", async ({ page }) => {
+    const person = await accountWith(page, HELPER);
+    await page.evaluate(() => {
+      const { fetch } = window;
+      window.fetch = async (...asked) => {
+        const answer = await fetch(...asked);
+        if (asked[1]?.method === "DELETE") throw new TypeError("The answer is lost");
+        return answer;
+      };
+    });
+    await removeButton(page, "helper.example.com").focus();
+    await page.keyboard.press("Enter");
+    await expect(card(page).getByRole("alert")).toContainText("Waystack does not answer.");
+    await expect(removeButton(page, "helper.example.com")).toBeFocused();
+
+    await readAgain(page, LIST);
+
+    await expect(card(page).getByText("No assistant is connected.")).toBeVisible();
+    await expect(card(page).getByRole("alert")).toHaveCount(0);
+    await expect(card(page).locator(":focus")).toHaveCount(1);
+    await connectAssistant(page, person, HELPER);
+    await readAgain(page, LIST);
+    await expect(removeButton(page, "helper.example.com")).toBeVisible();
+    await expect(card(page).getByRole("alert")).toHaveCount(0); // it was about the one before
+  });
+
+  test("the download and the deletion name the assistants", async ({ page }) => {
+    await openAccount(page, newPerson());
+
+    const download = page.getByRole("region", { name: "Download your data" });
+    await expect(download).toContainText("your connected assistants, and your AI use");
+    const deletion = page.getByRole("region", { name: "Delete your account" });
+    await expect(deletion).toContainText("evidence, the list of your connected assistants, and");
+  });
+
   test("someone whose email is refused by now can still remove one", async ({ page }) => {
     const person = await accountWith(page, HELPER);
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
@@ -218,6 +275,7 @@ test("local mode has no list of assistants, and does not ask for one", async ({ 
   await expect(page.getByRole("heading", { name: "Download your data" })).toBeVisible();
 
   await expect(card(page)).toHaveCount(0);
+  await expect(page.getByRole("main")).not.toContainText("assistant");
   expect(asked).not.toContain("/api/v1/account/assistants");
   expect(await send(page, "GET", "/account/assistants")).toEqual([]);
 });
