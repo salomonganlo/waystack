@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import type { PathOut } from "../src/api/generated/model";
 import {
   afterNextFrames,
   changesFrom,
@@ -55,6 +56,66 @@ async function heldBack(page: Page, address: string) {
 
 test.describe("with a job market and AI", () => {
   test.use(WITH_MARKET);
+
+  test("a step that the AI reviewed as done says so, also in its path version", async ({
+    page,
+  }) => {
+    await signInAsNew(page);
+    const { id } = await roleRoadmap(page);
+    const { next_step_id } = await send<PathOut>(page, "GET", `/roadmaps/${id}/path`);
+    const text = "I made a repository, two branches and a merge.";
+    await send(page, "POST", `/roadmaps/${id}/steps/${next_step_id}/evidence`, { text });
+    await open(page, id);
+    await expect(market(page)).toContainText("26 posts kept"); // all is loaded
+
+    await firstStep(page).click();
+
+    await expect(firstStep(page).getByText("Done", { exact: true })).toBeVisible();
+    await expect(page.getByText("Reviewed: done")).toBeVisible();
+    await expectGoodPage(page);
+
+    await page.goto(`roadmaps/${id}/versions/2`);
+    await expect(section(page, "Steps").getByText("Done", { exact: true })).toBeVisible();
+    await expectGoodPage(page);
+  });
+
+  for (const [name, title] of [
+    ["market", "Market demand"],
+    ["version-history", "Version history"],
+  ] as const) {
+    test(`a link to #${name} keeps its place while the page loads, until the person scrolls`, async ({
+      page,
+    }) => {
+      await signInAsNew(page);
+      const { id } = await roleRoadmap(page);
+      await send(page, "GET", `/roadmaps/${id}/path`);
+      await send(page, "POST", `/roadmaps/${id}/gap/additions`, {
+        name: "Rust",
+        level: "Beginner",
+      });
+      const check = await heldBack(page, "**/market");
+      await page.goto(`roadmaps/${id}#${name}`);
+      await check.asked;
+      const heading = page.getByRole("heading", { name: title });
+      await expect(heading).toBeInViewport();
+
+      check.answer();
+
+      await expect(market(page)).toContainText("26 posts kept");
+      await expect(heading).toBeInViewport();
+
+      await page.mouse.move(100, 400);
+      await page.mouse.wheel(0, -10_000);
+      await expect(page.getByRole("banner")).toBeInViewport();
+      await page.evaluate(() => {
+        const late = document.createElement("div");
+        late.style.height = "500px";
+        document.querySelector("main")?.append(late);
+      });
+      await afterNextFrames(page);
+      await expect(page.getByRole("banner")).toBeInViewport();
+    });
+  }
 
   test("the first check runs by itself, once, and its order reaches the path and the header (#208)", async ({
     page,

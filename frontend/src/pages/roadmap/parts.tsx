@@ -12,7 +12,7 @@ const TAGS = {
   slate: "bg-slate-100 text-slate-700",
   red: "bg-red-50 font-medium text-red-800",
   green: "bg-emerald-50 font-medium text-emerald-800",
-  done: "bg-emerald-600 font-semibold text-white",
+  done: "bg-emerald-700 font-semibold text-white",
 };
 
 export function Tag({
