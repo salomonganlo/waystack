@@ -719,13 +719,16 @@ class Roadmaps:
             return self.current_path(roadmap)
         before_commit()
         self.session.commit()
-        gap = self.gap(roadmap)
-        moved = {
-            item.skill: shifted
-            for item in gap.items
-            if (shifted := shift(item.skill)) is not None and shifted.before != shifted.after
-        }
-        return self.current_path(roadmap, gap, shifts=Shifts(reason, moved))
+
+        def shifts(gap: Gap) -> Shifts:
+            moved = {
+                item.skill: shifted
+                for item in gap.items
+                if (shifted := shift(item.skill)) is not None and shifted.before != shifted.after
+            }
+            return Shifts(reason, moved)
+
+        return self.current_path(roadmap, shifts=shifts)
 
     def _known_skills(self, gap: Gap) -> set[SkillKey]:
         """What a suggestion never offers: the goal's skills, the ones the developer
@@ -773,15 +776,20 @@ class Roadmaps:
     def current_path(
         self,
         roadmap: Roadmap,
-        gap: Gap | None = None,
         *,
-        shifts: Shifts | None = None,
+        shifts: Callable[[Gap], Shifts] | None = None,
     ) -> PathVersion:
-        """The roadmap's latest path version, re-planned first against `gap` (default: its
-        gap now); `shifts` is how a priority refresh (market demand or product needs) moved
-        each skill."""
+        """The roadmap's latest path version, re-planned first against its gap now; `shifts`
+        is how a priority refresh (market demand or product needs) moved the gap's skills.
+
+        The version is read before the gap: a change that commits in between, with a version
+        of its own, is then newer than the plan, which is dropped instead of undoing it."""
         self._expect_no_pending()
-        version = self._replanned(roadmap, gap or self.gap(roadmap), shifts=shifts)
+        latest = self.latest_version(roadmap)
+        gap = self.gap(roadmap)
+        version = self._replanned(
+            roadmap, gap, based_on=latest, shifts=shifts(gap) if shifts else None
+        )
         if version is None:  # a concurrent request stored the next version first: use theirs
             version = self.latest_version(roadmap)
             assert version is not None  # stored by that request
@@ -888,7 +896,7 @@ class Roadmaps:
         roadmap: Roadmap,
         gap: Gap,
         *,
-        based_on: PathVersion | None = None,
+        based_on: PathVersion | None,
         done: Mapping[int, StepStatus] | None = None,
         shifts: Shifts | None = None,
     ) -> PathVersion | None:
@@ -897,8 +905,8 @@ class Roadmaps:
         or the latest one when nothing changed. Version 1 is made on first use.
 
         None, with the session rolled back, when the latest version is no longer
-        `based_on` (the version the caller checked) or a concurrent request stored the
-        next version first: the unique version number is the check, so whichever commits
+        `based_on` (read before `gap`; None when there was none) or a concurrent request stored
+        the next version first: the unique version number is the check, so whichever commits
         first wins and the other was planned from a stale version.
         """
         session = self.session
@@ -910,7 +918,7 @@ class Roadmaps:
             hours_per_week=roadmap.hours_per_week,
         )
         latest = self.latest_version(roadmap)
-        if based_on is not None and (latest is None or latest.id != based_on.id):
+        if (latest and latest.id) != (based_on and based_on.id):
             session.rollback()
             return None
         if latest is None:

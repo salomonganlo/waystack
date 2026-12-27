@@ -1,10 +1,13 @@
 """JSON API: what the website's roadmap page shows beyond the gap and the path (#300)."""
 
 from datetime import date
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+import app.roadmaps as roadmaps_module
+from app.domain.gap import Gap
 from tests.acceptance.test_ai_call_limits import working
 from tests.acceptance.test_api_roadmaps import PYTHON_BACKEND, ROADMAPS, make_roadmap, problem_type
 from tests.acceptance.test_cap_gap import DOCKER, GIT
@@ -153,3 +156,42 @@ def test_reading_the_page_plans_the_first_path_and_asks_no_ai(
     assert client.get(ROADMAPS).json()[0]["progress"]["total"] == len(steps)
     assert f"#step-{len(steps)}" in client.get("/skill-map").text
     assert (model.received, search.queries) == ([], [])
+
+
+def add_rust_after_the_next_gap(
+    client: TestClient, url: str, monkeypatch: pytest.MonkeyPatch
+) -> list[int]:
+    """Once a request has computed its gap, and before it plans with it, another one adds Rust
+    and reads the path. The status codes of the other one's requests."""
+    answers: list[int] = []
+    computed = roadmaps_module.compute_gap
+
+    def compute_gap_then_wait(*args: Any, **kwargs: Any) -> Gap:
+        gap = computed(*args, **kwargs)
+        monkeypatch.setattr(roadmaps_module, "compute_gap", computed)
+        if not answers:
+            added = client.post(f"{url}/gap/additions", json={"name": "Rust", "level": "Beginner"})
+            answers.extend([added.status_code, client.get(f"{url}/path").status_code])
+        return gap
+
+    monkeypatch.setattr(roadmaps_module, "compute_gap", compute_gap_then_wait)
+    return answers
+
+
+@pytest.mark.parametrize("planned", [True, False], ids=["planned", "never planned"])
+@pytest.mark.parametrize("read", ["/api/v1/header", "{api}/path", "{api}/deadline", "{page}"])
+def test_a_read_during_a_gap_change_never_undoes_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, read: str, planned: bool
+) -> None:
+    url = make_roadmap(client)
+    if planned:
+        client.get(f"{url}/path")
+    page = url.removeprefix("/api/v1")
+    answers = add_rust_after_the_next_gap(client, url, monkeypatch)
+
+    assert client.get(read.format(api=url, page=page)).status_code == 200
+
+    assert answers == [200, 200]
+    path = client.get(f"{url}/path").json()
+    assert path["version"] == (2 if planned else 1)
+    assert "Rust" in [step["skill"]["label"] for step in path["steps"]]
