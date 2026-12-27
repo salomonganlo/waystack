@@ -8,6 +8,7 @@ Waystack decides alone: a removed assistant is refused although its token is val
 the sign-in service has heard of it.
 """
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -23,6 +24,11 @@ from app.models import Account, AssistantApproval, Developer
 
 TOUCH_EVERY = timedelta(hours=1)
 """How far `last_used_at` may be behind, so that few calls write."""
+MAX_NAME = 100
+UNKNOWN_NAME = "Unknown assistant"
+SITE = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+REGISTERED_ID = re.compile(r"[A-Za-z0-9_-]+")
+"""An application registered by hand in the sign-in service: it has no address."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,18 +63,31 @@ class Removal:
 
     client_id: str
     ended: bool  # False when it had ended before
+    connected_again: bool  # it had ended before, and the assistant has access by a later approval
     at: datetime
 
 
 def assistant_name(client_id: str) -> str:
     """The site an assistant belongs to. The sign-in service has read the assistant's description
-    there, so no other assistant can take the name, unlike one it gives itself."""
+    there, so no other assistant can take the name, unlike one it gives itself. An ID that could be
+    read as another site than it is gets no name of its own."""
+    if REGISTERED_ID.fullmatch(client_id):
+        return _shortened(client_id)
     try:
         address = httpx.URL(client_id)
-    except httpx.InvalidURL:
-        return client_id
-    # As the network spells it, so that look-alike letters show.
-    return address.raw_host.decode("ascii") or client_id
+        # As the network spells it, so that look-alike letters show.
+        site = address.raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError):
+        return UNKNOWN_NAME
+    # Browsers read a backslash as a slash, `httpx` does not: which site it is, is not clear.
+    if address.scheme != "https" or "\\" in client_id or not SITE.fullmatch(site):
+        return UNKNOWN_NAME
+    return _shortened(site)
+
+
+def _shortened(name: str) -> str:
+    """Without the start of a long one: the end of a site says whose it is."""
+    return name if len(name) <= MAX_NAME else f"...{name[3 - MAX_NAME :]}"
 
 
 def admit(session: Session, caller: Caller, *, now: datetime) -> bool:
@@ -189,7 +208,12 @@ def remove_assistant(
     ).first()
     if approval is None:
         return None
-    removal = Removal(approval.client_id, ended=approval.removed_at is None, at=now)
+    ended = approval.removed_at is None
+    connected_again = not ended and any(
+        assistant.client_id == approval.client_id
+        for assistant in connected_assistants(session, developer_id)
+    )
+    removal = Removal(approval.client_id, ended, connected_again, at=now)
     if removal.ended:
         session.exec(
             update(AssistantApproval)

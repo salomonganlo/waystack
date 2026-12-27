@@ -176,9 +176,30 @@ def test_approvals_of_one_assistant_are_one_line(world: World) -> None:
         ("https://assistant.example.com@example.com/client", "example.com"),
         ("https://\u0430ssistant.example.com/client", "xn--ssistant-06g.example.com"),
         ("a1b2c3registered", "a1b2c3registered"),
-        ("https://a:b/client", "https://a:b/client"),
+        ("https://a:b/client", "Unknown assistant"),
+        ("https://known.example.com\u2044x.example.com/c", "Unknown assistant"),
+        ("https://\U0001f512.kn\u043ewn.example.com/c", "Unknown assistant"),
+        ("https://known.example.com\\.other.example.com/c", "Unknown assistant"),
+        ("https://other.example.com\\@known.example.com/c", "Unknown assistant"),
+        ("https://known.example.com%2Fx.example.com/c", "Unknown assistant"),
+        ("kn\u043ewn", "Unknown assistant"),
+        ("mailto:known.example.com", "Unknown assistant"),
+        (f"https://known.example.com.{'x' * 300}.example.org/c", f"...{'x' * 85}.example.org"),
     ],
-    ids=["user name in front", "look-alike letter", "registered by hand", "no address"],
+    ids=[
+        "user name in front",
+        "look-alike letter",
+        "registered by hand",
+        "no address",
+        "look-alike slash",
+        "a sign no address has",
+        "backslash",
+        "backslash before a user name",
+        "encoded slash",
+        "look-alike letter without a site",
+        "no site",
+        "very long: its end says whose it is",
+    ],
 )
 def test_the_name_is_the_site_that_describes_the_assistant(
     world: World, client: str, name: str
@@ -187,6 +208,8 @@ def test_the_name_is_the_site_that_describes_the_assistant(
 
     (assistant,) = listed(world.ada)
     assert (assistant["name"], assistant["client_id"]) == (name, client)
+    (exported,) = world.ada.get(f"{API}/export").json()["connected_assistants"]
+    assert (exported["name"], exported["client_id"]) == (name, client)
 
 
 def test_the_last_use_is_written_at_most_once_an_hour(world: World) -> None:
@@ -334,13 +357,19 @@ def test_removing_twice_changes_nothing_more(world: World) -> None:
     world.use(world.approve())
     (shown,) = listed(world.ada)
     assert remove(world.ada, shown["id"]) == 204
+    assert remove(world.ada, shown["id"]) == 204
     world.move_back(timedelta(minutes=5))
     again = world.approve()
     world.use(again)
 
-    assert remove(world.ada, shown["id"]) == 204  # an old page, still open
+    # An old page, still open: it must not say that the assistant has no access.
+    refused = world.ada.delete(f"{API}/assistants/{shown['id']}")
+    assert refused.status_code == 409
+    assert refused.json()["type"] == "urn:waystack:problem:assistant-connected-again"
 
     world.use(again)
+    remove_only(world.ada)
+    assert world.is_refused(again)
 
 
 def test_one_developer_cannot_remove_anothers_assistant(world: World) -> None:

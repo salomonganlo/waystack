@@ -7111,7 +7111,7 @@
           "Your account"
         ],
         "summary": "Remove Assistant",
-        "description": "Remove the assistant's access: it is refused on its next call. It can only come back when\nthe developer connects it again. Removing it twice is fine.",
+        "description": "Remove the assistant's access: it is refused on its next call. It can only come back when\nthe developer connects it again. Removing it twice is fine. When they have connected it again\nsince this `id` was listed, nothing is removed (409): read the list again.",
         "operationId": "remove_assistant",
         "security": [
           {
@@ -7230,6 +7230,25 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The assistant was connected again meanwhile",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                },
+                "examples": {
+                  "assistant-connected-again": {
+                    "value": {
+                      "type": "urn:waystack:problem:assistant-connected-again",
+                      "title": "The assistant was connected again meanwhile",
+                      "status": 409
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -7330,8 +7349,9 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 100,
             "title": "Name",
-            "description": "The site it belongs to, such as `assistant.example.com`."
+            "description": "The site it belongs to, such as `assistant.example.com`, in ASCII; only the end of a long one. `Unknown assistant` when its ID does not clearly name a site."
           },
           "client_id": {
             "type": "string",

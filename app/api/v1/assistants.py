@@ -8,7 +8,13 @@ from pydantic import BaseModel, Field
 
 from app import assistants
 from app.api.v1.dependencies import ApiAccountHolder
-from app.api.v1.problems import NOT_FOUND, WRITE_PROBLEMS, ProblemError, problem_responses
+from app.api.v1.problems import (
+    ASSISTANT_CONNECTED_AGAIN,
+    NOT_FOUND,
+    WRITE_PROBLEMS,
+    ProblemError,
+    problem_responses,
+)
 from app.utc import UtcDatetime
 from app.web import CurrentTime, DbSession, RowId
 from app.your_account import end_grants_at_sign_in, get_sign_in_removals
@@ -20,7 +26,11 @@ class AssistantOut(BaseModel):
     """An assistant that can use the developer's data."""
 
     id: int
-    name: str = Field(description="The site it belongs to, such as `assistant.example.com`.")
+    name: str = Field(
+        max_length=assistants.MAX_NAME,
+        description="The site it belongs to, such as `assistant.example.com`, in ASCII; only the"
+        " end of a long one. `Unknown assistant` when its ID does not clearly name a site.",
+    )
     client_id: str = Field(
         description="Its full ID at the sign-in service, usually an address. It tells apart two"
         " assistants of one site."
@@ -46,7 +56,7 @@ def list_assistants(session: DbSession, holder: ApiAccountHolder) -> list[Assist
     "/{assistant_id}",
     operation_id="remove_assistant",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=problem_responses(*WRITE_PROBLEMS, NOT_FOUND),
+    responses=problem_responses(*WRITE_PROBLEMS, NOT_FOUND, ASSISTANT_CONNECTED_AGAIN),
 )
 def remove_assistant(
     request: Request,
@@ -57,13 +67,19 @@ def remove_assistant(
     after_the_answer: BackgroundTasks,
 ) -> None:
     """Remove the assistant's access: it is refused on its next call. It can only come back when
-    the developer connects it again. Removing it twice is fine."""
+    the developer connects it again. Removing it twice is fine. When they have connected it again
+    since this `id` was listed, nothing is removed (409): read the list again."""
     account = holder.signed_in.account if holder.signed_in else None
     person = (account.issuer, account.subject) if account else None
     assert holder.developer.id is not None  # a stored developer
     removal = assistants.remove_assistant(session, holder.developer.id, assistant_id, now=now)
     if removal is None:
         raise ProblemError(NOT_FOUND, "No such assistant.")
+    if removal.connected_again:
+        raise ProblemError(
+            ASSISTANT_CONNECTED_AGAIN,
+            "This access had ended, but the assistant was connected again and still has access.",
+        )
     if removal.ended and person:
         removals = get_sign_in_removals(request)
         after_the_answer.add_task(end_grants_at_sign_in, removals, person, removal)
