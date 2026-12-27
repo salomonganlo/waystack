@@ -21,6 +21,7 @@ def active_roadmaps(client: TestClient) -> list[int]:
 def test_switching_makes_the_roadmap_the_only_active_one(client: TestClient) -> None:
     url = make_roadmap(client)
     client.post(ROADMAPS, json={"template_id": "ai-engineer"})
+    client.get(f"{url}/path")  # planned, so that reading the list changes nothing
     first = client.get(url).json()
     assert first["is_active"] is False
 
