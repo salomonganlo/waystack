@@ -237,7 +237,7 @@ function PickSkill() {
           type="search"
           placeholder="e.g. Next.js"
           autoComplete="off"
-          aria-controls={list}
+          aria-controls={skills.data && list}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           onKeyDown={(event) => {

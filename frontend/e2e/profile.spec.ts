@@ -25,6 +25,25 @@ const addSkill = (page: Page, name: string, level = "Intermediate") =>
 const makeRoadmap = (page: Page, template_id: string) =>
   send<{ id: number }>(page, "POST", "/roadmaps", { template_id });
 
+test("the page is sound while the skill graph loads", async ({ page }) => {
+  await signInAsNew(page);
+  let load = () => {};
+  const loaded = new Promise<void>((resolve) => {
+    load = resolve;
+  });
+  await page.route(/\/api\/v1\/skills(\?|$)/, async (route) => {
+    await loaded;
+    await route.fallback();
+  });
+  await page.goto("profile");
+  await expect(page.getByLabel("Search")).toBeVisible();
+  await expectGoodPage(page);
+
+  load();
+  await expect(page.getByRole("option", { name: "Next.js" })).toHaveCount(1);
+  await expectGoodPage(page);
+});
+
 // --- 1.2 Add, edit and remove skills --------------------------------------------------------
 
 test("skills are added, changed and removed by keyboard alone", async ({ page }) => {
