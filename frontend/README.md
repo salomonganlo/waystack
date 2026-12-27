@@ -1,6 +1,6 @@
 # The website
 
-React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile picker and the header; its other pages lead to the HTMX pages, which stay the main ones until this website covers all five capabilities.
+React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile picker, the header, "Your account" and the hosted site's sign-in problems; its other pages lead to the HTMX pages, which stay the main ones until this website covers all five capabilities.
 
 `make dev` starts it at <http://127.0.0.1:5173/app/> and reloads it as you edit. `make website` builds it into `dist/`. `make test-website` runs all its checks. You need Node 24.
 
@@ -13,6 +13,10 @@ React + TypeScript, served by FastAPI at `/app` (ADR 0003). It has the profile p
 | Who is signed in, local or hosted | `useSession()` |
 | Cards, buttons, forms, loading and errors | `src/ui.tsx`. They look as `app/templates/_ui.html`. |
 | A notice | `useNotify()` with `aiNotice(answer)`, in `src/notices.tsx` |
+| Signing in and out | `src/signIn.tsx`: FastAPI's own addresses, asked to come back to this website |
+| Dates and durations as text | `src/dates.ts` |
+| Where the keyboard goes when a row or a button disappears | `src/focus.ts` |
+| Market demand and product needs, the profile's settings | `<Market roadmap={…} />` in `src/pages/roadmap/`, `<ProfileSettings />` in `src/pages/profile/`; no page shows them yet |
 | Unit tests: logic without a page | `src/**/*.test.ts` |
 | Browser tests | `e2e/<area>.spec.ts`, with `e2e/helpers.ts` |
 
@@ -28,4 +32,6 @@ Packages are installed with `npm ci --ignore-scripts`: use `npm install --ignore
 - **Write with `<Form>` and `<TextField name="…">`**: the name is the API's field name, so a refused field is marked by itself. What was typed stays.
 - **Nothing inline, nothing from elsewhere:** no inline script, no address of a third party. The hosted site's content policy refuses them.
 - **Links:** `<Link to="/profile">` inside the website; a plain `<a href>` for FastAPI's own addresses, such as `/auth/login`.
-- **Every browser test runs twice**, wide and 375 px. Call `expectGoodPage(page)` in each state worth it: axe finds no mistake, and nothing is wider than the screen. The tests share one database, so make a new developer with `signInAsNew(page)`. AI, search and GitHub calls always fail there; answer them with `page.route()` to test a success.
+- **Every browser test runs twice**, wide and 375 px. Call `expectGoodPage(page)` in each state worth it: axe finds no mistake, and nothing is wider than the screen. The tests share one database, so make a new developer with `signInAsNew(page)`. AI, search and GitHub calls always fail there; answer them with `page.route()` to test a success, or use a site of `e2e/sites.ts`.
+- **The other sites of the tests** (`tests/website_sites.py`, one HTTPS server on port 8012): the hosted site with an invented sign-in service, the same with that service down, and local mode with and without an invented job market and AI. `test.use(HOSTED)` opens one. `letTimePass(page, "11 minutes")` moves its clock.
+- **`e2e/parts/` is for the tests only:** a build of its own with a page for each part that no page shows yet. When the profile and the roadmap page show them, point `settings.spec.ts` and `market.spec.ts` at those pages and delete the folder.

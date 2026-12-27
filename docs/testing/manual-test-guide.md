@@ -25,6 +25,7 @@ How to read it:
 - [10. Product needs and "job or build?"](#10-product-needs-and-job-or-build)
 - [11. Without JavaScript, the run path and unsaved answers](#11-without-javascript-the-run-path-and-unsaved-answers)
 - [12. From an assistant (MCP)](#12-from-an-assistant-mcp)
+- [13. The new website (`/app`)](#13-the-new-website-app)
 - [Issue → scenario table](#issue--scenario-table)
 
 ## Quick tour (3 minutes)
@@ -577,6 +578,60 @@ If it does not connect, run the part after `--` by itself: it says what is wrong
 
 - [ ] 12 passes · checks #302 (the hosted server: `tests/acceptance/test_mcp_hosted.py`)
 
+## 13. The new website (`/app`)
+
+Issue #301; decision D69. The new website is not the main one yet. Do each scenario twice: once with the keyboard only (Tab, Shift+Tab, Enter, Space, arrow keys), and once in a window 375 px wide (devtools, device toolbar). Expected everywhere: you always see where the keyboard is, it never jumps back to the top of the page after an action, and nothing scrolls sideways.
+
+### 13.1 Your account
+
+1. Open <http://127.0.0.1:8000/app/>, choose a profile you don't need any more, and open its name in the header. Expected: "Your account", then "Download your data" and "Delete this profile"; no "Sign out everywhere".
+2. Choose "Download my data". Expected: the same file as in 1.4.
+3. Type `delete` in the last field and press Enter. Expected: a message that names the words to type, and `delete` still in the field.
+4. Type `delete everything` and press Enter. Expected: "Your data is deleted". "Choose another profile" leads to the picker, without that profile.
+
+- [ ] 13.1 passes · checks #301
+
+### 13.2 Sign-in and refusals, with an invented sign-in service
+
+The hosted site runs on your own machine here; no account and no real address is needed.
+
+1. In a terminal: `npm --prefix frontend run build && npm --prefix frontend run build:parts`, then `uv run python -m tests.website_sites`. It is silent, and stops with Ctrl+C.
+2. Start a separate Chrome that finds the invented names there and accepts their certificate. On a Mac: `open -na "Google Chrome" --args --user-data-dir="$(mktemp -d)" --ignore-certificate-errors --host-resolver-rules="MAP *.example.com:443 127.0.0.1:8012"`. Open `https://waystack.example.com/app/`.
+3. "Sign in", then on the invented service: person `ada`, email `ada@example.com`, "Continue". Expected: the skill profile, with "Ada Example" in the header. "Sign out" leads back to the start page of `/app`.
+4. "Sign in", then "Cancel". Expected: "You are not signed in", with "Sign in again".
+5. Sign in as `broken-1`. Expected: "Signing in does not work right now", with "Try again".
+6. Sign in as `bob`, `bob@example.com`, with "Not verified" ticked. Expected: "Waystack needs a verified email". As `cleo`, with any address at the temporary-email domain `mailinator.com`. Expected: "Waystack does not accept temporary email addresses". "Sign out and use another account" leads to the start page.
+7. Sign in as `ada` with an address at `mailinator.com`. Expected: only "Your account", with the reason, and no menu; `https://waystack.example.com/app/profile` leads back to it. Download and delete still work.
+8. As `ada` with `ada@example.com`, under "Delete your account": "Sign in again to delete". Expected: the invented service asks again, then the page opens at the deletion, now with its field. Type `delete everything`. Expected: "Your data is deleted … and so is your account at the sign-in service."
+9. The same as `stuck-1`, `stuck@example.com`. Expected: "Your sign-in account is still being removed". Sign in as `stuck-1` again: "This account was deleted".
+10. `https://down.example.com/app/`, "Sign in". Expected: "Signing in does not work right now". Open `/app/sign-in-problem/temporary-email` there and choose "Sign out and use another account". Expected: "You are signed out of Waystack", which says that the sign-in service may still know you.
+
+- [ ] 13.2 passes · checks #301, D69
+
+### 13.3 Settings
+
+No page of the new website shows them yet: with the server of 13.2 running, open `https://127.0.0.1:8012/app/`, make a profile, then open `/app/parts/settings`.
+
+1. Do 6 (steps 1, 2 and 7) and 7 (steps 1 to 3) here. Expected: the same texts, and the header's runway follows at once.
+2. "Preferred model": choose "OpenAI · gpt-y". Expected: the folded card says so, also after a reload.
+3. There is no "AI allowance" card in local mode. On the hosted site of 13.2 the allowance is on "Your account", with two bars and their dates.
+
+- [ ] 13.3 passes · checks #301
+
+### 13.4 Market demand, target companies and product needs
+
+No page of the new website shows them yet. On the same site, build a roadmap from "Python backend" on the HTMX pages (`https://127.0.0.1:8012/`), then open `/app/parts/market/1` (with your roadmap's number).
+
+1. The first time, "Checking the job market…" shows, then the numbers. Expected: the path above starts with Docker, and the header's deadline follows it (#208), with no reload.
+2. Set "Minimum posts" to `40`. Expected: "Your path keeps the template's priority.", and the path starts with Git again.
+3. "Add to gap at Beginner" at Redis. Expected: Redis joins the path.
+4. Add the company `CareLink`. Expected: "2 current posts". Add `Nocturne`. Expected: the AI notice, and "could not search its hiring pages" in its row only.
+5. A project goal, "A booking app with a FastAPI backend". Expected: "Product needs" in place of the market, and a path that starts with Docker.
+6. Without a search key: the same role on `https://localhost:8012/`. Expected: the quiet line "Job market search is off: set TAVILY_API_KEY to turn it on.", no AI notice, and nothing to retry.
+7. A role in your own words, "Become an astronomer", on `https://127.0.0.1:8012/`. Expected: no market section at all.
+
+- [ ] 13.4 passes · checks #208, #301
+
 ## Issue → scenario table
 
 Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has none assigned).
@@ -677,4 +732,5 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #228 | Leak check flags the developer's own git identifiers | not visible: tooling |
 | #262 | Download your data, delete your account | 1.4 (the hosted site's part: `tests/acceptance/test_your_account.py`) |
 | #302 | MCP server | 12 (the hosted one: `tests/acceptance/test_mcp_hosted.py`) |
+| #301 | New website: account, sign-in, settings, market | 13 (automated: `frontend/e2e/`) |
 | #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |
