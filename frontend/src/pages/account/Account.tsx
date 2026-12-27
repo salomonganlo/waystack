@@ -19,6 +19,7 @@ import {
 } from "../../ui";
 import { deletedPage } from "./AccountDeleted";
 import { AllowanceUse } from "./AllowanceUse";
+import { Assistants } from "./Assistants";
 
 /** "Your account": the one page that someone whose email Waystack refuses still opens. */
 export function Account() {
@@ -58,6 +59,7 @@ function Shown({ account }: { account: AccountOut }) {
           </div>
         </Card>
       )}
+      {signsIn && <Assistants />}
       {signsIn && (
         <Card title="Sign out everywhere" id="sessions">
           <p className={text}>
