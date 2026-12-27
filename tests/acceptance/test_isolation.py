@@ -212,6 +212,7 @@ ROUTES: dict[str, Public | OwnData] = {
     "GET /api/v1/header": OwnData(),
     "GET /api/v1/profile": OwnData(),
     "GET /api/v1/skills": OwnData(query={"q": "a"}),
+    "GET /api/v1/skill-map": OwnData(),
     "POST /api/v1/profile/skills": OwnData(json={"skill_id": PYTHON, **RATING}),
     "POST /api/v1/profile/custom-skills": OwnData(json={"name": "Zig", **RATING}),
     "PUT /api/v1/profile/skills/{profile_skill_id}": OwnedId(json=RATING),
@@ -235,6 +236,7 @@ ROUTES: dict[str, Public | OwnData] = {
     "POST /api/v1/account/deletion": OwnData(json={"confirmation": "delete everything"}),
     # JSON API: goals and roadmaps
     "GET /api/v1/goal-templates": OwnData(),
+    "GET /api/v1/known-domains": OwnData(),
     "GET /api/v1/roadmaps": OwnData(),
     "POST /api/v1/roadmaps": OwnData(json={"template_id": "data-engineer"}),
     "GET /api/v1/roadmaps/{roadmap_id}": OwnedId(),
@@ -495,6 +497,7 @@ LINKS = [
 """The address of each thing a developer owns, with the table of each ID in it."""
 JSON_THINGS: dict[str, type[SQLModel]] = {
     "roadmaps": Roadmap,
+    "active_roadmap": Roadmap,
     "steps": Step,
     "evidence": EvidenceSubmission,
     "adjustments": GapAdjustment,

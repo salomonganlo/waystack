@@ -12,6 +12,7 @@ import {
   useId,
 } from "react";
 import { ApiError } from "./api/client";
+import { OneRequest, useSend } from "./oneRequest";
 
 export const muted = "text-sm text-slate-500";
 
@@ -74,15 +75,19 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   busy?: boolean;
 }
 
-/** `aria-disabled` and not `disabled`, which would take the keyboard's focus away. */
+/** Two quick clicks send one request (`oneRequest.tsx`). `aria-disabled` and not `disabled`, which would take the keyboard's focus away. */
 export function Button({ look, busy, type = "button", onClick, className, ...rest }: ButtonProps) {
   const form = useContext(FormContext);
   const waits = busy ?? (type === "submit" && form.busy);
+  const send = useSend();
   return (
     <button
       type={type}
       aria-disabled={waits || undefined}
-      onClick={waits ? (event) => event.preventDefault() : onClick}
+      onClick={(event) => {
+        if (waits) event.preventDefault();
+        else if (onClick) send(() => onClick(event));
+      }}
       className={`${buttonClass(look)} ${className ?? ""}`}
       {...rest}
     />
@@ -111,7 +116,16 @@ interface FormProps {
 
 /** A form that sends one request: it shows why it was refused, marks the refused fields, and
  * sends nothing while a request is under way. */
-export function Form({ onSubmit, error, busy, className, children }: FormProps) {
+export function Form(props: FormProps) {
+  return (
+    <OneRequest>
+      <FormContent {...props} />
+    </OneRequest>
+  );
+}
+
+function FormContent({ onSubmit, error, busy, className, children }: FormProps) {
+  const send = useSend();
   const messageId = useId();
   const fields = error instanceof ApiError ? error.fields : {};
   return (
@@ -120,7 +134,8 @@ export function Form({ onSubmit, error, busy, className, children }: FormProps) 
         event.preventDefault();
         if (busy) return;
         const typed = [...new FormData(event.currentTarget)];
-        onSubmit(Object.fromEntries(typed.map(([name, value]) => [name, String(value)])));
+        const values = Object.fromEntries(typed.map(([name, value]) => [name, String(value)]));
+        send(() => onSubmit(values));
       }}
     >
       <ErrorMessage id={messageId} error={busy ? null : error} />
