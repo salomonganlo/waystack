@@ -900,9 +900,11 @@ test("evidence sent while another review runs says so, stays in the form and can
 }) => {
   const id = await newRoadmap(page);
   const detail = "Another review of this roadmap's evidence is still running.";
+  const answer = signal();
   let running = true;
-  await page.route("**/steps/*/evidence", (route) => {
+  await page.route("**/steps/*/evidence", async (route) => {
     if (route.request().method() !== "POST" || !running) return route.fallback();
+    await answer.given;
     return route.fulfill({
       status: 409,
       contentType: "application/problem+json",
@@ -917,12 +919,20 @@ test("evidence sent while another review runs says so, stays in the form and can
   await git.getByLabel("How did you use AI").fill("It explained a conflict.");
 
   await page.getByRole("button", { name: "Submit for review" }).click();
+  await expect(retryAi(page)).toHaveAttribute("aria-disabled", "true"); // a review can re-plan
+  answer.give();
 
   await expect(git.getByRole("alert")).toHaveText(detail);
+  await expect(retryAi(page)).not.toHaveAttribute("aria-disabled", "true");
   await expect(evidence(page, "1. Git")).toHaveValue(TYPED);
   await expect(git.getByLabel("Public link")).toHaveValue("https://example.com/x");
   await expect(git.getByLabel("How did you use AI")).toHaveValue("It explained a conflict.");
   await expectGoodPage(page);
+
+  const written = page.waitForResponse("**/path/enrichment");
+  await retryAi(page).click();
+  await written;
+  await expect(evidence(page, "1. Git")).toHaveValue(TYPED);
 
   running = false;
   await page.getByRole("button", { name: "Submit for review" }).click();
