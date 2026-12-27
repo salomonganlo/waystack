@@ -565,6 +565,42 @@ test("typed evidence comes back with its step", async ({ page }) => {
   await expect(evidence(page, "1. Git")).toHaveValue("");
 });
 
+for (const button of ["Submit for review", "Mark as done (self-reported)"]) {
+  test(`typed evidence is let go as soon as "${button}" is answered`, async ({ page }) => {
+    const id = await newRoadmap(page);
+    await page.goto(`roadmaps/${id}`);
+    await expect(retryAi(page)).toBeVisible();
+    await evidence(page, "1. Git").fill(TYPED);
+    // The page reads the deadline again after the answer, and this time that takes long.
+    const [reading, late] = [signal(), signal()];
+    await page.route("**/steps/**", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const answer = await route.fetch();
+      await page.route("**/deadline", async (read) => {
+        reading.give();
+        await late.given;
+        await read.fallback().catch(() => {}); // the page may not wait any more
+      });
+      await route.fulfill({ response: answer });
+    });
+
+    await page.getByRole("button", { name: button }).click();
+    await reading.given;
+
+    if (button === "Submit for review") {
+      await expect(step(page, "1. Git").getByText("Not reviewed: AI unavailable")).toBeVisible();
+      await expect(evidence(page, "1. Git")).toHaveValue("");
+    } else {
+      await expect(step(page, "1. Git")).toContainText("Done · self-reported");
+    }
+    await expect(page.getByRole("region", { name: /^Your unsent evidence/ })).toHaveCount(0);
+    await page.getByRole("link", { name: "Skill map" }).click();
+    await expect(page).toHaveURL(/\/skill-map$/);
+    await expect(question(page)).toBeHidden();
+    late.give();
+  });
+}
+
 test("evidence refused because another tab dropped its step stays readable", async ({ page }) => {
   const id = await newRoadmap(page);
   await page.goto(`roadmaps/${id}`);

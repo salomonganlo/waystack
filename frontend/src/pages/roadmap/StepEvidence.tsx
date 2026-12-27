@@ -1,7 +1,13 @@
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { type TextareaHTMLAttributes, useEffect, useRef } from "react";
 import { ApiError } from "../../api/client";
-import { useCompleteStep, useListEvidence, useSubmitEvidence } from "../../api/generated";
+import {
+  completeStep,
+  submitEvidence,
+  useCompleteStep,
+  useListEvidence,
+  useSubmitEvidence,
+} from "../../api/generated";
 import type { EvidenceOut, StepOut } from "../../api/generated/model";
 import { aiNotice, useNotify } from "../../notices";
 import {
@@ -61,12 +67,18 @@ export function EvidenceForm({
     if (text) work.refuse({ step: stepKey, text });
   }
 
+  // What was sent is let go in `mutationFn`, as soon as Waystack has it: `onSuccess` comes only
+  // after the whole page was read again, and until then the text would count as unsent.
   const submit = useSubmitEvidence({
     mutation: {
-      onError: readAgain,
-      onSuccess: (review, sent) => {
+      mutationFn: async ({ roadmapId, stepId, data }) => {
+        const review = await submitEvidence(roadmapId, stepId, data);
         // The attempt is kept in the list below. What was typed since then is the next one.
-        work.type(skill, (now) => (now === sent.data ? NO_DRAFT : now));
+        work.type(skill, (now) => (now === data ? NO_DRAFT : now));
+        return review;
+      },
+      onError: readAgain,
+      onSuccess: (review) => {
         if (review.verdict !== "done") expect(null);
         const notice = aiNotice(review);
         if (notice === null) return;
@@ -77,11 +89,13 @@ export function EvidenceForm({
   });
   const complete = useCompleteStep({
     mutation: {
-      onError: readAgain,
-      onSuccess: () => {
+      mutationFn: async ({ roadmapId, stepId }) => {
+        const path = await completeStep(roadmapId, stepId);
         work.type(skill, () => NO_DRAFT); // done without a review, by choice
-        onCompleted();
+        return path;
       },
+      onError: readAgain,
+      onSuccess: onCompleted,
     },
   });
   const busy = submit.isPending || complete.isPending;
