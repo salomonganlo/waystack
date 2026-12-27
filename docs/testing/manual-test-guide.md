@@ -614,7 +614,7 @@ Do each step twice: once with a wide window, and once at 375 px (devtools, devic
 
 ## 14. The new website: account, sign-in, settings and market
 
-Issue #301; decision D69. The new website is not the main one yet. Do each scenario twice: once with the keyboard only (Tab, Shift+Tab, Enter, Space, arrow keys), and once in a window 375 px wide (devtools, device toolbar). Expected everywhere: you always see where the keyboard is, it never jumps back to the top of the page after an action, and nothing scrolls sideways.
+Issues #301 and #303; decision D69. The new website is not the main one yet. Do each scenario twice: once with the keyboard only (Tab, Shift+Tab, Enter, Space, arrow keys), and once in a window 375 px wide (devtools, device toolbar). Expected everywhere: you always see where the keyboard is, it never jumps back to the top of the page after an action, and nothing scrolls sideways.
 
 ### 14.1 Your account
 
@@ -668,6 +668,23 @@ On the same site (`https://127.0.0.1:8012/app/`), set the runway to `50 weeks` a
 7. A role in your own words, "Become an astronomer", on `https://127.0.0.1:8012/app/`. Expected: no market section at all, and no "Market" in the summary.
 
 - [ ] 14.4 passes · checks #208, #301
+
+### 14.5 Connected assistants
+
+With the server and the Chrome of 14.2. `https://auth.example.com/assistant` stands for an assistant: "Connect to Waystack" lets it in as the person you name, "Use Waystack" makes its next call.
+
+1. Sign in as `dora`, `dora@example.com`, and open "Your account". Expected: "Connected assistants" with one sentence, which says that none is connected and what an assistant is.
+2. In a second tab, open the assistant's page: person `dora`, address `https://helper.example.com/client`, "Connect to Waystack". Expected: "Waystack answered." Do the same with `https://other.example.org/client`.
+3. Reload "Your account". Expected: both, by the name of their site, the last used one first, with the days of their first and last use. "Full ID" unfolds the address.
+4. "Remove access" at `helper.example.com`. Expected: its row goes, a line says that it is refused from its next call on, and the next Tab goes on in this card.
+5. On the assistant's page, "Use Waystack" as `helper.example.com`. Expected: "Waystack refused it: 401." As `other.example.org`: "Waystack answered."
+6. "Connect to Waystack" as `helper.example.com`, then reload "Your account". Expected: it is back.
+7. Open "Your account" in two windows side by side. In the first, remove `helper.example.com`; connect it again on the assistant's page. In the second, without reloading, "Remove access" at it. Expected: the message that it was connected again and still has access. (Coming back to a window reads the list again: if that was quicker, it is simply removed.) "Remove access" once more ends it.
+8. Connect the address `https://helper.example.com/сlaude`, whose "c" is a Cyrillic letter (copy it from here). Expected: "Full ID" shows `\u{441}` in place of that letter.
+9. Sign out, and sign in as `dora` with "Not verified" ticked. Expected: "Your account" alone, still with the list and "Remove access".
+10. "Your account" in local mode (`https://127.0.0.1:8012/app/`). Expected: no "Connected assistants".
+
+- [ ] 14.5 passes · checks #303
 
 ## Issue → scenario table
 
@@ -773,3 +790,4 @@ Closed issues with no milestone are the v0.0.1 work (the v0.0.1 milestone has no
 | #301 | New website: account, sign-in, settings, market | 14 (automated: `frontend/e2e/`) |
 | #306 | Sign out everywhere, GitHub import limit, security headers | 1.3, 1.4 (hosted: `tests/acceptance/test_your_account.py`, `test_github_import_limit.py`, `test_browser_security.py`) |
 | #300 | New website: gap, path and progress | 13 |
+| #303 | See and remove connected assistants | 14.5 (automated: `frontend/e2e/assistants.spec.ts`, `tests/acceptance/test_connected_assistants.py`) |

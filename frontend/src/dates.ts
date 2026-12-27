@@ -1,5 +1,5 @@
-/** Days as the API gives them, "2026-12-07", in words. They are never made a `Date`, which
- * would move them to a time zone. */
+/** Days as the API gives them, "2026-12-07", in words. A day is never made a `Date`,
+ * which would move it to a time zone. */
 
 const MONTHS = [
   ["Jan", "January"],
@@ -26,6 +26,11 @@ function parts(day: string) {
 export function shortDay(day: string): string {
   const { year, short, date } = parts(day);
   return `${date} ${short} ${year}`;
+}
+
+/** The day in UTC of a moment, "2026-12-07T09:30:00Z", as "7 Dec 2026". */
+export function dayOf(moment: string): string {
+  return shortDay(new Date(moment).toISOString().slice(0, 10));
 }
 
 /** "7 December" */

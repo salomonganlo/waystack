@@ -7,6 +7,7 @@ from fastapi import Request
 from sqlmodel import Session
 
 from app.account_deletion import SignInRemovals, delete_developer
+from app.assistants import Removal
 from app.kept_usage import Fingerprints
 from app.web import AccountHolder
 
@@ -52,6 +53,17 @@ async def delete_at_sign_in(removals: SignInRemovals, person: Person) -> bool:
     except Exception as error:  # their data is gone, and the record has the rest tried again
         logger.error("A first removal at the sign-in service failed (%s)", type(error).__name__)
         return False
+
+
+async def end_grants_at_sign_in(removals: SignInRemovals, person: Person, removal: Removal) -> None:
+    """Tell the sign-in service that the assistant's access has ended, once: it then gives it no
+    more tokens. Waystack refuses those anyway, so a failure is only logged."""
+    try:
+        await removals.end_grants(*person, removal.client_id, until=removal.at)
+    except Exception as error:
+        logger.warning(
+            "The sign-in service was not told of a removed assistant (%s)", type(error).__name__
+        )
 
 
 def get_sign_in_removals(request: Request) -> SignInRemovals:

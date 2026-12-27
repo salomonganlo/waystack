@@ -244,6 +244,10 @@ _Avoid_: Demo mode, offline mode
 An AI assistant a developer already has (e.g. Claude, ChatGPT) that they allow to use their Waystack data. It does its own reasoning, so it does not use the AI allowance.
 _Avoid_: Plugin, bot, integration
 
+**Approval**:
+One time a developer let a **Connected assistant** in, on the sign-in service's page. Every access token of the assistant comes from one. Removing the assistant's access ends all its approvals for good; connecting it again makes a new one.
+_Avoid_: Connection, consent, grant (Logto's word)
+
 **AI allowance**:
 How much AI and search one developer may use on the hosted site in a calendar day and month (UTC), in money. Nothing is carried over. It belongs to the email address: whoever has the address next starts with what was used. The developer sees the percentage they have used, never the money.
 _Avoid_: Credits, tokens, quota
@@ -258,7 +262,7 @@ _Avoid_: Log, usage table
 
 ## Relationships
 
-- On the **Hosted site**, a **Developer** has one **Account**, an **AI allowance**, and any number of **Connected assistants**.
+- On the **Hosted site**, a **Developer** has one **Account**, an **AI allowance**, and any number of **Connected assistants**, each with one or more **Approvals**.
 - Deleting an **Account** deletes its **Developer** with all they own at once and leaves one **Deletion record**; the **Ledger** keeps the cost of their calls, this month's with an **Email fingerprint**.
 - A **Developer** has one **Skill profile** and many **Roadmaps**; one **Roadmap** is active.
 - A **Developer** has at most one **Runway** and their **Domain experience**, both shared by all their **Roadmaps**.

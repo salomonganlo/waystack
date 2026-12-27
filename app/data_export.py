@@ -16,6 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from sqlmodel import Session, col, select
 
+from app.assistants import assistant_name
 from app.domain.enrichment import TextSource
 from app.domain.evidence import Verdict
 from app.domain.gap import AdjustmentKind, CustomSkillRef, SkillKey
@@ -27,6 +28,7 @@ from app.domain.replan import ChangeKind, ChangeReason
 from app.domain.skill_graph import SkillGraph
 from app.models import (
     Account,
+    AssistantApproval,
     CustomSkill,
     Developer,
     DomainExperience,
@@ -69,6 +71,18 @@ class ExportedSession(BaseModel):
     created_at: UtcDatetime
     last_used_at: UtcDatetime
     expires_at: UtcDatetime
+
+
+class ExportedAssistant(BaseModel):
+    """One time you let an assistant use your data. A removed one stays listed: Waystack keeps it
+    to go on refusing the assistant."""
+
+    name: str
+    client_id: str
+    grant_id: str = Field(description="The approval's ID at the sign-in service.")
+    first_used_at: UtcDatetime
+    last_used_at: UtcDatetime
+    removed_at: UtcDatetime | None
 
 
 class ExportedAccount(BaseModel):
@@ -276,6 +290,7 @@ class DataExport(BaseModel):
     exported_at: UtcDatetime
     developer: ExportedDeveloper
     account: ExportedAccount | None = Field(description="None in local mode.")
+    connected_assistants: list[ExportedAssistant]
     custom_skills: list[ExportedSkill]
     skill_profile: list[ExportedProfileSkill]
     domain_experience: list[ExportedDomain]
@@ -538,10 +553,19 @@ def export_data(
         .where(LedgerEntry.developer_id == developer.id)
         .order_by(col(LedgerEntry.reserved_at))
     )
+    approvals = session.exec(
+        select(AssistantApproval)
+        .where(AssistantApproval.developer_id == developer.id)
+        .order_by(col(AssistantApproval.id))
+    )
     return DataExport(
         exported_at=now,
         developer=ExportedDeveloper.model_validate(developer, from_attributes=True),
         account=_account(session, developer),
+        connected_assistants=[
+            ExportedAssistant(name=assistant_name(row.client_id), **row.model_dump())
+            for row in approvals
+        ],
         custom_skills=skills.custom,
         skill_profile=[
             ExportedProfileSkill(

@@ -1,8 +1,10 @@
-"""Deleting a person at the sign-in service (#262): what counts as done, and what as failed."""
+"""Deleting a person at the sign-in service (#262), or ending what they allowed an assistant (#303):
+what counts as done, and what as failed."""
 
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -122,3 +124,65 @@ def test_the_access_can_be_checked_without_deleting_anyone() -> None:
             check(FakeSignInService(token_body=body))
     with pytest.raises(SignInServiceUnavailable):
         check(FakeSignInService(up=False))
+
+
+# --- Ending what someone allowed an assistant (#303) -------------------------------------------
+
+CLIENT = "https://assistant.example.com/client.json"
+UNTIL = datetime(2026, 12, 27, 12, tzinfo=UTC)
+BEFORE = int(UNTIL.timestamp()) - 60
+
+
+def end_grants(service: FakeSignInService, subject: str = "ada") -> None:
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(service.answer)) as http:
+            keys = IssuerKeys(ISSUER, http)
+            users = LogtoUsers(keys, http, app_id=APP_ID, app_secret=APP_SECRET)
+            await users.end_grants(subject, CLIENT, until=UNTIL)
+            await keys.aclose()
+
+    asyncio.run(run())
+
+
+def test_the_grants_of_one_client_up_to_then_are_ended() -> None:
+    of_ada = {
+        "a/b": (CLIENT, BEFORE),
+        "later": (CLIENT, BEFORE + 120),
+        "other": ("https://other.example.com", BEFORE),
+    }
+    service = FakeSignInService(assistant_grants={"ada": of_ada})
+
+    end_grants(service, "ada")
+    end_grants(service, "nobody")
+
+    assert of_ada.keys() == {"later", "other"}
+
+
+def test_a_grant_that_is_gone_already_is_done() -> None:
+    service = FakeSignInService(assistant_grants={"ada": {"gone": (CLIENT, BEFORE)}})
+    answer = service.answer
+
+    def gone_meanwhile(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            service.assistant_grants["ada"].clear()
+        return answer(request)
+
+    service.answer = gone_meanwhile
+
+    end_grants(service)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "failure"),
+    [
+        (403, b"{}", ManagementAccessRefused),  # a role that may only delete people
+        (404, b"<h1>Not found</h1>", SignInServiceUnavailable),
+        (200, b'{"grants": [{"id": 1}]}', SignInServiceUnavailable),
+        (500, b"", SignInServiceUnavailable),
+    ],
+)
+def test_any_other_answer_about_grants_is_a_failure(
+    status: int, body: bytes, failure: type[RemovalFailed]
+) -> None:
+    with pytest.raises(failure):
+        end_grants(FakeSignInService(api_status=status, api_body=body))

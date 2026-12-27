@@ -155,6 +155,27 @@ class WebSession(SQLModel, table=True):
     email_refusal: EmailRefusal | None = Field(default=None, sa_type=stored_as_text(EmailRefusal))
 
 
+class AssistantApproval(SQLModel, table=True):
+    """One time a developer let an assistant use their data (#303, ADR 0007), from its first call
+    on. A connected assistant is all approvals of one client that are not removed. A removed one
+    stays, because the sign-in service may still give its assistant new tokens."""
+
+    __tablename__ = "assistant_approval"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        UniqueConstraint(
+            "developer_id", "grant_id", name="uq_assistant_approval_developer_id_grant_id"
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    developer_id: int = Field(foreign_key="developer.id", ondelete="CASCADE")
+    client_id: str  # the assistant's ID at the sign-in service: the address of its description
+    grant_id: str  # the approval's ID there, the same in every token that comes from it
+    first_used_at: datetime
+    last_used_at: datetime  # at most an hour behind
+    removed_at: datetime | None = None
+
+
 class AccountDeletion(SQLModel, table=True):
     """The deletion record of an account of the hosted site (#262): Waystack's data is gone, and
     the sign-in service deletes the person too, now or at a later try. It holds no email, and
