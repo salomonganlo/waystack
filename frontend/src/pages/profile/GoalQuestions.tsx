@@ -1,6 +1,5 @@
-import { useId } from "react";
-import { useListKnownDomains } from "../../api/generated";
 import { type FollowUpOut, LearningFormat, Purpose } from "../../api/generated/model";
+import { DomainField } from "../../DomainField";
 import {
   Button,
   Form,
@@ -27,8 +26,6 @@ interface GoalQuestionsProps {
 /** The AI's follow-up questions (none when it is unavailable), each optional, and the fixed ones. */
 export function GoalQuestions(props: GoalQuestionsProps) {
   const { asked, answers, onAnswer, onBuild, onChangeGoal, busy, error } = props;
-  const domains = useListKnownDomains();
-  const domainList = useId();
   return (
     <>
       <p className="mb-4 text-lg font-semibold wrap-anywhere text-slate-900">{asked.goal.name}</p>
@@ -76,23 +73,13 @@ export function GoalQuestions(props: GoalQuestionsProps) {
             onChange={(event) => onAnswer({ targetDate: event.target.value })}
           />
           {asksDomain(asked, answers.purpose) && (
-            <>
-              <TextField
-                label="Target domain (optional)"
-                name="target_domain"
-                list={domainList}
-                maxLength={40}
-                placeholder="e.g. fintech"
-                autoComplete="off"
-                value={answers.targetDomain}
-                onChange={(event) => onAnswer({ targetDomain: event.target.value })}
-              />
-              <datalist id={domainList}>
-                {domains.data?.map((domain) => (
-                  <option key={domain} value={domain} />
-                ))}
-              </datalist>
-            </>
+            <DomainField
+              label="Target domain (optional)"
+              name="target_domain"
+              placeholder="e.g. fintech"
+              value={answers.targetDomain}
+              onChange={(event) => onAnswer({ targetDomain: event.target.value })}
+            />
           )}
           <SelectField
             label="Preferred format"
