@@ -353,7 +353,9 @@ The live check asked for in PR #161 (#159).
 6. **[Tavily]** Add a public link that cannot be read. Expected: "Your link could not be read; the review used your text only."
 7. Text under 20 characters. Expected: "Write 20 to 10,000 characters about your checkpoint." (or the browser's minimum-length message).
 
-- [ ] 5.4 passes · checks #13, #137, #146, #159, D6, D32
+8. **Paid once.** Open the roadmap in two tabs and write evidence for the same step in both. Submit in the first tab and, while "AI is reviewing your evidence…" shows there, in the second one. Expected in the second tab: "Another review of this roadmap's evidence is still running, so this evidence was not sent to the AI. Try again in a minute.", with everything you typed still in the form. The same in the new website (`/app`).
+
+- [ ] 5.4 passes · checks #13, #137, #146, #159, #314, D6, D32, D71
 
 ### 5.5 Evidence review with the AI off
 

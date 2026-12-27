@@ -1,5 +1,6 @@
-"""One market check or product needs ranking of a roadmap at a time (#261, D58): a reload or a
-second tab during one waits for its result instead of paying for the same question again.
+"""One market check, product needs ranking or evidence review of a roadmap at a time (#261, D58):
+a reload or a second tab during a check or a ranking waits for its result instead of paying for
+the same question again. A second review is refused (#314, D71): its evidence is another one.
 
 A request claims the check before its paid calls, as an enrichment claims its path version,
 and ends the claim once the answer is stored. A claim ends by itself after the lease: a
@@ -25,6 +26,7 @@ from sqlmodel import Session, col, update
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
 from app.db import insert_into
+from app.domain.evidence import Evidence
 from app.llm.failures import AIFailure, AIResult
 from app.models import CheckKind, RunningCheck
 
@@ -60,7 +62,7 @@ RUNNING = Elsewhere(answered=False)
 STILL_RUNNING = "another request is still at it; try again in a minute"
 
 
-def claim_check[B: MarketBrief | NeedsBrief](
+def claim_check[B: MarketBrief | NeedsBrief | Evidence](
     session: Session, roadmap_id: int, brief: B, since: datetime, lease: timedelta
 ) -> Claimed[B] | Elsewhere:
     """Claim the check for this request, which came in at `since`. One statement decides, so of
@@ -165,7 +167,7 @@ async def claimed_or_answered[B](
     return claimed
 
 
-def _question(brief: MarketBrief | NeedsBrief) -> tuple[CheckKind, str]:
+def _question(brief: MarketBrief | NeedsBrief | Evidence) -> tuple[CheckKind, str]:
     """What makes two checks the same, as a digest: the table keeps no text of a developer."""
     match brief:
         case MarketBrief():
@@ -180,4 +182,7 @@ def _question(brief: MarketBrief | NeedsBrief) -> tuple[CheckKind, str]:
         case NeedsBrief():
             kind = CheckKind.PRODUCT_NEEDS
             asked = (brief.description, brief.follow_ups, brief.targets)
+        case Evidence():
+            kind = CheckKind.REVIEW
+            asked = ()  # whatever the step and the text: one review of a roadmap at a time
     return kind, sha256(repr(asked).encode()).hexdigest()

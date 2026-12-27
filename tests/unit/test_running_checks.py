@@ -1,4 +1,5 @@
-"""The claim of a market check or a product needs ranking: one request at a time makes it."""
+"""The claim of a market check, a product needs ranking or an evidence review: one request at a
+time makes it."""
 
 import asyncio
 import threading
@@ -14,6 +15,7 @@ from sqlmodel import Session, create_engine
 from app.agent.market import MarketBrief
 from app.agent.product_needs import NeedsBrief
 from app.db import connect_args, migrate_to_head
+from app.domain.evidence import Evidence
 from app.domain.profile import GoalType
 from app.domain.target_companies import NamedCompany
 from app.llm.failures import AIResult
@@ -31,7 +33,10 @@ from tests.databases import needs_postgres
 
 MARKET = MarketBrief("Backend developer", "fintech", None, 20, {})
 NEEDS = NeedsBrief("A booking app", (), (13,), {})
+EVIDENCE = Evidence(text="I built a small API with two endpoints.")
 LEASE = timedelta(minutes=1)
+
+type Brief = MarketBrief | NeedsBrief | Evidence
 
 
 def now() -> datetime:
@@ -63,16 +68,16 @@ def engine(database_url: str) -> Iterator[Engine]:
 
 def claim(
     engine: Engine,
-    brief: MarketBrief | NeedsBrief = MARKET,
+    brief: Brief = MARKET,
     roadmap_id: int = 1,
     since: datetime | None = None,
     lease: timedelta = LEASE,
-) -> Claimed[MarketBrief | NeedsBrief] | Elsewhere:
+) -> Claimed[Brief] | Elsewhere:
     with Session(engine) as session:
         return claim_check(session, roadmap_id, brief, since or now(), lease)
 
 
-def claimed(engine: Engine, brief: MarketBrief | NeedsBrief = MARKET) -> Claimed[object]:
+def claimed(engine: Engine, brief: Brief = MARKET) -> Claimed[object]:
     result = claim(engine, brief)
     assert isinstance(result, Claimed)
     return result
@@ -96,12 +101,19 @@ def test_the_same_check_runs_once_at_a_time(engine: Engine) -> None:
         replace(MARKET, target_domain="healthtech"),
         replace(MARKET, companies=(NamedCompany("CareLink", "carelink"),)),
         NEEDS,
+        EVIDENCE,
     ],
 )
-def test_another_question_is_asked_at_once(engine: Engine, brief: MarketBrief | NeedsBrief) -> None:
+def test_another_question_is_asked_at_once(engine: Engine, brief: Brief) -> None:
     claimed(engine)
 
     assert isinstance(claim(engine, brief), Claimed)
+
+
+def test_other_evidence_waits_for_the_review_that_runs(engine: Engine) -> None:
+    claimed(engine, EVIDENCE)
+
+    assert claim(engine, Evidence(text="I solved two merge conflicts by hand.")) is RUNNING
 
 
 def test_another_roadmap_is_checked_at_once(engine: Engine) -> None:

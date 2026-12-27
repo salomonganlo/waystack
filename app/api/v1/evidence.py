@@ -18,6 +18,7 @@ from app.api.v1.paths import AiUnavailable, PathOut, own_step, path_out, refused
 from app.api.v1.problems import (
     INVALID_REQUEST,
     NOT_FOUND,
+    REVIEW_RUNNING,
     STALE_STEP,
     STEP_ALREADY_DONE,
     WRITE_PROBLEMS,
@@ -27,10 +28,12 @@ from app.api.v1.problems import (
 )
 from app.api.v1.schemas import RequestModel
 from app.domain.evidence import EVIDENCE_ERRORS, MAX_AI_USE, MAX_TEXT, MIN_TEXT, Verdict
+from app.evidence import REVIEW_RUNNING as RUNNING_WORDS
 from app.evidence import PendingReview, review, start_review, store_review
 from app.llm.failures import AIResult
 from app.models import EvidenceSubmission, Roadmap
 from app.roadmaps import Refusal, Roadmaps
+from app.running_checks import Elsewhere, ending_if_it_breaks
 from app.utc import UtcDatetime
 from app.web import RowId, Today, release_connection
 
@@ -123,7 +126,7 @@ def list_evidence(roadmaps: ApiRoadmaps, roadmap: OwnRoadmap, step_id: RowId) ->
 @router.post(
     "/evidence",
     operation_id="submit_evidence",
-    responses=problem_responses(*WRITE_PROBLEMS, STEP_ALREADY_DONE, STALE_STEP),
+    responses=problem_responses(*WRITE_PROBLEMS, STEP_ALREADY_DONE, STALE_STEP, REVIEW_RUNNING),
 )
 async def submit_evidence(
     roadmaps: ApiRoadmaps,
@@ -135,10 +138,12 @@ async def submit_evidence(
 ) -> ReviewOut:
     """Have the AI review evidence for a pending step of the current path. A `done` verdict
     completes the step as a self-report does. Every reviewed attempt is kept, even when the
-    step was completed or replaced during the review, which is then a conflict."""
+    step was completed or replaced during the review, which is then a conflict. A roadmap has
+    one review at a time: evidence sent during one is refused, and neither reviewed nor kept."""
     pending = await run_in_threadpool(_start, roadmaps, roadmap, step_id, evidence)
-    result = await review(pending, reviewer)
-    return await run_in_threadpool(_answer, roadmaps, today, pending, result)
+    async with ending_if_it_breaks(roadmaps.session, pending.claim):
+        result = await review(pending, reviewer)
+        return await run_in_threadpool(_answer, roadmaps, today, pending, result)
 
 
 def _start(
@@ -154,6 +159,8 @@ def _start(
         raise ProblemError(INVALID_REQUEST, detail, errors=errors) from exc
     if isinstance(pending, Refusal):
         raise refused_step(pending, "Nothing was reviewed: read the path again.")
+    if isinstance(pending, Elsewhere):
+        raise ProblemError(REVIEW_RUNNING, RUNNING_WORDS)
     release_connection(roadmaps.session)
     return pending
 

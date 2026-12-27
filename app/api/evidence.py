@@ -4,10 +4,12 @@ The route answers HTMX with the recomputed gap view, showing the step's feedback
 plain form post (no JavaScript) with the whole roadmap page.
 """
 
+from dataclasses import replace
 from datetime import date
+from functools import partial
 from typing import Annotated
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
@@ -16,11 +18,12 @@ from app.agent.evidence_review import EvidenceReview
 from app.api.progress import render_conflict, roadmap_step
 from app.api.roadmaps import owned_roadmap, render_gap_view
 from app.domain.evidence import EVIDENCE_ERRORS
-from app.evidence import PendingReview, review, start_review, store_review
+from app.evidence import REVIEW_RUNNING, PendingReview, review, start_review, store_review
 from app.htmx import is_htmx
 from app.llm.failures import AIResult
 from app.roadmap_page import EvidenceFeedback
 from app.roadmaps import Refusal, Roadmaps
+from app.running_checks import Elsewhere, ending_if_it_breaks
 from app.web import CurrentRoadmaps, Reviewer, RowId, Today, release_connection
 
 router = APIRouter(prefix="/roadmaps/{roadmap_id}/steps/{step_id}")
@@ -40,7 +43,8 @@ async def submit_evidence(
 ) -> HTMLResponse:
     """Review the evidence for a pending step of the latest path version; a done review
     completes it as `Roadmaps.complete` does. Invalid evidence re-renders with errors; a
-    step that is done, or not in the latest version, is refused with 409 and no review.
+    step that is done, or not in the latest version, is refused with 409 and no review; so
+    is evidence sent during another review of the roadmap, which stays in its form.
     The attempt is kept once reviewed, even if the step was replaced meanwhile (409).
 
     The DB work runs in the threadpool before and after the review, so no write is open
@@ -50,8 +54,9 @@ async def submit_evidence(
     )
     if isinstance(pending, HTMLResponse):
         return pending
-    result = await review(pending, reviewer)
-    return await run_in_threadpool(_store_review, request, roadmaps, today, pending, result)
+    async with ending_if_it_breaks(roadmaps.session, pending.claim):
+        result = await review(pending, reviewer)
+        return await run_in_threadpool(_store_review, request, roadmaps, today, pending, result)
 
 
 def _pending_review(
@@ -67,20 +72,21 @@ def _pending_review(
     """The submission to review, or the page that answers it without a review."""
     roadmap = owned_roadmap(roadmaps, roadmap_id)
     step = roadmap_step(roadmaps, roadmap, step_id)
-    assert step.id is not None  # a stored step
+    back_in_the_form = partial(
+        render_gap_view, request, roadmaps, roadmap, today, page=not is_htmx(request)
+    )
+    typed = EvidenceFeedback(step_id, text, link, ai_use)
     try:
         pending = start_review(
             roadmaps, roadmap, step, {"text": text, "link": link, "ai_use": ai_use}
         )
     except ValidationError as exc:
         errors = tuple(dict.fromkeys(EVIDENCE_ERRORS[str(e["loc"][0])] for e in exc.errors()))
-        return render_gap_view(
-            request,
-            roadmaps,
-            roadmap,
-            today,
-            page=not is_htmx(request),
-            feedback=EvidenceFeedback(step.id, text, link, ai_use, errors),
+        return back_in_the_form(feedback=replace(typed, errors=errors))
+    if isinstance(pending, Elsewhere):
+        return back_in_the_form(
+            feedback=replace(typed, errors=(REVIEW_RUNNING,)),
+            error_status=status.HTTP_409_CONFLICT,
         )
     if isinstance(pending, Refusal):
         return render_conflict(
