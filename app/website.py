@@ -8,15 +8,18 @@ a build, and then the pages say how to make one.
 import logging
 import re
 from pathlib import Path
-from typing import cast
+from typing import cast, get_args
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, FastAPI, Request, status
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException
 
+from app.api.accounts import Problem
 from app.api.v1.problems import http_error
+from app.api.v1.your_account import SignInAccountOutcome
 from app.config import PROJECT_ROOT
+from app.web import is_hosted
 
 _NUMBER = re.compile(r"[0-9]+")
 
@@ -40,6 +43,9 @@ PAGES = (
     "/sign-in-problem/{name}",
 )
 """The addresses that `frontend/src/**/routes.tsx` has a page for."""
+DELETION_OUTCOMES = frozenset(
+    outcome.replace(" ", "-") for outcome in get_args(SignInAccountOutcome)
+)
 
 NOT_BUILT = (
     "The website is not built yet. Run `make website` (it needs Node 24) and load this page again,"
@@ -59,8 +65,7 @@ def install_website(app: FastAPI, build: Path) -> None:
         return FileResponse(index, status_code, headers={"Cache-Control": "no-cache"})
 
     def open_page(request: Request) -> Response:
-        numbers = [request.path_params.get(name, "0") for name in ("roadmap_id", "number")]
-        if not all(map(_NUMBER.fullmatch, numbers)):
+        if not all(_names_a_page(request, *part) for part in request.path_params.items()):
             raise HTTPException(status.HTTP_404_NOT_FOUND)
         return page()
 
@@ -87,6 +92,18 @@ def install_website(app: FastAPI, build: Path) -> None:
         return await http_error(request, error)
 
     app.add_exception_handler(HTTPException, answer)
+
+
+def _names_a_page(request: Request, name: str, value: str) -> bool:
+    """Whether the website has a page for this part of the address. Whose roadmap a number is,
+    only the API says."""
+    match name:
+        case "outcome":
+            return value in DELETION_OUTCOMES
+        case "name":  # nobody signs in to local mode
+            return is_hosted(request) and value in Problem
+        case _:
+            return _NUMBER.fullmatch(value) is not None
 
 
 def _keep(response: Response) -> None:  # not on a 404: an error drops these headers

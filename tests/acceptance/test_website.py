@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.accounts import Problem
 from app.config import PROJECT_ROOT, Settings
 from app.main import create_app
 from app.website import PAGES
@@ -34,7 +35,12 @@ def site(settings: Settings, build: Path) -> Iterator[TestClient]:
         yield client
 
 
-OPENED = [re.sub(r"\{[^}]+\}", "3", address) for address in PAGES]
+PROBLEM_PAGE = "/sign-in-problem/{name}"  # the hosted site's
+OPENED = [
+    re.sub(r"\{[^}]+\}", "3", address.replace("{outcome}", "being-deleted"))
+    for address in PAGES
+    if address != PROBLEM_PAGE
+]
 
 
 def test_the_app_knows_every_page_of_the_website() -> None:
@@ -68,6 +74,9 @@ def test_every_address_of_a_page_opens_it_and_is_checked_again(
         "/roadmaps/abc",
         "/roadmaps/3/versions/x",
         "/roadmaps/-1",
+        "/account-deleted/x",
+        "/account-deleted/being deleted",
+        "/sign-in-problem/expired",  # nobody signs in to local mode
         "/static/css/app.css",
         "/developers",
         "/auth/login",  # only the hosted site has it
@@ -82,6 +91,18 @@ def test_an_unknown_address_shows_the_websites_own_page_with_the_status_404(
     assert (page.status_code, page.text) == (404, PAGE)
     assert page.headers["Cache-Control"] == "no-cache"
     assert (script.status_code, script.json()) == (404, {"detail": "Not Found"})
+
+
+def test_the_hosted_site_has_a_page_for_each_sign_in_problem_and_no_other(
+    database_url: str, build: Path
+) -> None:
+    app = hosted_app(database_url, FakeSignInService(), website_build=build)
+    with hosted_browser(app) as site:
+        pages = [site.get(f"/sign-in-problem/{problem}", headers=BROWSER) for problem in Problem]
+        unknown = site.get("/sign-in-problem/zzz", headers=BROWSER)
+
+    assert {(page.status_code, page.text) for page in pages} == {(200, PAGE)}
+    assert (unknown.status_code, unknown.text) == (404, PAGE)
 
 
 def test_an_address_of_thousands_of_digits_is_no_server_error(site: TestClient) -> None:
